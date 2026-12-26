@@ -1,0 +1,85 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Branches that steer the next turn of their loop. A `Select` there makes each turn wait for the
+//! test of the turn before, where a branch that is well predicted does not.
+
+ghost { from Rattle.simplify.specs.Flattening use Shaped };
+ghost { from Rattle.simplify.specs.Kept use Good };
+ghost { from Rattle.mid_flow.types use graph-Graph as Graph };
+
+use crate::diamonds::picking::{is_taken, origin};
+use crate::diamonds::{Diamond, chosen};
+use crate::ssa::roles::Roles;
+use crate::walk::deciding::ways::is_equality;
+use ids::Label;
+use mid::{BLOCKS, Base, Func, INSTS, Index, Inst, Operand, Reg, Test};
+use mid_flow::loops::{Loops, Within};
+
+/// Whether a block of the loop loads from an address whose base or index is the register.
+fn steers_load(f: &Func, loops: &Loops, head: Label, at: Reg) -> bool {
+    for b in 0..f.nblocks {
+        let Within::Loop { head: own } = loops.innermost(Label { id: (b % BLOCKS) as u32 }) else {
+            continue;
+        };
+        if own.id != head.id {
+            continue;
+        }
+        let insts = f.blocks[b % BLOCKS].insts;
+        for k in 0..insts.len {
+            let row = (insts.first as usize % INSTS + k as usize % INSTS) % INSTS;
+            if let Inst::Load { addr, .. } = f.insts[row] {
+                if let Base::Reg { reg } = addr.base {
+                    if reg.id == at.id {
+                        return true;
+                    }
+                }
+                if let Index::Scaled { reg, .. } = addr.index {
+                    if reg.id == at.id {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether the test is an equality, which data seldom decide either way, and what a select picks
+/// comes from a value that the loop carries, and either it is where the loop loads from, or the
+/// test is of a counter of the loop.
+pub fn steers(f: &Func, loops: &Loops, roles: &Roles, d: &Diamond) -> bool
+    requires { Good f.now × ((g : Graph) × Shaped f.now g d.now) }
+{
+    let Within::Loop { head } = loops.innermost(d.from) else {
+        return false;
+    };
+    let Test::Int { cond, lhs, rhs, .. } = d.test else {
+        return false;
+    };
+    if !is_equality(cond) {
+        return false;
+    }
+    let by_counter = match lhs {
+        Operand::Reg { reg } => is_taken(f, head, reg),
+        Operand::Imm { .. } => false,
+    };
+    let by_number = matches!(rhs, Operand::Imm { .. });
+    for k in 0..d.yes.inputs.len {
+        let inst = f.insts[(d.yes.inputs.first + k) as usize];
+        let Inst::Select { yes, .. } = chosen(f, roles, d, inst) else {
+            continue;
+        };
+        let Operand::Reg { reg: picked } = yes else {
+            continue;
+        };
+        let from = origin(f, d, picked);
+        if !is_taken(f, head, from) {
+            continue;
+        }
+        if by_counter || (by_number && steers_load(f, loops, head, from)) {
+            return true;
+        }
+    }
+    false
+}
