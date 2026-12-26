@@ -126,6 +126,31 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 | the premise `behaves` | macOS: each row's function does what `specs/Behaves.antt` says of it | assumed |
 | the premise `assumed` | macOS: what `read`, `write` and a report answer is as `specs/Assumed.antt` says | assumed |
 
+## The theorem about threads at `main` on a Mac
+
+`arm64/darwin/lemmas/AtMainThreads.antt`. `threads_chain_from_dyld`: a run from `dyld`, and, where it gets to `main`, what
+`source_theorem` says of the threads from that very `main`. What it takes of where the threads start is made from the start,
+so it's no premise. Accepted with the proof store, not from nothing.
+
+- **No program meets its premises**, so it isn't shown to speak of any.
+- It speaks of runs of the words that take turns, not of every run of a Mac, as `source_theorem` does.
+
+| Premise | Who is to meet it | State |
+| --- | --- | --- |
+| the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
+| `source`, `layouts`, `linked_but`, `stubs` | our compiler and linker | NOT met for a program that starts a thread |
+| `safe` | the user's proof | |
+| `prepared` | our compiler and linker | NOT met, to be proved |
+| `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
+| `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
+| `rows` | our compiler | not applied |
+| `start`, `parts`, `is_wide`, `ram`, `size` and the run `g`, `r`, `is_run`, `has`, `formed`, `allowed` | the run itself, under Arm's model | the theorem is of every one |
+| `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
+| `asked` (`FromRun`) | the runtime's words and the run | no general lemma |
+| `all_started` | macOS: only `pthread_create` starts a thread that runs our words | assumed in effect |
+| `starts_as`, `closes_keep` (asked only of turns in which each thread runs after its start) | macOS and the runtime's words | no general lemma |
+| `as_origin` | the process at `main` | no general lemma |
+
 ## The start of a Mac program
 
 This isn't a crate without a theorem but a case that the theorem of the start leaves out: a program with thread-locals in its own Mach-O

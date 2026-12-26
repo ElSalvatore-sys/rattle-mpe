@@ -1411,6 +1411,34 @@ WRONG_MACOS = [
     # The kernel of the old `AtStart`, with three kinds of call: no waiting thread is at one of them.
     ("thread's calls: a waiting thread isn't one that the kernel is asked about", "darwin/lemmas/Starting.antt", [
         ("(AtClose service s ⊎ AtUlock service s))\n", "(AtClose service s ⊎ ⊥))\n")], "Starting"),
+    # The theorem about threads at `main` (`AtMainThreads`): what is taken of the start, and which `main` it is said of.
+    ("threads at main: only a comment in `AtMainThreads`", "darwin/lemmas/AtMainThreads.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("threads at main: only a comment in `Kept`", "darwin/lemmas/Kept.antt", [
+        ("      -- What the theorem about threads takes of where it starts", "      -- .\n      -- What the theorem about threads takes of where it starts")], None),
+    ("threads at main: a start whose first thread may not be ready", "darwin/lemmas/Kept.antt", [
+        ("""      pub is_ready : first.tasks 0 ≡ ready registers
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub is_set_up""", """      pub is_ready : (first.tasks 0 ≡ ready registers) ⊎ (first.tasks 0 ≡ absent)
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub is_set_up""")], "Kept"),
+    ("threads at main: the first thread is shown only to be ready or absent", "darwin/lemmas/Kept.antt", [
+        ("""        is_ready = start.is_ready;
+        one_task = start.is_new.one_task;""", """        is_ready = inl start.is_ready;
+        one_task = start.is_new.one_task;""")], "Kept"),
+    ("threads at main: nothing is shown of the second task at the start", "darwin/lemmas/Kept.antt", [
+        ("""        one_task = start.is_new.one_task;
+        no_others = start.is_new.no_others;
+        apart = apart;""", """        one_task = start.is_new.one_task;
+        no_others = λ n. start.is_new.no_others (suc n);
+        apart = apart;""")], "Kept"),
+    ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
+        ("""        → ThreadsChain first last
+    threads_chain_from_dyld fresh steps""", """        → {others : List Label}
+        → ProcessSteps (start_host quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first others last
+        → ThreadsChain first last
+    threads_chain_from_dyld fresh steps other"""),
+        ("      follows = follows_at (threads_from_dyld fresh steps);", "      follows = follows_at (threads_from_dyld fresh other);")], "AtMainThreads"),
 ]
 
 
