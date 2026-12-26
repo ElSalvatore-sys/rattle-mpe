@@ -61,6 +61,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - b206abcf by AlxcBTW: the proved kernel clears the memo of opened faces in every task, and notes the reads of definition 0 (`kernels/proved`).
 - 7fee747e by Artem MELNYK and 6559578b by AlxcBTW: readers of numbers refuse one with more bits than fit instead of cutting them off (`antt-bytes`, `antt-tree`, `antt-text`, `antt-values`, the rank in `kernels/proved`).
 - 0beae89562 by manelsen, with its command-line test a760ee45, af6a559f and 7375ec61 by AlxcBTW: a qualified operator that a type's member covers is refused (row E269; GHSA-cgf7-hf6v-rpwr). Upstream adapted it from Open Rattle, pull request 1930, by manelsen.
+- c357dcf1 by manelsen, with the test of 47a81ebe by AlxcBTW: the keyword `package` and a block named `«package»` are told apart in operators (row E302).
 
 ## Other works
 
