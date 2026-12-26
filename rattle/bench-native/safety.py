@@ -133,7 +133,8 @@ def command_prove():
     cache = os.environ.get("RATTLE_PROVE_CACHE", str(run.OUT / "prove-cache"))
     results = {}
     for source in sorted((SAFETY / "proof").iterdir()):
-        cmd = [str(HERE.parent / "tools" / "prove" / "rattle-prove"), "--prove-only", "--rattle", run.RATTLE,
+        tool = os.environ.get("RATTLE_PROVE_TOOL", str(HERE.parent / "tools" / "prove" / "rattle-prove"))
+        cmd = [tool, "--prove-only", "--rattle", run.RATTLE,
                "--cache", cache, "--work", str(work / source.name), "--threads", run.JOBS,
                "--target", "aarch64-macos", f"fault={source},core"]
         done = subprocess.run(cmd, cwd=work, capture_output=True, text=True, errors="replace")

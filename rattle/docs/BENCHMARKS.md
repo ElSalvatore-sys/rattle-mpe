@@ -139,9 +139,7 @@ Apple silicon machines are next), and times are never averaged across chips.
 <!-- begin:wall -->
 | Machine | Chip | macOS | Processors | Load limit | Rounds | Rounds left out |
 |---|---|---|---:|---:|---:|---:|
-| m1-air | Apple M1 | 26.7.1 | 8 | 5 | 9 | 0 |
-
-Not timed: trees on m1-air.
+| m1-air | Apple M1 | 26.7.1 | 8 | 5 | 39 | 0 |
 
 Time as a ratio to Rust, taken round by round on the same machine: the geometric mean over the rounds kept, and in brackets the 10th and 90th percentile. With more than one machine, the last column gives each of them the same weight.
 
@@ -183,6 +181,10 @@ Time as a ratio to Rust, taken round by round on the same machine: the geometric
 | sha256 | Blood | 0.94 (0.94-0.94) |
 | sha256 | Rattle O3 | 0.81 (0.80-0.81) |
 | sha256 | Rattle O3 whole | 0.81 (0.80-0.83) |
+| trees | Rust, overflow checks | 1.02 (1.01-1.02) |
+| trees | Blood | 0.50 (0.50-0.51) |
+| trees | Rattle O3 | 0.47 (0.45-0.48) |
+| trees | Rattle O3 whole | 0.46 (0.44-0.47) |
 | queue | Rust, overflow checks | 1.06 (0.80-1.36) |
 | queue | Blood | 0.44 (0.21-0.55) |
 | queue | Rattle O3 | 4.28 (2.49-4.77) |
@@ -192,7 +194,7 @@ Time as a ratio to Rust, taken round by round on the same machine: the geometric
 | files | Rattle O3 | 0.98 (0.63-1.20) |
 | files | Rattle O3 whole | 1.07 (0.66-1.48) |
 
-Over the programs timed on m1-air, the geometric mean: Rust, overflow checks 1.03x, Blood 0.99x, Rattle O3 3.45x, Rattle O3 whole 3.49x of Rust's time.
+Over the programs timed on m1-air, the geometric mean: Rust, overflow checks 1.03x, Blood 0.93x, Rattle O3 2.93x, Rattle O3 whole 2.95x of Rust's time.
 
 Median seconds of Rust's build on each machine, for scale (not to be averaged across chips):
 
@@ -207,6 +209,7 @@ Median seconds of Rust's build on each machine, for scale (not to be averaged ac
 | probe | 0.164 |
 | parse | 0.076 |
 | sha256 | 0.501 |
+| trees | 1.279 |
 | queue | 0.051 |
 | files | 0.613 |
 <!-- end:wall -->
@@ -326,7 +329,7 @@ The algorithm and the data are the same. These are the places where the language
   (measured once, not part of the tables) Blood's cycles more than doubled, Rust's and Rattle's rose by about a
   sixth. A group of variants with input from a seed is to be added.
 - **One chip for the counts, one machine for the times.** The counts are from a busy Apple M3 Pro. The times are
-  from one Apple M1 that was not idle (load 2.2 to 3.4) and lack trees. Times from GitHub's Apple silicon
+  from one Apple M1 that was not idle (load 2.2 to 3.4; trees in a later run of its own, load 2.6 to 2.9). Times from GitHub's Apple silicon
   machines are to come.
 - **Libraries and runtimes are measured with the compilers:** hashmap, sort, trees, queue and files depend much
   on them.
