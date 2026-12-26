@@ -43,25 +43,43 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
-## The calls that a thread's start and end make (`CallsReach`)
+## The calls that threads make (`CallsReach`)
 
-`arm64/darwin/lemmas/Reached.antt` gives `CallsReach` for `mmap`, `mprotect`, `munmap` and `pthread_create`, with their
-arguments and the room below SP (`Strict.antt`). No program meets all of its premises yet:
+`arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
+from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, wait, wake and yield, and the mapping call,
+with their arguments and the room below SP (`Strict.antt`). No program meets all of its premises yet:
 
-- **Assumed of macOS (`dyld` and libSystem), new: `FourAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives the four
-  functions addresses of their own, apart from those of the other functions that the proofs ask about. It can't be said of
-  every function: macOS exports `__mprotect` at `mprotect`'s address. `arm64/darwin/tests/four_alone.py` asks a Mac's
-  `dlsym` about the names, in the `hardware` job (macOS 15). Measured by hand on macOS 26.7.2 (M3) and 26.7.1 (M1); macOS 13 and 14 weren't
-  tried. A library put in front of libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. Three of the names of the
-  assumption are places of the model's own inside functions, which no Mac can be asked about.
-- `StandApart` follows from it (`BuiltApart.stand_apart`), if no byte of the image stands at the four and no function that
-  computes a number does. Neither is proved of a built program yet.
-- `ImportStub` at the four words: `BuiltStubs.antt` proves it of a linked program that has the stubs. No concrete host
-  with those words is put together yet.
-- `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call of the four with something no
-  sound thread gets. `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to
-  hold of it (`Strict.antt`). `IsStartWith` isn't shown for it.
-- `others`: the calls that aren't of a thread's start or end, as before.
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives ten functions
+  that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`) and our `mapping_place` addresses of their own, apart from
+  those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
+  address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
+  M1, the M1 run was of nine of the names). **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
+  libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
+  about.
+- `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
+  `MacLayouts`; `computes_none` only for a program with no C of its own.
+- `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
+  **Nothing proves it yet for `write`, `read`, wait, wake, yield or the mapping call.** No concrete host with those words is
+  put together.
+- `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
+  `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
+  (`Strict.antt`). `IsStartWith` isn't shown for it.
+- `pread` isn't guarded: nothing is said of a thread that calls it by name.
+
+## The theorem of threads (`source_theorem`)
+
+No program meets all its premises. Some are only ours (the original has no separate words model, so it takes none of them),
+and are still left to the reader: `to_system` (the stubs above), how a run is cut into accesses and what is known of it,
+`asked : FromRun`, `all_started` (nothing but our `pthread_create` runs our words, a statement about macOS), `starts_as`,
+`closes_keep` and `as_origin`. `FromRun`'s control-flow fields, `starts_as` and `closes_keep` don't follow from a run alone:
+that takes an induction along the turns, which isn't designed.
+
+`ClosesKeep` and `StartsAsAsked` are, at the time of writing, asked of every `Allowed` turns, and those let a thread run before
+the call that starts it. Then a real run can falsify them: `main` maps, zeroes and closes a guard at r, later starts a thread
+whose stack reuses addresses so that it covers r, and turns that put that thread's first store between the zeros and the
+closing leave another value at r than the closing stores. Read, not shown in AnTT. A `Starts` gate, as `no_race` has, is
+being made.
 
 ## From `dyld` to the source on a Mac
 
