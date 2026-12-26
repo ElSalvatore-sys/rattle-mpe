@@ -23,6 +23,10 @@ The geometric mean over the twelve programs is 3.5x Rust; without the three floa
 closer, but they are part of the result. Blood is level with Rust on most programs, far behind it in sorting
 (7x), and ahead of both on the hash map as measured, on trees and on the queue.
 
+The [variants](#variants-input-from-a-seed), with input from ten seeds, agree on the floating-point loops and on
+sorting. There the lead on the hash map is smaller for Blood: 0.67x against Rattle's 0.68x on the large random case,
+which in place of `hashmap` gives geometric means of 3.45x for Rattle and 1.01x for Blood.
+
 In the safety cases below, Rattle's Rust dialect stops or refuses what Rust with overflow checks does. **Plain
 Rattle built without `--prove` does not detect an index out of range, an integer overflow or a division by zero:**
 it relies on proofs that such a build does not make. With `--prove`, each of those is refused before the program
@@ -60,10 +64,10 @@ default release build (lower is better).
 <!-- begin:total -->
 The total with the random hashmap case `hmap-large-50` in place of `hashmap` (lookups in insertion order), and the old total:
 
-| Geometric mean of cycle ratios | Rust | Rust, overflow checks | Blood |
-|---|---:|---:|---:|
-| with the random hashmap case | 1.00x | 1.00x | 1.01x |
-| with `hashmap` in insertion order | 1.00x | 1.00x | 0.91x |
+| Geometric mean of cycle ratios | Rust | Rust, overflow checks | Blood | Rattle O3 |
+|---|---:|---:|---:|---:|
+| with the random hashmap case | 1.00x | 1.00x | 1.01x | 3.45x |
+| with `hashmap` in insertion order | 1.00x | 1.00x | 0.91x | 3.48x |
 <!-- end:total -->
 
 **Instructions retired, millions**
@@ -223,27 +227,42 @@ from a seed read at run time. What each one tests, and whom we expected it to fa
 <!-- begin:variants -->
 Counted on an Apple M3 Pro, 10 seeds. Rust's column is the median of its cycles without the generator, in millions; the others are the median ratio to Rust with the same seed, and in brackets the smallest and the largest.
 
-| Case | Rust | Rust, overflow checks | Blood |
-|---|---:|---:|---:|
-| hmap-small-10 | 159 | 0.93 (0.80-1.08) | 0.54 (0.41-0.76) |
-| hmap-small-50 | 192 | 1.01 (0.74-1.14) | 0.60 (0.47-0.74) |
-| hmap-small-90 | 161 | 1.04 (0.82-1.37) | 0.54 (0.39-0.73) |
-| hmap-large-10 | 1,291 | 1.02 (0.88-1.25) | 0.76 (0.69-0.88) |
-| hmap-large-50 | 1,632 | 1.06 (0.93-1.09) | 0.72 (0.61-0.81) |
-| hmap-large-90 | 1,778 | 0.97 (0.91-1.14) | 0.68 (0.54-0.72) |
-| gather | 609 | 1.00 (0.91-1.26) | 1.02 (0.88-1.13) |
-| chase | 2,838 | 1.00 (0.98-1.07) | 1.02 (1.00-1.07) |
-| hist-small | 92.0 | 1.09 (0.21-2.83) | 1.38 (0.68-2.35) |
-| hist-large | 680 | 1.13 (0.86-1.28) | 1.42 (1.36-1.55) |
-| sort-random | 387 | 0.97 (0.89-1.11) | 7.52 (6.80-8.29) |
-| sort-sorted | 49.3 | 1.00 (0.53-1.82) | 1.19 (0.89-2.08) |
-| sort-few | 114 | 1.04 (0.64-1.43) | 20.53 (16.17-25.52) |
-| sort-struct | 108 | 1.04 (0.83-1.23) | 1.96 (1.53-2.56) |
-| sort-small | 50.8 | 1.16 (0.77-1.22) | 2.23 (1.80-2.44) |
-| nbody7 | 207 | 1.06 (0.75-1.57) | 1.08 (0.95-1.64) |
-| matmul-small | 84.8 | 0.98 (0.79-1.19) | 1.07 (0.78-1.21) |
-| matmul-large | 134 | 1.04 (0.87-1.24) | 0.99 (0.82-1.24) |
+| Case | Rust | Rust, overflow checks | Blood | Rattle O3 |
+|---|---:|---:|---:|---:|
+| hmap-small-10 | 189 | 0.93 (0.72-1.16) | 0.56 (0.42-0.74) | 0.60 (0.41-0.99) |
+| hmap-small-50 | 211 | 1.02 (0.94-1.23) | 0.60 (0.55-0.74) | 0.67 (0.46-0.89) |
+| hmap-small-90 | 185 | 1.03 (0.86-1.20) | 0.46 (0.36-0.61) | 0.60 (0.23-0.80) |
+| hmap-large-10 | 1,476 | 0.97 (0.87-1.11) | 0.77 (0.70-0.87) | 0.71 (0.65-0.83) |
+| hmap-large-50 | 1,825 | 0.98 (0.89-1.07) | 0.67 (0.60-0.79) | 0.68 (0.62-0.79) |
+| hmap-large-90 | 1,926 | 1.03 (0.88-1.16) | 0.68 (0.56-0.74) | 0.66 (0.60-0.77) |
+| gather | 615 | 0.97 (0.83-1.13) | 1.01 (0.90-1.22) | 1.04 (0.91-1.19) |
+| chase | 2,859 | 1.00 (0.97-1.05) | 1.01 (0.95-1.05) | 0.99 (0.97-1.04) |
+| hist-small | 165 | 0.97 (0.36-10.97) | 0.76 (0.40-10.22) | 1.17 (0.43-11.58) |
+| hist-large | 692 | 1.10 (0.87-1.21) | 1.43 (1.22-1.62) | 2.17 (1.71-2.42) |
+| sort-random | 413 | 1.03 (0.96-1.12) | 7.48 (6.98-8.18) | 2.08 (1.80-2.37) |
+| sort-sorted | 59.3 | 1.01 (0.68-1.64) | 1.38 (0.80-1.82) | 1.24 (0.46-2.56) |
+| sort-few | 137 | 1.05 (0.74-1.20) | 18.02 (16.19-25.46) | 2.22 (1.48-3.05) |
+| sort-struct | 130 | 0.85 (0.75-1.13) | 1.61 (1.23-1.75) | 1.18 (0.89-1.50) |
+| sort-small | 59.1 | 1.08 (0.70-1.26) | 1.99 (1.60-2.55) | 2.11 (1.31-2.96) |
+| nbody7 | 263 | 1.06 (0.90-1.59) | 1.20 (0.82-1.32) | 53.81 (44.47-64.34) |
+| matmul-small | 97.9 | 1.04 (0.69-1.35) | 0.98 (0.67-1.38) | 92.18 (78.27-120.41) |
+| matmul-large | 155 | 1.03 (0.81-1.24) | 1.15 (0.91-1.65) | 108.70 (88.53-133.05) |
 <!-- end:variants -->
+
+The Rattle column is as of the same compiler as the rest of the page (`f7703d76b`). What came out, against what
+was expected:
+
+- **Hash map:** with random use Rattle and Blood take fewer cycles than Rust (0.46-0.77x as medians). Blood's lead
+  is much smaller than in the insertion-order program (0.20x), as expected.
+- **gather and chase:** level, as expected; memory decides.
+- **hist:** not as expected for Blood, which is behind Rust on the large table (1.4x). Rattle takes 2.2x there.
+- **sort:** Blood is far behind on random input (7.5x) and more on few distinct values (18x). Rattle takes about
+  2x on random, few and small inputs, and about 1.2x on sorted input and structs.
+- **nbody7 and matmul:** Rattle is as far behind as on the fixed programs. With 7 bodies read at run time its
+  ratio is 54x (38x in `nbody`), while Blood's goes from 1.04x to 1.20x.
+- **Noise:** where the generator is a large part of the run (`hist-small`, `sort-sorted`), the difference of two
+  cycle counts is unsteady, which the wide brackets show. Instructions are steady there: on `hist-small`, Blood
+  runs about 1.5 times and Rattle about 2.2 times Rust's.
 
 ## Safety
 
@@ -331,7 +350,7 @@ The algorithm and the data are the same. These are the places where the language
 - **A fixed pattern favours someone.** The hashmap program looks keys up in the order they were inserted. That is
   the best case for a map that keeps its entries in that order, which Blood's does: with the lookups shuffled
   (measured once, not part of the tables) Blood's cycles more than doubled, Rust's and Rattle's rose by about a
-  sixth. A group of variants with input from a seed is to be added.
+  sixth. The variants above, with input from a seed, show how much.
 - **One chip for the counts, one machine for the times.** The counts are from a busy Apple M3 Pro. The times are
   from one Apple M1 that was not idle (load 2.2 to 3.4; trees in a later run of its own, load 2.6 to 2.9). Times from GitHub's Apple silicon
   machines are to come.
