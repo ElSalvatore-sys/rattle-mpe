@@ -1407,6 +1407,9 @@ WRONG_MACOS = [
         ('"__error", "OSAtomicAdd32",', '"OSAtomicAdd32",')], "BuiltApart"),
     ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/BuiltStubs.antt", [
         ("(base + 4 * 142) (address_of create_symbol)", "(base + 4 * 135) (address_of create_symbol)")], "BuiltStubs"),
+    # The kernel of the old `AtStart`, with three kinds of call: no waiting thread is at one of them.
+    ("thread's calls: a waiting thread isn't one that the kernel is asked about", "darwin/lemmas/Starting.antt", [
+        ("(AtClose service s ⊎ AtUlock service s))\n", "(AtClose service s ⊎ ⊥))\n")], "Starting"),
 ]
 
 
