@@ -132,6 +132,11 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 `source_theorem` says of the threads from that very `main`. What it takes of where the threads start is made from the start,
 so it's no premise. Accepted with the proof store, not from nothing.
 
+- **Until the change below is in, neither it nor `every_run_from_dyld` says anything about a real program.** `prepared`
+  is asked of every state that is `AtMainNow`, not only of one that a run gets to. Such a state holds any page size up to
+  2^40 in the settings, so with layouts that carry a thread stack size (`MacLayouts.antt`) the premise asks for a
+  configured stack of 2^40 bytes, which no program has. Found by reading on 26 December; not shown in AnTT. The bridge's
+  `page <= stack_size` (`Bridged.antt`) is asked the same way and fails with it. It is to be asked only of the run's own `main`.
 - **No program meets its premises**, so it isn't shown to speak of any.
 - It speaks of runs of the words that take turns, not of every run of a Mac, as `source_theorem` does.
 
