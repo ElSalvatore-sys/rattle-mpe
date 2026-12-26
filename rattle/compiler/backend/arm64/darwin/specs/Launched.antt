@@ -4,22 +4,54 @@
 -- what a thread may take beyond the size that was asked for: the Mac runtime's guard is a page of 16 KiB, where Linux's
 -- rule counts pages of 4 KiB.
 
-from Prim.Native.Nat use ◌+◌, ℕ
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌^◌, ℕ
 from Rattle.linux.specs.Settings use config_at
 from RattleBehavior.Behavior use Source
 from RattleBehavior.Budget use RuntimeConfig, bytes_for
 from X86User.Linux.Execve.Loaded use Launch
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, ◌&&◌, ◌||◌
+
+-- ## The size of a thread's stack
+--
+-- `begin.rt` of the runtime (`picks_sizes`, `keeps_a_page`) picks it from two answers that the run gets: `getrlimit`'s
+-- (its status, and the soft limit that it wrote) and `sysconf`'s count of pages of 16 KiB. It is the limit if that is at
+-- most the machine's memory, else the size that the executable was built with; at most 2^40 and at least one page.
+-- `lemmas/MacLaunched.antt` shows that the start's words leave exactly this (`is_what_the_start_picks`).
+
+-- A limit that wasn't answered counts as too large, so the built size applies. So does "unlimited" (`2^63 - 1`).
+abbrev pub answered_limit : (status limit : ℕ) → ℕ
+answered_limit status limit = cond (eqb status 0) limit (2 ^ 63)
+
+-- `sysconf` answering 0, or failing (-1, read as a word), says nothing of the memory: then any limit up to 2^40 fits.
+abbrev pub machine_memory : (pages : ℕ) → ℕ
+machine_memory pages = cond (ltb 0 pages && ltb pages (2 ^ 26)) (pages * 16384) (2 ^ 40)
+
+-- The size that the executable was built with (`default_stack` of `runtime/src/macos_arm64.rt`).
+abbrev pub built_stack : (configured : ℕ) → ℕ
+built_stack configured = cond (eqb configured 0 || ltb (2 ^ 40) configured) (2 ^ 23) configured
+
+abbrev pub mac_stack_size : (configured status limit pages : ℕ) → ℕ
+mac_stack_size configured status limit pages =
+    let answered = answered_limit status limit in
+    let size = cond (leb answered (machine_memory pages)) answered (built_stack configured) in
+    let capped = cond (ltb (2 ^ 40) size) (2 ^ 40) size in
+    cond (ltb capped 16384) 16384 capped
 
 -- The runtime's spawn routine (`size_region` of `runtime/src/macos_arm64/pushed.rt`) maps the size asked for and the
 -- thread locals, the reserve, 24 bytes that are handed over and 16 for the entry, rounded up to pages of 16 KiB, and one
 -- more page as the guard: at most `16423 + 16384` bytes beyond size, locals and reserve. `thread_overhead` is the reserve
 -- and 16, so this adds `16423 + 16384 - 16`.
-abbrev pub mac_config_at : Launch → (locals_size : ℕ) (defaults : RuntimeConfig) → RuntimeConfig
-mac_config_at launch locals_size defaults = record (config_at launch locals_size defaults) {
+-- `launch` gives the inputs; its stack limit isn't read, since the run's own answer is `limit`.
+abbrev pub mac_config_at : Launch → (status limit pages locals_size : ℕ) (defaults : RuntimeConfig)
+    → RuntimeConfig
+mac_config_at launch status limit pages locals_size defaults =
+    record (config_at launch locals_size defaults) {
+  stack_size = mac_stack_size defaults.stack_size status limit pages;
   thread_overhead = bytes_for (defaults.thread_overhead + 32791) + bytes_for locals_size;
 }
 
-abbrev pub mac_launched : Launch → (locals_size : ℕ) → Source → Source
-mac_launched launch locals_size source = record source {
-  config = mac_config_at launch locals_size source.config;
+abbrev pub mac_launched : Launch → (status limit pages locals_size : ℕ) → Source → Source
+mac_launched launch status limit pages locals_size source = record source {
+  config = mac_config_at launch status limit pages locals_size source.config;
 }
