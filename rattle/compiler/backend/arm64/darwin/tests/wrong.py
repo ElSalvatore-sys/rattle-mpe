@@ -40,7 +40,8 @@ IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
 # Several texts change together if both are tuples. Each is then in at least one of the files.
 wrong = {
-    "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
+    "a trap that is a NOP": (S, "break_word = 0xD4200000", "break_word = 0xD503201F", "traps"),
+    "a trap that no program holds": (S, "break_word = 0xD4200000", "break_word = 0xD4200020", "overflow_word"),
     "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
     "a kernel that ignores the fourth byte": (LS, "\n    && byte_is image address word 3", "", "one_word"),
     "a call that asks for anything": (f"{S} lemmas/System.antt lemmas/Transferring.antt lemmas/Begun.antt lemmas/Leaving.antt lemmas/Correct.antt lemmas/Witness.antt",
@@ -64,9 +65,9 @@ wrong = {
     "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
     "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call",
         "`found_call` says which call a name finds, and with one name for two it finds another"),
-    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
+    "libSystem in the program's code": (LE, "example_address name = 2 ^ 46 + 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
     "pages that aren't whole": (LE, "2 ^ 42", "2 ^ 42 + 4096", "gets_pages"),
-    "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", "asks_for_pages"),
+    "SP not at 16": (LE, "2 ^ 46 + 2 ^ 45 + 2 ^ 20;", "2 ^ 46 + 2 ^ 45 + 2 ^ 20 + 8;", "asks_for_pages"),
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
     "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", "parses"),
     "a name one byte off": (f"{W} lemmas/Fixups.antt", "512 * at)", "512 * (at + 1))", "finds_import"),
@@ -239,8 +240,8 @@ wrong |= {
     # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
     "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c",
         "the changed text is the claim of what C is given in x0"),
-    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
-        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
+    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
+        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
     "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
         ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "is_apart"),
@@ -316,7 +317,7 @@ wrong |= {
     "a byte more than 64 KiB below the first SP": (AP, "    → below ≤ 65536\n", "    → below ≤ 65537\n", "main_stack_is_apart"),
     "a run whose mmap gives the child's stack": (AW, "given = 2 ^ 32", "given = child_sp", "runs_apart"),
     # One kernel for all that is taken of macOS.
-    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 41 + 2 ^ 21; x", "sp = 2 ^ 41 + 2 ^ 21 + 8; x", "starts_one"),
+    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 21; x", "sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 21 + 8; x", "starts_one"),
     "a wake that is a wait": (TX, "at_function wake_symbol 0x1000001", "at_function wait_symbol 0x1000001", "wakes_one_there"),
     # The build of a linked program that spawns.
     "a build with two words for the thread": (HO, "cond spawns 3 0", "cond spawns 2 0", "has_spawn"),
@@ -426,7 +427,7 @@ wrong |= {
          "            refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves"),
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
 }
-controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
+controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #0`,", "-- `BRK #0`;"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 # Where the proof only hands a premise on, a change in the premise is refused because the types differ, and that shows
 # nothing. Here the same step is given to the solver, which has to find numbers for which the claim is false.
 # "the steps that the solver is given" below makes the same changes to the proofs alone, and has to be accepted.

@@ -43,9 +43,54 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## From `dyld` to the source on a Mac
+
+`arm64/darwin/lemmas/Composed.antt`. `start_runs`: every run of a process that has just loaded the file has got to `main`
+having shown nothing, or is still in the start, or has ended there, having shown at most a beginning of one of three fixed
+texts on file 2. `every_run_from_dyld`: with `named_program_follows_at_main` on top, from `main` on the process does what the
+source's `main` says. Both accepted with the proof store, not from nothing.
+
+- **No program meets the premises on the built program**, so `every_run_from_dyld` isn't shown to speak of any. No
+  concrete instance of the start's own premises (`StartPremises`) exists yet either.
+- **A run may stay in the start for ever**, as far as these theorems know. The original's theorem on x86-64 says more
+  (`threads/src/Theorem.antt`: `FollowsSource` from the loader's state, by `Prepares`).
+- **`prepares` as `Composed.antt` states it can't be met** (`Prepares` from `main`'s state needs a `sets_up` still to come).
+  It is being replaced by `IsPreparedWith` at `main`.
+- Requests are counted from `main`: the start's own `mmap` of the main stack isn't taken for the source's.
+- Until 2026-12-26 Darwin's spec named `BRK #1` as the trap of an overflow, a word that no built program holds, so no
+  built program could meet a premise that asks for it. It now names `BRK #0`, the word of the runtime's overflow routine
+  (`overflow_word` in `lemmas/System.antt`); `tests/rattle-mac/overflow_trap.py` runs a built program into it. That
+  Darwin ends a process by SIGTRAP at this word is assumed; the test is evidence, not a proof.
+- `IsDarwin` says nothing of `BRK #1`, which the default build writes for a function without code (`trap()` in
+  `codegen/src/output.rt`, with `over/`'s `trap_bytes`): a run that reaches one is outside the theorem. Codegen omits such a
+  function only if it is listed as `thunkless` (`codegen/src/compare.rt`); that no verified program calls one is claimed
+  there and in `output.rt`, not shown here. A program has no `breakpoint()` to call: the function of that name in
+  `runtime/src/lib.rt` is private, and makes the x86-64 `_overflow`.
+- One thread only. The theorem of threads (`source_theorem`, with its premise `ClosesKeep`) isn't put on the start.
+
+| Premise | Who is to meet it | State |
+| --- | --- | --- |
+| `is_start` (the start's words) | the runtime crate, of what its Rust makes | not applied to a program |
+| `loaded_start`, `linking`, `pointers`, `image_is_there`, settings and bounds writable, `enters`, `code_is_fixed` | our linker | NOT met, to be proved |
+| `loaded`, `counts`, `counts_writable`, `writable_is_read`, `sizes_fit` | the loading of the file | NOT met, to be proved |
+| `somewhere`, `placement`, `statics`, `is_initial`, `prepares` | our compiler and linker | NOT met, to be proved |
+| `built`, `routines`, `traps`, `keeps`, `room`, `of_macos`, `safe` | as `NamedProgram.antt`'s table | as there |
+| `may`, `may_room` | how `may_call` is chosen, from the room that `dyld` gives | a choice |
+| the first process (`IsFresh`) | `dyld` | assumed; that nothing is mapped is how a run is read |
+| `is_darwin`, `darwin` | macOS: libSystem's functions that the program calls take and give back what `specs/System.antt`'s rows say, keep SP and the saved registers, and no other word of the program enters the system | assumed |
+| `is_started` | macOS: `signal`, `getrlimit`, `sysconf` and `_exit` behave as `specs/StartCalls.antt` says | assumed |
+| `closes_pages` | macOS: `mprotect` with no rights closes the pages that it names | assumed |
+| `behaves` | macOS: each row's function does what `specs/Behaves.antt` says of it | assumed |
+| `assumed` | macOS: what `read`, `write` and a report answer is as `specs/Assumed.antt` says | assumed |
+
+## The start of a Mac program
+
+This isn't a crate without a theorem but a case that the theorem of the start leaves out: a program with thread-locals in its own Mach-O
+sections isn't covered. Nothing is said of the thread register at `main`, nor of what `dyld` gives the main thread's variables.
+
 ## Calls by name on a Mac
 
-The theorem about a whole program that calls by name (`named_program_follows`, `arm64/darwin/lemmas/NamedProgram.antt`)
+The theorem about a whole program that calls by name (`named_program_follows_at_main`, `arm64/darwin/lemmas/NamedProgram.antt`)
 is proved for one thread, under premises that no theorem about a built program meets yet: the table at its head says who
 is to meet each. That the runtime's `report` is the 37 words that are proved (`NamedReport.antt`), and the one call
 that the link fills in, is shown (`report_agrees`, `report_code` and `has_report` of `NamedWords.antt`), as for a call by
@@ -85,6 +130,14 @@ names what an x86-64 executable is.
   `Lemmas.Vacated`), `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`: `Copies`, `Holding`,
   `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
   composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
+
+## Programs outside the start's theorem
+
+The start's theorem (`Joining.antt`, `Composed.antt`) is stated with `IsStart [] []`: no table is made by the start. A
+program with a static that holds `&dyn Trait` is outside it (its start makes one table), and so are the statements built
+on it, `NamedBuilt.antt` among them. This is to be widened before M7.5's and M7.8's boxes are ticked. Disassembled
+starts with no table: `println!` and a file write (built with proofs), a local `&dyn` and `thread::spawn` with `join`
+(built without proofs).
 
 ## What the generators' note says
 
