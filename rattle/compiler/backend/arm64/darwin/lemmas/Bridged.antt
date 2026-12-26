@@ -75,6 +75,7 @@ from RattleDenotation.Operations use call
 from RattleFunction.Function use routine_of
 from RattleFunction.Processor use Cpu, Image as Image_, plain
 from RattleInstances.Program use initial_memory
+from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use end_of, in_range, range
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use FunctionId
@@ -111,6 +112,10 @@ from X86.Std.List use ◌∈◌
 from Rattle.arm64_darwin.specs.Lemmas.Composed use every_run_from_dyld, FromDyld, IsFresh, main_process
 use Rattle.arm64_darwin.specs.Lemmas.Landed
 use RattleMacos.Calls as Table
+from Rattle.arm64_darwin.specs.Lemmas.AtMainThreads use ThreadsChain, threads_chain_from_dyld
+from Rattle.arm64_darwin.specs.Lemmas.Kept use IsLinkedBut, own_build
+from RattleThreads.Stubs use Stubs
+use Rattle.arm64_darwin.specs.Lemmas.Starting
 
 -- A word written again where it stands changes nothing.
 mod _ (count at word : ℕ) (bytes : ℕ → ℕ) where
@@ -196,6 +201,34 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
   layouts = MacLayouts.layouts_at can image arguments variables source.config.stack_size has_tables
       source choices address_of may_call called fits code statics ids fills foreign has_addresses base
       (as_told macos) false readable writable library_is_past
+
+  -- The same host and layouts with other answers, the places that ask staying.
+  abbrev pub kernel_over :
+      (resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0)
+      → (forks : (parent child : Registers) → Type 0)
+      → Kernel (MacLayouts.processor_at can image arguments variables source.config.stack_size
+          has_tables source choices address_of may_call called fits code statics ids fills foreign
+          has_addresses base)
+  kernel_over resumes forks = record { service_at = macos.service_at; Resumes = resumes; Forks = forks; }
+
+  abbrev pub host_over :
+      (resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0)
+      → (forks : (parent child : Registers) → Type 0)
+      → Host (MacLayouts.processor_at can image arguments variables source.config.stack_size
+          has_tables source choices address_of may_call called fits code statics ids fills foreign
+          has_addresses base)
+  host_over resumes forks = MacLayouts.the_host can image arguments variables source.config.stack_size
+      has_tables source choices address_of may_call called fits code statics ids fills foreign
+      has_addresses base (kernel_over resumes forks) false readable writable
+
+  abbrev pub layouts_over :
+      (resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0)
+      → (forks : (parent child : Registers) → Type 0)
+      → Layouts (host_over resumes forks) (declaring source choices.tables.copies)
+  layouts_over resumes forks = MacLayouts.layouts_at can image arguments variables
+      source.config.stack_size has_tables source choices address_of may_call called fits code statics
+      ids fills foreign has_addresses base (kernel_over resumes forks) false readable writable
+      library_is_past
 
   abbrev image_at : MacLayouts.Place can image arguments variables source.config.stack_size → Image_
   image_at = MacLayouts.image_at can image arguments variables source.config.stack_size has_tables
@@ -393,19 +426,23 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
       (has_main : source.main ≡ call (record { id = main_id; generic_args = [] }) [] status)
       (finds_main : (place : MacLayouts.Place can image arguments variables source.config.stack_size)
         → (image_at place).entry (routine_of (call_of main_id)) ≡ some (linked.address main)) where
-    pub prepared_at_main :
-        (now : Real quiet main linked load_address start stack tables reserve is_start loaded_start
+    -- **Of any answers**, with macOS's places that ask: the start's way to `main` and on to `exit` is the processor's own, and of the
+    -- kernel only `service_at` is used. So it holds of the host that may also give what a run of threads takes.
+    pub prepared_over :
+        (resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0)
+        → (forks : (parent child : Registers) → Type 0)
+        → (now : Real quiet main linked load_address start stack tables reserve is_start loaded_start
           (abi_for (darwin_chip quiet) interface) the_host it)
         → (booted : AtMainNow quiet main linked load_address start stack tables reserve is_start
           loaded_start (abi_for (darwin_chip quiet) interface) the_host it now)
         -- The configuration gives a thread's stack at least what this run's start has found for it.
         → booted.at_main.page ≤ source.config.stack_size
-        → IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp) the_host
-            layouts
+        → IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp) (host_over resumes forks)
+            (layouts_over resumes forks)
             (stack_at_main quiet main linked load_address start stack tables reserve is_start
               loaded_start (abi_for (darwin_chip quiet) interface) the_host it booted)
             (record { registers = booted.registers; bytes = now.memory.ram })
-    prepared_at_main now booted page_fits =
+    prepared_over resumes forks now booted page_fits =
         let at = booted.at_main in
         let floor = at.floor in
         let copy_is : copy_room (copy_bytes it.process.arguments it.process.environment)
@@ -590,8 +627,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
         let ready =
           MacLayouts.prepared can image arguments variables source.config.stack_size has_tables source
             choices address_of may_call called fits code statics ids fills foreign has_addresses base
-            (as_told macos) false readable writable library_is_past place no_holes no_ids no_bounds
-            gives cpu are_bytes agrees
+            (kernel_over resumes forks) false readable writable library_is_past place no_holes no_ids
+            no_bounds gives cpu are_bytes agrees
             (omega only (at.has_room), omega only (at.has_room))
             main_id has_main (linked.address main) (finds_main place) it.process.registers.sp leave
             (omega only (low)) state
@@ -609,9 +646,24 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
         subst
           (λ (pages : Range).
             IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp)
-              the_host layouts pages cpu)
+              (host_over resumes forks) (layouts_over resumes forks) pages cpu)
           (ap (λ (copy : ℕ). range (floor - at.size) (at.size + copy)) (sym copy_is))
           ready
+
+    pub prepared_at_main :
+        (now : Real quiet main linked load_address start stack tables reserve is_start loaded_start
+          (abi_for (darwin_chip quiet) interface) the_host it)
+        → (booted : AtMainNow quiet main linked load_address start stack tables reserve is_start
+          loaded_start (abi_for (darwin_chip quiet) interface) the_host it now)
+        -- The configuration gives a thread's stack at least what this run's start has found for it.
+        → booted.at_main.page ≤ source.config.stack_size
+        → IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp) the_host
+            layouts
+            (stack_at_main quiet main linked load_address start stack tables reserve is_start
+              loaded_start (abi_for (darwin_chip quiet) interface) the_host it booted)
+            (record { registers = booted.registers; bytes = now.memory.ram })
+    prepared_at_main now booted page_fits =
+        prepared_over (as_told macos).Resumes (as_told macos).Forks now booted page_fits
 
     -- ## The chain from `dyld` to the source, with `prepared` proved
     --
@@ -671,3 +723,47 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
       built_run_from_dyld fresh steps =
           every_run_from_dyld quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host declared layouts it uses built of_macos no_pread no_listed keeps overflows panics rows exit reports report_room room darwin behaves assumed safe
             (λ now booted small. prepared_at_main now booted small) fresh steps
+
+    -- ## The chain from `dyld` to the threads, with `prepared` proved
+    --
+    -- `AtMainThreads.threads_chain_from_dyld` at the layouts of the host that may also give what a run of threads takes.
+    abbrev pub thread_resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+    thread_resumes before result after =
+        (as_told macos).Resumes before result after
+              ⊎ Starting.HasStartForm it.process.address_of it.may_call the_host.image quiet before result after
+
+    abbrev pub thread_forks : (parent child : Registers) → Type 0
+    thread_forks parent child =
+        (as_told macos).Forks parent child
+          ⊎ Starting.BeginsThere it.process.address_of it.may_call the_host.image quiet parent child
+
+    abbrev pub thread_prepared :
+        (now : Real quiet main linked load_address start stack tables reserve is_start loaded_start
+          (abi_for (darwin_chip quiet) interface) the_host it)
+        → (booted : AtMainNow quiet main linked load_address start stack tables reserve is_start loaded_start
+          (abi_for (darwin_chip quiet) interface) the_host it now)
+        → booted.at_main.page ≤ declared.config.stack_size
+        → IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp)
+            (host_over thread_resumes thread_forks) (layouts_over thread_resumes thread_forks)
+            (stack_at_main quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it booted)
+            (record { registers = booted.registers; bytes = now.memory.ram })
+    thread_prepared now booted page_fits = prepared_over thread_resumes thread_forks now booted page_fits
+
+    mod _
+        (linked_but : (place : (layouts_over thread_resumes thread_forks).Place)
+            → IsLinkedBut (λ (registers : Registers). MayCall quiet it.may_call registers.sp)
+                ((layouts_over thread_resumes thread_forks).build place))
+        (stubs : (place : (layouts_over thread_resumes thread_forks).Place)
+            → Stubs (own_build (λ (registers : Registers). MayCall quiet it.may_call registers.sp)
+                ((layouts_over thread_resumes thread_forks).build place)))
+        (safe : IsSafe declared)
+        where
+      pub built_threads_from_dyld :
+          {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}
+          → {labels : List Label}
+          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it first
+          → ProcessSteps (start_host quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it) first labels last
+          → ThreadsChain quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host it declared (layouts_over thread_resumes thread_forks) linked_but stubs safe thread_prepared first last
+      built_threads_from_dyld fresh steps =
+          threads_chain_from_dyld quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host it declared (layouts_over thread_resumes thread_forks) linked_but stubs safe
+            thread_prepared fresh steps
