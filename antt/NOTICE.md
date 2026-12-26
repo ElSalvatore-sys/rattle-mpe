@@ -59,6 +59,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - de528bc8 and 67651e90 by AlxcBTW: a check is refused where the parts of an earlier run can't be moved away (row C125).
 - f89c3f3f, a7864f0b, 42205ccf and 9dbaa216 by AlxcBTW: a module that passes another on whole lists that module's axioms (row C104). The hunk of a7864f0b in `elab/forms/grind/told.rs` was not taken.
 - b206abcf by AlxcBTW: the proved kernel clears the memo of opened faces in every task, and notes the reads of definition 0 (`kernels/proved`).
+- 7fee747e by Artem MELNYK and 6559578b by AlxcBTW: readers of numbers refuse one with more bits than fit instead of cutting them off (`antt-bytes`, `antt-tree`, `antt-text`, `antt-values`, the rank in `kernels/proved`).
 
 ## Other works
 
