@@ -57,6 +57,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 
 - 1a2efd7b and e1e4bbb8 by manelsen: a fixity line in a `mutual` block is no longer dropped in silence (row R89; `crates/antt-elab`).
 - de528bc8 and 67651e90 by AlxcBTW: a check is refused where the parts of an earlier run can't be moved away (row C125).
+- f89c3f3f, a7864f0b, 42205ccf and 9dbaa216 by AlxcBTW: a module that passes another on whole lists that module's axioms (row C104). The hunk of a7864f0b in `elab/forms/grind/told.rs` was not taken.
 
 ## Other works
 
