@@ -132,11 +132,11 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 `source_theorem` says of the threads from that very `main`. What it takes of where the threads start is made from the start,
 so it's no premise. Accepted with the proof store, not from nothing.
 
-- **Until the change below is in, neither it nor `every_run_from_dyld` says anything about a real program.** `prepared`
-  is asked of every state that is `AtMainNow`, not only of one that a run gets to. Such a state holds any page size up to
-  2^40 in the settings, so with layouts that carry a thread stack size (`MacLayouts.antt`) the premise asks for a
-  configured stack of 2^40 bytes, which no program has. Found by reading on 26 December; not shown in AnTT. The bridge's
-  `page <= stack_size` (`Bridged.antt`) is asked the same way and fails with it. It is to be asked only of the run's own `main`.
+- **It says nothing of a run whose `main` has a page above `source.config.stack_size`** (the thread stack size that the
+  start has written), and the reader has to show that the run's page isn't above it (`fits`). The same holds of
+  `every_run_from_dyld`. Until 2026-12-26 `prepared` and `page <= stack_size` were asked of every state that is
+  `AtMainNow`; such a state may hold any page up to 2^40, so no program with a smaller stack could meet them. Found by
+  reading, not shown in AnTT. The end form, which isn't in yet, takes the config from the run's own answers.
 - **No program meets its premises**, so it isn't shown to speak of any.
 - It speaks of runs of the words that take turns, not of every run of a Mac, as `source_theorem` does.
 
@@ -145,7 +145,8 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
 | `source`, `layouts`, `linked_but`, `stubs` | our compiler and linker | NOT met for a program that starts a thread |
 | `safe` | the user's proof | |
-| `prepared` | our compiler and linker | NOT met, to be proved |
+| `prepared` (at the run's own `main`, given `fits`) | our compiler and linker (`Bridged.prepared_at_main` is for the plain host only, not put here) | NOT met, to be proved |
+| `fits` | the reader, of the run's own `main` | NOT met |
 | `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
 | `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
 | `rows` | our compiler | not applied |
