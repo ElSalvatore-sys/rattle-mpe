@@ -34,8 +34,11 @@ def refusals(path):
     def one(k, least):
         l = [c for c in cmds if c[0] == k]
         need(len(l) == 1 and l[0][2] >= least, 'command %#x: %d of them' % (k, len(l)))
-        return l[0]
+        return l[0] if l else None
     main, links, loader, lib = one(0x80000028,24), one(0x80000034,16), one(0xe,32), one(0xc,56)
+    # A file of another linker has other commands. The rest is read through these.
+    if None in (main, links, loader, lib):
+        return bad
     cstr = lambda a: d[a:d.index(b'\0', a)]
     need(u32(loader[1]+8) == 12 and cstr(loader[1]+12) == b'/usr/lib/dyld', 'loader name')
     need(u32(lib[1]+8) == 24 and cstr(lib[1]+24) == b'/usr/lib/libSystem.B.dylib', 'library %r' % cstr(lib[1]+u32(lib[1]+8)))
