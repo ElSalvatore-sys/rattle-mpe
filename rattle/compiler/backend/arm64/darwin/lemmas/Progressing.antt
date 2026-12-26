@@ -23,9 +23,9 @@ from RattleThreads.Proofs.Forward use IsAccessible, accessible
 from RattleThreads.Proofs.Solo.Ranks use
     Bound, IsLower, IsUnder, Rank, above, ranks_are_well_founded
 from RattleThreads.Runs use
-    FairRun, ProcessSteps, is_advance_of, may_stay, stays, then_steps
+    FairRun, ProcessSteps, is_advance_of, is_landing_of, may_stay, stays, then_steps
 from Rattle.arm64_darwin.specs.Lemmas.Early use
-    HasArrived, Heard, IsDoing, IsStarting, Judged, has_given_up, is_as_far, is_closer, MayStart, Outcome, Refusal, Shown, Walked, is_heard, message,
+    HasArrived, Heard, IsDoing, IsStarting, Judged, Underway, has_given_up, is_as_far, is_closer, MayStart, Outcome, Refusal, Shown, Walked, is_heard, message,
     no_other_step, on_main_step, write_row
 from native.Bool use eqb, leb
 from native.List use length
@@ -226,6 +226,7 @@ mod _ {processor : Processor} {host : Host processor} where
       asked_of : (task : Task processor) → Main task → (may_hang : HangingCalls)
           → may_stay {processor = processor} may_hang task ≡ true → is_writing task ≡ true
           → (words : List ℕ) × (count : ℕ) × Refusal words count × (write_of words count may_hang ≡ true)
+              × ¬ (now.trace ≡ [])
       asked_of (ready _) _ _ _ never = absurd (false≢true never)
       asked_of (executing _ _) _ _ _ never = absurd (false≢true never)
       asked_of absent never _ _ _ = absurd never
@@ -234,12 +235,26 @@ mod _ {processor : Processor} {host : Host processor} where
         where
           found : {heard : Bool} → Heard host may Arrived service phase now heard
               → (words : List ℕ) × (count : ℕ) × Refusal words count × (write_of words count may_hang ≡ true)
+              × ¬ (now.trace ≡ [])
           found (Heard.quiet_one quiet _) = absurd (false≢true (sym quiet ∙ writes))
-          found (Heard.refusing {words = words} {count = count} which x is_it file size _) =
+          found (Heard.refusing {words = words} {count = count} which x is_it file size way) =
               let asked : may_stay {processor = processor} may_hang (in_kernel registers (transfers (write_row x)) phase) ≡ true =
                 subst (λ (s : Service). may_stay {processor = processor} may_hang (in_kernel registers s phase) ≡ true) is_it stays_there in
-              (words, count, which, said phase asked)
+              (words, count, which, said phase asked, sent phase asked way)
             where
+              sent : (at : Phase)
+                  → may_stay {processor = processor} may_hang (in_kernel registers (transfers (write_row x)) at) ≡ true
+                  → Underway host may Arrived (message words count) x at now
+                  → ¬ (now.trace ≡ [])
+              sent (asking _) _ way = λ empty. absurd (cc only (sym empty ∙ way.0))
+              sent entered never _ = λ _. absurd (false≢true never)
+              sent working never _ = λ _. absurd (false≢true never)
+              sent (answered _) never _ = λ _. absurd (false≢true never)
+              sent (holding _) never _ = λ _. absurd (false≢true never)
+              sent (copying _ _) never _ = λ _. absurd (false≢true never)
+              sent abandoned never _ = λ _. absurd (false≢true never)
+              sent withdrawn never _ = λ _. absurd (false≢true never)
+              sent (asleep _) never _ = λ _. absurd (false≢true never)
               said : (at : Phase)
                   → may_stay {processor = processor} may_hang (in_kernel registers (transfers (write_row x)) at) ≡ true
                   → write_of words count may_hang ≡ true
@@ -259,6 +274,7 @@ mod _ {processor : Processor} {host : Host processor} where
 
       pub hanging_is_asked : (may_hang : HangingCalls) → may_stay {processor = processor} may_hang (now.tasks 0) ≡ true
           → (words : List ℕ) × (count : ℕ) × Refusal words count × (write_of words count may_hang ≡ true)
+              × ¬ (now.trace ≡ [])
       hanging_is_asked may_hang stays_there =
           asked_of (now.tasks 0) holds.is_doing may_hang stays_there (may_stay_writes may_hang stays_there)
 
@@ -485,3 +501,152 @@ mod _ {processor : Processor} {host : Host processor} where
             subst (λ (t : ℕ). ProcessSteps host (run.state from) (before ++ run.labels (from + gap)) (run.state t))
               same
               (joins so_far (run.steps (from + gap))))
+
+      -- ## A thread that has said why it can't go on
+
+      -- It is still in the start, inside the `write` or back from it, and it has shown something.
+      pub record IsRefusing (time : ℕ) : Type 0 where
+        pub bound : Bound (Outcome host)
+        pub holds : IsStarting host may Arrived (run.state time) bound
+        pub shown : ¬ ((run.state time).trace ≡ [])
+        pub write : IsInWrite (run.state time)
+
+      -- The run ends, as one that has run out of stack does.
+      abbrev pub Ends : Type 0
+      Ends = (time : ℕ) × ((run.state time).ended ≡ some overflowed)
+
+      -- It can't arrive at `main` any more, where nothing has been shown.
+      never_arrives : (time : ℕ) → ¬ ((run.state time).trace ≡ [])
+          → (later gap : ℕ) → time + gap ≡ later
+          → {before : List Label} {middle : Process processor}
+          → ProcessSteps host (run.state later) before middle
+          → ¬ HasArrived host may Arrived middle
+      never_arrives time shown later gap same first arrived =
+          let there = keeps_shown_on (between time gap).1 shown in
+          let at_later : ¬ ((run.state later).trace ≡ []) =
+            subst (λ (t : ℕ). ¬ ((run.state t).trace ≡ [])) same there in
+          let (_, _, _, _, silent, _) = arrived in
+          keeps_shown_on first at_later silent
+
+      -- **Whatever `may_hang` says**, at any later time it is inside that `write`, or the run ends.
+      pub refusal_stays : {time : ℕ} → IsRefusing time
+          → (later gap : ℕ) → time + gap ≡ later
+          → IsInWrite (run.state later) ⊎ Ends
+      refusal_stays {time} it later gap same =
+          let (labels, steps) = between time gap in
+          let to_later : ProcessSteps host (run.state time) labels (run.state later) =
+            subst (λ (t : ℕ). ProcessSteps host (run.state time) labels (run.state t)) same steps in
+          elim (crosses to_later it.bound it.holds) [
+            | passed before _ middle _ first _ _ arrived ↦
+                let from_here : time + 0 ≡ time = omega in
+                absurd (never_arrives time it.shown time 0 from_here first arrived)
+            | gave_up ended _ ↦ inr (later, ended)
+            | comes_closer smaller _ holds ↦ at_later smaller holds
+            | stands _ holds ↦ at_later it.bound holds
+          ]
+        where
+          shown_later : ¬ ((run.state later).trace ≡ [])
+          shown_later =
+              subst (λ (t : ℕ). ¬ ((run.state t).trace ≡ [])) same
+                (keeps_shown_on (between time gap).1 it.shown)
+
+          at_later : (bound : Bound (Outcome host))
+              → IsStarting host may Arrived (run.state later) bound
+              → IsInWrite (run.state later) ⊎ Ends
+          at_later bound holds =
+              by_test (is_writing ((run.state later).tasks 0))
+                (λ writes. inl (in_write (run.state later) bound holds writes))
+                λ out.
+                  elim (comes later bound holds) [
+                    | arrives_at t ge before _ middle _ first _ _ arrived ↦
+                        let there : later + (t - later) ≡ t = omega only ge in
+                        absurd (never_arrives later shown_later t (t - later) there first arrived)
+                    | gives_up_at t _ ended _ ↦ inr (t, ended)
+                    | hangs_at t ge end end_holds stays_there ↦
+                        let (labels, steps) = between later (t - later) in
+                        let there : later + (t - later) ≡ t = omega only ge in
+                        let to_end : ProcessSteps host (run.state later) labels (run.state t) =
+                          subst (λ (n : ℕ). ProcessSteps host (run.state later) labels (run.state n)) there steps in
+                        elim (stays_left to_end bound holds shown_later out) [
+                          | inl (_, _, gone) ↦
+                              absurd (false≢true (sym gone
+                                ∙ may_stay_writes (run.state t) end end_holds may_hang stays_there))
+                          | inr ended ↦ inr (t, ended)
+                        ]
+                  ]
+
+      -- **If each of the three texts' `write` returns**, the run ends.
+      pub refusal_ends : {time : ℕ} → IsRefusing time
+          → ((words : List ℕ) (count : ℕ) → Refusal words count → write_of words count may_hang ≡ false)
+          → Ends
+      refusal_ends {time} it returns =
+          elim (comes time it.bound it.holds) [
+            | arrives_at t ge before _ middle _ first _ _ arrived ↦
+                let there : time + (t - time) ≡ t = omega only ge in
+                absurd (never_arrives time it.shown t (t - time) there first arrived)
+            | gives_up_at t _ ended _ ↦ (t, ended)
+            | hangs_at t _ bound holds stays_there ↦
+                let (words, count, which, asked, _) =
+                  hanging_is_asked (run.state t) bound holds may_hang stays_there in
+                absurd (false≢true (sym (returns words count which) ∙ asked))
+          ]
+
+      -- ## The run that waits at `main` while this one is in the start
+
+      -- The same times from then on, so that it shows what this one shows.
+      mod _ (end : ℕ) (origin : Process processor) (labels : List Label)
+          (steps : ProcessSteps host origin labels (run.state (suc end))) where
+        abbrev state_if : (is_early : Bool) (time : ℕ) → Process processor
+        state_if is_early time = cond is_early origin (run.state time)
+
+        abbrev labels_if : (is_early stays_early : Bool) (time : ℕ) → List Label
+        labels_if is_early stays_early time =
+            cond stays_early [] (cond is_early labels (run.labels time))
+
+        later_steps : (time : ℕ) (a b : Bool)
+            → leb time end ≡ a
+            → leb (suc time) end ≡ b
+            → ProcessSteps host (state_if a time) (labels_if a b time) (state_if b (suc time))
+        later_steps _ true true _ _ = stays
+        later_steps time true false now next =
+            let same : end ≡ time = grind_qf only (now, next) in
+            subst (λ it. ProcessSteps host origin labels (run.state (suc it))) same steps
+        later_steps _ false true now next = absurd (grind_qf only (now, next))
+        later_steps time false false _ _ = run.steps time
+
+        stays_fair : (test : Process processor → List Label → Bool)
+            → ((now : ℕ)
+                → (later : ℕ) × now ≤ later × (test (run.state later) (run.labels later) ≡ true))
+            → (now : ℕ)
+            → (later : ℕ) × now ≤ later
+              × (test
+                    (state_if (leb later end) later)
+                    (labels_if (leb later end) (leb (suc later) end) later)
+                  ≡ true)
+        stays_fair test is_fair now =
+            let (later, is_late, holds) = is_fair (suc end + now) in
+            let a : leb later end ≡ false = grind_qf only is_late in
+            let b : leb (suc later) end ≡ false = grind_qf only is_late in
+            (later, omega only is_late,
+              (λ i. test (state_if (a i) later) (labels_if (a i) (b i) later)) ∙ holds)
+
+        pub waiting_run : FairRun host may_hang
+        waiting_run = record {
+          state = λ time. state_if (leb time end) time;
+          labels = λ time. labels_if (leb time end) (leb (suc time) end) time;
+          steps = λ time. later_steps time _ _ refl refl;
+          to_threads = λ id.
+              stays_fair
+                (λ now taken.
+                  is_some now.ended
+                  || any (is_advance_of id) taken
+                  || may_stay {processor = processor} may_hang (now.tasks id))
+                (run.to_threads id);
+          to_stores = λ id.
+              stays_fair
+                (λ now taken.
+                  is_some now.ended
+                  || any (is_landing_of id) taken
+                  || eqb (length (now.memory.buffers id)) 0)
+                (run.to_stores id);
+        }
