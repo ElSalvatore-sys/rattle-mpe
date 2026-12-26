@@ -1,0 +1,136 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A fair run from the process that `dyld` gives doesn't stay in the start**, unless it is refusing and `may_hang` says
+-- that its `write` may never return. `Composed.antt`'s `every_run_from_dyld` is of safety alone; this is of the fair
+-- runs (`FairRun`: the thread gets its turns, and its stores reach memory).
+--
+-- (A) `fair_from_dyld`: every fair run from a fresh process gets to `main`'s first instruction, or ends as a process that
+-- has run out of stack, or is at some time inside `write(2, …)` of one of the start's three texts, one that `may_hang`
+-- says may never return.
+--
+-- (B) `refusal_stays` and `refusal_ends` (`Progressing.antt`): from there it stays in that `write` or ends so, and if
+-- `may_hang` says that the three texts' `write` returns, it ends.
+--
+-- A stopped process (`SIGTTOU`, or one that a user stopped) gets no turns: its run isn't a fair run, and nothing is said
+-- of it. Nor is anything said of the time before the first instruction, of signals that end the process, of how long
+-- it takes, or of whether the message is seen. Who is to meet `StartPremises` is said there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Composed use
+    AtMainNow, IsFresh, StartPremises, may_start, start_abi, start_host, start_moves_of
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    Refusal, Shown, gave_up, on_the_way, passed
+from Rattle.arm64_darwin.specs.Lemmas.Joining use has_booted, runs_from_start
+from Rattle.arm64_darwin.specs.Lemmas.Progressing use
+    IsInWrite, arrives_at, comes, gives_up_at, hanging_is_asked, hangs_at, in_write, joins, may_stay_writes,
+    refusal_ends, refusal_stays, refusing_at, waiting_run, write_of
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime.specs.Made use IsStart
+from RattleBehavior.Behavior use HangingCalls, overflowed
+from RattleThreads.Machine use Host, Label, Process
+from RattleThreads.Runs use FairRun, ProcessSteps, stays
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, [], ◌++◌
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start) where
+  mod _ (darwin_abi : Abi (darwin_chip quiet)) (host : Host (processor_of (darwin_chip quiet) darwin_abi))
+      (it : StartPremises quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host) where
+    mod _ {may_hang : HangingCalls} (run : FairRun (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) may_hang) where
+      -- The run ends, as one that has run out of stack does.
+      abbrev pub RunsOut : Type 0
+      RunsOut = (time : ℕ) × ((run.state time).ended ≡ some overflowed)
+
+      pub data FairFromDyld : Type 0 where
+        -- It gets to `main` having shown nothing. `tail` is the run that waits there while this one is in the start,
+        -- and is this one at every later time, as `Composed.fair_runs_from_main` takes it.
+        reaches_main : (time : ℕ) (before after : List Label) (middle : _)
+            → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) (run.state time) before middle
+            → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) middle after (run.state (suc time))
+            → middle.trace ≡ []
+            → AtMainNow quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it middle
+            → (tail : FairRun (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) may_hang)
+            → tail.state 0 ≡ middle
+            → ((later : ℕ) → time < later → tail.state later ≡ run.state later)
+            → FairFromDyld
+        ran_out : (time : ℕ) → (run.state time).ended ≡ some overflowed → Shown (run.state time).trace
+            → FairFromDyld
+        -- It is inside the `write` of a refusal, which may never return. It has shown a beginning of the text,
+        -- possibly nothing (`Shown`), and will never show anything else.
+        refusing : (time : ℕ) (write : IsInWrite {host = start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it} (run.state time))
+            -- `may_hang` says that the `write` of one of the texts may never return.
+            → (words : List ℕ) (count : ℕ) → Refusal words count → write_of {host = start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it} words count may_hang ≡ true
+            → Shown (run.state time).trace
+            → ((later gap : ℕ) → time + gap ≡ later → IsInWrite {host = start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it} (run.state later) ⊎ RunsOut)
+            → (((words : List ℕ) (count : ℕ) → Refusal words count → write_of {host = start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it} words count may_hang ≡ false)
+                → RunsOut)
+            → FairFromDyld
+
+      -- **(A)**, with (B) in its last case.
+      pub fair_from_dyld : IsFresh quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it (run.state 0) → FairFromDyld
+      fair_from_dyld fresh =
+          let walked =
+            runs_from_start quiet main linked base start stack tables reserve is_start loaded_start (start_abi quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) darwin_abi host.kernel it.file it.process it.loaded (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) refl it.memory
+            it.writable_memory it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+            it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read it.sizes_fit it.may
+            it.may_room it.pointers
+              (may_start quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) fresh.sees fresh.is_ready fresh.one_task fresh.no_others fresh.no_other_stores
+              fresh.no_stores fresh.is_running fresh.no_trace fresh.nothing_mapped stays in
+          elim walked [
+            | passed before after middle bound first rest holds arrived ↦
+                let booted =
+                  has_booted quiet main linked base start stack tables reserve is_start loaded_start (start_abi quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) darwin_abi host.kernel it.file it.process it.loaded (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) refl it.memory
+            it.writable_memory it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+            it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read it.sizes_fit it.may
+            it.may_room it.pointers
+                    (may_start quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) holds arrived in
+                at_main 0 before (after ++ run.labels 0) middle first (joins rest (run.steps 0)) booted
+            | gave_up ended _ ↦ absurd (none-ne-some _ (sym fresh.is_running ∙ ended))
+            | on_the_way bound holds ↦
+                elim (comes (may_start quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) _ run 0 bound holds) [
+                  | arrives_at time _ before after middle _ first second holds arrived ↦
+                      let booted =
+                        has_booted quiet main linked base start stack tables reserve is_start loaded_start (start_abi quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) darwin_abi host.kernel it.file it.process it.loaded (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) refl it.memory
+            it.writable_memory it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+            it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read it.sizes_fit it.may
+            it.may_room it.pointers
+                          (may_start quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) holds arrived in
+                      at_main time before after middle first second booted
+                  | gives_up_at time _ ended shown ↦ ran_out time ended shown
+                  | hangs_at time _ bound holds stays_there ↦
+                      let may = may_start quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it in
+                      let now = run.state time in
+                      let (words, count, which, asked, shown) =
+                        hanging_is_asked may _ now bound holds may_hang stays_there in
+                      let writes = may_stay_writes may _ now bound holds may_hang stays_there in
+                      let write = in_write may _ now bound holds writes in
+                      let it = refusing_at may _ run time bound holds shown write in
+                      refusing time write words count which asked holds.shows
+                        (λ later gap same. refusal_stays may _ run it later gap same)
+                        λ returns. refusal_ends may _ run it returns
+                ]
+          ]
+        where
+          at_main : (time : ℕ) (before after : List Label) (middle : _)
+              → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) (run.state time) before middle
+              → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it) middle after (run.state (suc time))
+              → AtMainNow quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host it middle
+              → FairFromDyld
+          at_main time before after middle first second booted =
+              let from_zero : leb 0 time ≡ true = grind_qf only in
+              reaches_main time before after middle first second booted.no_trace booted
+                (waiting_run run time middle after second)
+                (ap (λ (early : Bool). cond early middle (run.state 0)) from_zero)
+                λ later is_later.
+                  let no : leb later time ≡ false = grind_qf only is_later in
+                  ap (λ (early : Bool). cond early middle (run.state later)) no
