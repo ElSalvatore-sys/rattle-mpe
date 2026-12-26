@@ -322,12 +322,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
     - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
-      ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). **The theorems about threads cover programs that map no memory after the
-      start, and start no thread:** that the program's call reaches libSystem with the same request is shown only where there is no such call. For
-      threads that are started as the run goes, see "Thread starts" below.
-    - [ ] **Gap: calls of the system.** The same theorem takes a program that calls `munmap` or `mmap`, waits, wakes or yields, but only on the premise that the import's words reach the function with
-      the same request (`to_system`). It doesn't hold where `munmap` has a barrier on one side alone, as at a
-      thread's end.
+      ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). For threads that are started as the run goes, see "Thread starts" below.
+    - [ ] **Calls of the system.** For `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, the waits, wakes and yield and the
+      mapping call, `calls_reach` in [`Reached.antt`](../compiler/backend/arm64/darwin/lemmas/Reached.antt) shows that the import's words reach
+      the function with the same request (`to_system`), from the import's stubs and an assumption about macOS (`GuardedAlone`: `dyld` gives ten
+      functions addresses of their own). Of a linked program only the stubs of a thread's start and end are proved. It doesn't hold where
+      `munmap` has a barrier on one side alone, as at a thread's end. Accepted with stored results only. What is left is listed in
+      [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
       piece of the store. The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
@@ -375,15 +376,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       without gates, that the process of the source follows and that have no data race. It takes `IsDarwin` and, openly, that a started
       thread begins as `pthread_create` was asked to begin it (`StartsAsAsked`). Where the turns begin it asks only where the program's first
       thread stands (`IsBegun`); before that it asked it of every thread, which no program whose new thread takes a step could meet. **No program is yet shown to meet every premise at
-      once.** Those about the run of the words and `StartsAsAsked` are met by the small run
+      once**, and M7.4 stays open for it. Premises that only the Mac's theorem has, because it has words apart from the process, and that are
+      still left to whoever uses it: parts of `to_system`, `asked : FromRun`, `all_started`, `starts_as`, `ClosesKeep`, `as_origin`, and how
+      the run is cut into accesses. Those about the run of the words and `StartsAsAsked` are met by the small run
       ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
       process aren't. Not proved: a thread's end and a join; runs without an end, and that a part of such a run that was cut off
       anywhere is still one that the rules allow; threads that C code starts.
-      **It doesn't yet cover a real program's started thread.** It speaks of a run only up to each thread's first call of libSystem
-      other than `mmap`, `munmap`, the futex and yield calls and `pthread_create`. A compiled program calls `sigaction` before `main`, and
-      every thread that our runtime starts calls `pthread_self` before its function. So today it says something useful only of
-      hand-written code that keeps to those calls, as in `order/lemmas/Handed.antt`, and no compiled program's threads are covered. We read
-      this off the code; no theorem states it.
+      **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, and the calls
+      that show nothing (such as `pthread_self`, `pthread_detach` and `__error`). Its run stops at any other call of libSystem. We read this
+      off the words; no theorem states it, and no compiled program's threads are shown to meet the premises.
     - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
