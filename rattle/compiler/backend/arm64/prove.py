@@ -1078,6 +1078,9 @@ WRONG_ROUTINES = [
     # Every routine that there should be is there, so only `IsMade` can refuse it.
     ("a routine too many, which isn't made of words", "runtime", MACOS, "        crate::settings(tables),\n    ];",
      '        crate::settings(tables),\n        crate::routine(Runtime::Copy, "_copy", crate::breakpoint()),\n    ];', "runtime/proofs/Answers/MacObject.antt"),
+    ("a program that calls `exit` and gets no routine for it", "runtime", MACOS,
+     "    if !wanted.has(id) {\n        return Vec::new();\n    }\n    let answer = syscalls::Answer::Int;",
+     "    if wanted.has(id) {\n        return Vec::new();\n    }\n    let answer = syscalls::Answer::Int;", "exit_if_wanted"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&begin::ends(), main));",
      "asm.append(&code_of(&begin::ends(), main));\n        asm.append(&crate::breakpoint());", "runtime/proofs/Answers/OwnStart.antt"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
@@ -1347,6 +1350,12 @@ WRONG_MACOS = [
     ("a place of another function is a start of a thread", "darwin/lemmas/Chosen.antt", [
         ("(cond (is_other a) call_of_others (", "(cond (is_other a) to_create ("), ("others_here : chosen a ≡ call_of_others", "others_here : chosen a ≡ to_create"),
         ("isn't call_of_others is refl second", "isn't to_create is refl second")], "Chosen"),
+    ("a place of `mmap` is a start of a thread", "darwin/lemmas/Chosen.antt", [
+        ("cond (is_map a) to_take (", "cond (is_map a) to_create ("), ("maps_here : chosen a ≡ to_take", "maps_here : chosen a ≡ to_create"),
+        ("isn't to_take is refl second", "isn't to_create is refl second")], "Chosen"),
+    ("a place of the mapping call is a closing of pages", "darwin/lemmas/Chosen.antt", [
+        ("(cond (is_mapping a) to_map\n", "(cond (is_mapping a) to_close\n"), ("mapping_here : chosen a ≡ to_map", "mapping_here : chosen a ≡ to_close"),
+        ("isn't to_map is refl second", "isn't to_close is refl second")], "Chosen"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear (", "to_give (cond (eqb first to_take) to_give (")], "Chosen"),
     ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) (quiet_word (gave_at a))", "(word_there a % 2 ^ 32) 0xD503201F")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
