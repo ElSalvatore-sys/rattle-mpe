@@ -64,9 +64,9 @@ wrong = {
     "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
     "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call",
         "`found_call` says which call a name finds, and with one name for two it finds another"),
-    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
+    "libSystem in the program's code": (LE, "example_address name = 2 ^ 46 + 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
     "pages that aren't whole": (LE, "2 ^ 42", "2 ^ 42 + 4096", "gets_pages"),
-    "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", "asks_for_pages"),
+    "SP not at 16": (LE, "2 ^ 46 + 2 ^ 45 + 2 ^ 20;", "2 ^ 46 + 2 ^ 45 + 2 ^ 20 + 8;", "asks_for_pages"),
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
     "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", "parses"),
     "a name one byte off": (f"{W} lemmas/Fixups.antt", "512 * at)", "512 * (at + 1))", "finds_import"),
@@ -239,8 +239,8 @@ wrong |= {
     # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
     "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c",
         "the changed text is the claim of what C is given in x0"),
-    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
-        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
+    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
+        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
     "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
         ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "is_apart"),
@@ -316,7 +316,7 @@ wrong |= {
     "a byte more than 64 KiB below the first SP": (AP, "    → below ≤ 65536\n", "    → below ≤ 65537\n", "main_stack_is_apart"),
     "a run whose mmap gives the child's stack": (AW, "given = 2 ^ 32", "given = child_sp", "runs_apart"),
     # One kernel for all that is taken of macOS.
-    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 41 + 2 ^ 21; x", "sp = 2 ^ 41 + 2 ^ 21 + 8; x", "starts_one"),
+    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 21; x", "sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 21 + 8; x", "starts_one"),
     "a wake that is a wait": (TX, "at_function wake_symbol 0x1000001", "at_function wait_symbol 0x1000001", "wakes_one_there"),
     # The build of a linked program that spawns.
     "a build with two words for the thread": (HO, "cond spawns 3 0", "cond spawns 2 0", "has_spawn"),
@@ -491,6 +491,28 @@ wrong["an error number that isn't negated"] = (NM, ('  pub negates : HasWord ima
 # shows that a premise is used
 wrong["openat's mode from another register"] = (NM, ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 1, move 0 7,\n', '              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),\n'),
     ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 2, move 0 7,\n', '              7 3 2 g omega (code.before 7 omega) refl refl refl (fits_all 2) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 2), (27, w 15), (26, w 14), (25, w 13),\n'), 'runs_serving')
+# The runtime's words for `report` and for a call by name (`lemmas/NamedWords.antt`), and what the link is to fill in.
+# counts, all seven: each is a claim about what the object holds.
+NW = "lemmas/NamedWords.antt"
+wrong["a report whose call is a word early"] = (NW, "offset = 76; field = Branch26;", "offset = 72; field = Branch26;", "report_refers")
+wrong["a report that calls write"] = (NW, 'field = Branch26; target = c_function (codes "write$NOCANCEL")',
+    'field = Branch26; target = c_function (codes "write")', "report_refers")
+wrong["a report with a word more"] = (NW, "report_layout = report_front ++ [ unfilled ] ++ report_back",
+    "report_layout = report_front ++ [ unfilled, 0xD503201F ] ++ report_back", "report_agrees")
+wrong["an object whose report calls write"] = (NW, 'field = Kinds.Branch26; target = foreign (codes "write$NOCANCEL")',
+    'field = Kinds.Branch26; target = foreign (codes "write")', "report_code")
+wrong["a call by name whose second call is a word early"] = (NW, "offset = 100; field = Branch26;",
+    "offset = 96; field = Branch26;", "by_name_refers")
+wrong["a failed call that asks errno for its number"] = (NW, 'field = Kinds.Branch26; target = foreign (codes "__error")',
+    'field = Kinds.Branch26; target = foreign (codes "errno")', "by_name_code")
+wrong["a call by name with an address where the adding is called"] = (NW,
+    'offset = 112; field = Kinds.Branch26;', 'offset = 112; field = Kinds.AdrpAdd;', "by_name_code")
+# T's `keeps` of a program written by hand (`lemmas/NamedWitness.antt`), which isn't a built one.
+# counts, both
+WN = "lemmas/NamedWitness.antt"
+wrong["a witness that reports"] = (WN, 'intrinsic (system_call "getpid") []', 'intrinsic (system_call "report") []', "witness_keeps")
+wrong["a witness that may not write"] = (WN, 'witness_called name = same_name name "getpid" || same_name name "write"',
+    'witness_called name = same_name name "getpid"', "witness_keeps")
 # accepted: another proof of the same bound, so that the file is checked again and nothing is refused
 controls["an int's count bounded by another tactic"] = (NM, ('below_2_63 int_answer _ _ is = omega only is\n',),
     ('below_2_63 int_answer _ _ is = grind_qf only is\n',))
