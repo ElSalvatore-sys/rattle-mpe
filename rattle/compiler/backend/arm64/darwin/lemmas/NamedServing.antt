@@ -16,6 +16,9 @@ from Rattle.arm64_darwin.specs.Lemmas.Kept use call_kept, own_build, plain_known
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
 from Rattle.arm64_darwin.specs.Lemmas.Named use HasNamed
 from Rattle.arm64_darwin.specs.Lemmas.NamedExit use does_named_exit
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
+from Rattle.arm64_darwin.specs.Lemmas.NamedPages use HasPageRoutines, serves_pages
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads, NeedsRoom
 from Rattle.arm64_darwin.specs.Lemmas.NamedMoves use does_named_read, does_named_write, reading, writing
 from Rattle.arm64_darwin.specs.Lemmas.NamedReport use HasReport, does_report
 from Rattle.arm64_darwin.specs.Lemmas.NamedRows use does_covered_row
@@ -31,7 +34,9 @@ from RattleDenotation.Platform use Event, Exchange, SystemCall
 from RattleFunction.Operations use IsRoutine
 from RattleFunction.Processor use Cpu, Image, Processor, Routine, overflow, panic
 from RattleInstances.Behavior use MayReach
+from RattleInstances.Calls use Allows
 from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Bytes use Range
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value
 from RattleLinux.SystemCalls use exit_group, report
@@ -365,40 +370,71 @@ mod _ {quiet : Quiet} {interface : Interface}
                         by_other name is_called not_report not_exit not_read not_write operands
                           values same
 
-  -- All that the theorem about threads asks for besides compiled code, for a program that asks for no threads.
+  -- What the program may ask of the system: calls of the names in `called`, pages, to wait and to wake.
+  abbrev pub one_thread : Allows
+  one_thread = record { calls = called; asks = true; spawns = false }
+
+  -- All that the theorem about threads asks for besides compiled code, for a program that starts no thread.
   pub has_named_stubs :
       ((pc : ℕ) → build.host.image.entry overflow ≡ some pc
         → HasWord build.host.image pc break_word)
       → ((pc : ℕ) → build.host.image.entry panic ≡ some pc → HasWord build.host.image pc 0)
       → ((operation : Builtin) → MayReach (source_in own) operation
-          → may_perform (record { calls = called; asks = false }) (inl operation) ≡ true)
+          → may_perform one_thread (inl operation) ≡ true)
+      -- The five routines of pages, waiting and waking, and what they ask of macOS and of the host.
+      → HasPageRoutines quiet build.host.image address_of
+      → HasThreads (abi_for (darwin_chip quiet) interface) build.host.kernel address_of may_call
+      → build.host.guard ≡ 16384
+      → ((part : Range) → build.host.freed part ≡ freed_on_darwin part)
+      → ((sp : ℕ) → MayCall quiet may_call sp → HasRoom may_call sp)
       → Stubs own
   unfolding std.Option.bind
-  has_named_stubs overflows panics asks = record {
+  has_named_stubs overflows panics asks pages has_threads is_guard frees pages_room = record {
     are_not_run = λ rights cpu may.
         not_run_unmoved darwin rights (bare the_processor Good cpu) may;
     do_overflow = λ registers is_at. darwin.overflows registers.0 (overflows _ is_at);
     do_panic = λ registers is_at. darwin.panics registers.0 (panics _ is_at);
     do_routines = λ region known o routine arguments start is_region is_routine caller.
-        by_test (may_perform (record { calls = called; asks = false }) (inl o))
+        by_test (may_perform one_thread (inl o))
           (λ is_allowed. inl (
             serves region known start is_region o routine arguments is_routine is_allowed caller))
           λ refused. inr λ reached. absurd (cc only (refused, asks _ reached));
   }
     where
+      pages_serve : (region : Region) (known : Knowledge own)
+          (start : Cpu (KeptRegisters the_processor Good)) (is_region : IsRegion own region)
+          (o : Builtin) (routine : Routine) (arguments : List Value)
+          → IsRoutine o routine arguments
+          → may_perform (record { calls = λ _. false; asks = true; spawns = false }) (inl o) ≡ true
+          → IsCalled own (setting_of own region) known routine arguments start
+          → Does own region known routine arguments start o
+      pages_serve =
+          serves_pages {quiet = quiet} {interface = interface} build is_for_x86 address_of may_call
+            Good (λ registers good. pages_room registers.sp good)
+            (λ registers good.
+              subst⁻¹ (λ (it : Quiet). it.has_map_room registers.sp ≡ true) darwin.is_quiet
+                (rw (pages_room registers.sp good _ NeedsRoom.to_know_task,
+                  pages_room registers.sp good _ NeedsRoom.to_map) refl))
+            has_threads darwin.finds_error is_guard frees pages
+
       serves : (region : Region) (known : Knowledge own)
           (start : Cpu (KeptRegisters the_processor Good)) (is_region : IsRegion own region)
           (o : Builtin) (routine : Routine) (arguments : List Value)
           → IsRoutine o routine arguments
-          → may_perform (record { calls = called; asks = false }) (inl o) ≡ true
+          → may_perform one_thread (inl o) ≡ true
           → IsCalled own (setting_of own region) known routine arguments start
           → Does own region known routine arguments start o
-      serves _ _ _ _ _ _ _ IsRoutine.maps never = absurd (cc only never)
-      serves _ _ _ _ _ _ _ IsRoutine.unmaps never = absurd (cc only never)
-      serves _ _ _ _ _ _ _ IsRoutine.remaps never = absurd (cc only never)
+      serves region known start is_region _ _ _ IsRoutine.maps _ caller =
+          pages_serve region known start is_region _ _ _ IsRoutine.maps refl caller
+      serves region known start is_region _ _ _ IsRoutine.unmaps _ caller =
+          pages_serve region known start is_region _ _ _ IsRoutine.unmaps refl caller
+      serves region known start is_region _ _ _ IsRoutine.remaps _ caller =
+          pages_serve region known start is_region _ _ _ IsRoutine.remaps refl caller
+      serves region known start is_region _ _ _ IsRoutine.waits _ caller =
+          pages_serve region known start is_region _ _ _ IsRoutine.waits refl caller
+      serves region known start is_region _ _ _ IsRoutine.wakes _ caller =
+          pages_serve region known start is_region _ _ _ IsRoutine.wakes refl caller
       serves _ _ _ _ _ _ _ IsRoutine.spawns never = absurd (cc only never)
-      serves _ _ _ _ _ _ _ IsRoutine.waits never = absurd (cc only never)
-      serves _ _ _ _ _ _ _ IsRoutine.wakes never = absurd (cc only never)
       serves region known start is_region _ _ _ (IsRoutine.calls_system {name} {operands})
             is_called =
           by_name region known start is_region name operands operands (inl refl) is_called

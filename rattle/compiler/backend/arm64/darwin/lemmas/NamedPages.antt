@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The five routines that a program of one thread asks of the runtime besides calls by name: the three that map,
+-- unmap and remap pages, and the two that wait and wake. Each has its own theorem (`Granted`, `Promise`, `Remapping`);
+-- here they are put together as the theorem about threads asks, after `Threading.antt`, which does the same for a
+-- program that has `spawn` too.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt
+from Rattle.arm64_darwin.specs.Lemmas.Granted use does_kept_map
+from Rattle.arm64_darwin.specs.Lemmas.Kept use own_build
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, kept
+from Rattle.arm64_darwin.specs.Lemmas.Mapping use map_words
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets
+from Rattle.arm64_darwin.specs.Lemmas.Promise use does_kept_unmap, does_kept_wait, does_kept_wake
+from Rattle.arm64_darwin.specs.Lemmas.Remapping use does_kept_remap, remap_words
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, unmap_symbol, wait_symbol, wake_symbol, yield_symbol
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleInstances.Calls use Allows
+from RattleDenotation.Operations use Builtin
+from RattleFunction.Operations use IsRoutine
+from RattleFunction.Processor use Cpu, Image, Routine
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Bytes use Range
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Stubs use Does, IsCalled, Knowledge
+from RattleThreads.Buffers use Holds
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Where the five routines are, with their words, and that each of their calls of libSystem gets there.
+pub record HasPageRoutines (quiet : Quiet) (image : Image) (address_of : Name → ℕ) : Type 0 where
+  pub map : (base : ℕ) × IsAt (image.entry Routine.map_pages) base × HasRoutine image base map_words
+      × ((ram : ℕ → ℕ) → Holds ram image.bytes → Gets image ram (base + 4 * 12) quiet.knows_task)
+      × ((ram : ℕ → ℕ) → Holds ram image.bytes → Gets image ram (base + 4 * 22) quiet.takes_map)
+  pub unmap : (base : ℕ) × IsAt (image.entry Routine.unmap_pages) base
+      × HasRoutine image base unmap_words
+      × ((ram : ℕ → ℕ)
+          → Holds ram image.bytes → Gets image ram (base + 4 * 29) (address_of unmap_symbol))
+  pub remap : (base : ℕ) × IsAt (image.entry Routine.remap_pages) base
+      × HasRoutine image base remap_words
+  pub wait : (base : ℕ) × IsAt (image.entry Routine.wait) base × HasRoutine image base wait_words
+      × ((ram : ℕ → ℕ)
+          → Holds ram image.bytes → Gets image ram (base + 4 * 17) (address_of wait_symbol))
+      × ((ram : ℕ → ℕ)
+          → Holds ram image.bytes → Gets image ram (base + 4 * 19) (address_of yield_symbol))
+  pub wake : (base : ℕ) × IsAt (image.entry Routine.wake) base × HasRoutine image base wake_words
+      × ((ram : ℕ → ℕ)
+          → Holds ram image.bytes → Gets image ram (base + 4 * 16) (address_of wake_symbol))
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
+    (Good : Registers → Type 0)
+    (gives_room : (registers : Registers) → Good registers → HasRoom may_call registers.sp)
+    (gives_map_room : (registers : Registers)
+      → Good registers
+      → quiet.has_map_room registers.sp ≡ true)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface) build.host.kernel address_of may_call)
+    (finds : FindsError quiet build.host.image)
+    (is_guard : build.host.guard ≡ 16384)
+    (frees : (part : Range) → build.host.freed part ≡ freed_on_darwin part)
+    (routines : HasPageRoutines quiet build.host.image address_of) where
+  -- What a program of one thread may ask besides calls by name: everything but a new thread.
+  abbrev one_thread_asks : Allows
+  one_thread_asks = record { calls = λ _. false; asks = true; spawns = false }
+
+  pub serves_pages : (region : Region) (known : Knowledge (own_build Good build))
+      (start : Cpu (KeptRegisters
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)) Good))
+      → IsRegion (own_build Good build) region
+      → (o : Builtin) (routine : Routine) (arguments : List Value)
+      → IsRoutine o routine arguments
+      → may_perform one_thread_asks (inl o) ≡ true
+      → IsCalled (own_build Good build) (setting_of (own_build Good build) region) known routine
+          arguments start
+      → Does (own_build Good build) region known routine arguments start o
+  unfolding std.Option.bind
+  serves_pages region known start is_region _ _ _ (IsRoutine.maps {size}) _ called =
+      let (base, placed, code, to_task, to_mapping) = routines.map in
+      does_kept_map {quiet = quiet} {interface = interface} may_call Good gives_room gives_map_room
+        build region known start is_region is_for_x86 address_of has_threads finds is_guard
+        {base = base} placed code (λ ram image. to_task ram image.1)
+        (λ ram image. to_mapping ram image.1) size called
+  serves_pages region known start is_region _ _ _ (IsRoutine.unmaps {pointer} {size}) _ called =
+      let (base, placed, code, reaches) = routines.unmap in
+      does_kept_unmap {quiet = quiet} {interface = interface} may_call Good gives_room build region
+        known start is_region is_for_x86 address_of has_threads {base = base} placed code
+        (λ image. reaches start.bytes image.1) frees pointer size called
+  serves_pages region known start is_region _ _ _ (IsRoutine.remaps {pointer} {size} {new_size}) _
+        called =
+      let (base, placed, code) = routines.remap in
+      does_kept_remap {quiet = quiet} {interface = interface} may_call Good gives_room build region
+        known start is_region is_for_x86 address_of has_threads {base = base} placed code pointer
+        size new_size called
+  serves_pages region known start is_region _ _ _
+        (IsRoutine.waits {pointer} {expected} {has_timeout} {nanoseconds}) _ called =
+      let (base, placed, code, sleeping, yielding) = routines.wait in
+      does_kept_wait {quiet = quiet} {interface = interface} may_call Good gives_room build region
+        known start is_region is_for_x86 address_of has_threads {base = base} placed code
+        (λ image. sleeping start.bytes image.1) (λ image. yielding start.bytes image.1)
+        pointer expected has_timeout nanoseconds called
+  serves_pages region known start is_region _ _ _ (IsRoutine.wakes {address} {count}) _ called =
+      let (base, placed, code, reaches) = routines.wake in
+      does_kept_wake {quiet = quiet} {interface = interface} may_call Good gives_room build region
+        known start is_region is_for_x86 address_of has_threads {base = base} placed code
+        (λ image. reaches start.bytes image.1) address count called
+  serves_pages _ _ _ _ _ _ _ IsRoutine.spawns never _ = cc only never
+  serves_pages _ _ _ _ _ _ _ IsRoutine.calls_system never _ = cc only never
+  serves_pages _ _ _ _ _ _ _ IsRoutine.calls_system_with_six never _ = cc only never

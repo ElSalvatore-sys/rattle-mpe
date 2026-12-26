@@ -475,6 +475,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [premises that no theorem about a built program meets yet](../compiler/backend/arm64/darwin/lemmas/NamedProgram.antt):
     one thread. A panic with a message of `core`'s is covered, and a failed one is told as `EIO` whatever macOS
     answered.
+    The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
+    of every function of every crate of the program, also those that `main` can't reach, so **every program that links
+    `std` gets "no" today, `println` included**.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
