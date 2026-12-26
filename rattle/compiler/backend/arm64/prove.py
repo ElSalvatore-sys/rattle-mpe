@@ -117,7 +117,10 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "keeps_by_check", "has_named_stubs", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "named_program_follows_at_main"],
+    "mir_library": ["its functions meet their contracts"],
+    "lanes": ["its functions meet their contracts"],
+    "mac_objects": ["its functions meet their contracts"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "keeps_by_check", "has_named_stubs", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "named_program_follows_at_main"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -1081,6 +1084,16 @@ WRONG_ROUTINES = [
     ("a program that calls `exit` and gets no routine for it", "runtime", MACOS,
      "    if !wanted.has(id) {\n        return Vec::new();\n    }\n    let answer = syscalls::Answer::Int;",
      "    if wanted.has(id) {\n        return Vec::new();\n    }\n    let answer = syscalls::Answer::Int;", "exit_if_wanted"),
+    # More wrong versions of `named_calls` and `code_of` than WRONG_STEPS takes, which has one row for each function: a
+    # wanted row without a routine (`openat`, whose names differ), two rows' routines under each other's symbols, and a
+    # reference one word late.
+    ("a wanted call that is looked for by libSystem's name", "runtime", MACOS, "if wanted.has(ItemId::root(call.0)) {\n",
+     "if wanted.has(ItemId::root(call.1)) {\n", "runtime/proofs/Answers/MacObject.antt"),
+    ("two calls' routines under each other's symbols", "runtime", MACOS, "Runtime::SystemCall(ItemId::root(call.0));",
+     "Runtime::SystemCall(ItemId::root(match call.0 { \"getpid\" => \"getuid\", \"getuid\" => \"getpid\", other => other }));",
+     "runtime/proofs/Answers/MacObject.antt"),
+    ("a reference a word after its instruction", "runtime", MACOS, "Relocation::new(reference.offset, field,",
+     "Relocation::new(reference.offset.wrapping_add(4), field,", "runtime/proofs/Answers/Darwin.antt"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&begin::ends(), main));",
      "asm.append(&code_of(&begin::ends(), main));\n        asm.append(&crate::breakpoint());", "runtime/proofs/Answers/OwnStart.antt"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
@@ -1198,15 +1211,9 @@ WRONG_STEPS = [
      "pushed::spawn_itself(code_reserve(reserve) / 2)"),
     (MACOS, "macos_arm64-named_object", "&spawn_code(reserve), at)",
      "&spawn_code(reserve / 2), at)"),
-    # A routine for another function of libSystem than its row's, a wanted row without a routine, and two rows' routines
-    # under each other's symbols.
+    # A routine for another function of libSystem than its row's. WRONG_ROUTINES has more rows for this function.
     (MACOS, "macos_arm64-named_calls", "&syscalls::by_name(call.1, call.2), main)",
      "&syscalls::by_name(call.0, call.2), main)"),
-    (MACOS, "macos_arm64-named_calls", "if wanted.has(ItemId::root(call.0)) {\n",
-     "if wanted.has(ItemId::root(call.0)) && call.0 != \"getpid\" {\n"),
-    (MACOS, "macos_arm64-named_calls", "Runtime::SystemCall(ItemId::root(call.0));",
-     "Runtime::SystemCall(ItemId::root(match call.0 { \"getpid\" => \"getuid\", \"getuid\" => \"getpid\", other => other }));"),
-    (MACOS, "macos_arm64-code_of", "words::Field::Branch26 => Field::Branch26,", "words::Field::Branch26 => Field::AdrpAdd,"),
     # `exit` by libSystem's `exit`, which runs `atexit` handlers, and not its `_exit`.
     (MACOS, "macos_arm64-exit_if_wanted", 'syscalls::by_name("_exit", answer)', 'syscalls::by_name("exit", answer)'),
     (MACOS, "macos_arm64-report_if_wanted", "&reporting(), main)",
