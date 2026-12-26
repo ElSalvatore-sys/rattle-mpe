@@ -116,7 +116,7 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 | `is_start` (the start's words) | the runtime crate, of what its Rust makes | not applied to a program |
 | the premises `loaded_start`, `linking`, `pointers`, `image_is_there`, settings and bounds writable, `enters`, `code_is_fixed` | our linker | met by the instance only |
 | the premises `loaded`, `counts`, `counts_writable`, `writable_is_read`, `sizes_fit` | the loading of the file | met by the instance only |
-| the premise `prepared` | our compiler and linker | NOT met, to be proved |
+| the premise `prepared` | our compiler and linker | proved for `MacLayouts`' layouts (`Bridged.built_run_from_dyld`), whose premises no program meets yet |
 | the premises `built`, `routines`, `traps`, `keeps`, `room`, `of_macos`, `safe` | as `NamedProgram.antt`'s table | as there |
 | the premises `may`, `may_room` | how `may_call` is chosen, from the room that `dyld` gives | a choice |
 | the first process (`IsFresh`) | `dyld` | assumed; that nothing is mapped is how a run is read |
@@ -145,7 +145,7 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
 | `source`, `layouts`, `linked_but`, `stubs` | our compiler and linker | NOT met for a program that starts a thread |
 | `safe` | the user's proof | |
-| `prepared` (at the run's own `main`, given `fits`) | our compiler and linker (`Bridged.prepared_at_main` is for the plain host only, not put here) | NOT met, to be proved |
+| `prepared` (at the run's own `main`, given `fits`) | our compiler and linker | proved for `MacLayouts`' layouts: `built_threads_from_dyld` and `built_run_from_dyld` (`Bridged.antt`) take premises on the built program instead, which no program meets yet |
 | `fits` | the reader, of the run's own `main` | NOT met |
 | `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
 | `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
