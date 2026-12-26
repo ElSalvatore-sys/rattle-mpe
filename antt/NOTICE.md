@@ -51,6 +51,12 @@ Each file below has a part that follows a program or a proof of the project that
 
 Also: `Derive.antt` and its print have proofs of redtt's library, and the same terms stand in cctt's tests; `SetTruncElimIntoSets.core.antt` has a term of cctt's; `grind_found.txt` has some proofs of redtt's; `nearest.rs`, `Nat.antt` and its print follow files of Lean 4 too, and carry their headers, whose license file is `third_party/lean4/LICENSE`.
 
+## Fixes taken from rattle-foundation/rattle
+
+rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.0. Fixes for faults in soundness, taken on 2026-12-26 and copied over by hand or as patches. New files keep its header.
+
+- 1a2efd7b and e1e4bbb8 by manelsen: a fixity line in a `mutual` block is no longer dropped in silence (row R89; `crates/antt-elab`).
+
 ## Other works
 
 The crates that `Cargo.lock` takes from outside state these licenses in their manifests: MIT (`libmimalloc-sys`, `mimalloc`, `zmij`); Unlicense or MIT (`memchr`); MIT or Apache-2.0, with the Unicode License v3 (`unicode-ident`); MIT or Apache-2.0 (all others).
