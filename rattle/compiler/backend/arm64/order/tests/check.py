@@ -310,6 +310,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the steps that get an empty piece stop one short of the highest start", GATED_RUN, "past = 3", "past = 2", "call_under"),
     ("a start with a number past the bound opens a gate", GRANTING, "gets_gate s = ltb (answer s 71) bound && asks_to_start s (start (answer s 71))", "gets_gate s = asks_to_start s (start (answer s 71))", "opened_gate"),
     ("a call that asks for another thread than the number's opens its gate", GRANTING, "gets_gate s = ltb (answer s 71) bound && asks_to_start s (start (answer s 71))", "gets_gate s = ltb (answer s 71) bound", "opened_says"),
+    ("a call that answers 0 starts a thread with the first one's number", ON_ARM64, "numbered n = cond (eqb n 0) none (some n)", "numbered n = some n", "not_first"),
+    ("the example's graph gives the call's own step as where its thread was started", HANDED, "started_at = λ u. cond (eqb u 2) 4 0;", "started_at = λ u. cond (eqb u 2) 3 0;", "has_events"),
     ("what a start asks for has its argument from another register than X3", GRANTING, "eqb (child.x 0) (s.x 3 % 2 ^ 64)", "eqb (child.x 0) (s.x 1 % 2 ^ 64)", "asked"),
     ("the limit of the code with the gates leaves out the last gate", GRANTING, "top = parts.limit + 4 * bound + 4", "top = parts.limit + 4 * bound", "its_laws"),
     ("a new thread's access has its place before its start", PLACING, "g.thread x ≡ suc k → pos k < at.place x", "g.thread x ≡ suc k → at.place x < pos k", "child"),
