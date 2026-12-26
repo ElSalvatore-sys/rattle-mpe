@@ -23,17 +23,27 @@ bash -c 'echo $(($$ % 256)) > "$1"; exec "$2"' _ "$work/expected" "$work/many_ro
 [ "$status" = "$(cat "$work/expected")" ] || { echo "FAIL: exited with $status, expected $(cat "$work/expected")" >&2; exit 1; }
 echo "ok: $imports imports"
 
-# More thread locals than our writer takes: without a proof `ld` writes the program, and nobody loses it.
-"$rattle" object --baseline --target aarch64-macos --library-crates $libs --crate-name large_locals \
-  --output "$work/large_locals.rto" "$here/stubs/large_locals.rt"
-"$rattle" link --unproved --target aarch64-macos --library-crates $libs --crate-name large_locals --executable \
-  --output "$work/large_locals" "$work/large_locals.rto"
-status=0
-"$work/large_locals" || status=$?
-[ "$status" = 7 ] || { echo "FAIL: large_locals exited with $status, expected 7" >&2; exit 1; }
-echo "ok: large thread locals go through ld"
+# The writer with a theorem, macho_image, takes 4096 bytes of thread locals. With more it refuses, and without a proof
+# the writer without a theorem writes the program and says why. No test reaches the refusal of a verified build: every
+# use of a thread local needs a proof by hand (docs/STATUS.md), and one that nothing uses is dropped.
+sed -e 's/8192/4096/g' -e 's/8191/4095/g' "$here/stubs/large_locals.rt" > "$work/small_locals.rt"
+cp "$here/stubs/large_locals.rt" "$work/large_locals.rt"
+for name in small_locals large_locals; do
+  "$rattle" object --baseline --target aarch64-macos --library-crates $libs --crate-name $name \
+    --output "$work/$name.rto" "$work/$name.rt"
+  "$rattle" link --unproved --target aarch64-macos --library-crates $libs --crate-name $name --executable \
+    --output "$work/$name" "$work/$name.rto" 2> "$work/$name.log"
+  status=0
+  "$work/$name" || status=$?
+  [ "$status" = 7 ] || { echo "FAIL: $name exited with $status, expected 7" >&2; exit 1; }
+done
+grep -q 'note: macho_image, the writer with a theorem, wrote the executable' "$work/small_locals.log" ||
+  { echo "FAIL: 4096 bytes of thread locals: macho_image didn't write ($work/small_locals.log)" >&2; exit 1; }
+grep -q 'not macho_image.*its thread locals take 8192 bytes, and macho_image covers at most 4096' "$work/large_locals.log" ||
+  { echo "FAIL: 8192 bytes of thread locals: not refused by macho_image ($work/large_locals.log)" >&2; exit 1; }
+echo "ok: macho_image writes 4096 bytes of thread locals and refuses 8192"
 
-# A program on std has pointers in its statics, which our writer can't fill: it has to come out through `ld`, and print.
+# A program on std, with pointers in its statics, comes out and prints.
 printf 'fn main() {\n    let name = 7u32;\n    println!("hello {name} from println");\n}\n' > "$work/pr.rt"
 echo 'pr pr.rt std' > "$work/pr.crates"
 RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/pr.crates" -o "$work/pr" > "$work/pr.log" 2>&1

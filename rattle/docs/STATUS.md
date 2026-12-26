@@ -3,6 +3,10 @@
 What works, what is proved and what is left, in detail. [The README](../../README.md#status) has the short version.
 A box is ticked only when all of it is done.
 
+**A limit for users, on the Mac and on Linux:** a program that uses a thread local needs a proof by hand of each
+function that names it. No automatic proof covers that use (`a use of a thread local`), as in the original, whose own
+example proves it by hand ([tests/programs/local](../tests/programs/local/proofs/Visit.antt)).
+
 Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
