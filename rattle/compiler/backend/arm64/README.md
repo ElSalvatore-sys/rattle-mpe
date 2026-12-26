@@ -457,7 +457,8 @@ compiler's:
 - **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
-  exit. `darwin/` has one for its own small programs only.
+  exit. `darwin/` has one for its own small programs only. A Mac's `-O3` build folds too: there folding is one of the passes of
+  which `mac_objects` says that the program that they made may stand in for the verified one.
 - **`with_hosted_macos_runtime` in `codegen`.** It adds the runtime to a Mac program that calls C and has no contract.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs

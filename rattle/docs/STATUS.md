@@ -257,6 +257,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - What the program means as a whole: that the passes on MIR keep it, and that the finished program joins the right functions (M7.7, M7.8).
         27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
         [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
+        (Since then M7.7 added checks of the passes over MIR for ARM64, and 17 crates are left.)
       - The order that other threads see. O3's theorems are about one thread, and of an atomic access they show what it does for that thread.
         The processor's model asks for the barrier after a `CASAL`, so a compare-exchange without it is refused. It was accepted before the model
         asked. That the barrier is enough takes a proof of its own, M7.4, which is open. The processor's model is trusted, as for the baseline.
@@ -275,7 +276,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     it does what its MIR says, its panics and stack overflows included, as one thread sees it, where the runtime's routines that it calls do
     their part. **It isn't about a whole program:** a whole Mac image is M7.5, where no theorem covers a Mac file yet, and where even the one
     for Linux's file leaves out smaller programs with very many pointers in statics; no program has yet been shown to pass through the whole
-    Quick or O3 composition (M7.7, M7.8); the order that other threads see is M7.4; macOS's routines and C are M7.6; and Quick's and O3's
+    Quick or O3 composition, from its MIR to its process (M7.7, M7.8); the order that other threads see is M7.4; macOS's routines and C are M7.6; and Quick's and O3's
     theorems have premises about hidden fields of library types (M7.8).
     For the baseline, `arm64_implements` says it of a program in memory that has what
     [our generator's specification](../compiler/backend/arm64/README.md#what-is-proved) asks, with an example program that meets every
@@ -283,7 +284,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     after the MIR that it's given), each function that they compile has `IsCompiled`, which says the same of a direct call. A function that
     they decline goes to the next generator. `codegen`'s theorem puts the code of any such backend into one image of less than 2 GiB, the
     ELF file of the linker for Linux, which the Mac compiler doesn't write. For a Mac, `mac_objects` says that the objects of a verified
-    program hold its code and statics, by the baseline, not yet that `arm64_implements` applies to them (M7.6). Accepted on GitHub in [run 51808029649](https://github.com/punnerud/rattle-mpe/actions/runs/51808029649),
+    program hold its code and statics, by the baseline or, with `-O3`, of the program that the passes over MIR made of it, by O3,
+    Quick or the baseline; not yet that `arm64_implements` applies to them (M7.6). Accepted on GitHub in [run 51808029649](https://github.com/punnerud/rattle-mpe/actions/runs/51808029649),
     with 0 faults. It takes the steps whose input didn't change from earlier runs, and GitHub marks such a run as failed on purpose:
     only a full check of one commit ends green.
   - [x] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
@@ -291,7 +293,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **The tick is about calls between compiled functions**, of all three generators (Quick and native O3 in a `--proved-quick` build):
     arguments in registers and on the stack, the result, the return to the caller, the registers that a callee has to keep (X3, X5 and X12
     to X15) and a stack pointer, X4, that is aligned at each call; compiled code never writes SP. **The limits of M7.2 hold here too:** no
-    whole Mac image (M7.5), no program shown through the whole Quick or O3 composition (M7.7, M7.8), thread order in M7.4, and calls between
+    whole Mac image (M7.5), no program shown through the whole Quick or O3 composition, from its MIR to its process (M7.7, M7.8), thread order in M7.4, and calls between
     C or macOS and Rattle, and how a thread starts, in M7.6.
     These are in the statements of each generator's functions. Registers and spilled values are part of each function's proof. For native
     O3 the search for registers isn't trusted: `check_alloc` checks what it finds, and the passes' theorem says that a function with its
@@ -524,11 +526,23 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         x22 are untouched in between.
       - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
-    and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
-    for the original's O3 passes reuses their proofs unchanged, up to the checked register
-    allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
-    ARM64 words](../tools/arm64-port/M7-o3-target/). The native emitter is proved now too, as M7.1's O3 box says. Open:
-    the passes on MIR that come first, and the way from a function's code to a whole program.
+    and fallback paths preserve behavior.
+    **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
+    program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
+    so where the verified program is safe, as a verified one is, and as one thread sees it. The specializing pass
+    (`specialized`) isn't checked for ARM64.
+    **Instruction selection.** Each function that Quick or O3 compiles has its generator's theorem, as in M7.2. Those theorems
+    have premises about hidden fields of library types (M7.8).
+    **Fallback.** Each function gets O3's, Quick's or the baseline's code, in that order. A build that fails is made again with
+    fewer optimizations, as for Linux. The statement about the objects holds for whichever try succeeded; which one that was is
+    only printed, and no test in CI makes a try fail.
+    Accepted with a store of earlier results, on our Mac, not from nothing.
+    Open: that `arm64_implements` applies to the objects, as its statement takes Linux's table of calls, and so the way from the
+    functions' code to the process of a whole Mac program; the order that other threads see (M7.4); and the file, the runtime's
+    routines in C and the claim about the start, as in M7.5 and M7.6.
+    An earlier experiment, an [ARM64 target](../tools/arm64-port/M7-o3-target/) for the original's O3 passes, reuses their proofs
+    up to the checked register allocation for integer sums, comparisons and branches, and proves two small functions down to
+    their ARM64 words. The compiler doesn't use it.
     Extend the [arithmetic proofs](../tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](../tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
     show how to find a candidate in Clang output and check the corresponding
@@ -543,13 +557,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `macho_image` (M7.5).
     The proof is about every file that our linker and `macho_image` make of them. The encoder that the compiler uses isn't in it,
     and neither are programs that call the system for anything but their end.
-    For Quick and O3, the crates that turn proved functions into a program (`specializing`, `specialized` and `backend`)
-    aren't checked for ARM64: their statements are about an x86 process on Linux. So it isn't shown yet that the right
-    functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
-    Nor is it shown for ARM64 that folding reads of constant statics, which runs before Quick,
-    [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown). It's proved which reads it may replace, and by what.
-    In all, [27 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
-    that optimize MIR.
+    The crates that turn proved functions into a program for Linux (`specializing`, `specialized` and `backend`) aren't checked
+    for ARM64: their statements are about an x86 process on Linux. A Mac build doesn't use them. `mac_objects` says what its
+    objects hold, also where one generator hands over to the next, and of statics and thread locals, but not yet what the
+    process of such a program does.
+    Folding reads of constant statics is one of the passes that `mac_objects`' theorem covers for a Mac's `-O3` build. What the
+    original proves of it for an executable [isn't shown for ARM64](../compiler/backend/arm64/README.md#what-isnt-shown).
+    In all, [17 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only. Of the passes over
+    MIR, `specialized` is one of them, and `inlined`, `recurred`, `pruned`, `one_thread` and `rewrite_theory` are checked in part.
     Open too: the theorems of the compiler's crates have premises about hidden fields of library types, which a verdict of the compiler
     would supply. None is made for ARM64. And those theorems are about the sources as for `x86_64-linux`, while the compiler for Macs is
     built [for `aarch64-macos`](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
