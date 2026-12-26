@@ -473,8 +473,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     one thread. A panic with a message of `core`'s is covered, and a failed one is told as `EIO` whatever macOS
     answered.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
-    of every function of every crate of the program, also those that `main` can't reach, so **every program that links
-    `std` gets "no" today, `println` included**.
+    of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
+    no uncovered call gets "yes" (`println!` does), one that starts a thread gets "no: starting a thread", one that writes
+    a file "no: the call `writev`", and one that calls `pread` "no: the call `pread`". **"Yes" says that the calls are
+    covered, not that a theorem about the whole program applies to the file that was built**: the premises about the
+    build and the link aren't met yet.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
