@@ -93,6 +93,24 @@ from native.List use drop, length, length-append
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
+from Rattle.arm64_darwin.specs.Behaves use Behaves, answer_of_row, row_of, symbol_of_row
+from Rattle.arm64_darwin.specs.ByName use int_answer
+from Rattle.arm64_darwin.specs.Lemmas.NamedProgram use IsBuilt, abi_at
+from Rattle.arm64_darwin.specs.Lemmas.NamedServing use HasReportFor, HasRoutineFor
+from Rattle.arm64_darwin.specs.Reporting use report_symbol
+from Rattle.arm64_darwin.specs.System use break_word, exits, symbol_of
+from RattleDenotation.Operations use Builtin
+from RattleFunction.Processor use overflow, panic
+from RattleInstances.Behavior use IsSafe, MayReach, Source
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleThreads.Machine use Label
+from RattleThreads.Runs use FollowsSource, ProcessSteps
+from X86.Std.List use ◌∈◌
+from Rattle.arm64_darwin.specs.Lemmas.Composed use every_run_from_dyld, FromDyld, IsFresh, main_process
+use Rattle.arm64_darwin.specs.Lemmas.Landed
+use RattleMacos.Calls as Table
 
 -- A word written again where it stands changes nothing.
 mod _ (count at word : ℕ) (bytes : ℕ → ℕ) where
@@ -594,3 +612,62 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               the_host layouts pages cpu)
           (ap (λ (copy : ℕ). range (floor - at.size) (at.size + copy)) (sym copy_is))
           ready
+
+    -- ## The chain from `dyld` to the source, with `prepared` proved
+    --
+    -- `Composed.every_run_from_dyld` at the layouts and the host above. What it still takes of the program built is here, and
+    -- `fits` (the page that the start wrote isn't above the configured stack size) is asked of the run's own `main`.
+    abbrev pub declared : Source
+    declared = declaring source choices.tables.copies
+
+    mod _
+        (uses : String → Bool)
+        (built : (place : layouts.Place) → IsBuilt {quiet = quiet} {interface = interface} the_host declared layouts place)
+        (of_macos : declared.program.system_calls ≡ macos_calls)
+        (no_pread : uses "pread" ≡ false)
+        (no_listed : (row : Table.Row) → row ∈ Table.listing → uses row.name ≡ false)
+        (keeps : (operation : Builtin) → MayReach declared operation
+            → may_perform (record { calls = uses; asks = false }) (inl operation) ≡ true)
+        (overflows : (place : layouts.Place) (pc : ℕ)
+            → (layouts.build place).host.image.entry overflow ≡ some pc
+            → HasWord (layouts.build place).host.image pc break_word)
+        (panics : (place : layouts.Place) (pc : ℕ)
+            → (layouts.build place).host.image.entry panic ≡ some pc
+            → HasWord (layouts.build place).host.image pc 0)
+        (rows : (place : layouts.Place) (name : String) (row : Table.Row) → uses name ≡ true
+            → row_of name ≡ some row
+            → HasRoutineFor quiet (layouts.build place).host.image it.process.address_of name
+                (answer_of_row row) (symbol_of_row row))
+        (exit : (place : layouts.Place) → uses "exit" ≡ true
+            → HasRoutineFor quiet (layouts.build place).host.image it.process.address_of "exit" int_answer
+                (symbol_of exits))
+        (reports : (place : layouts.Place) → uses "report" ≡ true
+            → HasReportFor (layouts.build place).host.image it.process.address_of)
+        (report_room : (sp : ℕ) → MayCall quiet it.may_call sp → uses "report" ≡ true
+            → it.may_call report_symbol sp ≡ true)
+        (room : (sp : ℕ) → MayCall quiet it.may_call sp → (name : String) (row : Table.Row)
+            → uses name ≡ true → row_of name ≡ some row → it.may_call (symbol_of_row row) sp ≡ true)
+        -- macOS, assumed.
+        (darwin : (place : layouts.Place)
+            → IsDarwin (abi_at {quiet = quiet} {interface = interface} the_host declared layouts place) (layouts.build place).host.kernel
+                (layouts.build place).host.image it.process.address_of it.may_call)
+        (behaves : (place : layouts.Place)
+            → Behaves uses {quiet = quiet} (abi_at {quiet = quiet} {interface = interface} the_host declared layouts place)
+                (layouts.build place).host.kernel it.process.address_of it.may_call)
+        (assumed : (place : layouts.Place)
+            → IsAssumedBeyond (abi_at {quiet = quiet} {interface = interface} the_host declared layouts place) (layouts.build place).host.kernel
+                it.process.address_of it.may_call)
+        (safe : IsSafe declared)
+        where
+      pub built_run_from_dyld :
+          {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}
+          → {labels : List Label}
+          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it first
+          → ProcessSteps (start_host quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it) first labels last
+          → FromDyld quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it
+              (λ now booted. booted.at_main.page ≤ declared.config.stack_size → FollowsSource the_host declared
+                (main_process quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it booted))
+              first last
+      built_run_from_dyld fresh steps =
+          every_run_from_dyld quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host declared layouts it uses built of_macos no_pread no_listed keeps overflows panics rows exit reports report_room room darwin behaves assumed safe
+            (λ now booted small. prepared_at_main now booted small) fresh steps
