@@ -60,6 +60,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - f89c3f3f, a7864f0b, 42205ccf and 9dbaa216 by AlxcBTW: a module that passes another on whole lists that module's axioms (row C104). The hunk of a7864f0b in `elab/forms/grind/told.rs` was not taken.
 - b206abcf by AlxcBTW: the proved kernel clears the memo of opened faces in every task, and notes the reads of definition 0 (`kernels/proved`).
 - 7fee747e by Artem MELNYK and 6559578b by AlxcBTW: readers of numbers refuse one with more bits than fit instead of cutting them off (`antt-bytes`, `antt-tree`, `antt-text`, `antt-values`, the rank in `kernels/proved`).
+- 0beae89562 by manelsen, with its command-line test a760ee45, af6a559f and 7375ec61 by AlxcBTW: a qualified operator that a type's member covers is refused (row E269; GHSA-cgf7-hf6v-rpwr). Upstream adapted it from Open Rattle, pull request 1930, by manelsen.
 
 ## Other works
 
