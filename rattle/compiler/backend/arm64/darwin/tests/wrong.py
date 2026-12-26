@@ -539,6 +539,48 @@ premises = {*solved, "a first thread's room that nothing promises",
             "a new thread's room that nothing promises",
             "the code may write the word at its SP", "the code may write C's registers in the frame"}
 
+# The bridge to `prepared`.
+ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"
+wrong["layouts that tell the kernel of no thread"] = (ML,
+    ('          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) place.threads (size_ok place) (fits_at place choices.tables.copies) has_tables choices.tables.copies\n\n',
+     '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) place.threads (size_ok place) (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
+     '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) place.threads (size_ok place) (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
+     '                          (noted_at arguments variables place.floor) (main_end place)\n                          place.threads (size_ok place) (fits_at place choices.tables.copies)\n                          has_tables choices.tables.copies)\n',
+     '              Placed.told can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) place.threads\n                (size_ok place)\n\n',
+     '              Placed.is_finished can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) place.threads\n                (size_ok place) (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
+     '              Placed.told_is_prepared can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) place.threads\n                (size_ok place) (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
+     '                let told_is : told address\n                    ≡ with_size (at + 16) place.threads\n                        (told_ram at (2 ^ 28) filled) address =\n                  ap (λ (entries : List Entry).\n                      with_size (address_in the_image (Symbol.Runtime Settings) + 16) place.threads\n                        (told_ram (address_in the_image (Symbol.Runtime Settings)) (2 ^ 28)\n',
+     '                  ∙ ap (λ (found : ℕ).\n                        with_size (found + 16) place.threads\n                          (told_ram found (2 ^ 28)\n',
+     '                  ∙ ap (λ (found : ℕ).\n                        with_size (at + 16) place.threads\n                          (told_ram at (2 ^ 28)\n',
+     '                    real_is ∙ settled address in_settings\n                    ∙ sym (told_is\n                        ∙ ap (λ (bytes : ℕ → ℕ). bytes address)\n                            (Placed.size_written (at + 16) place.threads (told_ram at (2 ^ 28) filled)\n                              has_size)\n                        ∙ stored_is_pointwise 8 (at + 16) place.threads _ _ address refl\n                        ∙ settings_held at (2 ^ 28) place.threads filled address inside))\n                  λ no_settings.\n',
+     '                      told_is\n                      ∙ Placed.size_keeps (at + 16) place.threads _ address\n                          (grind_qf only (no_settings))\n'),
+    ('          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) 0 omega (fits_at place choices.tables.copies) has_tables choices.tables.copies\n\n',
+     '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) 0 omega (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
+     '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) 0 omega (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
+     '                          (noted_at arguments variables place.floor) (main_end place)\n                          0 omega (fits_at place choices.tables.copies)\n                          has_tables choices.tables.copies)\n',
+     '              Placed.told can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) 0\n                omega\n\n',
+     '              Placed.is_finished can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) 0\n                omega (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
+     '              Placed.told_is_prepared can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) 0\n                omega (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
+     '                let told_is : told address\n                    ≡ with_size (at + 16) 0\n                        (told_ram at (2 ^ 28) filled) address =\n                  ap (λ (entries : List Entry).\n                      with_size (address_in the_image (Symbol.Runtime Settings) + 16) 0\n                        (told_ram (address_in the_image (Symbol.Runtime Settings)) (2 ^ 28)\n',
+     '                  ∙ ap (λ (found : ℕ).\n                        with_size (found + 16) 0\n                          (told_ram found (2 ^ 28)\n',
+     '                  ∙ ap (λ (found : ℕ).\n                        with_size (at + 16) 0\n                          (told_ram at (2 ^ 28)\n',
+     '                    real_is ∙ settled address in_settings\n                    ∙ grind_qf only (told_is, inside))\n                  λ no_settings.\n',
+     '                      told_is\n                      ∙ Placed.size_keeps (at + 16) 0 _ address\n                          (grind_qf only (no_settings))\n'), "agrees_from")
+wrong["a main stack that ends at the copy's first byte"] = (ML, "main_end place = place.floor - 16", "main_end place = place.floor - 0", "is_launched")
+# The exit goes through a stub that loads from memory: `finishes` is told only that memory holds the image outside the
+# page after the program, where the stub's slot may be. It was written over, then.
+wrong["exit's slot written over before exit"] = (BR,
+    ("      (holds : Holds now (image_at place).bytes) where\n",
+     "          let byte = some_byte (start_image.bytes (at + i)) (fixed i inside) in\n          ap (◌% 256)\n            (holds (at + i) byte.0 (byte_up place (at + i) byte.0 byte.1)\n",
+     "(near_up place it.process.bytes last.bytes",
+     "                holds it.linking.leaves)\n"),
+    ("      (holds : (address n : ℕ) → (image_at place).bytes address ≡ some n\n        → in_range (range (MacLayouts.end_of_program can image arguments variables source.config.stack_size) 4096) address\n          ≡ false\n        → now address ≡ n) where\n",
+     "          let byte = some_byte (start_image.bytes (at + i)) (fixed i inside) in\n          let apart :\n              in_range (range (MacLayouts.end_of_program can image arguments variables source.config.stack_size) 4096) (at + i)\n              ≡ false =\n            grind_qf only (fixed, inside) in\n          ap (◌% 256)\n            (holds (at + i) byte.0 (byte_up place (at + i) byte.0 byte.1) apart\n",
+     "(near_up place it.process.bytes last.bytes",
+     "                (λ address n had _. holds address n had) it.linking.leaves)\n"), "same_at")
+premises.add("exit's slot written over before exit")
+controls["a comment in the bridge"] = (BR, "-- No store waits,", "-- No store is waiting,")
+
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
 proof.logic()
