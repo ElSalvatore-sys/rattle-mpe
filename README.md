@@ -125,6 +125,8 @@ the kernel or the processor: both are trusted, on Linux and on macOS alike. What
 > This is a research preview. Neither Rattle nor this port is security audited, so don't use it for deployment, or to verify
 > untrusted or malicious code.
 
+**Is Rattle MPE useful to you?** A star on GitHub helps others find it. Thank you!
+
 ## License
 
 Copyright 2026 Anthropic PBC
