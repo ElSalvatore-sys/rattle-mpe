@@ -118,6 +118,10 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 | the premises `loaded`, `counts`, `counts_writable`, `writable_is_read`, `sizes_fit` | the loading of the file | met by the instance only |
 | the premise `prepared` | our compiler and linker | NOT met, to be proved |
 | the premises `built`, `routines`, `traps`, `keeps`, `room`, `of_macos`, `safe` | as `NamedProgram.antt`'s table | as there |
+| `page_routines` (the words of the five routines of pages, waiting and waking, and their calls of libSystem) | `IsMacRuntime.map`, `.unmap`, `.remap`, `.wait`, `.wake` and the link (`NamedLinkedPages.antt`) | proved of a linked program; not yet put into `NamedMade.antt` |
+| `has_threads` | macOS | assumed |
+| `guards` (`guard = 16384`), `frees` (`freed = freed_on_darwin`) | the host that describes a built program (`MacLayouts.antt`) | `frees` is its definition; `guard` is 0 there for a program without threads, to be changed |
+| `page_room` (`HasRoom`) | how `may_call` is chosen | a choice |
 | the premises `may`, `may_room` | how `may_call` is chosen, from the room that `dyld` gives | a choice |
 | the first process (`IsFresh`) | `dyld` | assumed; that nothing is mapped is how a run is read |
 | the premises `is_darwin`, `darwin` | macOS: libSystem's functions that the program calls take and give back what `specs/System.antt`'s rows say, keep SP and the saved registers, and no other word of the program enters the system | assumed |
@@ -168,6 +172,20 @@ is proved for one thread, under premises that no theorem about a built program m
 is to meet each. That the runtime's `report` is the 37 words that are proved (`NamedReport.antt`), and the one call
 that the link fills in, is shown (`report_agrees`, `report_code` and `has_report` of `NamedWords.antt`), as for a call by
 name (`words_agree`, `by_name_code`, `has_named`); that the built file has them there is the link's theorem.
+The premise that no run asks for another call or starts a thread (`keeps`) is met for a program that the build says
+"macOS calls covered by the theorem: yes" of (`check_covered`, `NamedCovered.antt`). The check is of every function of every crate of
+the program, also those that `main` can't reach, so a program that links `std` gets "no". A program may ask for pages (`map_pages`, `unmap_pages`, `remap_pages`),
+and may wait and wake: the runtime's five routines for these are served (`NamedPages.antt`), and `NamedLinkedPages.antt`
+shows that a linked program's words and calls are as they ask.
+
+**Since this, the theorem assumes `HasThreads`** (`specs/Threads.antt`, the text as it was), which is what says that
+macOS answers these calls; before, it assumed nothing of them, and the start alone assumes the narrower `ClosesPages`. Of
+its fields these are used: `serves_map`, `serves_mapping`, `is_mapped` (`task_self_trap` and the mapping call),
+`serves_unmap` (`munmap`), `serves_wait`, `serves_wake_one`, `serves_wake_all`, `serves_yield`, `returns` and
+`keeps_stack`. `serves_create`, `is_created` and `begins`, of a new thread, aren't used; `new_stack_has_room`,
+`serves_close` and `serves_exit` aren't needed by these five routines either. It is also new that the theorem asks of the
+host `guard = 16384` and `freed = freed_on_darwin`, and room on the stack for libSystem (`HasRoom`).
+
 Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
 answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves

@@ -1,0 +1,463 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The five routines of pages, waiting and waking, in a linked program** (`NamedPages.HasPageRoutines`): the runtime's
+-- words are where the linker put them, and the `BL` to each function of libSystem gets to its stub and on to the
+-- address that `dyld` wrote into the table. As `NamedLinked.antt` does for the routines that call by name.
+
+from Arm64.Decode use movz
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use only_low
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use branch_word
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.arm64_darwin.specs.Lemmas.Mapping use map_words
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use
+    HasName, branches, calls_name, routine_at, same_bytes
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets
+from Rattle.arm64_darwin.specs.Lemmas.Remapping use remap_words
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit, both_fit
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use agreed
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_loading.specs.Image use BranchesAreNear
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Machine use load
+from Rattle.base.specs.Text use Text
+from Rattle.object.specs.Code use Code, little_endian, overwrite, relocate, set_bits, word_at
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use
+    MapPages, RemapPages, Runtime, UnmapPages, Wait, Wake, contents-Contents as Kinds,
+    symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use maps_pages, remap_pages, unmaps_pages, waits, wakes
+from Rattle.runtime.specs.Stubs use stub_for
+from Rattle.runtime.specs.Written use bytes_of, code_in, foreign, relocations_in
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, address_of, image_end, image_of, items
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range, range
+from RattleLemmas.Text use codes
+from RattleOwnership.References use RefValue
+from RattleThreads.Buffers use Holds
+from native.List use drop, get_or, length, take
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inr
+from std.Option use Option, bind, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A routine's words with the `BL`s filled in. `BL` as the runtime writes it, before the link: `0x94000000`.
+abbrev one_call : (words : List ℕ) → (at first : ℕ) → List ℕ
+one_call words at first = take at words ++ (first ∷ drop (at + 1) words)
+
+abbrev two_calls : (words : List ℕ) → (at next first second : ℕ) → List ℕ
+two_calls words at next first second =
+    take at words ++ (first ∷ (take (next - at - 1) (drop (at + 1) words) ++ (second ∷ drop (next + 1) words)))
+
+-- ## The runtime's words are these, and these are their references
+
+map_agrees : maps_pages.words ≡ two_calls map_words 12 22 0x94000000 0x94000000
+unfolding native.List.replicate
+map_agrees = refl
+
+map_refers : (main : Symbol)
+    → relocations_in main maps_pages.references
+      ≡ [ branches 48 (foreign (codes "task_self_trap")),
+          branches 88 (foreign (codes "_kernelrpc_mach_vm_map_trap")) ]
+unfolding native.List.replicate
+map_refers _ = refl
+
+unmap_agrees : unmaps_pages.words ≡ one_call unmap_words 29 0x94000000
+unfolding native.List.replicate
+unmap_agrees = refl
+
+unmap_refers : (main : Symbol)
+    → relocations_in main unmaps_pages.references ≡ [ branches 116 (foreign (codes "munmap")) ]
+unfolding native.List.replicate
+unmap_refers _ = refl
+
+remap_agrees : remap_pages.words ≡ remap_words
+unfolding native.List.replicate
+remap_agrees = refl
+
+remap_refers : (main : Symbol) → relocations_in main remap_pages.references ≡ []
+unfolding native.List.replicate
+remap_refers _ = refl
+
+wait_agrees : waits.words ≡ two_calls wait_words 17 19 0x94000000 0x94000000
+unfolding native.List.replicate
+wait_agrees = refl
+
+wait_refers : (main : Symbol)
+    → relocations_in main waits.references
+      ≡ [ branches 68 (foreign (codes "__ulock_wait2")), branches 76 (foreign (codes "sched_yield")) ]
+unfolding native.List.replicate
+wait_refers _ = refl
+
+wake_agrees : wakes.words ≡ one_call wake_words 16 0x94000000
+unfolding native.List.replicate
+wake_agrees = refl
+
+wake_refers : (main : Symbol)
+    → relocations_in main wakes.references ≡ [ branches 64 (foreign (codes "__ulock_wake")) ]
+unfolding native.List.replicate
+wake_refers _ = refl
+
+-- ## The link's filling in
+
+map_filled : (address : Symbol → ℕ) (at : ℕ) (one two : Symbol)
+    → relocate address at [ branches 48 one, branches 88 two ]
+        (code_bytes (two_calls map_words 12 22 0x94000000 0x94000000))
+      ≡ code_bytes (two_calls map_words 12 22
+          (branch_word (at + 48) (address one) % 2 ^ 32)
+          (branch_word (at + 88) (address two) % 2 ^ 32))
+unfolding code_bytes overwrite set_bits little_endian word_at
+map_filled address at one two = λ i.
+    code_bytes (take 12 map_words)
+    ++ (only_low (branch_word (at + 48) (address one)) i
+        ++ (code_bytes (take 9 (drop 13 map_words))
+            ++ (only_low (branch_word (at + 88) (address two)) i ++ code_bytes (drop 23 map_words))))
+
+unmap_filled : (address : Symbol → ℕ) (at : ℕ) (one : Symbol)
+    → relocate address at [ branches 116 one ] (code_bytes (one_call unmap_words 29 0x94000000))
+      ≡ code_bytes (one_call unmap_words 29 (branch_word (at + 116) (address one) % 2 ^ 32))
+unfolding code_bytes overwrite set_bits little_endian word_at
+unmap_filled address at one = λ i.
+    code_bytes (take 29 unmap_words)
+    ++ (only_low (branch_word (at + 116) (address one)) i ++ code_bytes (drop 30 unmap_words))
+
+wait_filled : (address : Symbol → ℕ) (at : ℕ) (one two : Symbol)
+    → relocate address at [ branches 68 one, branches 76 two ]
+        (code_bytes (two_calls wait_words 17 19 0x94000000 0x94000000))
+      ≡ code_bytes (two_calls wait_words 17 19
+          (branch_word (at + 68) (address one) % 2 ^ 32)
+          (branch_word (at + 76) (address two) % 2 ^ 32))
+unfolding code_bytes overwrite set_bits little_endian word_at
+wait_filled address at one two = λ i.
+    code_bytes (take 17 wait_words)
+    ++ (only_low (branch_word (at + 68) (address one)) i
+        ++ (code_bytes (take 1 (drop 18 wait_words))
+            ++ (only_low (branch_word (at + 76) (address two)) i ++ code_bytes (drop 20 wait_words))))
+
+wake_filled : (address : Symbol → ℕ) (at : ℕ) (one : Symbol)
+    → relocate address at [ branches 64 one ] (code_bytes (one_call wake_words 16 0x94000000))
+      ≡ code_bytes (one_call wake_words 16 (branch_word (at + 64) (address one) % 2 ^ 32))
+unfolding code_bytes overwrite set_bits little_endian word_at
+wake_filled address at one = λ i.
+    code_bytes (take 16 wake_words)
+    ++ (only_low (branch_word (at + 64) (address one)) i ++ code_bytes (drop 17 wake_words))
+
+fit_two : (words : List ℕ) (at next first second : ℕ)
+    → AreWords (take at words) → AreWords (take (next - at - 1) (drop (at + 1) words))
+    → AreWords (drop (next + 1) words)
+    → first < 2 ^ 32 → second < 2 ^ 32
+    → AreWords (two_calls words at next first second)
+fit_two words at next first second front middle back one two =
+    both_fit (take at words) _ front
+      (and_word one
+        (both_fit (take (next - at - 1) (drop (at + 1) words)) _ middle (and_word two back)))
+
+fit_one : (words : List ℕ) (at first : ℕ)
+    → AreWords (take at words) → AreWords (drop (at + 1) words) → first < 2 ^ 32
+    → AreWords (one_call words at first)
+fit_one words at first front back one = both_fit (take at words) _ front (and_word one back)
+
+-- ## In the linked program
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (is_near : BranchesAreNear mapped.program.offset (items mapped))
+    (library : Name → ℕ) (is_address : (name : Name) → library name < 2 ^ 64)
+    (cnames : List (RefValue Text))
+    (has_stubs : (j : ℕ) (other : RefValue Text) → j < length cnames
+      → IsIn (items mapped) (stub_for j (get_or cnames j other).now))
+    (is_constant : (a : ℕ) → in_range (range (image_end mapped) 4096) a ≡ true
+      → in_range mapped.constants a ≡ true)
+    (bound : (j : ℕ) (other : RefValue Text) → j < length cnames → j < 512
+      → load 8 (image_end mapped + 8 * j) mapped.ram ≡ library (95 ∷ (get_or cnames j other).now))
+    (has_room : image_end mapped + 8192 ≤ 2 ^ 47) (main : Symbol) where
+  abbrev the_image : Image
+  the_image = image_of mapped space symbol_for
+
+  entry_at : (routine : Routine) (symbol : Symbol) (size : ℕ)
+      → symbol_for routine ≡ some symbol
+      → address_of mapped symbol % 4 ≡ 0
+      → address_of mapped symbol + size ≤ image_end mapped
+      → IsAt (the_image.entry routine) (address_of mapped symbol)
+  unfolding std.Option.bind
+  entry_at routine symbol size is aligned below = record {
+    is_entry = ap (λ found. bind found (λ s. some (address_of mapped s))) is;
+    is_aligned = aligned;
+    is_low = omega only (below, has_room);
+  }
+
+  pub map_is_linked : (it : Definition)
+      → IsIn (items mapped) it
+      → symbol_of it ≡ Symbol.Runtime MapPages
+      → it.contents ≡ Kinds.Code (code_in maps_pages main)
+      → symbol_for Routine.map_pages ≡ some (Symbol.Runtime MapPages)
+      → HasName cnames (codes "task_self_trap")
+      → HasName cnames (codes "_kernelrpc_mach_vm_map_trap")
+      → (base : ℕ) × IsAt (the_image.entry Routine.map_pages) base
+          × HasRoutine the_image base map_words
+          × ((ram : ℕ → ℕ)
+              → Holds ram the_image.bytes
+              → Gets the_image ram (base + 4 * 12) (library (95 ∷ codes "task_self_trap")))
+          × ((ram : ℕ → ℕ)
+              → Holds ram the_image.bytes
+              → Gets the_image ram (base + 4 * 22)
+                  (library (95 ∷ codes "_kernelrpc_mach_vm_map_trap")))
+  unfolding code_bytes little_endian
+  map_is_linked it listed named is is_entry has_task has_map =
+      let symbol : Symbol = Symbol.Runtime MapPages in
+      let code = code_in maps_pages main in
+      let bytes : code.bytes
+          ≡ code_bytes (two_calls map_words 12 22 0x94000000 0x94000000) =
+        ap bytes_of map_agrees ∙ same_bytes (two_calls map_words 12 22 0x94000000 0x94000000) in
+      let refers : code.relocations
+          ≡ [ branches 48 (foreign (codes "task_self_trap")),
+              branches 88 (foreign (codes "_kernelrpc_mach_vm_map_trap")) ] =
+        map_refers main in
+      let long : length code.bytes ≡ 144 = ap length bytes in
+      let placed =
+        routine_at mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+          has_room {symbol = symbol} {code = code} it 144 listed named is long
+          (λ id never. cc only never) in
+      let base = address_of mapped symbol in
+      let at = mapped.program.offset symbol in
+      let one = branch_word (at + 48) (mapped.program.offset (foreign (codes "task_self_trap"))) % 2 ^ 32 in
+      let two =
+        branch_word (at + 88) (mapped.program.offset (foreign (codes "_kernelrpc_mach_vm_map_trap")))
+          % 2 ^ 32 in
+      let words = two_calls map_words 12 22 one two in
+      let done : relocate mapped.program.offset at code.relocations code.bytes ≡ code_bytes words =
+        ap (λ r. relocate mapped.program.offset at r code.bytes) refers
+        ∙ ap (relocate mapped.program.offset at
+              [ branches 48 (foreign (codes "task_self_trap")),
+                branches 88 (foreign (codes "_kernelrpc_mach_vm_map_trap")) ])
+            bytes
+        ∙ map_filled mapped.program.offset at (foreign (codes "task_self_trap"))
+            (foreign (codes "_kernelrpc_mach_vm_map_trap")) in
+      let there : HasWords the_image base words =
+        Routed.words_are mapped space symbol_for {symbol = symbol} code words
+          (it, listed, named, is) done
+          (fit_two map_words 12 22 one two (all_fit (take 12 map_words) refl)
+            (all_fit (take 9 (drop 13 map_words)) refl) (all_fit (drop 23 map_words) refl)
+            (omega only) (omega only))
+          refl in
+      let calls = λ (index at_byte : ℕ) (to : Text) (has : HasName cnames to)
+          (whole : at_byte % 4 ≡ 0) (small : at_byte < 144) (few : index < length code.relocations)
+          (is_the : (other : _) → get_or code.relocations index other ≡ branches at_byte (foreign to))
+          (word : _) (ram : ℕ → ℕ) (holds : Holds ram the_image.bytes).
+        calls_name mapped space symbol_for is_near library is_address cnames has_stubs is_constant
+          bound has_room {symbol = symbol} {code = code} it 144 listed named is placed index at_byte
+          to has whole small few is_the word ram holds in
+      let count : length code.relocations ≡ 2 = ap length refers in
+      (base, entry_at Routine.map_pages symbol 144 is_entry placed.is_aligned placed.is_below,
+        agreed (λ _. 0) 0 map_words words refl there,
+        λ ram holds.
+          inr (calls 0 48 (codes "task_self_trap") has_task refl omega (omega only count)
+            (λ other. ap (λ r. get_or r 0 other) refers)
+            (word_of there 12 omega) ram holds),
+        λ ram holds.
+          inr (calls 1 88 (codes "_kernelrpc_mach_vm_map_trap") has_map refl omega (omega only count)
+            (λ other. ap (λ r. get_or r 1 other) refers)
+            (word_of there 22 omega) ram holds))
+
+  pub unmap_is_linked : (it : Definition)
+      → IsIn (items mapped) it
+      → symbol_of it ≡ Symbol.Runtime UnmapPages
+      → it.contents ≡ Kinds.Code (code_in unmaps_pages main)
+      → symbol_for Routine.unmap_pages ≡ some (Symbol.Runtime UnmapPages)
+      → HasName cnames (codes "munmap")
+      → (base : ℕ) × IsAt (the_image.entry Routine.unmap_pages) base
+          × HasRoutine the_image base unmap_words
+          × ((ram : ℕ → ℕ)
+              → Holds ram the_image.bytes
+              → Gets the_image ram (base + 4 * 29) (library (95 ∷ codes "munmap")))
+  unfolding code_bytes little_endian
+  unmap_is_linked it listed named is is_entry has_unmap =
+      let symbol : Symbol = Symbol.Runtime UnmapPages in
+      let code = code_in unmaps_pages main in
+      let bytes : code.bytes ≡ code_bytes (one_call unmap_words 29 0x94000000) =
+        ap bytes_of unmap_agrees ∙ same_bytes (one_call unmap_words 29 0x94000000) in
+      let refers : code.relocations ≡ [ branches 116 (foreign (codes "munmap")) ] =
+        unmap_refers main in
+      let long : length code.bytes ≡ 4 * length unmap_words = ap length bytes in
+      let placed =
+        routine_at mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+          has_room {symbol = symbol} {code = code} it (4 * length unmap_words)
+          listed named is long (λ id never. cc only never) in
+      let base = address_of mapped symbol in
+      let at = mapped.program.offset symbol in
+      let one = branch_word (at + 116) (mapped.program.offset (foreign (codes "munmap"))) % 2 ^ 32 in
+      let words = one_call unmap_words 29 one in
+      let done : relocate mapped.program.offset at code.relocations code.bytes ≡ code_bytes words =
+        ap (λ r. relocate mapped.program.offset at r code.bytes) refers
+        ∙ ap (relocate mapped.program.offset at [ branches 116 (foreign (codes "munmap")) ]) bytes
+        ∙ unmap_filled mapped.program.offset at (foreign (codes "munmap")) in
+      let there : HasWords the_image base words =
+        Routed.words_are mapped space symbol_for {symbol = symbol} code words
+          (it, listed, named, is) done
+          (fit_one unmap_words 29 one (all_fit (take 29 unmap_words) refl)
+            (all_fit (drop 30 unmap_words) refl) (omega only))
+          refl in
+      let count : length code.relocations ≡ 1 = ap length refers in
+      (base, entry_at Routine.unmap_pages symbol (4 * length unmap_words) is_entry placed.is_aligned placed.is_below,
+        agreed (λ _. 0) 0 unmap_words words refl there,
+        λ ram holds.
+          inr (calls_name mapped space symbol_for is_near library is_address cnames has_stubs
+            is_constant bound has_room {symbol = symbol} {code = code} it (4 * length unmap_words)
+            listed named is placed 0 116 (codes "munmap") has_unmap refl omega (omega only count)
+            (λ other. ap (λ r. get_or r 0 other) refers)
+            (word_of there 29 omega) ram holds))
+
+  pub remap_is_linked : (it : Definition)
+      → IsIn (items mapped) it
+      → symbol_of it ≡ Symbol.Runtime RemapPages
+      → it.contents ≡ Kinds.Code (code_in remap_pages main)
+      → symbol_for Routine.remap_pages ≡ some (Symbol.Runtime RemapPages)
+      → (base : ℕ) × IsAt (the_image.entry Routine.remap_pages) base
+          × HasRoutine the_image base remap_words
+  unfolding code_bytes little_endian
+  remap_is_linked it listed named is is_entry =
+      let symbol : Symbol = Symbol.Runtime RemapPages in
+      let code = code_in remap_pages main in
+      let bytes : code.bytes ≡ code_bytes remap_words =
+        ap bytes_of remap_agrees ∙ same_bytes remap_words in
+      let refers : code.relocations ≡ [] = remap_refers main in
+      let long : length code.bytes ≡ 4 * length remap_words = ap length bytes in
+      let placed =
+        routine_at mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+          has_room {symbol = symbol} {code = code} it (4 * length remap_words)
+          listed named is long (λ id never. cc only never) in
+      let base = address_of mapped symbol in
+      let at = mapped.program.offset symbol in
+      let done : relocate mapped.program.offset at code.relocations code.bytes
+          ≡ code_bytes remap_words =
+        ap (λ r. relocate mapped.program.offset at r code.bytes) refers ∙ bytes in
+      let there : HasWords the_image base remap_words =
+        Routed.words_are mapped space symbol_for {symbol = symbol} code remap_words
+          (it, listed, named, is) done (all_fit remap_words refl) refl in
+      (base, entry_at Routine.remap_pages symbol (4 * length remap_words) is_entry placed.is_aligned placed.is_below,
+        agreed (λ _. 0) 0 remap_words remap_words refl there)
+
+  pub wait_is_linked : (it : Definition)
+      → IsIn (items mapped) it
+      → symbol_of it ≡ Symbol.Runtime Wait
+      → it.contents ≡ Kinds.Code (code_in waits main)
+      → symbol_for Routine.wait ≡ some (Symbol.Runtime Wait)
+      → HasName cnames (codes "__ulock_wait2") → HasName cnames (codes "sched_yield")
+      → (base : ℕ) × IsAt (the_image.entry Routine.wait) base
+          × HasRoutine the_image base wait_words
+          × ((ram : ℕ → ℕ)
+              → Holds ram the_image.bytes
+              → Gets the_image ram (base + 4 * 17) (library (95 ∷ codes "__ulock_wait2")))
+          × ((ram : ℕ → ℕ)
+              → Holds ram the_image.bytes
+              → Gets the_image ram (base + 4 * 19) (library (95 ∷ codes "sched_yield")))
+  unfolding code_bytes little_endian
+  wait_is_linked it listed named is is_entry has_wait has_yield =
+      let symbol : Symbol = Symbol.Runtime Wait in
+      let code = code_in waits main in
+      let bytes : code.bytes ≡ code_bytes (two_calls wait_words 17 19 0x94000000 0x94000000) =
+        ap bytes_of wait_agrees ∙ same_bytes (two_calls wait_words 17 19 0x94000000 0x94000000) in
+      let refers : code.relocations
+          ≡ [ branches 68 (foreign (codes "__ulock_wait2")),
+              branches 76 (foreign (codes "sched_yield")) ] =
+        wait_refers main in
+      let long : length code.bytes ≡ 4 * length wait_words = ap length bytes in
+      let placed =
+        routine_at mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+          has_room {symbol = symbol} {code = code} it (4 * length wait_words)
+          listed named is long (λ id never. cc only never) in
+      let base = address_of mapped symbol in
+      let at = mapped.program.offset symbol in
+      let one = branch_word (at + 68) (mapped.program.offset (foreign (codes "__ulock_wait2"))) % 2 ^ 32 in
+      let two = branch_word (at + 76) (mapped.program.offset (foreign (codes "sched_yield"))) % 2 ^ 32 in
+      let words = two_calls wait_words 17 19 one two in
+      let done : relocate mapped.program.offset at code.relocations code.bytes ≡ code_bytes words =
+        ap (λ r. relocate mapped.program.offset at r code.bytes) refers
+        ∙ ap (relocate mapped.program.offset at
+              [ branches 68 (foreign (codes "__ulock_wait2")),
+                branches 76 (foreign (codes "sched_yield")) ])
+            bytes
+        ∙ wait_filled mapped.program.offset at (foreign (codes "__ulock_wait2"))
+            (foreign (codes "sched_yield")) in
+      let there : HasWords the_image base words =
+        Routed.words_are mapped space symbol_for {symbol = symbol} code words
+          (it, listed, named, is) done
+          (fit_two wait_words 17 19 one two (all_fit (take 17 wait_words) refl)
+            (all_fit (take 1 (drop 18 wait_words)) refl) (all_fit (drop 20 wait_words) refl)
+            (omega only) (omega only))
+          refl in
+      let calls = λ (index at_byte : ℕ) (to : Text) (has : HasName cnames to)
+          (whole : at_byte % 4 ≡ 0) (small : at_byte < 4 * length wait_words)
+          (few : index < length code.relocations)
+          (is_the : (other : _) → get_or code.relocations index other ≡ branches at_byte (foreign to))
+          (word : _) (ram : ℕ → ℕ) (holds : Holds ram the_image.bytes).
+        calls_name mapped space symbol_for is_near library is_address cnames has_stubs is_constant
+          bound has_room {symbol = symbol} {code = code} it (4 * length wait_words) listed named is
+          placed index at_byte to has whole small few is_the word ram holds in
+      let count : length code.relocations ≡ 2 = ap length refers in
+      (base, entry_at Routine.wait symbol (4 * length wait_words) is_entry placed.is_aligned placed.is_below,
+        agreed (λ _. 0) 0 wait_words words refl there,
+        λ ram holds.
+          inr (calls 0 68 (codes "__ulock_wait2") has_wait refl omega (omega only count)
+            (λ other. ap (λ r. get_or r 0 other) refers)
+            (word_of there 17 omega) ram holds),
+        λ ram holds.
+          inr (calls 1 76 (codes "sched_yield") has_yield refl omega (omega only count)
+            (λ other. ap (λ r. get_or r 1 other) refers)
+            (word_of there 19 omega) ram holds))
+
+  pub wake_is_linked : (it : Definition)
+      → IsIn (items mapped) it
+      → symbol_of it ≡ Symbol.Runtime Wake
+      → it.contents ≡ Kinds.Code (code_in wakes main)
+      → symbol_for Routine.wake ≡ some (Symbol.Runtime Wake)
+      → HasName cnames (codes "__ulock_wake")
+      → (base : ℕ) × IsAt (the_image.entry Routine.wake) base
+          × HasRoutine the_image base wake_words
+          × ((ram : ℕ → ℕ)
+              → Holds ram the_image.bytes
+              → Gets the_image ram (base + 4 * 16) (library (95 ∷ codes "__ulock_wake")))
+  unfolding code_bytes little_endian
+  wake_is_linked it listed named is is_entry has_wake =
+      let symbol : Symbol = Symbol.Runtime Wake in
+      let code = code_in wakes main in
+      let bytes : code.bytes ≡ code_bytes (one_call wake_words 16 0x94000000) =
+        ap bytes_of wake_agrees ∙ same_bytes (one_call wake_words 16 0x94000000) in
+      let refers : code.relocations ≡ [ branches 64 (foreign (codes "__ulock_wake")) ] =
+        wake_refers main in
+      let long : length code.bytes ≡ 4 * length wake_words = ap length bytes in
+      let placed =
+        routine_at mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+          has_room {symbol = symbol} {code = code} it (4 * length wake_words)
+          listed named is long (λ id never. cc only never) in
+      let base = address_of mapped symbol in
+      let at = mapped.program.offset symbol in
+      let one = branch_word (at + 64) (mapped.program.offset (foreign (codes "__ulock_wake"))) % 2 ^ 32 in
+      let words = one_call wake_words 16 one in
+      let done : relocate mapped.program.offset at code.relocations code.bytes ≡ code_bytes words =
+        ap (λ r. relocate mapped.program.offset at r code.bytes) refers
+        ∙ ap (relocate mapped.program.offset at [ branches 64 (foreign (codes "__ulock_wake")) ]) bytes
+        ∙ wake_filled mapped.program.offset at (foreign (codes "__ulock_wake")) in
+      let there : HasWords the_image base words =
+        Routed.words_are mapped space symbol_for {symbol = symbol} code words
+          (it, listed, named, is) done
+          (fit_one wake_words 16 one (all_fit (take 16 wake_words) refl)
+            (all_fit (drop 17 wake_words) refl) (omega only))
+          refl in
+      let count : length code.relocations ≡ 1 = ap length refers in
+      (base, entry_at Routine.wake symbol (4 * length wake_words) is_entry placed.is_aligned placed.is_below,
+        agreed (λ _. 0) 0 wake_words words refl there,
+        λ ram holds.
+          inr (calls_name mapped space symbol_for is_near library is_address cnames has_stubs
+            is_constant bound has_room {symbol = symbol} {code = code} it (4 * length wake_words)
+            listed named is placed 0 64 (codes "__ulock_wake") has_wake refl omega (omega only count)
+            (λ other. ap (λ r. get_or r 0 other) refers)
+            (word_of there 16 omega) ram holds))
