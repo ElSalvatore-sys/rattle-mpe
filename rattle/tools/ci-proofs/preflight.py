@@ -223,6 +223,10 @@ def of_prove(prove):
             if found is None: fault(f"{line_of(PROVE, name + ' = ')}: preflight.py doesn't know the shape of {name}. Teach it in edits_of"); break
             for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name not in ("WRONG_PROGRAMS", "WRONG_LIMITS"))
             if found[1] and found[1] not in modules(): fault(f"{row(PROVE, it[0])}: no module is named {found[1]}")
+    # These rows are tried together and judged by the function, so a second row for one leaves neither judged.
+    goals = [goal for _, goal, *_ in getattr(prove, "WRONG_STEPS", ())]
+    for goal in sorted({goal for goal in goals if goals.count(goal) > 1}):
+        fault(f"{line_of(PROVE, 'WRONG_STEPS = ')}: WRONG_STEPS has {goals.count(goal)} rows for {goal}, and takes one for each function")
     for name, (file, pairs) in prove.PROOFS.items(): edit(PROVE, name, file, pairs, True)
     for name, claim in getattr(prove, "MODEL_CLAIMS", {}).items(): lemma(row(PROVE, name), claim, (A + "theory/lemmas/",))
     if (its := set(getattr(prove, "MODEL_CLAIMS", {}))) and its != {name for name, *_ in prove.WRONG_MODEL}: fault(f"{line_of(PROVE, 'MODEL_CLAIMS = ')}: doesn't name the same as WRONG_MODEL")
@@ -420,17 +424,25 @@ def by_itself(what, *words):
 
 
 def of_macos_hash():
-    """The pinned hash of the macOS set, where the generated crate is there: it has to be that of the sources."""
+    """The pinned macOS list, where the generated crate is there: Linux's, with the macOS libraries, as the sources have
+    them, in the place of its RattleSystem."""
     made = f"{ROOT}/rattle/build/compiler/proving/logic-hashes/src/lib.rt"
     if not os.path.isfile(made): return
-    at = f"{ROOT}/rattle/logic/macos/calls/src"
-    names = sorted(os.path.relpath(os.path.join(d, f), at) for d, _, fs in os.walk(at) for f in fs if f.endswith(".antt"))
-    data = b"".join(open(f"{at}/{n}", "rb").read() + b"\0" for n in names)
-    line = " ".join(["RattleMacos", hashlib.sha256(len(data).to_bytes(8, "little") + data).hexdigest(), *names])
-    pinned = re.search(r'pub const MACOS_HASHES: &str = "([^"]*)";', open(made).read())
+    def line(name, library):
+        at = f"{ROOT}/rattle/logic/macos/{library}/src"
+        names = sorted(os.path.relpath(os.path.join(d, f), at) for d, _, fs in os.walk(at) for f in fs if f.endswith(".antt"))
+        data = b"".join(open(f"{at}/{n}", "rb").read() + b"\0" for n in names)
+        return " ".join([name, hashlib.sha256(len(data).to_bytes(8, "little") + data).hexdigest(), *names])
+    text = open(made).read()
+    lists = [re.search(rf'pub const {n}: &str = "([^"]*)";', text) for n in ("HASHES", "MACOS_HASHES")]
     count("pinned macOS set")
-    if not pinned or pinned[1] != line + "\n":
-        fault("rattle/build/compiler/proving/logic-hashes/src/lib.rt: MACOS_HASHES isn't that of rattle/logic/macos/calls/src; generate it again")
+    of_macos = [line("RattleMacos", "calls"), line("RattleMacosSignatures", "signatures"), line("RattleSystem", "system")]
+    expected = None
+    if all(lists):
+        expected = "".join(f"{l}\n" for it in lists[0][1].splitlines()
+                           for l in (of_macos if it.startswith("RattleSystem ") else [it]))
+    if expected is None or lists[1][1] != expected:
+        fault("rattle/build/compiler/proving/logic-hashes/src/lib.rt: MACOS_HASHES isn't Linux's list with rattle/logic/macos as its RattleSystem; generate it again")
 
 
 def look():
