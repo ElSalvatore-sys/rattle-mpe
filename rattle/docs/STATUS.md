@@ -331,7 +331,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
-      piece of the store. The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
+      piece of the store, in turns in which each thread runs after its start (`source_theorem`; `StartsAsAsked` is asked of the same turns). The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
       `closes_nothing`, but only for an image with no word for a closing. No concrete run with `mprotect` is shown to meet it yet.
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).

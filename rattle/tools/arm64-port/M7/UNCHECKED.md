@@ -60,8 +60,8 @@ with their arguments and the room below SP (`Strict.antt`). No program meets all
 - `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
   `MacLayouts`; `computes_none` only for a program with no C of its own.
 - `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
-  **Nothing proves it yet for `write`, `read`, wait, wake, yield or the mapping call.** No concrete host with those words is
-  put together.
+  `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, but **nothing applies it yet to
+  `write`, `read`, wait, wake, yield or the mapping call.** No concrete host with those words is put together.
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
@@ -75,11 +75,12 @@ and are still left to the reader: `to_system` (the stubs above), how a run is cu
 `closes_keep` and `as_origin`. `FromRun`'s control-flow fields, `starts_as` and `closes_keep` don't follow from a run alone:
 that takes an induction along the turns, which isn't designed.
 
-`ClosesKeep` and `StartsAsAsked` are, at the time of writing, asked of every `Allowed` turns, and those let a thread run before
-the call that starts it. Then a real run can falsify them: `main` maps, zeroes and closes a guard at r, later starts a thread
-whose stack reuses addresses so that it covers r, and turns that put that thread's first store between the zeros and the
-closing leave another value at r than the closing stores. Read, not shown in AnTT. A `Starts` gate, as `no_race` has, is
-being made.
+`ClosesKeep` and `StartsAsAsked` are asked only of turns in which each thread runs after the call that starts it (`Starts`, as
+`no_race` is). Until 2026-12-26 they were asked of every `Allowed` turns, and those let a thread run before its start. Then a
+real run can falsify them: `main` maps, zeroes and closes a guard at r, later starts a thread whose stack reuses addresses so
+that it covers r, and turns that put that thread's first store between the zeros and the closing leave another value at r than
+the closing stores. This fault was found by reading and isn't shown in AnTT. What holds of every turns holds of the gated
+ones (`keeps_gated`, `starts_gated`), so no program that met the old premises is lost.
 
 ## From `dyld` to the source on a Mac
 
@@ -106,7 +107,9 @@ source's `main` says. Both accepted with the proof store, not from nothing.
   function only if it is listed as `thunkless` (`codegen/src/compare.rt`); that no verified program calls one is claimed
   there and in `output.rt`, not shown here. A program has no `breakpoint()` to call: the function of that name in
   `runtime/src/lib.rt` is private, and makes the x86-64 `_overflow`.
-- One thread only. The theorem of threads (`source_theorem`, with its premise `ClosesKeep`) isn't put on the start.
+- `every_run_from_dyld` speaks of one thread. `threads_chain_from_dyld` (`AtMainThreads.antt`) joins the run from `dyld` with
+  the theorem of threads at the `main` that it got to. It takes that theorem's premises, which no program meets, and
+  `prepared` over the looser host.
 
 | Premise | Who is to meet it | State |
 | --- | --- | --- |
