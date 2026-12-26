@@ -25,8 +25,8 @@ closer, but they are part of the result. Blood is level with Rust on most progra
 
 In the safety cases below, Rattle's Rust dialect stops or refuses what Rust with overflow checks does. **Plain
 Rattle built without `--prove` does not detect an index out of range, an integer overflow or a division by zero:**
-it relies on proofs that such a build does not make. No language here detects the three raw-pointer faults at
-run time or when compiling.
+it relies on proofs that such a build does not make. With `--prove`, each of those is refused before the program
+exists, as are the three raw-pointer faults, which no language here detects when running or compiling.
 <!-- end:short -->
 
 ![CPU cycles compared with Rust, per program, for Rattle MPE -O3 and Blood](assets/benchmarks.svg)
@@ -250,19 +250,23 @@ Counted on an Apple M3 Pro, 10 seeds. Rust's column is the median of its cycles 
 The same small faults in each language. Every cell was run; the programs are in
 [`bench-native/safety/`](../bench-native/safety/).
 
+The last column is `rattle-prove --prove-only` on a small function for the fault and on its correct form
+(`safety/proof/*_ok.rt`): each faulty one is refused and each correct one accepted, with one line that lets the
+default tactic try every goal (`proofs/Lib.antt`). The three faults that the compiler already refuses need no proof.
+
 <!-- begin:safety -->
 | Fault | Rust release | Rust, overflow checks | Blood | Rattle, Rust dialect, not proved | Plain Rattle, not proved | Plain Rattle, `--prove` |
 |---|---|---|---|---|---|---|
-| Index out of range | stopped at run time | stopped at run time | stopped at run time | stopped at run time | **undetected** | not run |
-| Integer overflow | **undetected** | stopped at run time | stopped at run time | stopped at run time | **undetected** | not run |
-| Division by zero | stopped at run time | stopped at run time | stopped at run time | stopped at run time | **undetected** | not run |
-| Unwrap of nothing | stopped at run time | stopped at run time | stopped at run time | stopped at run time | stopped at run time | not run |
+| Index out of range | stopped at run time | stopped at run time | stopped at run time | stopped at run time | **undetected** | refused by the proof |
+| Integer overflow | **undetected** | stopped at run time | stopped at run time | stopped at run time | **undetected** | refused by the proof |
+| Division by zero | stopped at run time | stopped at run time | stopped at run time | stopped at run time | **undetected** | refused by the proof |
+| Unwrap of nothing | stopped at run time | stopped at run time | stopped at run time | stopped at run time | stopped at run time | refused by the proof |
 | Reference kept while the vector grows | refused when compiling | refused when compiling | refused when compiling | refused when compiling | refused when compiling | refused when compiling |
 | Data race | refused when compiling | refused when compiling | refused when compiling | refused when compiling | refused when compiling | refused when compiling |
 | Read of a variable never set | refused when compiling | refused when compiling | refused when compiling | refused when compiling | refused when compiling | refused when compiling |
-| Use after free, raw pointer | **undetected** | **undetected** | **undetected** | **undetected** | **undetected** | not run |
-| Data race, raw pointer | **undetected** | **undetected** | **undetected** | **undetected** | **undetected** | not run |
-| Read of uninitialised memory, raw pointer | **undetected** | **undetected** | **undetected** | **undetected** | **undetected** | not run |
+| Use after free, raw pointer | **undetected** | **undetected** | **undetected** | **undetected** | **undetected** | refused by the proof |
+| Data race, raw pointer | **undetected** | **undetected** | **undetected** | **undetected** | **undetected** | refused by the proof |
+| Read of uninitialised memory, raw pointer | **undetected** | **undetected** | **undetected** | **undetected** | **undetected** | refused by the proof |
 <!-- end:safety -->
 
 ## Method
@@ -333,6 +337,7 @@ The algorithm and the data are the same. These are the places where the language
   machines are to come.
 - **Libraries and runtimes are measured with the compilers:** hashmap, sort, trees, queue and files depend much
   on them.
+- **The proof column is about single small functions**, not whole programs.
 - **No proofs in the measured builds**, and no Quick column.
 - **Young software.** Blood is a pre-alpha and Rattle MPE's `-O3` is new; either may change these figures soon.
 - **Tuning for benchmarks:** `compiler/` and `std/` of Blood v0.0.23 were searched for code that recognises
