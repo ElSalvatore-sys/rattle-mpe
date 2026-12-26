@@ -22,4 +22,10 @@ if ! build runtime && grep -qF "$said" "$work/runtime.log"; then
 else
   cat "$work/runtime.log" >&2; echo 'FAIL: a name that the runtime calls was not refused'; failed=1
 fi
+said='the program defines `pthread_attr_destroy`, a function of libSystem that the Mac runtime calls'
+if ! build halves && grep -qF "$said" "$work/halves.log"; then
+  echo 'PASS: a name that the C files call is refused'
+else
+  cat "$work/halves.log" >&2; echo 'FAIL: a name that the C files call was not refused'; failed=1
+fi
 exit $failed

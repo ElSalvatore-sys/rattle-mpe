@@ -42,8 +42,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `#[unsafe(no_mangle)]` or `#[export_name]` under the name of a function that the Mac runtime calls (such as
     `getrlimit`, `write` or `mmap`) got the runtime's own calls: the program could die as it started. rustc keeps
     the two apart and runs the same program as written. The link now refuses such a name
-    ([test](../tests/rattle-mac/export-names.sh)); other names, `malloc` among them, are still allowed. Not covered:
-    the functions that only the runtime's C files (`shim.c`, `threads.c`) call.
+    ([test](../tests/rattle-mac/export-names.sh)); other names, `malloc` among them, are still allowed. So does `build.sh`, for
+    the names that only the runtime's C files (`shim.c`, `threads.c`) call: it compares their objects' undefined names
+    with what the program defines. An allocator of the program's own (`malloc`, `free`) is allowed.
 - [x] **M6**. Extend optimized ARM64 code generation and compare results with
   baseline before enabling it by default. The [native regression suite](../tools/arm64-port/M6-native/#regression-checkpoint)
   passed on 22 December. Baseline remains the default.

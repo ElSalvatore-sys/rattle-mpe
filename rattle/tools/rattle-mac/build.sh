@@ -765,6 +765,18 @@ while read -r half symbol from; do
   halves+=("$mac/${half%.c}.o")
   say "C half: $half, asked for by $symbol in $from"
 done <<< "$halves_need"
+# A linked half's calls go to a definition of the program's, if it has one of that name. The link refuses the names that
+# the runtime calls from its own code; these are the ones that only the C halves call, as the objects say. A program may
+# have an allocator of its own, as C allows.
+if [ ${#halves[@]} != 0 ]; then
+  nm -gUj "$linked" > "$work/halves-defined.txt" && nm -uj "${halves[@]}" > "$work/halves-called.txt" ||
+    die "nm could not read the objects"
+  taken=$(grep -Fx -f "$work/halves-defined.txt" "$work/halves-called.txt" | grep -vx -e _malloc -e _free | head -1)
+  if [ -n "$taken" ]; then
+    echo "error: the program defines \`${taken#_}\`, a function of libSystem that the Mac runtime calls; give it another name" >&2
+    exit 1
+  fi
+fi
 if [ $self_link = 0 ]; then
   ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
