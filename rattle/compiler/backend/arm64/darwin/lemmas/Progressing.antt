@@ -1,0 +1,487 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run that gives the thread its turns doesn't stay in the start**, of the judgment of `Early.antt`. The judgment is
+-- an inductive one, and its ranks (`bound_of`) drop at each step that moves the thread. So a fair run gets to `Arrived`,
+-- or gives up, or is at some time with the kernel in a `write` that `may_hang` says may never return, which is a
+-- refusal's. This is the original's `stops_from` (`Beginning.antt`), over the start's ranks.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use HangingCalls, overflowed
+from RattleDarwin.Words use int
+from RattleDenotation.Platform use Event
+from RattleFunction.Processor use Cpu, Processor
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Options use any, is_some
+from RattleThreads.Kernel use
+    Service, advises, claims_stack, closes, discards, ends_process, ends_thread, finds_transfer, found_in, maps,
+    reads_size, remaps, sets_up, starts_thread, transfers, unmaps, waits, wakes, yields
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Phase, Process, ProcessStep, Task, UserStep, abandoned, absent, acts, advancing, answered, asking,
+    asleep, begins, by_kernel, by_user, copying, enters, entered, executing, flushes, flushes_early, holding, in_kernel,
+    leaves, ready, replies, resumes, retires, sends, withdrawn, working
+from RattleThreads.Proofs.Forward use IsAccessible, accessible
+from RattleThreads.Proofs.Solo.Ranks use
+    Bound, IsLower, IsUnder, Rank, above, ranks_are_well_founded
+from RattleThreads.Runs use
+    FairRun, ProcessSteps, is_advance_of, may_stay, stays, then_steps
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    HasArrived, Heard, IsDoing, IsStarting, Judged, has_given_up, is_as_far, is_closer, MayStart, Outcome, Refusal, Shown, Walked, is_heard, message,
+    no_other_step, on_main_step, write_row
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} {host : Host processor} where
+  -- What a request's words are doesn't change whether it shows.
+  heard_kept : (service : Service) (bytes : ℕ → ℕ) → is_heard (found_in bytes service) ≡ is_heard service
+  heard_kept (maps _) _ = refl
+  heard_kept (unmaps _) _ = refl
+  heard_kept (remaps _ _) _ = refl
+  heard_kept (advises _) _ = refl
+  heard_kept (discards _) _ = refl
+  heard_kept (closes _) _ = refl
+  heard_kept starts_thread _ = refl
+  heard_kept ends_thread _ = refl
+  heard_kept (ends_process _) _ = refl
+  heard_kept (waits _ _ _) _ = refl
+  heard_kept (wakes _ _) _ = refl
+  heard_kept yields _ = refl
+  heard_kept (transfers _) _ = refl
+  heard_kept (finds_transfer _) _ = refl
+  heard_kept (sets_up _) _ = refl
+  heard_kept (reads_size _ _) _ = refl
+  heard_kept (claims_stack _) _ = refl
+
+  -- ## The refusal's `write`
+
+  -- The main thread's task is with a service that shows something.
+  abbrev pub is_writing : Task processor → Bool
+  is_writing (in_kernel _ service _) = is_heard service
+  is_writing _ = false
+
+  -- It is inside `write(2, …)` of one of the start's three texts.
+  pub record IsInWrite (now : Process processor) : Type 0 where
+    pub words : List ℕ
+    pub count : ℕ
+    pub which : Refusal words count
+    pub registers : processor.Registers
+    pub x : ℕ → ℕ
+    pub phase : Phase
+    pub is_there : now.tasks 0 ≡ in_kernel registers (transfers (write_row x)) phase
+    pub is_file : x 0 ≡ 2
+    pub size : x 2 ≡ length (message words count)
+
+  -- What `may_hang` is asked of it: the file and the text's length.
+  abbrev pub write_of : (words : List ℕ) (count : ℕ) → HangingCalls → Bool
+  write_of words count may_hang = may_hang "write" [ int 2, length (message words count) ]
+
+  -- Only the two calls that send append to the trace.
+  pub trace_grows : {now : Process processor} {id : ℕ} {registers : processor.Registers} {service : Service}
+      {phase next : Phase} {after : Process processor}
+      → KernelStep host now id registers service phase next after
+      → (after.trace ≡ now.trace) ⊎ ((event : Event) × (after.trace ≡ now.trace ++ [ event ]))
+  trace_grows sends = inr (_, refl)
+  trace_grows (replies _ _ _ _ _ _ _ _ _) = inr (_, refl)
+  trace_grows _ = inl refl
+
+  pub keeps_shown : {now : Process processor} {id : ℕ} {after : Process processor} {label : Label}
+      → ProcessStep host now id label after
+      → ¬ (now.trace ≡ [])
+      → ¬ (after.trace ≡ [])
+  keeps_shown (by_user _ move) shown = λ empty. shown (sym (user_keeps _ _ _ _ _ move) ∙ empty)
+    where
+      user_keeps : (now : Process processor) (id : ℕ) (task : Task processor) (label : Label)
+          (after : Process processor)
+          → UserStep host now id task label after
+          → after.trace ≡ now.trace
+      user_keeps _ _ _ _ _ (begins _) = refl
+      user_keeps _ _ _ _ _ (acts _ _ _) = refl
+      user_keeps _ _ _ _ _ (retires _ _ _ _) = refl
+      user_keeps _ _ _ _ _ (enters _) = refl
+      user_keeps _ _ _ _ _ (resumes _) = refl
+      user_keeps _ _ _ _ _ leaves = refl
+  keeps_shown (by_kernel _ move) shown = λ empty. elim (trace_grows move) [
+    | inl same ↦ shown (sym same ∙ empty)
+    | inr (event, grown) ↦ longer _ event (sym grown ∙ empty)
+  ]
+    where
+      longer : (trace : List Event) (event : Event) → ¬ (trace ++ [ event ] ≡ [])
+      longer [] _ never = absurd (cc only never)
+      longer (_ ∷ _) _ never = absurd (cc only never)
+  keeps_shown (flushes _ _ _) shown = shown
+  keeps_shown (flushes_early _ _ _ _ _ _) shown = shown
+
+  pub keeps_shown_on : {now last : Process processor} {labels : List Label}
+      → ProcessSteps host now labels last
+      → ¬ (now.trace ≡ [])
+      → ¬ (last.trace ≡ [])
+  keeps_shown_on stays shown = shown
+  keeps_shown_on (then_steps _ _ move rest) shown = keeps_shown_on rest (keeps_shown move shown)
+
+  pub joins : {first middle last : Process processor} {before after : List Label}
+      → ProcessSteps host first before middle
+      → ProcessSteps host middle after last
+      → ProcessSteps host first (before ++ after) last
+  joins stays rest = rest
+  joins (then_steps id running move more) rest = then_steps id running move (joins more rest)
+
+  pub stays_ended : {now last : Process processor} {labels : List Label}
+      → ProcessSteps host now labels last
+      → now.ended ≡ some overflowed
+      → now ≡ last
+  stays_ended stays _ = refl
+  stays_ended (then_steps _ is_running _ _) ended = absurd (none-ne-some _ (sym is_running ∙ ended))
+
+  mod _ (may : MayStart host) (Arrived : (mapped : ℕ → Bool) → Cpu processor.Registers → Type 0) where
+    mod _ (now : Process processor) (bound : Bound (Outcome host))
+        (holds : IsStarting host may Arrived now bound) where
+      abbrev Main : Task processor → Type 0
+      Main = IsDoing host may Arrived bound now
+
+      writes_in : (task : Task processor) → Main task → now.tasks 0 ≡ task → is_writing task ≡ true
+          → IsInWrite now
+      writes_in (ready _) _ _ never = absurd (false≢true never)
+      writes_in (executing _ _) _ _ never = absurd (false≢true never)
+      writes_in absent never _ _ = absurd never
+      writes_in (in_kernel registers service phase) (inl (_, _, _, known, _, _, _, _)) is_task writes =
+          found known
+        where
+          found : {heard : Bool} → Heard host may Arrived service phase now heard → IsInWrite now
+          found (Heard.quiet_one quiet _) = absurd (false≢true (sym quiet ∙ writes))
+          found (Heard.refusing {words = words} {count = count} which x is_it file size _) = record {
+            words = words;
+            count = count;
+            which = which;
+            registers = registers;
+            x = x;
+            phase = phase;
+            is_there = is_task ∙ ap (λ (s : Service). in_kernel registers s phase) is_it;
+            is_file = file;
+            size = size;
+          }
+      writes_in (in_kernel _ _ _) (inr (same, _)) _ writes =
+          absurd (false≢true (sym (ap is_heard same) ∙ writes))
+
+      pub in_write : is_writing (now.tasks 0) ≡ true → IsInWrite now
+      in_write writes = writes_in (now.tasks 0) holds.is_doing refl writes
+
+      -- The kernel may stay only in a `write`, so only there does a turn not move the thread.
+      stuck_only : (registers : processor.Registers) (service : Service) (phase : Phase)
+          → Main (in_kernel registers service phase)
+          → (may_hang : HangingCalls)
+          → may_stay {processor = processor} may_hang (in_kernel registers service phase) ≡ true
+          → is_heard service ≡ true
+      stuck_only _ (transfers _) _ _ _ _ = refl
+      stuck_only _ (maps _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (unmaps _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (remaps _ _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (advises _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (discards _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (closes _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ starts_thread _ _ _ never = absurd (false≢true never)
+      stuck_only _ ends_thread _ _ _ never = absurd (false≢true never)
+      stuck_only _ (ends_process _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ _) (asleep _) (inl (_, _, _, _, _, reachable, _, _)) _ _ = absurd reachable
+      stuck_only _ (waits _ _ _) (asleep _) (inr (_, at)) _ _ = absurd (cc only at)
+      stuck_only _ (waits _ _ none) entered _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) entered _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) working _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) working _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) (answered _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) (answered _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) (holding _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) (holding _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) (asking _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) (asking _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) (copying _ _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) (copying _ _) _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) abandoned _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) abandoned _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ none) withdrawn _ _ never = absurd (false≢true never)
+      stuck_only _ (waits _ _ (some _)) withdrawn _ _ never = absurd (false≢true never)
+      stuck_only _ (wakes _ _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ yields _ _ _ never = absurd (false≢true never)
+      stuck_only _ (finds_transfer _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (sets_up _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (reads_size _ _) _ _ _ never = absurd (false≢true never)
+      stuck_only _ (claims_stack _) _ _ _ never = absurd (false≢true never)
+
+      stays_writing : (task : Task processor) → Main task
+          → (may_hang : HangingCalls) → may_stay {processor = processor} may_hang task ≡ true → is_writing task ≡ true
+      stays_writing (ready _) _ _ never = absurd (false≢true never)
+      stays_writing (executing _ _) _ _ never = absurd (false≢true never)
+      stays_writing absent never _ _ = absurd never
+      stays_writing (in_kernel registers service phase) doing may_hang stays_there =
+          stuck_only registers service phase doing may_hang stays_there
+
+      pub may_stay_writes : (may_hang : HangingCalls) → may_stay {processor = processor} may_hang (now.tasks 0) ≡ true
+          → is_writing (now.tasks 0) ≡ true
+      may_stay_writes may_hang stays_there = stays_writing (now.tasks 0) holds.is_doing may_hang stays_there
+
+      -- And then it is one that `may_hang` says may never return.
+      asked_of : (task : Task processor) → Main task → (may_hang : HangingCalls)
+          → may_stay {processor = processor} may_hang task ≡ true → is_writing task ≡ true
+          → (words : List ℕ) × (count : ℕ) × Refusal words count × (write_of words count may_hang ≡ true)
+      asked_of (ready _) _ _ _ never = absurd (false≢true never)
+      asked_of (executing _ _) _ _ _ never = absurd (false≢true never)
+      asked_of absent never _ _ _ = absurd never
+      asked_of (in_kernel registers service phase) (inl (_, _, _, known, _, _, _, _)) may_hang stays_there writes =
+          found known
+        where
+          found : {heard : Bool} → Heard host may Arrived service phase now heard
+              → (words : List ℕ) × (count : ℕ) × Refusal words count × (write_of words count may_hang ≡ true)
+          found (Heard.quiet_one quiet _) = absurd (false≢true (sym quiet ∙ writes))
+          found (Heard.refusing {words = words} {count = count} which x is_it file size _) =
+              let asked : may_stay {processor = processor} may_hang (in_kernel registers (transfers (write_row x)) phase) ≡ true =
+                subst (λ (s : Service). may_stay {processor = processor} may_hang (in_kernel registers s phase) ≡ true) is_it stays_there in
+              (words, count, which, said phase asked)
+            where
+              said : (at : Phase)
+                  → may_stay {processor = processor} may_hang (in_kernel registers (transfers (write_row x)) at) ≡ true
+                  → write_of words count may_hang ≡ true
+              said (asking _) asked =
+                  subst (λ (n : ℕ). may_hang "write" [ int 2, n ] ≡ true) size
+                    (subst (λ (n : ℕ). may_hang "write" [ int n, x 2 ] ≡ true) file asked)
+              said entered never = absurd (false≢true never)
+              said working never = absurd (false≢true never)
+              said (answered _) never = absurd (false≢true never)
+              said (holding _) never = absurd (false≢true never)
+              said (copying _ _) never = absurd (false≢true never)
+              said abandoned never = absurd (false≢true never)
+              said withdrawn never = absurd (false≢true never)
+              said (asleep _) never = absurd (false≢true never)
+      asked_of (in_kernel _ _ _) (inr (same, _)) _ _ writes =
+          absurd (false≢true (sym (ap is_heard same) ∙ writes))
+
+      pub hanging_is_asked : (may_hang : HangingCalls) → may_stay {processor = processor} may_hang (now.tasks 0) ≡ true
+          → (words : List ℕ) × (count : ℕ) × Refusal words count × (write_of words count may_hang ≡ true)
+      hanging_is_asked may_hang stays_there =
+          asked_of (now.tasks 0) holds.is_doing may_hang stays_there (may_stay_writes may_hang stays_there)
+
+      -- A thread that has shown something and left its `write` doesn't write again: the text is written once.
+      enters_quietly : {set heard : Bool} {origin : Process processor} {registers : processor.Registers}
+          {service : Service}
+          → Judged host Arrived set heard origin registers
+          → heard ≡ true
+          → host.kernel.service_at registers ≡ some service
+          → is_heard service ≡ false
+      enters_quietly (Judged.arrives _ _) shown _ = absurd (false≢true shown)
+      enters_quietly (Judged.gives_up own) _ is =
+          ap is_heard (some-injective _ _ (sym is ∙ own))
+      enters_quietly (Judged.runs_one _ _ may_run _) _ is =
+          absurd (none-ne-some _ (sym (may.requests_are_not_run _ _ may_run) ∙ is))
+      enters_quietly (Judged.asks own quiet_own is_own _ _ _) _ is =
+          ap is_heard (some-injective _ _ (sym is ∙ is_own)) ∙ quiet_own
+      enters_quietly (Judged.says _ _ _ _ _ _ _) shown _ = absurd (false≢true shown)
+
+      said_something : {heard : Bool} → (heard ≡ false → now.trace ≡ []) → ¬ (now.trace ≡ []) → heard ≡ true
+      said_something {heard} silent shown =
+          by_test heard (λ is. is) λ isnt. absurd (shown (silent isnt))
+
+      pub left : {label : Label} {after : Process processor}
+          → ProcessStep host now 0 label after
+          → ¬ (now.trace ≡ [])
+          → is_writing (now.tasks 0) ≡ false
+          → is_writing (after.tasks 0) ≡ false
+      left (by_user is_task (begins _)) _ _ = refl
+      left (by_user is_task (acts _ _ _)) _ _ = refl
+      left (by_user is_task (retires _ _ _ _)) _ _ = refl
+      left (by_user is_task (resumes _)) _ _ = refl
+      left (by_user is_task leaves) _ _ = refl
+      left (by_user is_task (enters {registers} {service} is_service)) shown _ =
+          let ready_to = subst Main is_task holds.is_doing in
+          let quiet : is_heard service ≡ false =
+            enters_quietly ready_to.rest (said_something ready_to.is_silent shown) is_service in
+          heard_kept service _ ∙ quiet
+      left (by_kernel is_task _) _ gone =
+          sym (ap is_writing is_task) ∙ gone
+      left (flushes _ _ _) _ gone = gone
+      left (flushes_early _ _ _ _ _ _) _ gone = gone
+
+    -- ## A run of steps
+
+    -- Where a run from a process that starts has got to, with what its bound has come to.
+    pub data Crossing (bound : Bound (Outcome host)) (labels : List Label) (first last : Process processor)
+        : Type 0 where
+      passed : (before after : List Label) (middle : Process processor) (middle_bound : Bound (Outcome host))
+          → ProcessSteps host first before middle
+          → ProcessSteps host middle after last
+          → IsStarting host may Arrived middle middle_bound
+          → HasArrived host may Arrived middle
+          → Crossing bound labels first last
+      gave_up : last.ended ≡ some overflowed → Shown last.trace → Crossing bound labels first last
+      comes_closer : (smaller : Bound (Outcome host))
+          → IsUnder (Outcome host) smaller bound
+          → IsStarting host may Arrived last smaller
+          → Crossing bound labels first last
+      stands :
+          any (is_advance_of 0) labels ≡ false
+          → IsStarting host may Arrived last bound
+          → Crossing bound labels first last
+
+    under_both : (small middle large : Bound (Outcome host))
+        → IsUnder (Outcome host) small middle
+        → IsUnder (Outcome host) middle large
+        → IsUnder (Outcome host) small large
+    under_both _ _ Bound.least_bound _ never = absurd never
+    under_both small _ (above _ _) under (way, inl same) =
+        (way, inr (subst (IsUnder (Outcome host) small) (sym same) under))
+    under_both small middle (above _ parts) under (way, inr deeper) =
+        (way, inr (under_both small middle (parts way) under deeper))
+
+    pub crosses : {now last : Process processor} {labels : List Label}
+        → ProcessSteps host now labels last
+        → (bound : Bound (Outcome host)) → IsStarting host may Arrived now bound
+        → Crossing bound labels now last
+    crosses stays _ holds = stands refl holds
+    crosses {now} (then_steps (suc n) _ move _) bound holds =
+        absurd (no_other_step host may Arrived now bound holds n move)
+    crosses {now} {last} (then_steps {next = next} {label = label} {labels = labels} zero running move rest) bound holds =
+        elim (on_main_step host may Arrived now bound holds move) [
+          | inl arrived ↦
+              passed [] (label ∷ labels) now bound stays (then_steps 0 running move rest) holds arrived
+          | inr goes ↦ elim goes [
+              | is_closer smaller under after ↦ elim (crosses rest smaller after) [
+                  | passed before more middle mb first second there arrived ↦
+                      passed (label ∷ before) more middle mb (then_steps 0 running move first) second there
+                        arrived
+                  | gave_up ended shown ↦ gave_up ended shown
+                  | comes_closer small deeper it ↦
+                      comes_closer small (under_both small smaller bound deeper under) it
+                  | stands _ it ↦ comes_closer smaller under it
+                ]
+              | is_as_far not_now after ↦ elim (crosses rest bound after) [
+                  | passed before more middle mb first second there arrived ↦
+                      passed (label ∷ before) more middle mb (then_steps 0 running move first) second there
+                        arrived
+                  | gave_up ended shown ↦ gave_up ended shown
+                  | comes_closer small under it ↦ comes_closer small under it
+                  | stands not_later it ↦ stands (λ i. not_now i || not_later i) it
+                ]
+              | has_given_up ended shown ↦
+                  let same : next ≡ last = stays_ended rest ended in
+                  gave_up (subst (λ (p : Process processor). p.ended ≡ some overflowed) same ended)
+                    (subst (λ (p : Process processor). Shown p.trace) same shown)
+            ]
+        ]
+
+    -- A thread that has left its `write` stays out of it, while it is still starting.
+    pub stays_left : {now last : Process processor} {labels : List Label}
+        → ProcessSteps host now labels last
+        → (bound : Bound (Outcome host)) → IsStarting host may Arrived now bound
+        → ¬ (now.trace ≡ [])
+        → is_writing (now.tasks 0) ≡ false
+        → ((end : Bound (Outcome host)) × IsStarting host may Arrived last end × (is_writing (last.tasks 0) ≡ false))
+          ⊎ (last.ended ≡ some overflowed)
+    stays_left stays bound holds _ gone = inl (bound, holds, gone)
+    stays_left {now} (then_steps (suc n) _ move _) bound holds _ _ =
+        absurd (no_other_step host may Arrived now bound holds n move)
+    stays_left {now} {last} (then_steps {next = next} zero running move rest) bound holds shown gone =
+        let shown_next = keeps_shown move shown in
+        let gone_next = left now bound holds move shown gone in
+        elim (on_main_step host may Arrived now bound holds move) [
+          | inl (_, _, _, _, silent, _) ↦ absurd (shown silent)
+          | inr goes ↦ elim goes [
+              | is_closer smaller _ after ↦ stays_left rest smaller after shown_next gone_next
+              | is_as_far _ after ↦ stays_left rest bound after shown_next gone_next
+              | has_given_up ended _ ↦
+                  inr (subst (λ (p : Process processor). p.ended ≡ some overflowed) (stays_ended rest ended) ended)
+            ]
+        ]
+
+    -- ## A fair run
+
+    mod _ {may_hang : HangingCalls} (run : FairRun host may_hang) where
+      -- Where it gets to from the time `from`.
+      pub data Comes (from : ℕ) : Type 0 where
+        arrives_at : (time : ℕ) → from ≤ time → (before after : List Label) (middle : Process processor)
+            → (bound : Bound (Outcome host))
+            → ProcessSteps host (run.state time) before middle
+            → ProcessSteps host middle after (run.state (suc time))
+            → IsStarting host may Arrived middle bound
+            → HasArrived host may Arrived middle
+            → Comes from
+        gives_up_at : (time : ℕ) → from ≤ time
+            → (run.state time).ended ≡ some overflowed
+            → Shown (run.state time).trace
+            → Comes from
+        hangs_at : (time : ℕ) → from ≤ time → (bound : Bound (Outcome host))
+            → IsStarting host may Arrived (run.state time) bound
+            → may_stay {processor = processor} may_hang ((run.state time).tasks 0) ≡ true
+            → Comes from
+
+      comes_later : {from later : ℕ} → from ≤ later → Comes later → Comes from
+      comes_later le (arrives_at time ge before after middle bound first second holds arrived) =
+          arrives_at time (omega only (le, ge)) before after middle bound first second holds arrived
+      comes_later le (gives_up_at time ge ended shown) = gives_up_at time (omega only (le, ge)) ended shown
+      comes_later le (hangs_at time ge bound holds stays_there) =
+          hangs_at time (omega only (le, ge)) bound holds stays_there
+
+      abbrev HasTurnAt : (time : ℕ) → Type 0
+      HasTurnAt time =
+          is_some (run.state time).ended
+            || any (is_advance_of 0) (run.labels time)
+            || may_stay {processor = processor} may_hang ((run.state time).tasks 0)
+          ≡ true
+
+      abbrev StopsFrom : Bound (Outcome host) → Type 0
+      StopsFrom bound =
+          (time : ℕ) → IsStarting host may Arrived (run.state time) bound → Comes time
+
+      waits_for_turn : (bound : Bound (Outcome host))
+          → ((smaller : Bound (Outcome host)) → IsUnder (Outcome host) smaller bound → StopsFrom smaller)
+          → (turn : ℕ) → HasTurnAt turn
+          → (gap time : ℕ) → time ≤ turn
+          → turn < time + gap
+          → IsStarting host may Arrived (run.state time) bound
+          → Comes time
+      waits_for_turn _ _ _ _ zero _ is_later is_near _ = absurd (omega only (is_later, is_near))
+      waits_for_turn bound closer turn has_turn (suc gap) time is_later is_near holds =
+          elim (crosses (run.steps time) bound holds) [
+            | passed before after middle mb first second there arrived ↦
+                arrives_at time (omega only) before after middle mb first second there arrived
+            | gave_up ended shown ↦ gives_up_at (suc time) (omega only) ended shown
+            | comes_closer smaller under after ↦
+                comes_later (omega only) (closer smaller under (suc time) after)
+            | stands no_advance after ↦
+                by_test (eqb turn time)
+                  (λ is_now.
+                    let same : turn ≡ time = grind_qf only is_now in
+                    hangs_at time (omega only) bound holds (
+                      grind_qf only (subst HasTurnAt same has_turn, no_advance, ap is_some holds.is_running)))
+                  λ not_yet.
+                    comes_later (omega only) (waits_for_turn bound closer turn has_turn gap (suc time)
+                      (grind_qf only (not_yet, is_later)) (omega only is_near) after)
+          ]
+
+      stops_from :
+          {rank : Rank (Outcome host)} → IsAccessible (IsLower (Outcome host)) rank → StopsFrom rank.1
+      stops_from {rank} (accessible lower) time =
+          let (turn, is_later, has_turn) = run.to_threads 0 time in
+          waits_for_turn rank.1
+            (λ smaller under. stops_from (lower (rank.0, smaller) (inr (refl, under)))) turn has_turn
+            (suc (turn - time)) time is_later (omega only is_later)
+
+      pub comes : (time : ℕ) (bound : Bound (Outcome host))
+          → IsStarting host may Arrived (run.state time) bound
+          → Comes time
+      comes time bound holds =
+          stops_from {rank = (false, bound)} (ranks_are_well_founded (Outcome host) (false, bound)) time holds
+
+      -- The steps of a fair run from one time to a later one.
+      pub between : (from gap : ℕ)
+          → (labels : List Label) × ProcessSteps host (run.state from) labels (run.state (from + gap))
+      between from zero =
+          let same : from ≡ from + 0 = omega in
+          ([], subst (λ (t : ℕ). ProcessSteps host (run.state from) [] (run.state t)) same stays)
+      between from (suc gap) =
+          let (before, so_far) = between from gap in
+          let same : suc (from + gap) ≡ from + suc gap = omega in
+          (before ++ run.labels (from + gap),
+            subst (λ (t : ℕ). ProcessSteps host (run.state from) (before ++ run.labels (from + gap)) (run.state t))
+              same
+              (joins so_far (run.steps (from + gap))))
