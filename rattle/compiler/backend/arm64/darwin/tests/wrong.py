@@ -426,6 +426,13 @@ wrong |= {
          "leaves_one (ldr bits64 unscaled 0 19 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl\n"
          "            refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves"),
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
+    "a start that asks to write only the first byte of its message": ("lemmas/Early.antt",
+        'record { name = "write"; arguments = [ 2, length text ]; sent = [ text ] }',
+        'record { name = "write"; arguments = [ 2, length text ]; sent = [ take 1 text ] }', "refused_request"),
+    "a `main` entered sixteen bytes below the stack's end": ("lemmas/Joining.antt",
+        "[ (4, floor - 24), (14, 0), (15, floor - size + parts.reserved reserve) ]",
+        "[ (4, floor - 40), (14, 0), (15, floor - size + parts.reserved reserve) ]", "calling"),
+    "a start that can't give up": ("lemmas/Composed.antt", "gave_up_starting : last.ended ≡ some overflowed", "gave_up_starting : last.ended ≡ none", "start_runs"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #0`,", "-- `BRK #0`;"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 # Where the proof only hands a premise on, a change in the premise is refused because the types differ, and that shows
@@ -514,7 +521,36 @@ WN = "lemmas/NamedWitness.antt"
 wrong["a witness that reports"] = (WN, 'intrinsic (system_call "getpid") []', 'intrinsic (system_call "report") []', "witness_keeps")
 wrong["a witness that may not write"] = (WN, 'witness_called name = same_name name "getpid" || same_name name "write"',
     'witness_called name = same_name name "getpid"', "witness_keeps")
+# The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
+# counts, all three: what is claimed to be in memory isn't
+NF, NM4, NB = "lemmas/LinkerFacts.antt", "lemmas/NamedMade.antt", "lemmas/NamedBuilt.antt"
+def listed_as(entries):
+    return ((f"(all_entries mapped)\n          ((linked_of mapped).address (Symbol.Marker Markers.PointersStart))\n      pointers_listed =",
+             "entries = all_entries mapped;"),
+            (f"{entries}\n          ((linked_of mapped).address (Symbol.Marker Markers.PointersStart))\n      pointers_listed =",
+             f"entries = {entries};"))
+for name, entries in (("a list of pointers with an entry skipped", "(drop 1 (all_entries mapped))"),
+        ("a pointer listed one place off", "(map (λ (e : Entry). record {place = e.place + 8; target = e.target}) (all_entries mapped))"),
+        ("a pointer whose target is slid twice", "(map (λ (e : Entry). record {place = e.place; target = e.target + mapped.program.base}) (all_entries mapped))")):
+    wrong[name] = (NF, *listed_as(entries), "pointers_listed")
+controls["the list's place apart by the facts in another order"] = (NF, ("grind_qf only (above, below) in",),
+    ("grind_qf only (below, above) in",))
+# `NamedBuilt`'s fields and what they are made from.
+# counts, all four: each is a claim about what the linked program holds
+wrong["a stub that jumps through another name's slot"] = (NM4, "→ IsIn written (stub_for j (get_or names j name).now)",
+    "→ IsIn written (stub_for (suc j) (get_or names j name).now)", "stubs_are_in")
+wrong["an overflow trap that isn't the runtime's"] = (NM4, ("(Symbol.Runtime Overflow))\n          brk", "first_bytes brk [ udf ])"),
+    ("(Symbol.Runtime Overflow))\n          udf", "first_bytes udf [ udf ])"), "overflow_traps")
+wrong["a panic trap that breaks"] = (NM4, ("(Symbol.Runtime Panic)) 0\n", "first_bytes 0 [])"),
+    ("(Symbol.Runtime Panic)) brk\n", "first_bytes brk [])"), "panic_traps")
+wrong["a call's entry at a function of the program"] = (NM4, "≡ some (Symbol.Runtime (call_named (codes name)))\n              entry_of name =",
+    "≡ some (Symbol.Function 0)\n              entry_of name =", "entry_of")
+controls["the room above the program by the facts in another order"] = (NM4, ("omega only (it.is_above, it.has_room, it.is_low)",),
+    ("omega only (it.is_low, it.has_room, it.is_above)",))
 # accepted: another proof of the same bound, so that the file is checked again and nothing is refused
+controls["the start's claims said in other words"] = ("lemmas/Early.antt lemmas/Joining.antt lemmas/Composed.antt",
+    ('sent = [ text ] }\n', "[ (4, floor - 24), (14, 0),", "gave_up_starting : last.ended ≡ some overflowed"),
+    ('sent = [ (text) ] }\n', "[ (4, floor - (12 + 12)), (14, 0),", "gave_up_starting : last.ended ≡ (some overflowed)"))
 controls["an int's count bounded by another tactic"] = (NM, ('below_2_63 int_answer _ _ is = omega only is\n',),
     ('below_2_63 int_answer _ _ is = grind_qf only is\n',))
 steps_at = {"a new stack without room": "keeps_promise", "a quiet call in the program's code": "sp_stays"}
