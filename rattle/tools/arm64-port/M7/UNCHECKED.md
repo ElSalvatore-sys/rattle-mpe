@@ -43,6 +43,26 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## The calls that a thread's start and end make (`CallsReach`)
+
+`arm64/darwin/lemmas/Reached.antt` gives `CallsReach` for `mmap`, `mprotect`, `munmap` and `pthread_create`, with their
+arguments and the room below SP (`Strict.antt`). No program meets all of its premises yet:
+
+- **Assumed of macOS (`dyld` and libSystem), new: `FourAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives the four
+  functions addresses of their own, apart from those of the other functions that the proofs ask about. It can't be said of
+  every function: macOS exports `__mprotect` at `mprotect`'s address. `arm64/darwin/tests/four_alone.py` asks a Mac's
+  `dlsym` about the names, in the `hardware` job (macOS 15). Measured by hand on macOS 26.7.2 (M3) and 26.7.1 (M1); macOS 13 and 14 weren't
+  tried. A library put in front of libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. Three of the names of the
+  assumption are places of the model's own inside functions, which no Mac can be asked about.
+- `StandApart` follows from it (`BuiltApart.stand_apart`), if no byte of the image stands at the four and no function that
+  computes a number does. Neither is proved of a built program yet.
+- `ImportStub` at the four words: `BuiltStubs.antt` proves it of a linked program that has the stubs. No concrete host
+  with those words is put together yet.
+- `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call of the four with something no
+  sound thread gets. `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to
+  hold of it (`Strict.antt`). `IsStartWith` isn't shown for it.
+- `others`: the calls that aren't of a thread's start or end, as before.
+
 ## From `dyld` to the source on a Mac
 
 `arm64/darwin/lemmas/Composed.antt`. `start_runs`: every run of a process that has just loaded the file has got to `main`

@@ -117,7 +117,7 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "keeps_by_check", "has_named_stubs", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "named_program_follows_at_main"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -1372,6 +1372,34 @@ WRONG_MACOS = [
         ("→ (run its_words ram turns).memory a ≡ ram a", "→ (run its_words ram turns).memory a ≡ 0")], "Sourced"),
     ("the example's new thread begins at its argument", "darwin/lemmas/HandedStarts.antt", [
         ("at_routine = sym (ap (λ x. x % 2 ^ 64) asks_routine);", "at_routine = sym (ap (λ x. x % 2 ^ 64) asks_argument);")], "HandedStarts"),
+    ("thread's calls: only a comment in `Reached`", "darwin/lemmas/Reached.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("thread's calls: only a comment in `Strict`", "darwin/lemmas/Strict.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("thread's calls: `mmap` is asked for the size in X2", "darwin/lemmas/Reached.antt", [
+        ("Here now t s (maps (size_asked s))\n  reaches_map", "Here now t s (maps (s.x 2 % 2 ^ 64))\n  reaches_map")], "Reached"),
+    ("thread's calls: `mprotect` closes a page more than X1 says", "darwin/lemmas/Reached.antt", [
+        ("Here now t s (closes (asked_for s)) × HasWholePages s", "Here now t s (closes (range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64 + 16384))) × HasWholePages s")], "Reached"),
+    ("thread's calls: the mapping's stub is `mprotect`'s", "darwin/lemmas/Reached.antt", [
+        ("word_at a ≡ to_take → ImportStub (silent_steps quiet) abi host origin unasked a (address_of map_symbol))", "word_at a ≡ to_take → ImportStub (silent_steps quiet) abi host origin unasked a (address_of close_symbol))")], "Reached"),
+    ("thread's calls: the stub as the image has it, whatever memory holds now", "darwin/lemmas/Reached.antt", [
+        ("(still now.memory.ram kept it) is_stub in", "it.near is_stub in")], "Reached"),
+    ("thread's calls: the stricter kernel changes right calls too", "darwin/lemmas/Strict.antt", [
+        ("eqb s.pc (address_of name) && not (may_call name s.sp && right)", "eqb s.pc (address_of name)")], "Strict"),
+    ("thread's calls: no room below SP isn't a wrong call", "darwin/lemmas/Strict.antt", [
+        ("not (may_call name s.sp && right)", "not right")], "Strict"),
+    ("thread's calls: the stricter kernel answers a wrong call with an ordinary transfer", "darwin/lemmas/Strict.antt", [
+        ("lent = some record { bytes = range 0 1; returns_to = 0 };", "lent = none;")], "Strict"),
+    ("thread's calls: only a comment in `System`", "darwin/lemmas/System.antt", [
+        ("-- ## The functions that the proofs need to have alone\n", "-- ## The functions that the proofs need to have alone\n-- .\n")], None),
+    ("thread's calls: only a comment in `BuiltStubs`", "darwin/lemmas/BuiltStubs.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/lemmas/System.antt", [
+        ('"getrlimit", "sysconf", "exit", "signal",', '"getrlimit", "exit", "signal",')], "Strict"),
+    ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/lemmas/System.antt", [
+        ('"__error", "OSAtomicAdd32",', '"OSAtomicAdd32",')], "BuiltApart"),
+    ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/BuiltStubs.antt", [
+        ("(base + 4 * 142) (address_of create_symbol)", "(base + 4 * 135) (address_of create_symbol)")], "BuiltStubs"),
 ]
 
 
