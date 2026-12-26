@@ -120,7 +120,7 @@ THEOREMS = {
     "mir_library": ["its functions meet their contracts"],
     "lanes": ["its functions meet their contracts"],
     "mac_objects": ["its functions meet their contracts"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "keeps_by_check", "has_named_stubs", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "named_program_follows_at_main"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -701,7 +701,7 @@ WRONG_RACES = [
     # Threads in turns are a run of the original's process, and a safe source has no race.
     ("a store that lands where another thread reads plainly, if it is atomic", [("lets_write one a ≡ true → is_update one ≡ true)", "lets_write one a ≡ true → ¬ IsPlain one)")], "InProcess"),
     ("two atomics that are only known to share the byte where they meet", [("      → (b : ℕ) → lets_read (atomic part) b ||", "      → (b : ℕ) → b ≡ a → lets_read (atomic part) b ||")], "InProcess"),
-    ("a source that may mix sizes", [("of different sizes.\n    mod _ (never_mixes : ¬ MayMix source) where", "of different sizes.\n    mod _ (never_mixes : source ≡ source) where")], "InProcess"),
+    ("two atomics that both read are said to be on the same bytes", [("      → (lets_read (atomic part) a ≡ false) ⊎ (lets_read (atomic other) a ≡ false)\n", "      → (a ≡ a) ⊎ (a ≡ a)\n")], "InProcess"),
     # Pages that a thread gives back.
     ("a thread may still use a page that is gone", [("    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ false", "    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ now.stable id address")], "Landed"),
     ("a page may be given back twice", [("× ((a : ℕ) → in_range (whole_pages part) a ≡ true → ¬ (IsGone host now a))", "× ((a : ℕ) → a ≡ a → ¬ (IsGone host now a))")], "Freed"),
@@ -744,7 +744,6 @@ WRONG_RACES = [
         ("has_written first count k a h from",
          "has_written first (count - 1) k a h from")], "Pieces"),
     ("a piece may have other bytes than the step finds", [("    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it && has k a ≡ true", "    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it ≡ true")], "Pieces"),
-    ("a safe source that may mix sizes", [("(never_mixes : ¬ MayMix source)\n", "(never_mixes : source ≡ source)\n")], "Safe"),
     ("a source that nothing says is safe", [("(safe : IsSafe source)", "(safe : source ≡ source)")], "Safe"),
     # Each atomic of MIR is an ordered word in the code that the generators write.
     ("the barrier is said to stand two words after a CASAL", [("HasWord image (wrap (address + 4)) 0xD50339BF", "HasWord image (wrap (address + 8)) 0xD50339BF")], "InCode"),
@@ -1374,13 +1373,10 @@ WRONG_MACOS = [
     # `Turns` meets every premise of `Safe` at once. With a premise that can't be met, or a table that isn't as `Safe` asks, it has to fail.
     ("the table of the turns' memory has all pages as free", "darwin/lemmas/Turns.antt", [
         ("(first.memory.ram a) 1\n", "(first.memory.ram a) 0\n")], "Turns"),
-    ("`Safe` asks that the source never mixes sizes and that it does", "theorems/lemmas/Safe.antt", [
-        ("    (never_mixes : ¬ MayMix source)\n", "    (never_mixes : (¬ MayMix source) × MayMix source)\n"),
-        ("ram as_origin answers_fit never_mixes\n", "ram as_origin answers_fit never_mixes.0\n"),
-        ("ram as_origin answers_fit refl never_mixes\n", "ram as_origin answers_fit refl never_mixes.0\n")], "Turns"),
     ("`Safe` asks that the first thread has its stack and has none", "theorems/lemmas/Safe.antt", [
         ("(has_stack : is_some given ≡ true)\n", "(has_stack : (is_some given ≡ true) × (is_some given ≡ false))\n"),
-        ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0")], "Turns"),
+        ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0"),
+        ("starts has_stack safe\n", "starts has_stack.0 safe\n")], "Turns"),
     ("the new thread's argument is taken from X2", "darwin/lemmas/Starting.antt", [
         ("has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega);",
          "has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega);")], "Starting"),
@@ -1392,6 +1388,73 @@ WRONG_MACOS = [
         ("→ (run its_words ram turns).memory a ≡ ram a", "→ (run its_words ram turns).memory a ≡ 0")], "Sourced"),
     ("the example's new thread begins at its argument", "darwin/lemmas/HandedStarts.antt", [
         ("at_routine = sym (ap (λ x. x % 2 ^ 64) asks_routine);", "at_routine = sym (ap (λ x. x % 2 ^ 64) asks_argument);")], "HandedStarts"),
+    ("thread's calls: only a comment in `Reached`", "darwin/lemmas/Reached.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("thread's calls: only a comment in `Strict`", "darwin/lemmas/Strict.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("thread's calls: `mmap` is asked for the size in X2", "darwin/lemmas/Reached.antt", [
+        ("Here now t s (maps (size_asked s))\n  reaches_map", "Here now t s (maps (s.x 2 % 2 ^ 64))\n  reaches_map")], "Reached"),
+    ("thread's calls: `mprotect` closes a page more than X1 says", "darwin/lemmas/Reached.antt", [
+        ("Here now t s (closes (asked_for s)) × HasWholePages s", "Here now t s (closes (range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64 + 16384))) × HasWholePages s")], "Reached"),
+    ("thread's calls: the mapping's stub is `mprotect`'s", "darwin/lemmas/Reached.antt", [
+        ("word_at a ≡ to_take → ImportStub (silent_steps quiet) abi host origin unasked a (address_of map_symbol))", "word_at a ≡ to_take → ImportStub (silent_steps quiet) abi host origin unasked a (address_of close_symbol))")], "Reached"),
+    ("thread's calls: the stub as the image has it, whatever memory holds now", "darwin/lemmas/Reached.antt", [
+        ("(still now.memory.ram kept it) is_stub in", "it.near is_stub in")], "Reached"),
+    ("thread's calls: the stricter kernel changes right calls too", "darwin/lemmas/Strict.antt", [
+        ("eqb s.pc (address_of name) && not right", "eqb s.pc (address_of name)")], "Strict"),
+    ("thread's calls: no room below SP isn't a wrong call", "darwin/lemmas/Strict.antt", [
+        ("may_call (room_for name) s.sp && right_for name s", "right_for name s")], "Strict"),
+    ("thread's calls: the stricter kernel answers a wrong call with an ordinary transfer", "darwin/lemmas/Strict.antt", [
+        ("lent = some record { bytes = range 0 1; returns_to = 0 };", "lent = none;")], "Strict"),
+    ("thread's calls: a thread at the runtime's wait is said to ask as one at `sched_yield`", "darwin/lemmas/Reached.antt", [
+        ("is_there = inr (inr (inr (inl (there.is_there, asked.room, asked.asks, refl))));", "is_there = inl (gives_way, a_yield, there.is_there, refl);")], "Reached"),
+    ("thread's calls: the trap's first instruction is right without room", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name mapping_symbol) (may_call task_symbol s.sp)", "(cond (same name mapping_symbol) true")], "Strict"),
+    ("thread's calls: the mapping is asked for the size in X3", "darwin/lemmas/Reached.antt", [
+        ("let size : size_asked (sized s) ≡ argument asker 2 = sym (same_argument there.as_before 2 omega) in", "let size : size_asked (sized s) ≡ argument asker 3 = sym (same_argument there.as_before 3 omega) in")], "Reached"),
+    ("thread's calls: the write's stub is `read`'s", "darwin/lemmas/Reached.antt", [
+        ("→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of writes_file)))", "→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of reads_file)))")], "Reached"),
+    ("thread's calls: only a comment in `System`", "darwin/lemmas/System.antt", [
+        ("-- ## The functions that the proofs need to have alone\n", "-- ## The functions that the proofs need to have alone\n-- .\n")], None),
+    ("thread's calls: only a comment in `BuiltStubs`", "darwin/lemmas/BuiltStubs.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/lemmas/System.antt", [
+        ('"getrlimit", "sysconf", "exit", "signal",', '"getrlimit", "exit", "signal",')], "Strict"),
+    ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/lemmas/System.antt", [
+        ('"__error", "OSAtomicAdd32",', '"OSAtomicAdd32",')], "BuiltApart"),
+    ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/BuiltStubs.antt", [
+        ("(base + 4 * 142) (address_of create_symbol)", "(base + 4 * 135) (address_of create_symbol)")], "BuiltStubs"),
+    # The kernel of the old `AtStart`, with three kinds of call: no waiting thread is at one of them.
+    ("thread's calls: a waiting thread isn't one that the kernel is asked about", "darwin/lemmas/Starting.antt", [
+        ("(AtClose service s ⊎ AtUlock service s))\n", "(AtClose service s ⊎ ⊥))\n")], "Starting"),
+    # The theorem about threads at `main` (`AtMainThreads`): what is taken of the start, and which `main` it is said of.
+    ("threads at main: only a comment in `AtMainThreads`", "darwin/lemmas/AtMainThreads.antt", [
+        ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("threads at main: only a comment in `Kept`", "darwin/lemmas/Kept.antt", [
+        ("      -- What the theorem about threads takes of where it starts", "      -- .\n      -- What the theorem about threads takes of where it starts")], None),
+    ("threads at main: a start whose first thread may not be ready", "darwin/lemmas/Kept.antt", [
+        ("""      pub is_ready : first.tasks 0 ≡ ready registers
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub is_set_up""", """      pub is_ready : (first.tasks 0 ≡ ready registers) ⊎ (first.tasks 0 ≡ absent)
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub is_set_up""")], "Kept"),
+    ("threads at main: the first thread is shown only to be ready or absent", "darwin/lemmas/Kept.antt", [
+        ("""        is_ready = start.is_ready;
+        one_task = start.is_new.one_task;""", """        is_ready = inl start.is_ready;
+        one_task = start.is_new.one_task;""")], "Kept"),
+    ("threads at main: nothing is shown of the second task at the start", "darwin/lemmas/Kept.antt", [
+        ("""        one_task = start.is_new.one_task;
+        no_others = start.is_new.no_others;
+        apart = apart;""", """        one_task = start.is_new.one_task;
+        no_others = λ n. start.is_new.no_others (suc n);
+        apart = apart;""")], "Kept"),
+    ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
+        ("""        → ThreadsChain first last
+    threads_chain_from_dyld fresh steps""", """        → {others : List Label}
+        → ProcessSteps (start_host quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first others last
+        → ThreadsChain first last
+    threads_chain_from_dyld fresh steps other"""),
+        ("      follows = follows_at (threads_from_dyld fresh steps);", "      follows = follows_at (threads_from_dyld fresh other);")], "AtMainThreads"),
 ]
 
 

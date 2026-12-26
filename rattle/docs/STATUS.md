@@ -322,23 +322,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`Pieces.antt`](../compiler/backend/arm64/theorems/lemmas/Pieces.antt)).
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
-      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted
+      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the gap below. Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
     - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
-      ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). **The theorems about threads cover programs that map no memory after the
-      start, and start no thread:** that the program's call reaches libSystem with the same request is shown only where there is no such call. For
-      threads that are started as the run goes, see "Thread starts" below.
-    - [ ] **Gap: atomics of different sizes.** Our theorem says nothing of a source where two threads use the same bytes atomically in different
-      sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
-      of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
-      runtime's own words, it is proved that they are on the same bytes. We searched the library, the runtime and the compiler and found no such use.
-    - [ ] **Gap: calls of the system.** The same theorem takes a program that calls `munmap` or `mmap`, waits, wakes or yields, but only on the premise that the import's words reach the function with
-      the same request (`to_system`). It doesn't hold where `munmap` has a barrier on one side alone, as at a
-      thread's end.
+      ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). For threads that are started as the run goes, see "Thread starts" below.
+    - [ ] **Calls of the system.** For `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, the waits, wakes and yield and the
+      mapping call, `calls_reach` in [`Reached.antt`](../compiler/backend/arm64/darwin/lemmas/Reached.antt) shows that the import's words reach
+      the function with the same request (`to_system`), from the import's stubs and an assumption about macOS (`GuardedAlone`: `dyld` gives ten
+      functions addresses of their own). Of a linked program only the stubs of a thread's start and end are proved. It doesn't hold where
+      `munmap` has a barrier on one side alone, as at a thread's end. Accepted with stored results only. What is left is listed in
+      [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
-      piece of the store. The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
+      piece of the store, in turns in which each thread runs after its start (`source_theorem`; `StartsAsAsked` is asked of the same turns). The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
       `closes_nothing`, but only for an image with no word for a closing. No concrete run with `mprotect` is shown to meet it yet.
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
@@ -383,15 +380,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       without gates, that the process of the source follows and that have no data race. It takes `IsDarwin` and, openly, that a started
       thread begins as `pthread_create` was asked to begin it (`StartsAsAsked`). Where the turns begin it asks only where the program's first
       thread stands (`IsBegun`); before that it asked it of every thread, which no program whose new thread takes a step could meet. **No program is yet shown to meet every premise at
-      once.** Those about the run of the words and `StartsAsAsked` are met by the small run
+      once**, and M7.4 stays open for it. Premises that only the Mac's theorem has, because it has words apart from the process, and that are
+      still left to whoever uses it: parts of `to_system`, `asked : FromRun`, `all_started`, `starts_as`, `ClosesKeep`, `as_origin`, and how
+      the run is cut into accesses. Those about the run of the words and `StartsAsAsked` are met by the small run
       ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
       process aren't. Not proved: a thread's end and a join; runs without an end, and that a part of such a run that was cut off
       anywhere is still one that the rules allow; threads that C code starts.
-      **It doesn't yet cover a real program's started thread.** It speaks of a run only up to each thread's first call of libSystem
-      other than `mmap`, `munmap`, the futex and yield calls and `pthread_create`. A compiled program calls `sigaction` before `main`, and
-      every thread that our runtime starts calls `pthread_self` before its function. So today it says something useful only of
-      hand-written code that keeps to those calls, as in `order/lemmas/Handed.antt`, and no compiled program's threads are covered. We read
-      this off the code; no theorem states it.
+      **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, and the calls
+      that show nothing (such as `pthread_self`, `pthread_detach` and `__error`). Its run stops at any other call of libSystem. We read this
+      off the words; no theorem states it, and no compiled program's threads are shown to meet the premises.
     - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
@@ -480,8 +477,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     one thread. A panic with a message of `core`'s is covered, and a failed one is told as `EIO` whatever macOS
     answered.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
-    of every function of every crate of the program, also those that `main` can't reach, so **every program that links
-    `std` gets "no" today, `println` included**.
+    of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
+    no uncovered call gets "yes" (`println!` does), one that starts a thread gets "no: starting a thread", one that writes
+    a file "no: the call `writev`", and one that calls `pread` "no: the call `pread`". **"Yes" says that the calls are
+    covered, not that a theorem about the whole program applies to the file that was built**: the premises about the
+    build and the link aren't met yet.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the

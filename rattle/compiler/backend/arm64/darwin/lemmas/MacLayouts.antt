@@ -25,6 +25,8 @@ from RattleThreads.Loaded use
     IsLoaded
 from RattleThreads.Build use
     in_slots, locals_in
+from RattleThreads.Buffers use
+    Holds
 from RattleThreads.Stubs use
     Knowledge
 from RattleThreads.Kernel use
@@ -161,6 +163,9 @@ from Rattle.arm64_darwin.specs.Lemmas.Spawning use asked_or, mapped_size
 from Rattle.arm64_darwin.specs.Lemmas.Unmapping use freed_is_inside
 from Rattle.arm64_darwin.specs.Chip use Quiet, loose_chip
 from Rattle.arm64_darwin.specs.Lemmas.Carried use carried
+from Rattle.arm64_darwin.specs.Lemmas.BuiltApart use stand_apart
+from Rattle.arm64_darwin.specs.Lemmas.Strict use StandApart, is_ours, ours_any
+from Rattle.arm64_darwin.specs.Lemmas.System use GuardedAlone, guarded
 from Rattle.arm64_darwin.specs.Lemmas.NamedBuilt use IsMainStack
 use Rattle.arm64_darwin.specs.Lemmas.Placed
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
@@ -212,7 +217,7 @@ from RattleThreads.Build use Build, Region
 from RattleThreads.Kernel use Kernel
 from RattleThreads.Machine use Host
 from RattleThreads.Start use Layouts, no_pages, with_cache, with_pages
-from std.Bool use Bool, cond, false, true, ◌||◌, ◌&&◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌, ◌&&◌
 from std.Option use Option, none, some
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from RattleLemmas.Lists use flat_map
@@ -238,7 +243,7 @@ copy_covers : (size : ℕ) → size ≤ copy_room size
 unfolding copy_room
 copy_covers size = omega
 
-texts_size : (texts : List (List ℕ)) → length (terminated texts) ≡ text_bytes texts
+pub texts_size : (texts : List (List ℕ)) → length (terminated texts) ≡ text_bytes texts
 texts_size [] = refl
 texts_size (first ∷ rest) =
     count_bytes first rest ∙ ap (λ (more : ℕ). length first + 1 + more) (texts_size rest)
@@ -822,6 +827,41 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                   ∙ missing in
                 rw (gone, missing, apart) refl
 
+        -- A byte of the image before `main` is a byte of the image of every place.
+        pub start_byte_up : (place : Place) (address n : ℕ) → start_image.bytes address ≡ some n
+            → (image_at place).bytes address ≡ some n
+        unfolding fits_at
+        start_byte_up place address n had =
+            let in_code = in_range (image_at base).code address in
+            let on_page = in_range (range end_of_program 4096) address in
+            by_test (in_code || on_page)
+              (λ yes.
+                let apart =
+                  by_test in_code
+                    (λ code. code_is_apart address code)
+                    (λ no_code. page_is_apart address (grind_qf only (yes, no_code))) in
+                bytes_same place address apart ∙ sym (rw yes refl) ∙ had)
+              λ no.
+                let gone : none ≡ some n =
+                  subst (λ (both : Bool). cond both ((image_at base).bytes address) none ≡ some n)
+                    no had in
+                absurd (cc only gone)
+
+        -- The page after the program is in the image before `main`, with what `dyld` filled in.
+        pub start_page_byte : (address : ℕ) → in_range (range end_of_program 4096) address ≡ true
+            → start_image.bytes address ≡ some (final_ram (there_at base) address)
+        unfolding fits_at in_an_item
+        start_page_byte address on_page =
+            let either : in_an_item (there_at base) is_fixed address
+                  || in_range (range end_of_program 4096) address
+                ≡ true =
+              grind_qf only (on_page) in
+            let in_code_or_page : in_range (image_at base).code address
+                  || in_range (range end_of_program 4096) address
+                ≡ true =
+              grind_qf only (on_page) in
+            rw (in_code_or_page, either) refl
+
         -- What `dyld` puts outside the program has no byte of the image.
         mod _ (library_is_past : (name : Name)
               → (address_of name < image.program.base + image.program.offset (Marker PointersEnd))
@@ -868,6 +908,30 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               ∙ ap (λ (at : ℕ). (image_at base).bytes at) same
               ∙ no_byte name
 
+          -- The guarded functions are among what `dyld` puts outside, so no byte of the image is at one.
+          pub guarded_outside : (place : Place) (pc : ℕ) → is_ours address_of may_call pc ≡ true
+              → (image_at place).bytes pc ≡ none
+          guarded_outside place pc ours = among guarded ours
+            where
+              among : (names : List Name) → ours_any address_of may_call names pc ≡ true → (image_at place).bytes pc ≡ none
+              among [] never = absurd (false≢true never)
+              among (first ∷ rest) found =
+                  by_test (eqb pc (address_of first))
+                    (λ at. outside place pc first (grind_qf only at))
+                    λ elsewhere. among rest (sym (ap (λ (one : Bool). one || ours_any address_of may_call rest pc) elsewhere) ∙ found)
+
+          -- A program that calls no C function has no function that computes, at the four or anywhere.
+          pub nothing_computes : called ≡ [] → (pc : ℕ) → quiet_of.computes pc ≡ none
+          nothing_computes same pc = ap (λ (them : List Called). computes_at address_of them pc) same
+
+          -- **`StandApart` of the images of a built program**: the one of a place, and the one before `main`.
+          pub stands_apart : GuardedAlone address_of
+              → ((pc : ℕ) → is_ours address_of may_call pc ≡ true → quiet_of.computes pc ≡ none)
+              → (place : Place) → StandApart address_of may_call {quiet = quiet_of} (image_at place)
+          unfolding fits_at
+          stands_apart alone computes_none place =
+              stand_apart address_of may_call quiet_of (image_at place) refl alone (guarded_outside place) computes_none
+
           -- The same word, in the image of a place and in the image before `main`.
           word_down : (place : Place) (address word : ℕ)
               → HasWord (image_at place) address word
@@ -883,7 +947,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
             is_code = had.is_code;
           }
 
-          word_up : (place : Place) (address word : ℕ)
+          pub word_up : (place : Place) (address word : ℕ)
               → HasWord start_image address word
               → HasWord (image_at place) address word
           unfolding fits_at
@@ -935,6 +999,14 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                       λ other. page_is_apart address (grind_qf only (inside, other)) in
                   rw inside (sym (bytes_same place address apart) ∙ missing))
                 λ other. rw other refl
+
+          pub stands_apart_first : GuardedAlone address_of
+              → ((pc : ℕ) → is_ours address_of may_call pc ≡ true → quiet_of.computes pc ≡ none)
+              → Place → StandApart address_of may_call {quiet = quiet_of} start_image
+          unfolding fits_at
+          stands_apart_first alone computes_none place =
+              stand_apart address_of may_call quiet_of start_image refl alone
+                (λ pc ours. none_down place pc (guarded_outside place pc ours)) computes_none
 
           calls_named : (registers after : Registers)
               → Calls quiet_of registers after
@@ -1211,7 +1283,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
           abbrev the_image : Image objects
           the_image = image_of_place place choices.tables.copies
 
-          abbrev told : ℕ → ℕ
+          abbrev pub told : ℕ → ℕ
           told =
               Placed.told can the_image (given_at arguments variables place.floor)
                 (noted_at arguments variables place.floor) (main_end place) place.threads
@@ -1528,7 +1600,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               (kept_page : (address : ℕ) → in_range (range end_of_program 4096) address ≡ true
                 → ram0 address ≡ final_ram (there_at base) address)
               (has_size : 0 < place.threads) where
-            agrees_from : (address : ℕ) → is_present there address ≡ true
+            pub agrees_from : (address : ℕ) → is_present there address ≡ true
                 → real address ≡ told address
             unfolding fits_at
             agrees_from address present =
@@ -1696,6 +1768,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                 → ((address : ℕ) → is_some ((build_at place).host.image.bytes address) ≡ true
                   → readable address ≡ true)
                 → now.registers.pc ≡ back
+                -- Memory still holds the image there: the exit goes through a stub that loads from it.
+                → Holds now.bytes (build_at place).host.image.bytes
                 → Good now.registers
                 → Runs arm64_chip (build_at place).host.image (plain readable writable)
                     (λ last.

@@ -506,6 +506,9 @@ following.
 14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
     process if SIGPIPE isn't ignored. After a failed `read`, `pread` or `write` the thread's `errno` is the number of the failure, above
     0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
+    **The words for `read` and `write` in a program with threads assume more** (`../order/lemmas/Calls.antt`): the two give -1 with
+    `errno` 1 to 4095, or a count no greater than asked and below 2^63. `Replying.antt` shows that these are the answers that
+    Linux's rows for the two calls allow.
 15. A word of zeros ends the process as a panic does, and `BRK #0` as an overflow does: the runtime's own overflow routine holds that word.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 17. `__error` gives the place of the thread's `errno` and leaves it as it is. `OSAtomicAdd32` adds to a number in memory and
@@ -604,7 +607,7 @@ It also lets `grind` look for a contradiction in the premises, and in one case w
 macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). `starts_inside` in `Kept.antt` shows it of the process
 that `program_follows` is about.
 It also has 18 changes to what `threads_never_race` says: that a step leaves the other threads' pictures as they are, that no two
-threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes.
+threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes and both of them read.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. They were checked
 for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of all 77

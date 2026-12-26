@@ -7,6 +7,15 @@
 from Arm64.Decode use decode, movz
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Lemmas.Reached use ImportStub
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsStub
+from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsFixed
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Arm64.State use Registers
+from RattleFunction.Processor use Cpu, Rights
+from RattleThreads.Machine use Host, Process, code_bytes as image_code_bytes
 from Rattle.arm64_darwin.specs.ByName use
     Answer, int_answer, long_answer, unsigned_answer, zero_answer
 from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, error_symbol
@@ -64,7 +73,7 @@ from native.List use get_or, length
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, bind, some
+from std.Option use none, Option, bind, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 pub same_bytes : (words : List ℕ) → bytes_of words ≡ code_bytes words
@@ -430,6 +439,96 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
         holds = held;
         destination_is_low = is_address (95 ∷ c);
       }
+
+  -- ### The stub as `Reached.calls_reach` asks for it
+  --
+  -- The item of a C function's stub is an `ImportStub`: what stands in it leads to the function, and neither its distance nor its
+  -- slot can be written. It asks nothing of a routine that calls it, so it serves each call that has a word (`write`, `read`, the
+  -- runtime's wait, wake and yield and the mapping call).
+  mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi))
+      (origin : Process (processor_of (wider more) abi))
+      (is_not_run : (rights : Rights) (cpu : Cpu Registers) → arm64_chip.MayRun host.image rights cpu → host.kernel.service_at cpu.registers ≡ none)
+      (image_is : host.image ≡ the_image)
+      (code_is_fixed : (address : ℕ) → is_some (image_code_bytes host.image address) ≡ true → IsFixed host address)
+      (constants_are_fixed : (address : ℕ) → in_range mapped.constants address ≡ true → IsFixed host address)
+      (holds : Holds origin.memory.ram the_image.bytes) where
+    pub named_stub : (c : Text) → HasName cnames c
+        → ImportStub more abi host origin is_not_run (address_of mapped (foreign c)) (library (95 ∷ c))
+    named_stub c name =
+        let j = name.slot in
+        let target = foreign c in
+        let stub = stub_for j (get_or cnames j name.other).now in
+        let stub_listed = has_stubs j name.other name.is_inside in
+        let stub_named : symbol_of stub ≡ target = ap foreign name.is_it in
+        let stub_is : stub.contents ≡ Kinds.Code (stub_code j) = refl in
+        let stub_placed =
+          routine_at {symbol = target} {code = stub_code j} stub 36 stub_listed stub_named stub_is
+            refl (λ id never. cc only never) in
+        let start = address_of mapped target in
+        let gap = distance (offset target + 20) ends in
+        let move = 0xD2800011 + j * 0x100 in
+        let words =
+          Routed.words_are mapped space symbol_for {symbol = target} (stub_code j)
+            (long_words gap move) (stub, stub_listed, stub_named, stub_is)
+            (stub_filled offset (offset target) j) (stub_fit (offset target + 20) j name.is_few)
+            (length_long gap move) in
+        let along : gap ≡ distance (start + 20) table =
+          moves_along mapped.program.base (offset target) ends 20 in
+        let has_words : HasWords the_image start (long_words (distance (start + 20) table) move) =
+          subst (λ d. HasWords the_image start (long_words d move)) along words in
+        let is_short : ends < 2 ^ 31 =
+          (has_item mapped stub_listed).reaches refl in
+        let low : table + 4096 < 2 ^ 47 = omega only has_room in
+        let gap_word = word_of has_words 4 (omega only) in
+        let seen : (i : ℕ) → i < 8
+            → the_image.bytes (table + 8 * j + i) ≡ some (mapped.ram (table + 8 * j + i)) =
+          λ i small.
+            let a = table + 8 * j + i in
+            let constant : in_range mapped.constants a ≡ true =
+              is_constant a (grind_qf only (small, name.is_few)) in
+            let kept : final_ram mapped a ≡ mapped.ram a =
+              has_no_pointer mapped a
+                (λ one owns. absurd (omega only (owns.is_inside, (item_is_inside mapped owns.is_item).1)))
+                mapped.ram in
+            rw (constant, kept) grind_qf in
+        let held : load 8 (table + 8 * j) origin.memory.ram ≡ library (95 ∷ c) =
+          load_cong 8 (table + 8 * j) (table + 8 * j) mapped.ram origin.memory.ram
+            (λ i small. ap (◌% 256) (holds (table + 8 * j + i) _ (seen i small)))
+          ∙ bound j name.other name.is_inside name.is_few
+          ∙ ap (λ text. library (95 ∷ text)) name.is_it in
+        let near : IsStub the_image origin.memory.ram start (library (95 ∷ c)) = record {
+          stub_is_aligned = stub_placed.is_aligned;
+          stub_is_low = omega only (stub_placed.is_below, low);
+          table = table;
+          is_close = omega only (stub_placed.is_below, stub_placed.offset_below, is_short,
+              stub_placed.offset_below);
+          slot = 8 * j;
+          form = inr (record {
+            move_word = move;
+            move_means =
+                ap decode {x = move} {y = 0xD2800000 + 0 * 2 ^ 21 + 8 * j * 2 ^ 5 + 17} (omega only)
+                ∙ is_number 17 (8 * j) 0 (omega only name.is_few);
+            slot_is_small = omega only name.is_few;
+            ends_low = omega only (stub_placed.is_below, low);
+            has_words = has_words;
+          });
+          has_distance = read_word origin.memory.ram gap_word holds;
+          slot_is_low = omega only (low, name.is_few);
+          slot_is_fixed = λ i small. ap is_some (seen i small);
+          distance_is_fixed = λ i small. ap is_some (gap_word.byte i small);
+          holds = held;
+          destination_is_low = is_address (95 ∷ c);
+        } in
+        record {
+          near = subst (λ image. IsStub image origin.memory.ram start (library (95 ∷ c))) (sym image_is) near;
+          distance_is_kept = λ i few.
+              let found : is_some (image_code_bytes host.image (start + 16 + i)) ≡ true =
+                ap (λ (image : Image). is_some (image_code_bytes image (start + 16 + i))) image_is
+                ∙ rw (gap_word.is_code i few, gap_word.byte i few) refl in
+              code_is_fixed (start + 16 + i) found;
+          slot_is_kept = λ i few.
+              constants_are_fixed (table + 8 * j + i) (is_constant (table + 8 * j + i) (grind_qf only (few, name.is_few)));
+        }
 
   pub has_routine : (quiet : Quiet) (main : Symbol) (name : String) (c : Text) (answer : Answer)
       (it : Definition)
