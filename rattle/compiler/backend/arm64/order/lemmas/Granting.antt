@@ -2,8 +2,8 @@
 
 -- **Which turns open which gate, in a run of words.** A thread that comes to a call which starts a thread has in its registers what the
 -- system will answer. If the start is granted, the first turn of that step opens the new thread's gate, the byte `parts.limit` and four
--- times the new thread's number and one up. If it is refused, if the number isn't under `bound`, or at any other turn,
--- no gate is opened. That the number in the registers is the one that the
+-- times the new thread's number and one up. If it is refused, if the number isn't under `bound`, if the call doesn't
+-- ask for what the thread of that number begins with (`asks_for`), or at any other turn, no gate is opened. That the number in the registers is the one that the
 -- process gives the new thread is for whoever runs the process beside the turns: here it may be any number.
 
 from Arm64.State use Registers
@@ -29,6 +29,11 @@ none_isn't n wrong = subst is_nothing wrong tt
 abbrev number_in : Option ℕ → ℕ
 number_in o = elim o [ | none ↦ 0 | some k ↦ k ]
 
+-- The registers at a call of `pthread_create` ask for what a thread with the registers `child` begins with: its routine in X2 is the PC, and
+-- the argument in X3 is X0.
+abbrev pub asks_for : (s child : Registers) → Bool
+asks_for s child = eqb child.pc (s.x 2 % 2 ^ 64) && eqb (child.x 0) (s.x 3 % 2 ^ 64)
+
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (bound : ℕ) where
   -- The threads from `bound` on share a gate that no call opens, so that all gates are below `top`.
   abbrev pub capped : (thread : ℕ) → ℕ
@@ -44,10 +49,14 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   abbrev pub gates : (thread : ℕ) → Option ℕ
   gates t = cond (eqb t 0) none (some (gate_of (capped t)))
 
+  -- The number that the system answers is under `bound`, and the call asks for what that thread begins with.
+  abbrev pub gets_gate : Registers → Bool
+  gets_gate s = ltb (answer s 71) bound && asks_for s (start (answer s 71))
+
   -- The gate that the call opens where a thread is. An answer of 0 is `pthread_create`'s for a thread that it started.
   abbrev pub granting : Registers → Option ℕ
   granting s = cond (eqb (word_at s.pc) to_create)
-      (cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none
+      (cond (eqb (answer s 0 % 2 ^ 32) 0 && gets_gate s) (some (gate_of (answer s 71))) none) none
 
   abbrev pub where_is : (thread slot : ℕ) → History → Registers
   where_is t j h = at_slot (arm64 word_at) start parts t j h
@@ -69,7 +78,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
   pub granted : (t j : ℕ) (h : History) → at_first t j ≡ true
       → eqb (word_at (where_is t j h).pc) to_create ≡ true
-      → eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 ≡ true → ltb (answer (where_is t j h) 71) bound ≡ true
+      → eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 ≡ true → gets_gate (where_is t j h) ≡ true
       → opens t j h ≡ some (gate_of (answer (where_is t j h) 71))
   granted t j h first spawns grants under = rw (first, spawns, grants, under) refl
 
@@ -77,7 +86,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   refused t j h refuses = by_turn (at_first t j)
     where
       by_call : (spawn : Bool)
-          → cond spawn (cond (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && ltb (answer (where_is t j h) 71) bound)
+          → cond spawn (cond (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && gets_gate (where_is t j h))
               (some (gate_of (answer (where_is t j h) 71))) none) none ≡ none
       by_call false = refl
       by_call true = rw refuses refl
@@ -87,8 +96,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       by_turn true = by_call (eqb (word_at (where_is t j h).pc) to_create)
 
   -- What grants a start in the run's words is what opens a gate here.
-  pub grants : (s : Registers) (k : ℕ) → spawns_at word_at s ≡ some k → k < bound → granting s ≡ some (gate_of k)
-  grants s k it under = go (eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0) refl
+  pub grants : (s : Registers) (k : ℕ) → spawns_at word_at s ≡ some k → k < bound → asks_for s (start k) ≡ true
+      → granting s ≡ some (gate_of k)
+  grants s k it under asked = go (eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0) refl
     where
       go : (b : Bool) → eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0 ≡ b → granting s ≡ some (gate_of k)
       go false is =
@@ -101,7 +111,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           let low : ltb (answer s 71) bound ≡ true =
             let l : answer s 71 < bound = omega only (same, under) in
             grind_qf only l in
-          rw (all.0, all.1, low) (ap some (ap gate_of same))
+          let fitting : asks_for s (start (answer s 71)) ≡ true = ap (λ n. asks_for s (start n)) same ∙ asked in
+          let both : gets_gate s ≡ true = rw (low, fitting) refl in
+          rw (all.0, all.1, both) (ap some (ap gate_of same))
 
   pub grants_nothing : (s : Registers) → spawns_at word_at s ≡ none → granting s ≡ none
   grants_nothing s it = go (eqb (word_at s.pc) to_create) refl (eqb (answer s 0 % 2 ^ 32) 0) refl
@@ -124,18 +136,19 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       Is : Type 0
       Is = (number : ℕ) × (number < bound) × (gate ≡ gate_of number)
 
-      by_answer : (granted : Bool) → eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && ltb (answer (where_is t j h) 71) bound ≡ granted
+      by_answer : (granted : Bool) → eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && gets_gate (where_is t j h) ≡ granted
           → cond granted (some (gate_of (answer (where_is t j h) 71))) none ≡ some gate → Is
       by_answer false _ wrong = absurd (none_isn't gate wrong)
       by_answer true is same =
-          let under : ltb (answer (where_is t j h) 71) bound ≡ true = grind only is in
+          let both : gets_gate (where_is t j h) ≡ true = grind only is in
+          let under : ltb (answer (where_is t j h) 71) bound ≡ true = grind only both in
           (answer (where_is t j h) 71, grind_qf only under, sym (ap number_in same))
 
       by_call : (spawn : Bool)
-          → cond spawn (cond (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && ltb (answer (where_is t j h) 71) bound)
+          → cond spawn (cond (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && gets_gate (where_is t j h))
               (some (gate_of (answer (where_is t j h) 71))) none) none ≡ some gate → Is
       by_call false wrong = absurd (none_isn't gate wrong)
-      by_call true it = by_answer (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && ltb (answer (where_is t j h) 71) bound) refl it
+      by_call true it = by_answer (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && gets_gate (where_is t j h)) refl it
 
       by_turn : (first : Bool) → cond first (granting (where_is t j h)) none ≡ some gate → Is
       by_turn false wrong = absurd (none_isn't gate wrong)
@@ -145,14 +158,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   pub opened_says : (t j gate : ℕ) (h : History) → opens t j h ≡ some gate
       → (at_first t j ≡ true) × (word_at (where_is t j h).pc ≡ to_create) × (answer (where_is t j h) 0 % 2 ^ 32 ≡ 0)
         × (answer (where_is t j h) 71 < bound) × (gate ≡ gate_of (answer (where_is t j h) 71))
+        × (asks_for (where_is t j h) (start (answer (where_is t j h) 71)) ≡ true)
   opened_says t j gate h says = by_turn (at_first t j) refl
     where
       Is : Type 0
       Is = (at_first t j ≡ true) × (word_at (where_is t j h).pc ≡ to_create) × (answer (where_is t j h) 0 % 2 ^ 32 ≡ 0)
         × (answer (where_is t j h) 71 < bound) × (gate ≡ gate_of (answer (where_is t j h) 71))
+        × (asks_for (where_is t j h) (start (answer (where_is t j h) 71)) ≡ true)
 
       by : (first : at_first t j ≡ true) (said : granting (where_is t j h) ≡ some gate) (spawn : Bool) → eqb (word_at (where_is t j h).pc) to_create ≡ spawn
-          → (granted : Bool) → eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && ltb (answer (where_is t j h) 71) bound ≡ granted → Is
+          → (granted : Bool) → eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && gets_gate (where_is t j h) ≡ granted → Is
       by _ granting_said false no_call _ _ =
           let nothing : granting (where_is t j h) ≡ none = rw no_call refl in
           absurd (none_isn't gate (sym nothing ∙ granting_said))
@@ -162,16 +177,18 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       by first granting_said true is_call true is_granted =
           let call : word_at (where_is t j h).pc ≡ to_create = grind only is_call in
           let started_one : answer (where_is t j h) 0 % 2 ^ 32 ≡ 0 = grind only is_granted in
-          let under : ltb (answer (where_is t j h) 71) bound ≡ true = grind only is_granted in
+          let both : gets_gate (where_is t j h) ≡ true = grind only is_granted in
+          let under : ltb (answer (where_is t j h) 71) bound ≡ true = grind only both in
+          let fitting : asks_for (where_is t j h) (start (answer (where_is t j h) 71)) ≡ true = grind only both in
           let it : granting (where_is t j h) ≡ some (gate_of (answer (where_is t j h) 71)) = rw (is_call, is_granted) refl in
-          (first, call, started_one, grind_qf only under, sym (ap number_in (sym it ∙ granting_said)))
+          (first, call, started_one, grind_qf only under, sym (ap number_in (sym it ∙ granting_said)), fitting)
 
       by_turn : (first : Bool) → at_first t j ≡ first → Is
       by_turn false later = absurd (none_isn't gate (sym (once t j h later) ∙ says))
       by_turn true first =
           let it : opens t j h ≡ granting (where_is t j h) = rw first refl in
           by first (sym it ∙ says) (eqb (word_at (where_is t j h).pc) to_create) refl
-            (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && ltb (answer (where_is t j h) 71) bound) refl
+            (eqb (answer (where_is t j h) 0 % 2 ^ 32) 0 && gets_gate (where_is t j h)) refl
 
   capped_low : (t : ℕ) → capped t ≤ bound
   capped_low t = go (ltb t bound) refl
