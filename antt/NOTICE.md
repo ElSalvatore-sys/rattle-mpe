@@ -56,6 +56,7 @@ Also: `Derive.antt` and its print have proofs of redtt's library, and the same t
 rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.0. Fixes for faults in soundness, taken on 2026-12-26 and copied over by hand or as patches. New files keep its header.
 
 - 1a2efd7b and e1e4bbb8 by manelsen: a fixity line in a `mutual` block is no longer dropped in silence (row R89; `crates/antt-elab`).
+- de528bc8 and 67651e90 by AlxcBTW: a check is refused where the parts of an earlier run can't be moved away (row C125).
 
 ## Other works
 
