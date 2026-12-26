@@ -24,8 +24,33 @@ LEAVES = "leaving/src/lib.rt"
 OBJECT = ["object contracts", "object theorem"]
 FITS = "../object/src/fits.rt"
 
+CALLS = "order/lemmas/Calls.antt"
+TO_MOVES = ["arm64_order contracts", "arm64_theorems contracts"]
+TO_MOVED = TO_MOVES + ["arm64_darwin contracts"]
+
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [
+    # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
+    ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
+        (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
+         "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))")]),
+    ("a call of `read` that stores one byte past its buffer", "moves_touches", TO_MOVES, [
+        (CALLS, "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
+         "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 + 1))")]),
+    ("errno left as before by `read` and `write`", "tells_it", TO_MOVED, [
+        (CALLS, "cond (eqb n 32) (moved_error s) (", "cond (eqb n 32) (s.x n) (")]),
+    # The count and the error that the two words leave (`darwin/lemmas/Replying.antt`): no more than the rows allow, and no less.
+    ("a count one past what was asked", "by_count", TO_MOVED, [
+        (CALLS, "leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb", "leb (answer s 0) (s.x 2 % 2 ^ 64 + 1) && ltb")]),
+    ("an error one past 4095", "by_failed", TO_MOVED, [(CALLS, "(answer s 80 % 4095 + 1)", "(answer s 80 % 4096 + 1)")]),
+    ("no error 4095", "reaches_failure", TO_MOVED, [(CALLS, "(answer s 80 % 4095 + 1)", "(answer s 80 % 4094 + 1)")]),
+    ("no count as large as what was asked", "reaches_count", TO_MOVED, [
+        (CALLS, "leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb", "ltb (answer s 0) (s.x 2 % 2 ^ 64) && ltb")]),
+    ("a success leaves no error", "reaches_count", TO_MOVED, [
+        (CALLS, "(answer s 80 % 4095 + 1) (answer s 80)", "(answer s 80 % 4095 + 1) 0")]),
+    ("a request above `INT_MAX` can't fail", "reaches_failure", TO_MOVED, [
+        (CALLS, "cond (eqb (answer s 0) (2 ^ 64 - 1)) (2 ^ 64 - 1) (",
+         "cond (eqb (answer s 0) (2 ^ 64 - 1) && leb (s.x 2 % 2 ^ 64) (2 ^ 31)) (2 ^ 64 - 1) (")]),
     ("any word will do where a `b` or `bl` is filled in", "is_branch", OBJECT, [
         (FITS, "word / 0x400_0000 % 32 == 5", "word / 0x400_0000 % 32 == 5 || word != 0")]),
     ("a page offset may be filled into a word of another kind", "fits", OBJECT, [
