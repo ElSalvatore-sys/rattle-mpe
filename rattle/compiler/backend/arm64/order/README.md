@@ -136,7 +136,6 @@ the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 | the steps of each thread, by number (`is_known`; `count` in `source_theorem`) | which steps there are | every run that ends |
 | `asked_for` in `FromRun` | a granted `pthread_create` starts a thread that runs the routine in X2 with the argument in X3 | `pthread_create(3)` |
 | `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
-| `child_begins` in `FromRun` | a started thread begins at `DMB ISH` | the same |
 | `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
 | `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
 | `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from a safe source, by the theorem below |
@@ -156,12 +155,11 @@ are, and no turns of that kind have a data race. Of the process it takes that th
 ([`Cleared.antt`](lemmas/Cleared.antt)). The order of the atomic accesses that `threads_in_turns` states is of the turns with gates
 and isn't said of these.
 
-**An assumption that is made openly: `StartsAsAsked`** ([`AskedStarts.antt`](../darwin/lemmas/AskedStarts.antt)). The thread that the run calls
-`k` begins as `pthread_create` was asked to begin it: at the routine in X2, with the argument in X3, on a stack with room. It follows
-from `HasThreads` and `IsDarwin` where the kernel started the threads with the registers that the run has for them
-(`starts_as_the_kernel_gave` in [`Starting.antt`](../darwin/lemmas/Starting.antt)).
+**What the threads that start begin with.** A granted call asks for what the thread of its number begins with: the routine in
+X2 and the argument in X3 (`asked_for` in `FromRun`, which `pthread_create(3)` promises). Each start has a stack with room
+(`StartsAreReady`): for a number that no call gives it is the reader's choice.
 
-**What is met together by one program.** Every premise about the run of the words, and `StartsAsAsked`, by the program of
+**What is met together by one program.** Every premise about the run of the words, and `StartsAreReady`, by the program of
 `Handed` ([`HandedStarts.antt`](../darwin/lemmas/HandedStarts.antt)). **No program is yet shown to meet every premise of
 `source_theorem` at once:** what it takes of a source program that starts a thread, and of its process, is met by none.
 
@@ -305,8 +303,6 @@ Still asked for, not shown of a compiled program:
 - that no jump leads in between the words of a call's form (`ComesFrom`), and that the runtime's call of `munmap` has its form.
   `ComesFrom` is one premise for all such forms: the calls which map and unmap pages (`Fenced`), and the call which starts a
   thread (`GatedRun`),
-- that a started thread begins at `DMB ISH` (`FromRun.child_begins` in `GatedRun`). `darwin/lemmas/ThreadBarriers` shows it of
-  the words of `spawn_itself`, which isn't joined to where the threads of a run start.
 
 **The graph may have a store that the model hasn't.** Arm lets a CASAL that fails store what it found, and the theorem holds of such a run too. The source is
 Arm's A64 instruction set as XML, release 2026-06 (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256
@@ -525,11 +521,10 @@ are of aligned words.
   `refinement/function/src/Simulation.antt`, which lets it change with no instruction, where MIR turns an address into
   a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
   to do that.
-- **How a thread starts.** `pthread_create_starts` in `Graph` orders each `DMB ISH` of a thread before it started
-  another before each `DMB ISH` of the new one. It isn't a rule of Arm's: it is what Arm's rules give once a thread
-  doesn't run before the call that starts it (assumption 22 in [darwin](../darwin/README.md#what-is-assumed)). What the
-  parent did is ordered before what the new thread does only by the two barriers that the program has itself. It asks for
-  nothing unless a run says that a thread was started.
+- **How a thread starts.** `pthread_create_starts` in `Graph` orders what the caller did before a granted call before everything
+  that the new thread does. It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
+  [darwin](../darwin/README.md#what-is-assumed)). Nothing is assumed of what the caller does after the call: the theorem takes that
+  from the runtime's own `DMB ISH` before it (`barrier_at`). It asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
   [below](#from-a-run-of-the-model). What is left is:
   - that the compiler's own words meet the conditions about the code, each for all programs. The examples show that they can be met,
