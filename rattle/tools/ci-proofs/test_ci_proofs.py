@@ -1653,6 +1653,11 @@ class Rows(unittest.TestCase):
         self.assertEqual(ci_proofs.pooled(want, has(steps[:2], steps[3:])), [f"{steps[2]} (o3-wrong): missing"])
         self.assertIn("in both", ci_proofs.pooled(want, has(steps[:3], steps[2:]))[0])
 
+    def test_the_verdict_names_each_run_that_rows_are_from(self):
+        entry = lambda run: {"run": run, "date": time.time()}
+        row = {"rows": {"kind": "o3-wrong", "taken": {"a": entry("3"), "b": entry("4")}, "ran": {"c": "x"}, "sample": ["c"], "stale": [], "checked": {}}}
+        self.assertIn("The taken ones are from runs 3, 4.", ci_proofs.rows_told([row])[0])
+
     def test_the_shares_end_together(self):
         times = {"a": 100, "b": 90, "c": 10, "d": 5, "e": 1}
         groups = ci_proofs.split(list(times), 2, times.get)
@@ -1702,6 +1707,21 @@ class Rows(unittest.TestCase):
                     ci_proofs.run_library(result, at, words=["true"])
                 self.assertEqual(result.has["whole"]["taken"], found, its)
                 if found: self.assertIn("taken whole from run 5", heard.getvalue()); self.assertEqual(result.has["steps"], steps)
+
+    def test_the_verdict_of_a_taken_library_says_nowhere_that_it_ran(self):
+        def told(taken):
+            with tempfile.TemporaryDirectory() as at:
+                os.makedirs(at + "/results"); put(at + "/needs", "{}")
+                put(at + "/results/library.json", json.dumps({"job": "library", "commands": [], "steps": {}, "used": {}, "finished": True,
+                                                              "whole": {"run": "5", "taken": taken}}))
+                with unittest.mock.patch.multiple(ci_proofs, faults=lambda *_: [], expected=lambda _: {}, other_scripts=lambda _: []), \
+                        unittest.mock.patch.dict(os.environ, {"COMMIT": "c" * 40, "RUN": "6"}), contextlib.redirect_stdout(io.StringIO()) as heard, self.assertRaises(SystemExit):
+                    ci_proofs.verdict(["library"], at + "/results", at + "/needs")
+                return heard.getvalue()
+        self.assertIn(ci_proofs.LIBRARY_RAN, told(False))
+        said = told(True)
+        self.assertNotIn(ci_proofs.LIBRARY_RAN, said)
+        self.assertIn("as run 5 proved them from the same input, and not again here", said)
 
     def test_the_librarys_key_has_no_proof_of_the_compiler(self):
         files = set(tools.library_inputs())

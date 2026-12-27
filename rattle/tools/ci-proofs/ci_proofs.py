@@ -219,6 +219,9 @@ def run_library(result, out, words=None):
         result.step(f"library {c} theorem", "accepted" if done else "refused")
 
 
+LIBRARY_RAN = "from nothing, by a compiler that its job builds from this commit for that target"  # what told_library says of a run that proved them
+
+
 def told_library(parts):
     """What the verdict says about the library's theorems for macOS."""
     if "library" not in parts: return ["**The library's theorems for aarch64-macos weren't checked here**: that is part `library`."]
@@ -226,8 +229,8 @@ def told_library(parts):
     for c in library_crates():
         with open(f"{REPO}/rattle/library/{c}/BUILD.bazel") as f: rules = f.read()
         if it := attribute(rules, "unproved"): left.append(f"{c} ({', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', it)[::2])})")
-    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, from nothing, "
-            "by a compiler that its job builds from this commit for that target. **std's own macOS layer isn't read by it**: with that feature std makes "
+    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, "
+            f"{LIBRARY_RAN}. **std's own macOS layer isn't read by it**: with that feature std makes "
             "Linux's system calls, which the runtime's shim, in C and not proved, carries out."
             + (f" Modules that the build files list as unproved are left out: {'; '.join(left)}." if left else "")]
 
@@ -1424,7 +1427,8 @@ def rows_told(results, now=None):
     oldest = min(taken, key=lambda it: it["date"])
     checked = sum(v == "same" for r in said for v in r["checked"].values())
     return (f"{len(taken)} of {total} wrong variants taken from earlier runs, the oldest last run {int(((now or time.time()) - oldest['date']) // 86400)} days ago, "
-            f"in run {oldest['run']}. {checked} more that could be taken ran again, and said the same."), found
+            f"in run {oldest['run']}. {checked} more that could be taken ran again, and said the same."
+            + (f" The taken ones are from runs {', '.join(runs)}." if len(runs := sorted({it['run'] for it in taken})) > 1 else "")), found
 
 
 # ---------------------------------------------------------------------------------------------------- the library's key
@@ -1880,7 +1884,7 @@ def verdict(parts, folder, needs):
     if DAILY:
         by = (f"**This doesn't say that the commit's own compiler accepts these sources, or its own.** The proofs were checked by the `rattle` for x86-64 Linux with the sum {daily['rattle']}, "
               f"with its AnTT and `antt-core`, built from commit {daily['commit']}. This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
-              "A run from nothing says it: the weekly one, and the one before a release. The part `library`, if it ran, built and used its own.\n\n"
+              "A run from nothing says it: the weekly one, and the one before a release. The part `library` uses a compiler of its own, not the pinned one.\n\n"
               + (f"{len(differ)} files that a check's answer may rest on differ from the pinned compiler's commit:\n\n" + "".join(f"- `{n}`\n" for n in differ[:100])
                  + (f"- and {len(differ) - 100} more\n" if len(differ) > 100 else "") if differ else "No file that a check's answer may rest on differs from the pinned compiler's commit.") + "\n\n")
     # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
@@ -1899,7 +1903,7 @@ def verdict(parts, folder, needs):
         said += ["Wrong changes that no theorem here catches. The scripts list them, and ask that they are accepted:", "", *(f"- {s.replace(' wrong one accepted', '')}" for s in unseen), ""]
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
-    said += [*told_library(parts), ""]
+    said += [*(l.replace(LIBRARY_RAN, f"as run {', '.join(whole)} proved them from the same input, and not again here") if whole else l for l in told_library(parts)), ""]
     if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     if of_rows: said += [of_rows, ""]
