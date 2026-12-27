@@ -1,0 +1,469 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What is assumed of macOS's own kernel holds, as far as a theorem about calls by name needs it, of the host that tells a
+-- failed report as `EIO` (`as_reported` of `specs/Reporting.antt`).
+--
+-- The host differs only where a thread asks for the report: at its function, with descriptor 2. No call that `IsDarwin`,
+-- `Behaves` or the start speaks of asks that there. Where the two addresses are one, the kernel's `service_at` would have
+-- to be both, so the result is macOS's own and nothing is added about the addresses. Where only the result's sign
+-- matters (`HasThreads`, `ClosesPages`, a count below 2^63 or -1), no such step is needed.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌<◌, ◌^◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond, IsAssumedOfMacos
+from Rattle.arm64_darwin.specs.Behaves use
+    Behaves, answer_of_row, row_named, row_of, service_of_row, symbol_of_row
+from Rattle.arm64_darwin.specs.ByName use Answered, RowReturns, long_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Listed use
+    BehavesListed, Listed, find_listed, row_for, symbol_of_listed
+from Rattle.arm64_darwin.specs.MacAssumed use ClosesPages
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Reporting use
+    IsReportServed, IsReporting, as_reported, asks_report, report_service, report_symbol, reported, said
+from Rattle.linux.specs.Lemmas.Listed use
+    Extras, as_listed, extras_of, fields_at, find_list, find_message, is_valid_header, is_valid_list,
+    list_transfer, message_extras
+from RattleLinux.Proofs use message_row
+from RattleLinux.Vectored use at_cursor, at_offset
+from Rattle.arm64_darwin.specs.StartCalls use IsStarted, count_symbol, limits_symbol
+from Rattle.arm64_darwin.specs.System use
+    Call, Gives, IsDarwin, Returns, Tells, argument, service_for, symbol_of
+from Rattle.arm64_darwin.specs.Threads use
+    Created, HasThreads, IsAnswer, IsMapped, Mapped, is_transfer
+use RattleDarwin.Write
+use RattleMacos.Calls as Table
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use Image
+from RattleLanguage.Options use only_if
+from RattleMacos.Calls use every_row
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleMacos.SystemCalls use same_name
+from RattleThreads.Kernel use
+    Kernel, Service, Transfer, advises, claims_stack, closes, discards, ends_process, ends_thread,
+    finds_transfer, maps, reads_size, remaps, sets_up, starts_thread, transfers, unmaps, waits,
+    wakes, yields
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Which service is the report
+
+abbrev named_report : Option Transfer → Bool
+named_report none = false
+named_report (some it) = same_name it.name "report"
+
+abbrev is_named_report : Service → Bool
+is_named_report (finds_transfer find) = named_report (find λ _. 0)
+is_named_report _ = false
+
+asked_of : (asks : Bool) (made service : Service)
+    → is_named_report made ≡ false
+    → only_if asks made ≡ some service
+    → is_named_report service ≡ false
+asked_of false _ _ _ never = absurd (cc only never)
+asked_of true _ _ other is = ap is_named_report (sym (some-injective _ _ is)) ∙ other
+
+only_read : (service : Service) (made : Service)
+    → is_named_report made ≡ false
+    → some made ≡ some service
+    → is_named_report service ≡ false
+only_read _ _ other is = ap is_named_report (sym (some-injective _ _ is)) ∙ other
+
+no_report_call : (image : Image) (call : Call) (x : ℕ → ℕ) (service : Service)
+    → service_for image call x ≡ some service
+    → is_named_report service ≡ false
+no_report_call _ Call.exits _ service is = only_read service _ refl is
+no_report_call _ Call.maps_pages _ service is = asked_of _ _ service refl is
+no_report_call _ Call.unmaps_pages _ service is = asked_of _ _ service refl is
+no_report_call _ Call.reads_file _ service is = only_read service _ refl is
+no_report_call _ Call.reads_nothing _ service is = asked_of _ _ service refl is
+no_report_call _ Call.writes_file _ service is = only_read service _ refl is
+no_report_call _ Call.waits_on _ service is = asked_of _ _ service refl is
+no_report_call _ Call.wakes_one _ service is = asked_of _ _ service refl is
+no_report_call _ Call.wakes_all _ service is = asked_of _ _ service refl is
+no_report_call _ Call.gives_way _ service is = only_read service _ refl is
+no_report_call _ Call.sets_action _ service is = asked_of _ _ service refl is
+
+-- A list's call has its own name.
+named_only : (asks : Bool) (it : Transfer)
+    → same_name it.name "report" ≡ false
+    → named_report (only_if asks it) ≡ false
+named_only false _ _ = refl
+named_only true _ other = other
+
+vectored_named : (fills : Bool) (extras : Extras) (word bytes : ℕ → ℕ)
+    → same_name extras.name "report" ≡ false
+    → named_report (find_list fills extras word bytes) ≡ false
+vectored_named fills extras word bytes other =
+    named_only (is_valid_list fills word bytes) (list_transfer fills extras word bytes) other
+
+message_named : (fills : Bool) (word bytes : ℕ → ℕ)
+    → same_name (message_row fills).name "report" ≡ false
+    → named_report (find_message fills word bytes) ≡ false
+message_named fills word bytes other =
+    let it = fields_at bytes (word 1) in
+    named_only
+      (is_valid_header fills word it bytes && is_valid_list fills (as_listed fills word it) bytes)
+      (list_transfer fills (message_extras fills word (eqb it.address.start 0) it.address)
+          (as_listed fills word it) bytes)
+      other
+
+no_report_listed : (it : Listed) (x : ℕ → ℕ)
+    → is_named_report (finds_transfer (find_listed it x)) ≡ false
+no_report_listed Listed.gathering x = vectored_named false (extras_of (false, at_cursor) x) x _ refl
+no_report_listed Listed.scattering x = vectored_named true (extras_of (true, at_cursor) x) x _ refl
+no_report_listed Listed.sending x = message_named false x _ refl
+no_report_listed Listed.gathering_at x = vectored_named false (extras_of (false, at_offset) x) x _ refl
+no_report_listed Listed.scattering_at x = vectored_named true (extras_of (true, at_offset) x) x _ refl
+no_report_listed Listed.receiving x = message_named true x _ refl
+
+-- No row of the table is called "report".
+abbrev none_report : List Table.Row → Bool
+none_report [] = true
+none_report (row ∷ rest) = not (same_name row.name "report") && none_report rest
+
+every_row_is_another : none_report every_row ≡ true
+every_row_is_another = refl
+
+found_is_another : (rows : List Table.Row) → none_report rows ≡ true
+    → (name : String) (row : Table.Row) → row_named name rows ≡ some row
+    → same_name row.name "report" ≡ false
+found_is_another [] _ _ _ never = absurd (cc only never)
+found_is_another (first ∷ rest) others name row found =
+    by (found_is_another rest (grind_qf only (others)) name row) (same_name first.name name) refl
+  where
+    by : (row_named name rest ≡ some row → same_name row.name "report" ≡ false)
+        → (b : Bool) → same_name first.name name ≡ b → same_name row.name "report" ≡ false
+    by _ true is =
+        let it : first ≡ row =
+          some-injective _ _ (sym (ap (λ (b : Bool). cond b (some first) (row_named name rest)) is) ∙ found) in
+        let other : same_name first.name "report" ≡ false = grind_qf only (others) in
+        subst (λ (row : Table.Row). same_name row.name "report" ≡ false) it other
+    by later false isnt =
+        later (sym (ap (λ (b : Bool). cond b (some first) (row_named name rest)) isnt) ∙ found)
+
+no_report_row : (name : String) (row : Table.Row) → row_of name ≡ some row
+    → (x : ℕ → ℕ) (service : Service) → service_of_row row x ≡ some service
+    → is_named_report service ≡ false
+no_report_row name row named x service due =
+    asked_of _ _ service
+        (named_only _ _ (found_is_another every_row every_row_is_another name row named))
+        due
+
+granted : {made service : Service} (asks : Bool) → only_if asks made ≡ some service → asks ≡ true
+granted false never = absurd (cc only never)
+granted true _ = refl
+
+-- ## The results
+
+answered_said : (asks : Bool) (own : ℤ) {word : ℕ}
+    → Answered long_answer own word
+    → Answered long_answer (said asks own) word
+answered_said false _ is = is
+answered_said true (pos _) is = is
+answered_said true (negsuc _) is = is
+
+gives_said : (asks : Bool) (service : Service) (own : ℤ) {word : ℕ}
+    → is_transfer service ≡ false
+    → Gives service own word
+    → Gives service (said asks own) word
+gives_said false _ _ _ gives = gives
+gives_said true _ (pos _) _ gives = gives
+gives_said true (maps _) (negsuc _) _ gives = gives
+gives_said true (unmaps _) (negsuc _) _ gives = gives
+gives_said true (closes _) (negsuc _) _ gives = gives
+gives_said true (sets_up _) (negsuc _) _ gives = gives
+gives_said true (finds_transfer _) _ never _ = absurd (cc only never)
+gives_said true (remaps _ _) (negsuc _) _ _ = tt
+gives_said true (advises _) (negsuc _) _ _ = tt
+gives_said true (discards _) (negsuc _) _ _ = tt
+gives_said true starts_thread (negsuc _) _ _ = tt
+gives_said true ends_thread (negsuc _) _ _ = tt
+gives_said true (ends_process _) (negsuc _) _ _ = tt
+gives_said true (waits _ _ _) (negsuc _) _ _ = tt
+gives_said true (wakes _ _) (negsuc _) _ _ = tt
+gives_said true yields (negsuc _) _ _ = tt
+gives_said true (transfers _) (negsuc _) _ _ = tt
+gives_said true (reads_size _ _) (negsuc _) _ _ = tt
+gives_said true (claims_stack _) (negsuc _) _ _ = tt
+
+tells_nothing : (service : Service) (result : ℤ) {word : ℕ}
+    → is_transfer service ≡ false
+    → Tells service result word
+tells_nothing (finds_transfer _) _ never = absurd (cc only never)
+tells_nothing (maps _) _ _ = tt
+tells_nothing (unmaps _) _ _ = tt
+tells_nothing (closes _) _ _ = tt
+tells_nothing (sets_up _) _ _ = tt
+tells_nothing (remaps _ _) _ _ = tt
+tells_nothing (advises _) _ _ = tt
+tells_nothing (discards _) _ _ = tt
+tells_nothing starts_thread _ _ = tt
+tells_nothing ends_thread _ _ = tt
+tells_nothing (ends_process _) _ _ = tt
+tells_nothing (waits _ _ _) _ _ = tt
+tells_nothing (wakes _ _) _ _ = tt
+tells_nothing yields _ _ = tt
+tells_nothing (transfers _) _ _ = tt
+tells_nothing (reads_size _ _) _ _ = tt
+tells_nothing (claims_stack _) _ _ = tt
+
+returns_said : (asks : Bool) (service : Service) (own : ℤ) {before after : Registers}
+    → is_transfer service ≡ false
+    → Returns service before own after
+    → Returns service before (said asks own) after
+returns_said asks service own moves_none back = record {
+  to_caller = back.to_caller;
+  gives = gives_said asks service own moves_none back.gives;
+  tells_error = tells_nothing service _ moves_none;
+  keeps_stack = back.keeps_stack;
+  keeps = back.keeps;
+  keeps_doubles = back.keeps_doubles;
+}
+
+answer_said : (asks : Bool) (own : ℤ) {word : ℕ} → IsAnswer own word → IsAnswer (said asks own) word
+answer_said false _ is = is
+answer_said true (pos _) is = is
+answer_said true (negsuc _) is = is
+
+mapped_said : (asks : Bool) (own : ℤ) {mask : ℕ} {after : Registers}
+    → IsMapped mask own after
+    → IsMapped mask (said asks own) after
+mapped_said false _ is = is
+mapped_said true (pos _) is = is
+mapped_said true (negsuc _) is = is
+
+-- ## Threads and `mprotect`
+
+mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
+    {kernel : Kernel (processor_of (darwin_chip quiet) abi)} {address_of : Name → ℕ}
+    {may_call : Name → (sp : ℕ) → Bool} where
+
+  pub reported_threads : HasThreads abi kernel address_of may_call
+      → HasThreads abi (as_reported address_of kernel) address_of may_call
+  reported_threads has = record {
+    serves_wait = has.serves_wait;
+    serves_wake_one = has.serves_wake_one;
+    serves_wake_all = has.serves_wake_all;
+    serves_create = has.serves_create;
+    is_created = λ before after result at can due (own, is_said, resumes).
+        let created = has.is_created before after own at can due resumes in
+        subst (λ result. Created quiet before result after) is_said (record {
+          to_write = created.to_write;
+          place = created.place;
+          gives = answer_said (asks_report address_of before) own created.gives;
+          returns_later = created.returns_later;
+          keeps_stack = created.keeps_stack;
+          keeps = created.keeps;
+          keeps_doubles = created.keeps_doubles;
+        });
+    serves_map = has.serves_map;
+    serves_mapping = has.serves_mapping;
+    is_mapped = λ before after result at can due (own, is_said, resumes).
+        let mapped = has.is_mapped before after own at can due resumes in
+        subst (λ result. Mapped quiet before result after) is_said (record {
+          to_write = mapped.to_write;
+          place = mapped.place;
+          gives = mapped_said (asks_report address_of before) own mapped.gives;
+          returns_later = mapped.returns_later;
+          keeps_stack = mapped.keeps_stack;
+          keeps = mapped.keeps;
+          keeps_doubles = mapped.keeps_doubles;
+        });
+    serves_close = has.serves_close;
+    serves_exit = has.serves_exit;
+    serves_yield = has.serves_yield;
+    serves_unmap = has.serves_unmap;
+    returns = λ before after service result comes moves_none at can due (own, is_said, resumes).
+        let back = has.returns before after service own comes moves_none at can due resumes in
+        subst (λ result. Returns service before result after) is_said
+            (returns_said (asks_report address_of before) service own moves_none back);
+    keeps_stack = λ before after _ (own, _, resumes). has.keeps_stack before after own resumes;
+    new_stack_has_room = has.new_stack_has_room;
+    begins = has.begins;
+  }
+
+  pub reported_closes : ClosesPages abi kernel address_of may_call
+      → ClosesPages abi (as_reported address_of kernel) address_of may_call
+  reported_closes closed = record {
+    serves_close = closed.serves_close;
+    comes_back = λ before after bytes result at can due (own, is_said, resumes).
+        subst (λ result. Returns (closes bytes) before result after) is_said
+            (returns_said (asks_report address_of before) (closes bytes) own refl
+                (closed.comes_back before after bytes own at can due resumes));
+  }
+
+-- ## Where the number matters
+
+mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
+    {kernel : Kernel (processor_of (darwin_chip quiet) abi)} {address_of : Name → ℕ}
+    {may_call : Name → (sp : ℕ) → Bool}
+    (reporting : IsReportServed abi kernel address_of may_call)
+    -- One place where every function may be called.
+    (sp : ℕ) (room : (name : Name) → may_call name sp ≡ true)
+    where
+
+  -- A thread that the kernel serves with another call doesn't ask for the report.
+  not_asked : (before : Registers) (service : Service)
+      → kernel.service_at (record before { sp = sp }) ≡ some service
+      → is_named_report service ≡ false
+      → asks_report address_of before ≡ false
+  not_asked before service served other = by (asks_report address_of before) refl
+    where
+      by : (asks : Bool) → asks_report address_of before ≡ asks → asks ≡ false
+      by false _ = refl
+      by true is =
+          let at : before.pc ≡ address_of report_symbol = grind_qf only (is) in
+          let two : eqb (argument before 0 % 2 ^ 32) 2 ≡ true = grind_qf only (is) in
+          let asked : report_service (argument before) ≡ some report_transfer =
+            ap (λ (b : Bool). only_if b report_transfer) two in
+          let as_report = reporting.serves (record before { sp = sp }) report_transfer at
+                (room report_symbol) asked in
+          let same : report_transfer ≡ service = some-injective _ _ (sym as_report ∙ served) in
+          absurd (cc only (ap is_named_report same ∙ other))
+        where
+          report_transfer : Service
+          report_transfer = finds_transfer λ _. some (record {
+              name = "report";
+              arguments = [ argument before 2 ];
+              sent = [ Write.reads (argument before 1) (argument before 2) ];
+              unshown = 0;
+              filled = [];
+              lent = none;
+            })
+
+  -- So its result is the one that macOS gave.
+  own_result : (before : Registers) (service : Service) (own result : ℤ)
+      → kernel.service_at (record before { sp = sp }) ≡ some service
+      → is_named_report service ≡ false
+      → said (asks_report address_of before) own ≡ result
+      → own ≡ result
+  own_result before service own result served other is =
+      sym (ap (λ (asks : Bool). said asks own) (not_asked before service served other)) ∙ is
+
+  -- A thread that asks what `report_service` says is served the report.
+  asks_it : (before : Registers) (service : Service)
+      → before.pc ≡ address_of report_symbol
+      → report_service (argument before) ≡ some service
+      → asks_report address_of before ≡ true
+  asks_it before service at asked =
+      let number : (number : ℕ) → eqb number number ≡ true = λ number. grind_qf in
+      let there : eqb before.pc (address_of report_symbol) ≡ true =
+        ap (λ (pc : ℕ). eqb pc (address_of report_symbol)) at ∙ number (address_of report_symbol) in
+      ap (λ (it : Bool). it && eqb (argument before 0 % 2 ^ 32) 2) there
+      ∙ granted _ asked
+
+  pub reported_darwin : {image : Image} → IsDarwin abi kernel image address_of may_call
+      → IsDarwin abi (as_reported address_of kernel) image address_of may_call
+  reported_darwin {image = image} darwin = record {
+    is_quiet = darwin.is_quiet;
+    asks_room = darwin.asks_room;
+    finds_error = darwin.finds_error;
+    is_not_run = darwin.is_not_run;
+    panics = darwin.panics;
+    overflows = darwin.overflows;
+    serves = darwin.serves;
+    resumes = λ before after call service result at due (own, is_said, resumes).
+        let served = darwin.serves (record before { sp = sp }) call service at
+              (room (symbol_of call)) due in
+        subst (λ result. Returns service before result after)
+            (own_result before service own result served
+                (no_report_call image call (argument before) service due) is_said)
+            (darwin.resumes before after call service own at due resumes);
+    keeps_stack = λ before after _ (own, _, resumes). darwin.keeps_stack before after own resumes;
+    new_stack_has_room = darwin.new_stack_has_room;
+  }
+
+  pub reported_listed : {called : String → Bool}
+      → BehavesListed called abi kernel address_of may_call
+      → BehavesListed called abi (as_reported address_of kernel) address_of may_call
+  reported_listed listed = record {
+    serves = listed.serves;
+    resumes = λ it used before after result at may_ask (own, is_said, resumes).
+        let served = listed.serves it used (record before { sp = sp }) at
+              (room (symbol_of_listed it)) may_ask in
+        subst (λ result. RowReturns (row_for it) before result after)
+            (own_result before (finds_transfer (find_listed it (argument before))) own result served
+                (no_report_listed it (argument before)) is_said)
+            (listed.resumes it used before after own at may_ask resumes);
+  }
+
+  pub reported_behaves : {called : String → Bool}
+      → Behaves called abi kernel address_of may_call
+      → Behaves called abi (as_reported address_of kernel) address_of may_call
+  reported_behaves behaves = record {
+    serves = behaves.serves;
+    resumes = λ name row used named before after result covered at service due (own, is_said, resumes).
+        let served = behaves.serves name row used named (record before { sp = sp }) covered at
+              (room (symbol_of_row row)) service due in
+        subst (λ result. RowReturns (record {
+            name = row.name; symbol = symbol_of_row row; answer = answer_of_row row; kinds = [];
+          }) before result after)
+            (own_result before service own result served
+                (no_report_row name row named (argument before) service due) is_said)
+            (behaves.resumes name row used named before after own covered at service due resumes);
+    listed = reported_listed behaves.listed;
+  }
+
+  pub reported_assumed : IsAssumedOfMacos abi kernel address_of may_call
+      → IsAssumedBeyond abi (as_reported address_of kernel) address_of may_call
+  reported_assumed assumed = record {
+    reporting = record {
+      serves = reporting.serves;
+      resumes = λ before after service result at due (own, is_said, resumes).
+          let back = reporting.resumes before after service own at due resumes in
+          let asks : asks_report address_of before ≡ true =
+            asks_it before service at due in
+          (own, back.0, back.1,
+            sym is_said ∙ ap (λ (it : Bool). said it own) asks);
+    };
+    read_answers = λ before after result at (own, is_said, resumes).
+        subst (λ result. Answered long_answer result (after.x 0)) is_said
+            (answered_said (asks_report address_of before) own
+                (assumed.read_answers before after own at resumes));
+    write_answers = λ before after result at (own, is_said, resumes).
+        subst (λ result. Answered long_answer result (after.x 0)) is_said
+            (answered_said (asks_report address_of before) own
+                (assumed.write_answers before after own at resumes));
+  }
+
+  -- The start's two questions are not the report's.
+  asks_nothing : (before : Registers) (symbol : Name)
+      → ((symbol ≡ limits_symbol) × (argument before 0 % 2 ^ 32 ≡ 3))
+        ⊎ ((symbol ≡ count_symbol) × (argument before 0 % 2 ^ 32 ≡ 200))
+      → before.pc ≡ address_of symbol
+      → asks_report address_of before ≡ false
+  asks_nothing before symbol which at = by (asks_report address_of before) refl
+    where
+      by : (asks : Bool) → asks_report address_of before ≡ asks → asks ≡ false
+      by false _ = refl
+      by true is =
+          let two : eqb (argument before 0 % 2 ^ 32) 2 ≡ true = grind_qf only (is) in
+          let number : argument before 0 % 2 ^ 32 ≡ 2 = grind_qf only (two) in
+          absurd (elim which [
+            | inl it ↦ omega only (number, it.1)
+            | inr it ↦ omega only (number, it.1)
+          ])
+
+  pub reported_started : IsStarted abi kernel address_of may_call
+      → IsStarted abi (as_reported address_of kernel) address_of may_call
+  reported_started started = record {
+    serves_limits = started.serves_limits;
+    serves_count = started.serves_count;
+    serves_leave = started.serves_leave;
+    leaves_room = started.leaves_room;
+    serves_ignores = started.serves_ignores;
+    ignored_back = λ before after result at (own, _, resumes).
+        started.ignored_back before after own at resumes;
+    comes_back = λ before after symbol service result which at due (own, is_said, resumes).
+        let asks : asks_report address_of before ≡ false = asks_nothing before symbol which at in
+        subst (λ result. Returns service before result after)
+            (sym (ap (λ (it : Bool). said it own) asks) ∙ is_said)
+            (started.comes_back before after symbol service own which at due resumes);
+  }
