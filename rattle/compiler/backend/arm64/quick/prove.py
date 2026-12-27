@@ -71,6 +71,7 @@ mir_optimizer {P}optimize core layout mir_library codegen x64_backend hooks inli
 rewrite_theory {B}build/theory core codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std
 optimizing_mir {B}build/optimizing core layout mir_library rewrite_theory codegen one_thread plain_atomics apply rewrite mir_optimizer pruned pruning recurred recursion_outcome recursion folded static_loads profile base goal_lemmas limits mir pool std
 mac_optimized {B}build/mac/optimized core layout recipes mir_library codegen x64_linking lanes mac_objects inlined rewrite rewrite_theory mir_optimizer profile optimizing_mir object runtime base goal_lemmas limits mir pool std
+mac_followed {B}build/mac/followed core arm64_darwin mac_optimized mac_objects codegen link inlined object mir std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
@@ -111,7 +112,7 @@ def layer_of(crate, library, build, reads_model):
     """The top layer for a crate that asks for all of the original's logic, and for each that uses such a one here."""
     if crate not in library:
         if os.path.exists(build) and re.search(r'\n    logic = "//compiler:logic"', open(build).read()): return "passes"
-        if {"flat", "specializer", "specializer_rules", "specializer_passes"} & {crate, *below(crate)}: return "passes"
+        if {"flat", "specializer", "specializer_rules", "specializer_passes", "mac_optimized"} & {crate, *below(crate)}: return "passes"
     return in_lower_layer(crate, library, build, reads_model)
 
 
