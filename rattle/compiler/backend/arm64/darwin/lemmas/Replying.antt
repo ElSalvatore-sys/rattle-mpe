@@ -23,7 +23,8 @@ from RattleLanguage.Value use fits
 from RattleLanguage.Syntax use i64
 from RattleLinux.Proofs use call_of
 from RattleLinux.SystemCalls use linux_calls
-from RattleThreads.Kernel use Transfer, bytes_in, finds_transfer, request_for, sent_from
+from RattleThreads.Kernel use Service, Transfer, bytes_in, finds_transfer, request_for, sent_from
+from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
 from RattleThreads.Machine use Host
 from native.List use length
 from native.Bool use eqb, leb, ltb
@@ -79,6 +80,36 @@ answered s = by_failed (eqb (answer s 0) (2 ^ 64 - 1)) refl
 length_of : (bytes : ℕ → ℕ) (from size : ℕ) → length (bytes_in bytes from size) ≡ size
 length_of _ _ zero = refl
 length_of bytes from (suc size) = ap suc (length_of bytes (suc from) size)
+
+-- **What the looser kernels of `Loosest.antt` and `Starting.antt` ask of the count of a transfer**, beside its form: a success is
+-- below 2^63, as `read_answers` and `write_answers` of `Assumed.antt` say of `read` and `write`. Without it those kernels may give
+-- an answer that the two say can't be, and nothing that asks them of such a kernel can be met (`LooserFalse.antt`).
+abbrev pub IsBounded : Service → (result : ℤ) → Type 0
+IsBounded (finds_transfer _) (pos count) = count < 2 ^ 63
+IsBounded _ _ = Unit
+
+pub others_bounded : (service : Service) → OnlyReturns service → {result : ℤ} → IsBounded service result
+others_bounded _ may_yield = tt
+others_bounded _ may_wait = tt
+others_bounded _ may_wake = tt
+
+-- **The words give no other**: whatever the run's answers are, what they leave is bounded so (`moved_count`).
+pub transfer_bounded : (s : Registers) (find : (ℕ → ℕ) → Option Transfer) → IsBounded (finds_transfer find) (result_of_transfer s)
+transfer_bounded s find = by_failed (eqb (moved_count s) (2 ^ 64 - 1)) refl
+  where
+    by_failed : (b : Bool) → eqb (moved_count s) (2 ^ 64 - 1) ≡ b → IsBounded (finds_transfer find) (result_of_transfer s)
+    by_failed true failed =
+        let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) failed in
+        subst⁻¹ (λ result. IsBounded (finds_transfer find) result) is tt
+    by_failed false succeeded =
+        let low : moved_count s < 2 ^ 63 = elim (answered s) [
+          | moved_some _ low ↦ low
+          | failed_with is _ _ ↦ absurd (false≢true (sym succeeded ∙ grind_qf only is))
+        ] in
+        let is : result_of_transfer s ≡ pos (moved_count s) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) succeeded in
+        subst⁻¹ (λ result. IsBounded (finds_transfer find) result) is low
 
 -- What a kernel resumes with: the registers that the word goes on with.
 pub has_form : (s asker : Registers) → KeepsCallers s asker → IsAnswer s → (find : (ℕ → ℕ) → Option Transfer)
@@ -203,7 +234,8 @@ read_ignores _ _ _ _ _ _ _ = refl
 -- **It may give each such answer**, for any buffer and whatever bytes are stored, if it resumes with every answer that has the form.
 mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s asker : Registers)
     (same : KeepsCallers s asker) (find : (ℕ → ℕ) → Option Transfer)
-    (resumes : Returns (finds_transfer find) asker (result_of_transfer s) (moved_back s)
+    (resumes : IsBounded (finds_transfer find) (result_of_transfer s)
+        → Returns (finds_transfer find) asker (result_of_transfer s) (moved_back s)
         → host.kernel.Resumes asker (result_of_transfer s) (moved_back s)) where
   pub may_write : host.system_calls "write" ≡ some (call_of write_row) → MayReply more abi host asker s (writes_of s)
   may_write has = record {
@@ -211,7 +243,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     has_row = has;
     allows = write_allowed s (answered s);
     fits = result_fits s (answered s);
-    resumes = resumes (has_form s asker same (answered s) find);
+    resumes = resumes (transfer_bounded s find) (has_form s asker same (answered s) find);
   }
 
   pub may_read : host.system_calls "read" ≡ some (call_of read_row) → MayReply more abi host asker s (reads_of s)
@@ -220,7 +252,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     has_row = has;
     allows = read_allowed s (answered s);
     fits = result_fits s (answered s);
-    resumes = resumes (has_form s asker same (answered s) find);
+    resumes = resumes (transfer_bounded s find) (has_form s asker same (answered s) find);
   }
 
 -- ## The words are no narrower than the rows

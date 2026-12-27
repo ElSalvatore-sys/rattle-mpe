@@ -543,8 +543,8 @@ wrong["an overflow trap that isn't the runtime's"] = (NM4, ("(Symbol.Runtime Ove
     ("(Symbol.Runtime Overflow))\n          udf", "first_bytes udf [ udf ])"), "overflow_traps")
 wrong["a panic trap that breaks"] = (NM4, ("(Symbol.Runtime Panic)) 0\n", "first_bytes 0 [])"),
     ("(Symbol.Runtime Panic)) brk\n", "first_bytes brk [])"), "panic_traps")
-wrong["a call's entry at a function of the program"] = (NM4, "≡ some (Symbol.Runtime (call_named (codes name)))\n              entry_of name =",
-    "≡ some (Symbol.Function 0)\n              entry_of name =", "entry_of")
+wrong["a call's entry at a function of the program"] = (NM4, "≡ some (Symbol.Runtime (call_named (codes name)))\n            entry_of name =",
+    "≡ some (Symbol.Function 0)\n            entry_of name =", "entry_of")
 controls["the room above the program by the facts in another order"] = (NM4, ("omega only (it.is_above, it.has_room, it.is_low)",),
     ("omega only (it.is_low, it.has_room, it.is_above)",))
 # accepted: another proof of the same bound, so that the file is checked again and nothing is refused
