@@ -44,7 +44,8 @@ from RattleFunction.Processor use Image, Processor, Routine
 from RattleInstances.Declaring use declaring
 from RattleInstances.Proofs.Calls.Trees use may_perform
 from RattleLanguage.Bytes use Range, in_range, range
-from RattleLanguage.Options use bind, find
+from RattleLanguage.Options use any, bind, find
+from RattleFunction.Agreement use has_byte
 from RattleLemmas.Tests use MatchBool
 from RattleLinux.Proofs use
     Indirect, Row, as_computed, by_attribute, by_header, by_list, call_of, computed, indirect_calls,
@@ -52,14 +53,15 @@ from RattleLinux.Proofs use
 from RattleLinux.SystemCalls use linux_calls, same_name
 from RattleLists.Cases use by_test
 from RattleMemory.Memory use Memory
-from RattleThreads.Build use Build, IsRegion, Region, guarded_by
+from RattleThreads.Build use Build, IsRegion, Region, guarded_by, in_region
 from RattleThreads.Kernel use Kernel
 from RattleThreads.Loaded use IsLaidOut, IsLoaded
 from RattleThreads.Proofs.Guards use lowered_is, past_is_sum
 from RattleThreads.Machine use Host, code_bytes as code_in
 from RattleThreads.Start use no_pages
 from native.List use get_or, length
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none-ne-some, some, some-injective
@@ -347,20 +349,66 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
       are_apart = it.are_apart;
     }
 
-    pub loaded_too : {region : Region} {statics : Memory} {tables : processor.Tables} {ram : ℕ → ℕ}
+    -- `raised` is `region` without what the build keeps below a stack.
+    pub loaded_too : {region : Region} (raised : Region)
+        → raised.stack.start ≡ region.stack.start + build.host.below
+        → raised.stack.size + build.host.below ≡ region.stack.size
+        → raised.locals ≡ region.locals
+        → raised.first_local ≡ region.first_local
+        → build.least_region_size ≤ region.stack.size + build.locals_size
+        → {statics : Memory} {tables : processor.Tables} {ram : ℕ → ℕ}
         → IsLoaded shared region statics tables ram
-        → IsLoaded build region statics tables ram
-    loaded_too it = record {
+        → IsLoaded build raised statics tables ram
+    loaded_too {region = region} raised is_start is_size same_locals same_first enough
+        {statics = statics} it =
+        -- The thread owns what it owned: its stack and what is below it.
+        let same : (address : ℕ)
+            → in_region build raised address ≡ in_region shared region address =
+          λ address.
+            let ours = lowered_is build build.host.below
+                (range raised.stack.start (raised.stack.size + 1)) in
+            let first : raised.stack.start - build.host.below ≡ region.stack.start =
+              omega only (is_start) in
+            let second : build.host.below + (raised.stack.size + 1) ≡ region.stack.size + 1 =
+              omega only (is_size) in
+            let pages : guarded_by build build.host.below
+                  (range raised.stack.start (raised.stack.size + 1))
+                ≡ range region.stack.start (region.stack.size + 1) =
+              λ i. range
+                ((ours.0 ∙ first) i)
+                ((ours.1 ∙ second) i) in
+            rw (pages, same_locals) refl in
+        record {
       has_bytes = it.has_bytes;
       has_image = it.has_image;
       has_cache = it.has_cache;
       has_statics = it.has_statics;
       statics_agree = it.statics_agree;
       statics_are_loaded = it.statics_are_loaded;
-      is_region = region_too it.is_region;
-      main_has_region = it.main_has_region;
-      slots_are_empty = it.slots_are_empty;
-      main_locals_are_zero = it.main_locals_are_zero;
+      is_region = record {
+        has_stack =
+            (omega only (it.is_region.has_stack, is_start),
+              omega only (it.is_region.has_stack, is_start, is_size));
+        has_room =
+            let ours = lowered_is build build.host.below
+                (range raised.stack.start (raised.stack.size + build.locals_size)) in
+            omega only (enough, ours, is_size);
+        has_locals = rw same_locals it.is_region.has_locals;
+        has_first_local = rw (same_locals, same_first) it.is_region.has_first_local;
+        are_apart =
+            elim it.is_region.are_apart [
+              | inl low ↦ inl (omega only (low, is_start, is_size, same_locals))
+              | inr high ↦ inr (omega only (high, is_start, same_locals))
+            ];
+      };
+      main_has_region = λ address inside.
+          it.main_has_region address (sym (same address) ∙ inside);
+      slots_are_empty = λ address inside.
+          let had = it.slots_are_empty address inside in
+          (had.0,
+            ap (λ test. test || any (has_byte address) statics) (same address) ∙ had.1);
+      main_locals_are_zero = λ address inside.
+          it.main_locals_are_zero address (rw same_locals at inside);
     }
 
     -- The least that a thread's region is.
@@ -393,7 +441,7 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
               → let usual = region_size_for space.stack_size least asked in
                 let size = cond b (mapped_size (asked_or space.stack_size asked) locals - 16384) usual in
                 let whole = (guarded_by build (cond b 16384 0) (range 0 size)).size in
-                ((size % 4096 ≡ 0) × least ≤ size)
+                ((size % 4096 ≡ 0) × least + cond b 16 0 ≤ size)
                 × bytes_for whole ≤ thread_size source.config asked
                 × (bytes_for whole ≡ 0 → bytes_for (asked + source.config.thread_overhead) ≡ 0)) [
               | true ↦ λ covers.
@@ -402,7 +450,9 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
                     (sizes_fit.0, sizes_fit.1, omega only sizes_fit) in
                 ((is_whole, omega only has_room), is_covered, is_huge)
               | false ↦ λ covers.
-                region_is_allowed source.config space.stack_size least asked covers sizes_fit
+                let ((is_whole, has_room), is_covered, is_huge) =
+                  region_is_allowed source.config space.stack_size least asked covers sizes_fit in
+                ((is_whole, omega only has_room), is_covered, is_huge)
             ]
             covers;
       is_x86 = compiled.is_for_x86;
