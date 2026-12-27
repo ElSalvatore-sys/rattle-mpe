@@ -11,7 +11,7 @@ from Rattle.arm64_order.specs.Graph use
     Graph, IsAllowed, IsFormed, Misses, Ob, Observed, Overwrites, Pair, ReadsFrom, after_acquire, after_fence, after_load_fence, after_swap,
     before_fence, before_load_fence, before_release, depended, in_one, in_the_call, missed, overwritten, pthread_create_starts,
     release_acquire, same_place, seen, swaps, then_ob, up_to
-from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, has_of_words, is_run_of_words, of_words, run_of_words
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, HasWordsDependencies
 from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
 from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all
@@ -107,7 +107,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (ram : (address : ℕ) → ℕ)
     (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
     (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run ram has t j))
-    (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run ram has is_known load store)) where
+    (deps : HasWordsDependencies word_at start parts g r is_run ram has is_known) where
   abbrev pub its_graph : Graph
   its_graph = record g { location = λ x. moved parts.limit (g.location x); }
 
@@ -217,23 +217,14 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     no_call = it.no_call;
   }
 
-  abbrev pub decided : (l s : ℕ) → Dec (ByGiven l s) → Dec (ByThese l s)
-  decided l s (yes it) = yes (to_these l s it)
-  decided l s (no isn't) = no (λ it. isn't (to_given l s it))
-
-  abbrev pub its_dependency : (load store : ℕ) → Dec (ByThese load store)
-  its_dependency l s = decided l s (is_dependency l s)
-
-  same_holds : (l s : ℕ) (d : Dec (ByGiven l s)) → holds (decided l s d) ≡ holds d
-  unfolding holds
-  same_holds _ _ (yes _) = refl
-  same_holds _ _ (no _) = refl
+  abbrev pub its_deps : (load store : ℕ) → ByThese load store → its_graph.depends load store ≡ true
+  its_deps l s it = deps l s (to_given l s it)
 
   abbrev Cleared_ : Graph
-  Cleared_ = of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency
+  Cleared_ = its_graph
 
   abbrev Given : Graph
-  Given = of_words word_at start parts g r is_run ram has is_known is_dependency
+  Given = g
 
   -- The rules that look at an address, from one graph to the other.
   back_from : {w l : ℕ} → ReadsFrom Cleared_ w l → ReadsFrom Given w l
@@ -276,7 +267,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   back_ob (after_fence a b c) = after_fence a b c
   back_ob (before_load_fence a b c) = before_load_fence a b c
   back_ob (after_load_fence a b c) = after_load_fence a b c
-  back_ob (depended a b c d) = depended a b c (sym (same_holds _ _ (is_dependency _ _)) ∙ d)
+  back_ob (depended a b c d) = depended a b c d
   back_ob (then_ob a b) = then_ob (back_ob a) (back_ob b)
   back_ob (pthread_create_starts a b c d) = pthread_create_starts a b c d
 
@@ -318,22 +309,20 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       to_misses (one, two) = (to_from one, to_over two)
 
   mod _ (formed : IsFormed Given) (size : ℕ) (is_size : Given.size ≡ up_to size)
-      (asked : FromRun word_at start parts Given (run_of_words word_at start parts g r is_run ram has is_known is_dependency)
-        (is_run_of_words word_at start parts g r is_run ram has is_known is_dependency) ram
-        (has_of_words word_at start parts g r is_run ram has is_known is_dependency) formed size is_size) where
+      (asked : FromRun word_at start parts Given (r)
+        (is_run) ram
+        (has) formed size is_size) where
     pub its_asked : FromRun word_at start parts Cleared_
-        (run_of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency)
-        (is_run_of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency) its_ram
-        (has_of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency)
+        (its_run)
+        (its_is_run) its_ram
+        (its_events)
         (its_formed formed) size is_size
     its_asked = record {
-      never_first = asked.never_first;
-      no_attributes = asked.no_attributes;
       barrier_at = asked.barrier_at;
       is_form = asked.is_form;
       to_call = asked.to_call;
       to_link = asked.to_link;
-      child_begins = asked.child_begins;
+      asked_for = asked.asked_for;
     }
 
 -- ## Turns don't look above the limit
@@ -469,9 +458,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           (elim race.loose [
             | inl plain ↦ inl (sym (ap (λ gave. the_code.is_atomic race.one (s.slot race.one) (gave race.one)) same.gave) ∙ plain)
             | inr (inl plain) ↦ inr (inl (sym (ap (λ gave. the_code.is_atomic other (s.slot other) (gave other)) same.gave) ∙ plain))
-            | inr (inr (b, differ)) ↦ inr (inr (b, λ equal. differ (
+            | inr (inr ((b, differ), nothing)) ↦
+                let reads : (t c : ℕ) → the_code.reads t (s.slot t) (s.gave t) c ≡ the_code.reads t (s.slot t) (u.gave t) c =
+                  λ t c. ap (λ gave. the_code.reads t (s.slot t) (gave t) c) same.gave in
+                inr (inr ((b, λ equal. differ (
                   ap (λ gave. the_code.covers race.one (s.slot race.one) (gave race.one) b) same.gave ∙ equal
-                  ∙ sym (ap (λ gave. the_code.covers other (s.slot other) (gave other) b) same.gave))))
+                  ∙ sym (ap (λ gave. the_code.covers other (s.slot other) (gave other) b) same.gave))),
+                  elim nothing [
+                    | inl it ↦ inl (λ c. sym (reads race.one c) ∙ it c)
+                    | inr it ↦ inr (λ c. sym (reads other c) ∙ it c)
+                  ]))
           ])
       in
       record {

@@ -80,15 +80,16 @@ no two threads' next accesses then race, all along a run of its process. `never_
 the words that run. `runs_in_turns` there has the whole way from a safe source to turns, with all that it takes in its statement. A stricter
 wording was needed for it: a byte that one thread is about to read plainly may only be written by another's update, not by its STLR.
 
-**Two gaps are left in that theorem, and they are premises there, not assumptions that we keep:**
-- **`never_mixes`: atomics of different sizes on common bytes.** They count as a race in `order`, whoever writes. MIR's `conflict` in
-  `logic/semantics/machine/src/History.antt` agrees but for two cases (`MayMix` in `refinement/threads/src/Mixing.antt`): two `SeqCst` updates, and a
-  compare-exchange as the only one that may write. The theorem says nothing of a source that does either. All other pairs are
-  proved to be on the same bytes, the runtime's own words among them: tables, slots and spare pages (`atomics_match`).
-- **`to_system`: the way from the program's call to libSystem itself.** The theorem takes a program that maps pages, gives them back, waits, wakes or yields.
-  It asks that the import's words reach the function with the same request, and that is still to be proved. One half is done:
-  [`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
-  `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
+**Atomics of different sizes on common bytes** need no premise. MIR's `conflict` in `logic/semantics/machine/src/History.antt` lets two of
+them pass in two cases (`MayMix` in `refinement/threads/src/Mixing.antt`): two `SeqCst` updates, and a compare-exchange as the only one that
+may write. Both of them read in these cases, and `order` counts a pair of different sizes as a race only where one of the two reads nothing
+(`Loose` in `lemmas/Paired.antt`), as an `STLR` does. `atomics_match` refutes that one: an `STLR` runs only under rights to write and not to
+read, and a `SeqCst` store is an exchange (`SWPAL`). So the theorem says of x86's sources what the original's says.
+
+**One gap is left in that theorem, and it is a premise there, not an assumption that we keep: `to_system`, the way from the program's call to libSystem itself.** The theorem takes a program that maps pages, gives them back, waits, wakes or yields.
+It asks that the import's words reach the function with the same request, and that is still to be proved. One half is done:
+[`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
+`unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started
 later. So that theorem, from a safe source, doesn't cover a program that starts a thread in the middle of its run. The next one does,
@@ -116,7 +117,7 @@ the code with the gates has no race if the code without them has none, in such t
 the system answers 0; it touches no memory of the program. The second is one plain write of any 8 bytes, the new thread's ID, at the
 address that the caller passed in X0, also where the start is refused. The system may write the ID at any time during the call, so the
 new thread may not rely on it, and a program that reads it without an order of its own has a race. The call here is the one with no
-attributes (X1 null), which the runtime makes; with attributes it would read them, and `no_attributes` rules that out.
+attributes (X1 null), which the runtime makes; with attributes it would read them, which the words don't say; the process accepts only NULL, so a safe program makes no other call.
 
 **For the author of a program,** `NoRaces` of the code with gates means: there is no race when the threads take turns, where a new
 thread does nothing before the call that starts it. What a thread stored plainly before the call, the new one may load plainly. What it
@@ -131,12 +132,11 @@ the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 | Premise | What it says | Who shows it |
 |---|---|---|
 | `IsRun`, `HasEvents`, `IsFormed`, `IsAllowed`, a `size` | the graph is that of a run of the words, the rules allow it, and it ends | this is the run that the theorem is about |
-| `is_known`, `is_dependency` | whether an access, or a dependency, is there | as in `ByWords` |
+| `deps` (`HasWordsDependencies`) | every dependency that the words have is among the graph's `depends` | the processor's manual: a value can't reach a store's address, data or condition without one |
+| the steps of each thread, by number (`is_known`; `count` in `source_theorem`) | which steps there are | every run that ends |
+| `asked_for` in `FromRun` | a granted `pthread_create` starts a thread that runs the routine in X2 with the argument in X3 | `pthread_create(3)` |
 | `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
-| `child_begins` in `FromRun` | a started thread begins at `DMB ISH` | the same |
 | `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
-| `no_attributes` in `FromRun` | each call of `pthread_create` passes no attributes: X1 is null | the runtime's words (`start_pthread` in `pushed.rt` passes NULL, and darwin's `PthreadCreate` accepts nothing else), which aren't joined to a run yet |
-| `never_first` in `FromRun` | no start gives the number of the first thread | an assumption about macOS |
 | `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
 | `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from a safe source, by the theorem below |
 
@@ -155,12 +155,11 @@ are, and no turns of that kind have a data race. Of the process it takes that th
 ([`Cleared.antt`](lemmas/Cleared.antt)). The order of the atomic accesses that `threads_in_turns` states is of the turns with gates
 and isn't said of these.
 
-**An assumption that is made openly: `StartsAsAsked`** ([`AskedStarts.antt`](../darwin/lemmas/AskedStarts.antt)). The thread that the run calls
-`k` begins as `pthread_create` was asked to begin it: at the routine in X2, with the argument in X3, on a stack with room. It follows
-from `HasThreads` and `IsDarwin` where the kernel started the threads with the registers that the run has for them
-(`starts_as_the_kernel_gave` in [`Starting.antt`](../darwin/lemmas/Starting.antt)).
+**What the threads that start begin with.** A granted call asks for what the thread of its number begins with: the routine in
+X2 and the argument in X3 (`asked_for` in `FromRun`, which `pthread_create(3)` promises). Each start has a stack with room
+(`StartsAreReady`): for a number that no call gives it is the reader's choice.
 
-**What is met together by one program.** Every premise about the run of the words, and `StartsAsAsked`, by the program of
+**What is met together by one program.** Every premise about the run of the words, and `StartsAreReady`, by the program of
 `Handed` ([`HandedStarts.antt`](../darwin/lemmas/HandedStarts.antt)). **No program is yet shown to meet every premise of
 `source_theorem` at once:** what it takes of a source program that starts a thread, and of its process, is met by none.
 
@@ -304,8 +303,6 @@ Still asked for, not shown of a compiled program:
 - that no jump leads in between the words of a call's form (`ComesFrom`), and that the runtime's call of `munmap` has its form.
   `ComesFrom` is one premise for all such forms: the calls which map and unmap pages (`Fenced`), and the call which starts a
   thread (`GatedRun`),
-- that a started thread begins at `DMB ISH` (`FromRun.child_begins` in `GatedRun`). `darwin/lemmas/ThreadBarriers` shows it of
-  the words of `spawn_itself`, which isn't joined to where the threads of a run start.
 
 **The graph may have a store that the model hasn't.** Arm lets a CASAL that fails store what it found, and the theorem holds of such a run too. The source is
 Arm's A64 instruction set as XML, release 2026-06 (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256
@@ -524,11 +521,10 @@ are of aligned words.
   `refinement/function/src/Simulation.antt`, which lets it change with no instruction, where MIR turns an address into
   a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
   to do that.
-- **How a thread starts.** `pthread_create_starts` in `Graph` orders each `DMB ISH` of a thread before it started
-  another before each `DMB ISH` of the new one. It isn't a rule of Arm's: it is what Arm's rules give once a thread
-  doesn't run before the call that starts it (assumption 22 in [darwin](../darwin/README.md#what-is-assumed)). What the
-  parent did is ordered before what the new thread does only by the two barriers that the program has itself. It asks for
-  nothing unless a run says that a thread was started.
+- **How a thread starts.** `pthread_create_starts` in `Graph` orders what the caller did before a granted call before everything
+  that the new thread does. It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
+  [darwin](../darwin/README.md#what-is-assumed)). Nothing is assumed of what the caller does after the call: the theorem takes that
+  from the runtime's own `DMB ISH` before it (`barrier_at`). It asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
   [below](#from-a-run-of-the-model). What is left is:
   - that the compiler's own words meet the conditions about the code, each for all programs. The examples show that they can be met,

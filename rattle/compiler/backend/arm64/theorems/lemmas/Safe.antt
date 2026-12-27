@@ -2,11 +2,10 @@
 
 -- **From a safe source to threads on ARM64**: each run that Arm's rules allow of the compiled words is one in which the threads take turns.
 --
--- The original's theorem takes `IsLinked`, `IsStartWith` and `IsSafe source`. These are asked here too. Beyond them, two premises are GAPS, not
--- assumptions that we may keep, so M7.4 isn't done while they stand:
+-- The original's theorem takes `IsLinked`, `IsStartWith` and `IsSafe source`. What is used of them here is `IsThreadsStart`, which
+-- `of_start` makes from these three, and `threads_start_of_booted` (`arm64/darwin`) from a process that is at `main` already, as a
+-- Mac's is. Beyond them, two premises are GAPS, not assumptions that we may keep, so M7.4 isn't done while they stand:
 --
--- - `never_mixes`: the source has no two threads about to make atomic accesses to common bytes in different sizes, in the two cases that MIR
---   allows (`MayMix`): two `SeqCst` updates, or a compare-exchange with a load or another compare-exchange.
 -- - `to_system`: from a call of `munmap` or `mmap` in the program, the import's words go on to the function itself with the same request. This is about our own
 --   words and `dyld`, and is to be proved.
 -- - `answers_fit`: the answers that a thread takes from the system are ones that the kernel may give. It is asked at each call that a
@@ -18,7 +17,7 @@
 
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌≤◌, ◌<◌
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed
 from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, WordsInTurns, of_words, words_in_turns
 from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts, keeps_barriers_gated, no_races_gated
@@ -29,16 +28,17 @@ from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
-from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, state_first
 from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, begins, run
 from Rattle.arm64_order.specs.Lemmas.Whole use Ordered
 from Rattle.arm64_processor.specs.Chip use HasWord
 from Rattle.arm64_theorems.specs.Lemmas.Counting use Unborn, steps_unborn
 from Rattle.arm64_theorems.specs.Lemmas.Forking use keeps_barriers_started, no_races_started
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, HasPageCalls, IsBegun, IsSame, keeps_barriers, no_races
-from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, goes_twice
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, HasPageCalls, IsBegun, IsSame, NeverComes, Place, Stands, keeps_barriers, no_races
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, IsGone, goes_twice
+from Rattle.arm64_theorems.specs.Lemmas.Tabled use entry, freeing, nothing_owed
 from Rattle.arm64_theorems.specs.Lemmas.Shutting use AreShut, IsShutting, is_closing, steps_keep
-from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart, stay, stays_apart
+from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart, IsAside, no_instruction, stay, stays_aside
 from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
 from RattleInstances.Behavior use IsSafe, Source
@@ -46,27 +46,62 @@ from RattleLanguage.Bytes use Range
 from RattleLanguage.Options use is_some
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use Service
-from RattleThreads.Machine use Host, Label, Process, Task
-from RattleThreads.Mixing use MayMix
+from RattleThreads.Buffers use Log
+from RattleFunction.Processor use Processor
+from RattleThreads.Machine use Host, Label, Process, Task, absent, executing, ready, sleeps_at
 from RattleThreads.Proofs.Theorem use threads_are_correct_with, threads_never_race
 from RattleThreads.Races use NeverRaces
-from RattleThreads.Runs use IsSound, ProcessSteps
+from RattleThreads.Runs use IsSound, ProcessSteps, stays
 from RattleThreads.Start use IsStartWith, Layouts
 from RattleThreads.Theorem use IsLinked
 from native.Bool use eqb
 from std.Bool use false, false≢true, true, ◌||◌
-from std.List use List
-from std.Logic use ◌⊎◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Prim.Native.Nat use ◌-◌
 
+-- **What the theorem about threads takes of the process that it starts from.** It is no premise for a reader to meet: `of_start`
+-- makes it from what the original asks, and `threads_start_of_booted` from a process at `main`. So neither `never_races` nor
+-- `is_sound` is assumed by anything said from a start.
+pub record IsThreadsStart {processor : Processor} (host : Host processor) (source : Source) (first : Process processor) : Type 0 where
+  pub never_races : NeverRaces host first source
+  pub is_sound : (labels : List Label) (now : Process processor) → ProcessSteps host first labels now → now.ended ≡ none
+      → (id : ThreadId) → IsSound host now id
+  pub registers : processor.Registers
+  pub is_ready : first.tasks 0 ≡ ready registers
+  pub one_task : first.task_count ≡ 1
+  pub no_others : (n : ℕ) → first.tasks (suc n) ≡ absent
+  pub apart : IsApart host first
+  pub writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true
+
+-- From what the original asks, by its own two theorems. The system has given the first thread its stack.
+abbrev pub of_start : {processor : Processor} {host : Host processor} {source : Source}
+    (layouts : Layouts host source) (given : Option Range) (first : Process processor)
+    → ((place : layouts.Place) → IsLinked (layouts.build place))
+    → IsStartWith host layouts given first
+    → is_some given ≡ true
+    → IsSafe source
+    → IsThreadsStart host source first
+of_start {processor} {host} {source} layouts given first linked starts has_stack safe = record {
+  never_races = threads_never_race processor host source layouts given first linked starts safe;
+  is_sound = (threads_are_correct_with processor host source layouts given first linked starts safe).is_sound;
+  registers = starts.registers;
+  is_ready = starts.is_ready;
+  one_task = starts.is_new.one_task;
+  no_others = starts.is_new.no_others;
+  apart = λ a is. starts.pages_are_apart a (sym (starts.has_pages a has_stack).0 ∙ no_other a (starts.none_leaving a) is);
+  writable_is_loaded = starts.writable_is_loaded;
+}
+  where
+    no_other : (a : ℕ) → first.leaving a ≡ false → first.mapped a || first.leaving a ≡ true → first.mapped a ≡ true
+    no_other a none_leaves is = grind_qf only (none_leaves, is)
+
 mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (source : Source)
-    -- What the original asks.
-    (layouts : Layouts host source) (given : Option Range) (first : Process (processor_of (wider more) abi))
-    (linked : (place : layouts.Place) → IsLinked (layouts.build place)) (starts : IsStartWith host layouts given first) (safe : IsSafe source)
+    -- What is taken of where the process starts.
+    (first : Process (processor_of (wider more) abi)) (entered : IsThreadsStart host source first)
     -- The two gaps.
-    (never_mixes : ¬ MayMix source)
     (word_at : (address : ℕ) → ℕ)
     -- The words that run are the image's, but for the imports that stand for a call. No word of the model asks the system.
     (is_image : (address word : ℕ) → HasWord host.image address word
@@ -77,15 +112,13 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         → host.kernel.service_at s ≡ none)
     -- `munmap` and `mmap` are a first word at the import and a second one where no thread ever stands.
     (calls : HasPageCalls more abi host word_at)
-    -- The system has given the first thread its stack, as macOS does.
-    (has_stack : is_some given ≡ true)
     -- From here on the threads that there are take turns, each in pieces that `parts` says.
     (origin : Process (processor_of (wider more) abi)) (before : List Label) (path : ProcessSteps host first before origin)
     (Asks AsksMapping : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks AsksMapping origin)
     (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit) where
   pub never_races : NeverRaces host origin source
   never_races =
-      let from_first = threads_never_race (processor_of (wider more) abi) host source layouts given first linked starts safe in
+      let from_first = entered.never_races in
       record {
         has_no_race = λ labels now steps goes_on.
             let (all, whole) = goes_twice host (before, path) (labels, steps) in
@@ -97,8 +130,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   sound_from_first : (now : Process (processor_of (wider more) abi)) → Goes host first now → now.ended ≡ none → (id : ThreadId)
       → IsSound host now id
-  sound_from_first now (labels, steps) goes_on id =
-      (threads_are_correct_with (processor_of (wider more) abi) host source layouts given first linked starts safe).is_sound labels now steps goes_on id
+  sound_from_first now (labels, steps) goes_on id = entered.is_sound labels now steps goes_on id
 
   pub sound : (now : Process (processor_of (wider more) abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id
   sound now goes = sound_from_first now (goes_twice host (before, path) goes)
@@ -115,39 +147,41 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       not_ready is isnt it = false≢true (sym isnt ∙ ap is_closing (sym is ∙ it.is_in))
 
       nothing_shut : (t : ThreadId) (a : ℕ) → IsShutting (first.tasks t) a → ⊥
-      nothing_shut Prim.Native.Nat.zero _ is = not_ready starts.is_ready refl is
-      nothing_shut (suc n) _ is = not_ready (starts.is_new.no_others n) refl is
+      nothing_shut Prim.Native.Nat.zero _ is = not_ready entered.is_ready refl is
+      nothing_shut (suc n) _ is = not_ready (entered.no_others n) refl is
 
   pub shut_at_origin : AreShut origin
   shut_at_origin = steps_keep path (λ mid before more. sound_from_first mid (before, more)) none_shut
 
-  starts_apart : IsApart host first
-  starts_apart a is = starts.pages_are_apart a (sym (starts.has_pages a has_stack).0 ∙ no_other a (starts.none_leaving a) is)
+  starts_aside : IsAside host first
+  starts_aside = record { pages = entered.apart; unheld = λ _ _ t start log is. absurd (unstarted t start log is) }
     where
-      no_other : (a : ℕ) → first.leaving a ≡ false → first.mapped a || first.leaving a ≡ true → first.mapped a ≡ true
-      no_other a none_leaves is = grind_qf only (none_leaves, is)
+      unstarted : (t : ThreadId) (start : (processor_of (wider more) abi).Registers) (log : Log)
+          → first.tasks t ≡ executing start log → ⊥
+      unstarted Prim.Native.Nat.zero _ _ is = no_instruction refl (sym entered.is_ready ∙ is)
+      unstarted (suc n) _ _ is = no_instruction refl (sym (entered.no_others n) ∙ is)
 
-  pub apart : IsApart host origin
-  apart = stays_apart host first sound_from_first (stay host first) starts_apart (before, path)
+  pub apart : IsAside host origin
+  apart = (stays_aside host first sound_from_first (stay host first) starts_aside (before, path)).aside
 
   -- No number from `task_count` on has a task: the program begins with one thread.
   pub unborn : Unborn {host = host} origin
   unborn = steps_unborn {host = host} path λ u late.
-      let here : suc (u - 1) ≡ u = omega only (starts.is_new.one_task, late) in
-      subst (λ n. first.tasks n ≡ RattleThreads.Machine.absent) here (starts.is_new.no_others (u - 1))
+      let here : suc (u - 1) ≡ u = omega only (entered.one_task, late) in
+      subst (λ n. first.tasks n ≡ RattleThreads.Machine.absent) here (entered.no_others (u - 1))
 
   mod _ (ram : (address : ℕ) → ℕ)
-      (as_origin : IsSame more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin starts.writable_is_loaded Asks AsksMapping to_system start unborn
+      (as_origin : IsSame more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin entered.writable_is_loaded Asks AsksMapping to_system start unborn
         (begins (code (arm64 word_at) start parts) ram) origin)
-      (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram) where
-    pub never_race_in_turns : NoRaces (code (arm64 word_at) start parts) ram
-    never_race_in_turns =
-        no_races more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin starts.writable_is_loaded Asks AsksMapping to_system start unborn
-          ram as_origin answers_fit refl never_mixes
+      (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram (λ _. Unit)) where
+    pub never_race_in_turns_from : NoRaces (code (arm64 word_at) start parts) ram
+    never_race_in_turns_from =
+        no_races more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin entered.writable_is_loaded Asks AsksMapping to_system start unborn
+          ram as_origin answers_fit refl
 
     pub keeps_barriers_in_turns : KeepsBarriers (code (arm64 word_at) start parts) ram
     keeps_barriers_in_turns =
-        keeps_barriers more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin starts.writable_is_loaded Asks AsksMapping to_system start unborn
+        keeps_barriers more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin entered.writable_is_loaded Asks AsksMapping to_system start unborn
           ram as_origin answers_fit refl
 
     -- **Each run that Arm's rules allow is one in turns.** The run is a graph of accesses that has these words' (`IsRun`, `HasEvents`).
@@ -158,20 +192,20 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       abbrev pub its_graph : Graph
       its_graph = of_words word_at start parts g r is_run ram has is_known is_dependency
 
-      pub runs_in_turns : (formed : IsFormed its_graph) (allowed : IsAllowed its_graph) (ordered : Ordered its_graph)
-          → WordsInTurns word_at start parts g r is_run ram has is_known is_dependency formed allowed ordered never_race_in_turns keeps_barriers_in_turns
-      runs_in_turns formed allowed ordered =
-          words_in_turns word_at start parts g r is_run ram has is_known is_dependency formed allowed ordered never_race_in_turns keeps_barriers_in_turns
+      pub runs_in_turns_from : (formed : IsFormed its_graph) (allowed : IsAllowed its_graph) (ordered : Ordered its_graph)
+          → WordsInTurns word_at start parts g r is_run ram has is_known is_dependency formed allowed ordered never_race_in_turns_from keeps_barriers_in_turns
+      runs_in_turns_from formed allowed ordered =
+          words_in_turns word_at start parts g r is_run ram has is_known is_dependency formed allowed ordered never_race_in_turns_from keeps_barriers_in_turns
 
   -- **The same, where the program starts threads.** `started` is the code in which a thread that a call starts waits at its gate, and
   -- the turn of a call that was granted opens one (`Granting`). The gates are closed at first. The two theorems above are of the code
   -- without gates: that's all that runs if no call starts a thread. Of the threads at the origin only the first is said to be where
   -- the code is (`IsBegun`).
   mod _ (ram : (address : ℕ) → ℕ)
-      (as_origin : IsBegun more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin starts.writable_is_loaded Asks AsksMapping to_system start unborn
+      (as_origin : IsBegun more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin entered.writable_is_loaded Asks AsksMapping to_system start unborn
         (begins (code (arm64 word_at) start parts) ram) origin)
-      (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram) where
-    mod _ (bound : ℕ) where
+      (bound : ℕ)
+      (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram (Starts word_at start parts bound ram)) where
      -- **The words as they lie, without gates**, in the turns in which no thread runs before a call has started it (`Starts`). A thread
      -- can't run before it's started: that's the kernel's part, and it's all that is taken of it here. `bound` is above every number that
      -- a call gives a new thread.
@@ -181,7 +215,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
          → (race.other ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.other → ⊥
      no_races_in_started_turns =
          no_races_started more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin
-           starts.writable_is_loaded Asks AsksMapping to_system unborn bound ram as_origin answers_fit never_mixes
+           entered.writable_is_loaded Asks AsksMapping to_system unborn bound ram as_origin answers_fit
 
      pub keeps_barriers_in_started_turns : (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns
          → Starts word_at start parts bound ram turns → (t : ℕ) → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
@@ -191,7 +225,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
              ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
      keeps_barriers_in_started_turns =
          keeps_barriers_started more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin
-           starts.writable_is_loaded Asks AsksMapping to_system unborn bound ram as_origin answers_fit
+           entered.writable_is_loaded Asks AsksMapping to_system unborn bound ram as_origin answers_fit
 
      mod _ (shut : (t g : ℕ) → gates word_at start parts bound t ≡ some g → ram g ≡ 0) where
       pub never_race_with_starts : NoRaces (started word_at start parts bound) ram
@@ -203,3 +237,143 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       keeps_barriers_with_starts =
           keeps_barriers_gated word_at start parts bound ram shut λ turns allowed in_order t which can.
             keeps_barriers_in_started_turns turns allowed in_order t which can
+
+-- ## The turns can begin where the process starts
+--
+-- `IsBegun` of the process that is taken to start the program, with the first thread's registers for `start 0`. What is asked is of
+-- that process and of the memory that the turns begin with. The other threads have had no turn, so nothing is asked of them.
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (source : Source)
+    (first : Process (processor_of (wider more) abi)) (entered : IsThreadsStart host source first)
+    (word_at : (address : ℕ) → ℕ)
+    (is_image : (address word : ℕ) → HasWord host.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
+    (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → host.kernel.service_at s ≡ none)
+    (calls : HasPageCalls more abi host word_at)
+    (Asks AsksMapping : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks AsksMapping first)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit)
+    (ram : (address : ℕ) → ℕ)
+    -- The first thread's registers.
+    (start_is : start 0 ≡ entered.registers)
+    -- The memory of the process, and of the turns.
+    (same_ram : (a : ℕ) → (first.memory.ram a ≡ ram a) ⊎ (IsGone host first a ⊎ (2 ^ 47 ≤ a)))
+    (has_bytes : (a : ℕ) → first.memory.ram a < 256)
+    (free_is_gone : (a : ℕ) → a < 2 ^ 47 → ram (entry a) ≡ 0 → IsGone host first a)
+    -- The process runs, and no store of a thread waits.
+    (goes_on : first.ended ≡ none)
+    (nothing_waits : (id : ThreadId) → first.memory.buffers id ≡ []) where
+  pub begun_at_first : IsBegun more abi host word_at is_image none_outside asks calls start parts is_wide first source
+      (never_races more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (sound more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (apart more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (shut_at_origin more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) entered.writable_is_loaded Asks AsksMapping to_system start
+      (unborn more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (begins (code (arm64 word_at) start parts) ram) first
+  unfolding begins
+  begun_at_first = record {
+    came = record {
+      owed = λ _. nothing_owed;
+      from_origin = stay host first;
+      landed = record { goes_on = goes_on; nothing_waits = nothing_waits; is_awake = awake; };
+      ram = same_ram;
+      bytes = has_bytes;
+      stands = stands_;
+      tabled = record {
+        free_is_gone = free_is_gone;
+        are_gone = λ t a freeing_. absurd (false≢true (sym (frees_none t a) ∙ freeing_));
+        still_taken = λ t a _ freeing_. absurd (false≢true (sym (frees_none t a) ∙ freeing_));
+        once = λ one _ _ a freeing_ _. absurd (false≢true (sym (frees_none one a) ∙ freeing_));
+        owed_is_low = λ _ _ never. absurd (false≢true never);
+        owed_is_gone = λ _ _ never. absurd (false≢true never);
+        owed_is_taken = λ _ _ never. absurd (false≢true never);
+        owed_isn't_freed = λ _ _ _ never _. absurd (false≢true never);
+        owed_once = λ _ _ _ _ never _. absurd (false≢true never);
+        has_zeros = λ _ _ never. absurd (false≢true never);
+      };
+      copied = λ t _ _ k _ under _ _ _. absurd (omega only (under));
+    };
+    first_there = inl here;
+  }
+    where
+      awake : (id : ThreadId) (address : ℕ) → sleeps_at address (first.tasks id) ≡ false
+      awake zero address = ap (sleeps_at address) entered.is_ready
+      awake (suc n) address = ap (sleeps_at address) (entered.no_others n)
+
+      frees_none : (t : ThreadId) (a : ℕ) → freeing (first.tasks t) a ≡ false
+      frees_none zero a = ap (λ task. freeing task a) entered.is_ready
+      frees_none (suc n) a = ap (λ task. freeing task a) (entered.no_others n)
+
+      here : Stands more abi host word_at is_image none_outside asks calls start parts is_wide first source
+          (never_races more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (sound more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (apart more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (shut_at_origin more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) entered.writable_is_loaded Asks AsksMapping to_system start
+          (unborn more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (first.tasks 0) 0 0 (λ _ _. 0) nothing_owed
+      here = Stands.between 0 (parts.is_first 0) (Place.ready_here
+          (entered.is_ready ∙ ap ready (sym start_is ∙ sym (state_first (arm64 word_at) start parts 0 (λ _ _. 0)))) refl)
+
+      none_yet : ℕ
+      none_yet = 0
+
+      stands_ : (t : ThreadId)
+          → Stands more abi host word_at is_image none_outside asks calls start parts is_wide first source
+              (never_races more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (sound more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (apart more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (shut_at_origin more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) entered.writable_is_loaded Asks AsksMapping to_system start
+              (unborn more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (first.tasks t) t 0 (λ _ _. 0) nothing_owed
+            ⊎ (NeverComes more abi host word_at is_image none_outside asks calls start parts is_wide first source
+              (never_races more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (sound more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (apart more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) (shut_at_origin more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) entered.writable_is_loaded Asks AsksMapping to_system start
+              (unborn more abi host source first entered word_at is_image none_outside asks calls first [] stays Asks AsksMapping to_system start parts is_wide) t ⊎ (none_yet ≡ 0))
+      stands_ zero = inl here
+      stands_ (suc _) = inr (inr refl)
+
+-- ## The same from what the original asks, as it asks it
+
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (source : Source)
+    (layouts : Layouts host source) (given : Option Range) (first : Process (processor_of (wider more) abi))
+    (linked : (place : layouts.Place) → IsLinked (layouts.build place)) (starts : IsStartWith host layouts given first) (safe : IsSafe source)
+    (word_at : (address : ℕ) → ℕ)
+    (is_image : (address word : ℕ) → HasWord host.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
+    (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → host.kernel.service_at s ≡ none)
+    (calls : HasPageCalls more abi host word_at)
+    (has_stack : is_some given ≡ true)
+    (origin : Process (processor_of (wider more) abi)) (before : List Label) (path : ProcessSteps host first before origin)
+    (Asks AsksMapping : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks AsksMapping origin)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit) where
+  abbrev entered : IsThreadsStart host source first
+  entered = of_start layouts given first linked starts has_stack safe
+
+  mod _ (ram : (address : ℕ) → ℕ)
+      (as_origin : IsSame more abi host word_at is_image none_outside asks calls start parts is_wide origin source
+        (never_races more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide)
+        (sound more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide)
+        (apart more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide)
+        (shut_at_origin more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide)
+        starts.writable_is_loaded Asks AsksMapping to_system start
+        (unborn more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide)
+        (begins (code (arm64 word_at) start parts) ram) origin)
+      (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram (λ _. Unit)) where
+    pub never_race_in_turns : NoRaces (code (arm64 word_at) start parts) ram
+    never_race_in_turns =
+        never_race_in_turns_from more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide
+          ram as_origin answers_fit
+
+    mod _ (g : Graph) (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
+        {spawns : Registers → Option ℕ} (has : HasEvents (arm64 word_at) start parts g r ram spawns)
+        (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run ram has t j))
+        (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run ram has is_known load store)) where
+      pub runs_in_turns : (formed : IsFormed (of_words word_at start parts g r is_run ram has is_known is_dependency))
+          (allowed : IsAllowed (of_words word_at start parts g r is_run ram has is_known is_dependency))
+          (ordered : Ordered (of_words word_at start parts g r is_run ram has is_known is_dependency))
+          → WordsInTurns word_at start parts g r is_run ram has is_known is_dependency formed allowed ordered never_race_in_turns
+            (keeps_barriers_in_turns more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide
+              ram as_origin answers_fit)
+      runs_in_turns formed allowed ordered =
+          words_in_turns word_at start parts g r is_run ram has is_known is_dependency formed allowed ordered never_race_in_turns
+            (keeps_barriers_in_turns more abi host source first entered word_at is_image none_outside asks calls origin before path Asks AsksMapping to_system start
+              parts is_wide
+              ram as_origin answers_fit)

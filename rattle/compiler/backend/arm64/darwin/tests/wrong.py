@@ -498,7 +498,7 @@ wrong["an error number that isn't negated"] = (NM, ('  pub negates : HasWord ima
     ('  pub negates : HasWord image (base + 4 * 30) 0xAA0003E0  -- `NEG X0, X0`\n', '                        (Library.gives {readable = readable} {writable = writable}\n                          (Knows (base + 4 * 31) sp ((0, number) ∷ saved w) ram)\n', '                            Library.moves {readable = readable} {writable = writable}\n                              (Knows (base + 4 * 31) sp ((0, number) ∷ saved w) ram) base sp is_aligned\n                              (omega only is_low) {value = number} 30 0 0 widened omega code.negates refl refl\n                              refl (omega only is_int)\n', '                            number (omega only is_int) is_i64\n'), 'gives_error')
 # shows that a premise is used
 wrong["openat's mode from another register"] = (NM, ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 1, move 0 7,\n', '              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),\n'),
-    ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 2, move 0 7,\n', '              7 3 2 g omega (code.before 7 omega) refl refl refl (fits_all 2) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 2), (27, w 15), (26, w 14), (25, w 13),\n'), 'runs_named')
+    ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 2, move 0 7,\n', '              7 3 2 g omega (code.before 7 omega) refl refl refl (fits_all 2) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 2), (27, w 15), (26, w 14), (25, w 13),\n'), 'runs_serving')
 # The runtime's words for `report` and for a call by name (`lemmas/NamedWords.antt`), and what the link is to fill in.
 # counts, all seven: each is a claim about what the object holds.
 NW = "lemmas/NamedWords.antt"
@@ -521,6 +521,32 @@ WN = "lemmas/NamedWitness.antt"
 wrong["a witness that reports"] = (WN, 'intrinsic (system_call "getpid") []', 'intrinsic (system_call "report") []', "witness_keeps")
 wrong["a witness that may not write"] = (WN, 'witness_called name = same_name name "getpid" || same_name name "write"',
     'witness_called name = same_name name "getpid"', "witness_keeps")
+# The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
+# counts, all three: what is claimed to be in memory isn't
+NF, NM4, NB = "lemmas/LinkerFacts.antt", "lemmas/NamedMade.antt", "lemmas/NamedBuilt.antt"
+def listed_as(entries):
+    return ((f"(all_entries mapped)\n          ((linked_of mapped).address (Symbol.Marker Markers.PointersStart))\n      pointers_listed =",
+             "entries = all_entries mapped;"),
+            (f"{entries}\n          ((linked_of mapped).address (Symbol.Marker Markers.PointersStart))\n      pointers_listed =",
+             f"entries = {entries};"))
+for name, entries in (("a list of pointers with an entry skipped", "(drop 1 (all_entries mapped))"),
+        ("a pointer listed one place off", "(map (λ (e : Entry). record {place = e.place + 8; target = e.target}) (all_entries mapped))"),
+        ("a pointer whose target is slid twice", "(map (λ (e : Entry). record {place = e.place; target = e.target + mapped.program.base}) (all_entries mapped))")):
+    wrong[name] = (NF, *listed_as(entries), "pointers_listed")
+controls["the list's place apart by the facts in another order"] = (NF, ("grind_qf only (above, below) in",),
+    ("grind_qf only (below, above) in",))
+# `NamedBuilt`'s fields and what they are made from.
+# counts, all four: each is a claim about what the linked program holds
+wrong["a stub that jumps through another name's slot"] = (NM4, "→ IsIn written (stub_for j (get_or names j name).now)",
+    "→ IsIn written (stub_for (suc j) (get_or names j name).now)", "stubs_are_in")
+wrong["an overflow trap that isn't the runtime's"] = (NM4, ("(Symbol.Runtime Overflow))\n          brk", "first_bytes brk [ udf ])"),
+    ("(Symbol.Runtime Overflow))\n          udf", "first_bytes udf [ udf ])"), "overflow_traps")
+wrong["a panic trap that breaks"] = (NM4, ("(Symbol.Runtime Panic)) 0\n", "first_bytes 0 [])"),
+    ("(Symbol.Runtime Panic)) brk\n", "first_bytes brk [])"), "panic_traps")
+wrong["a call's entry at a function of the program"] = (NM4, "≡ some (Symbol.Runtime (call_named (codes name)))\n              entry_of name =",
+    "≡ some (Symbol.Function 0)\n              entry_of name =", "entry_of")
+controls["the room above the program by the facts in another order"] = (NM4, ("omega only (it.is_above, it.has_room, it.is_low)",),
+    ("omega only (it.is_low, it.has_room, it.is_above)",))
 # accepted: another proof of the same bound, so that the file is checked again and nothing is refused
 controls["the start's claims said in other words"] = ("lemmas/Early.antt lemmas/Joining.antt lemmas/Composed.antt",
     ('sent = [ text ] }\n', "[ (4, floor - 24), (14, 0),", "gave_up_starting : last.ended ≡ some overflowed"),

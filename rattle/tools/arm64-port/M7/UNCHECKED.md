@@ -43,6 +43,45 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## The calls that threads make (`CallsReach`)
+
+`arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
+from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, wait, wake and yield, and the mapping call,
+with their arguments and the room below SP (`Strict.antt`). No program meets all of its premises yet:
+
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives ten functions
+  that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`) and our `mapping_place` addresses of their own, apart from
+  those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
+  address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
+  M1, all ten names; macOS 26.7.1 on the M1, with its Python 3.9). **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
+  libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
+  about.
+- `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
+  `MacLayouts`; `computes_none` only for a program with no C of its own.
+- `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
+  `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, but **nothing applies it yet to
+  `write`, `read`, wait, wake, yield or the mapping call.** No concrete host with those words is put together.
+- `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
+  `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
+  (`Strict.antt`). `IsStartWith` isn't shown for it.
+- `pread` isn't guarded: nothing is said of a thread that calls it by name.
+
+## The theorem of threads (`source_theorem`)
+
+No program meets all its premises. Some are only ours (the original has no separate words model, so it takes none of them),
+and are still left to the reader: `to_system` (the stubs above), how a run is cut into accesses and what is known of it,
+`asked : FromRun`, `all_started` (nothing but our `pthread_create` runs our words, a statement about macOS), `starts_as`,
+`closes_keep` and `as_origin`. `FromRun`'s control-flow fields, `starts_as` and `closes_keep` don't follow from a run alone:
+that takes an induction along the turns, which isn't designed.
+
+`ClosesKeep` and `StartsAsAsked` are asked only of turns in which each thread runs after the call that starts it (`Starts`, as
+`no_race` is). Until 2026-12-26 they were asked of every `Allowed` turns, and those let a thread run before its start. Then a
+real run can falsify them: `main` maps, zeroes and closes a guard at r, later starts a thread whose stack reuses addresses so
+that it covers r, and turns that put that thread's first store between the zeros and the closing leave another value at r than
+the closing stores. This fault was found by reading and isn't shown in AnTT. What holds of every turns holds of the gated
+ones (`keeps_gated`, `starts_gated`), so no program that met the old premises is lost.
+
 ## From `dyld` to the source on a Mac
 
 `arm64/darwin/lemmas/Composed.antt`. `start_runs`: every run of a process that has just loaded the file has got to `main`
@@ -63,15 +102,26 @@ source's `main` says. Both accepted with the proof store, not from nothing.
   built program could meet a premise that asks for it. It now names `BRK #0`, the word of the runtime's overflow routine
   (`overflow_word` in `lemmas/System.antt`); `tests/rattle-mac/overflow_trap.py` runs a built program into it. That
   Darwin ends a process by SIGTRAP at this word is assumed; the test is evidence, not a proof.
-- One thread only. The theorem of threads (`source_theorem`, with its premise `ClosesKeep`) isn't put on the start.
+- `IsDarwin` says nothing of `BRK #1`, which the default build writes for a function without code (`trap()` in
+  `codegen/src/output.rt`, with `over/`'s `trap_bytes`): a run that reaches one is outside the theorem. Codegen omits such a
+  function only if it is listed as `thunkless` (`codegen/src/compare.rt`); that no verified program calls one is claimed
+  there and in `output.rt`, not shown here. A program has no `breakpoint()` to call: the function of that name in
+  `runtime/src/lib.rt` is private, and makes the x86-64 `_overflow`.
+- `every_run_from_dyld` speaks of one thread. `threads_chain_from_dyld` (`AtMainThreads.antt`) joins the run from `dyld` with
+  the theorem of threads at the `main` that it got to. It takes that theorem's premises, which no program meets, and
+  `prepared` over the looser host.
 
 | Premise | Who is to meet it | State |
 | --- | --- | --- |
 | `is_start` (the start's words) | the runtime crate, of what its Rust makes | not applied to a program |
 | the premises `loaded_start`, `linking`, `pointers`, `image_is_there`, settings and bounds writable, `enters`, `code_is_fixed` | our linker | met by the instance only |
 | the premises `loaded`, `counts`, `counts_writable`, `writable_is_read`, `sizes_fit` | the loading of the file | met by the instance only |
-| the premise `prepared` | our compiler and linker | NOT met, to be proved |
+| the premise `prepared` | our compiler and linker | proved for `MacLayouts`' layouts (`Bridged.built_run_from_dyld`), whose premises no program meets yet |
 | the premises `built`, `routines`, `traps`, `keeps`, `room`, `of_macos`, `safe` | as `NamedProgram.antt`'s table | as there |
+| `page_routines` (the words of the five routines of pages, waiting and waking, and their calls of libSystem) | `IsMacRuntime.map`, `.unmap`, `.remap`, `.wait`, `.wake` and the link (`NamedLinkedPages.antt`) | proved of a linked program; not yet put into `NamedMade.antt` |
+| `has_threads` | macOS | assumed |
+| `guards` (`guard = 16384`), `frees` (`freed = freed_on_darwin`) | the host that describes a built program (`MacLayouts.antt`) | `frees` is its definition; `guard` is 0 there for a program without threads, to be changed |
+| `page_room` (`HasRoom`) | how `may_call` is chosen | a choice |
 | the premises `may`, `may_room` | how `may_call` is chosen, from the room that `dyld` gives | a choice |
 | the first process (`IsFresh`) | `dyld` | assumed; that nothing is mapped is how a run is read |
 | the premises `is_darwin`, `darwin` | macOS: libSystem's functions that the program calls take and give back what `specs/System.antt`'s rows say, keep SP and the saved registers, and no other word of the program enters the system | assumed |
@@ -79,6 +129,37 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 | the premise `closes_pages` | macOS: `mprotect` with no rights closes the pages that it names | assumed |
 | the premise `behaves` | macOS: each row's function does what `specs/Behaves.antt` says of it | assumed |
 | the premise `assumed` | macOS: what `read`, `write` and a report answer is as `specs/Assumed.antt` says | assumed |
+
+## The theorem about threads at `main` on a Mac
+
+`arm64/darwin/lemmas/AtMainThreads.antt`. `threads_chain_from_dyld`: a run from `dyld`, and, where it gets to `main`, what
+`source_theorem` says of the threads from that very `main`. What it takes of where the threads start is made from the start,
+so it's no premise. Accepted with the proof store, not from nothing.
+
+- **It says nothing of a run whose `main` has a page above `source.config.stack_size`** (the thread stack size that the
+  start has written), and the reader has to show that the run's page isn't above it (`fits`). The same holds of
+  `every_run_from_dyld`. Until 2026-12-26 `prepared` and `page <= stack_size` were asked of every state that is
+  `AtMainNow`; such a state may hold any page up to 2^40, so no program with a smaller stack could meet them. Found by
+  reading, not shown in AnTT. The end form, which isn't in yet, takes the config from the run's own answers.
+- **No program meets its premises**, so it isn't shown to speak of any.
+- It speaks of runs of the words that take turns, not of every run of a Mac, as `source_theorem` does.
+
+| Premise | Who is to meet it | State |
+| --- | --- | --- |
+| the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
+| `source`, `layouts`, `linked_but`, `stubs` | our compiler and linker | NOT met for a program that starts a thread |
+| `safe` | the user's proof | |
+| `prepared` (at the run's own `main`, given `fits`) | our compiler and linker | proved for `MacLayouts`' layouts: `built_threads_from_dyld` and `built_run_from_dyld` (`Bridged.antt`) take premises on the built program instead, which no program meets yet |
+| `fits` | the reader, of the run's own `main` | NOT met |
+| `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
+| `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
+| `rows` | our compiler | not applied |
+| `start`, `parts`, `is_wide`, `ram`, `size` and the run `g`, `r`, `is_run`, `has`, `formed`, `allowed` | the run itself, under Arm's model | the theorem is of every one |
+| `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
+| `asked` (`FromRun`) | the runtime's words and the run | no general lemma |
+| `all_started` | macOS: only `pthread_create` starts a thread that runs our words | assumed in effect |
+| `starts_as`, `closes_keep` (asked only of turns in which each thread runs after its start) | macOS and the runtime's words | no general lemma |
+| `as_origin` | the process at `main` | no general lemma |
 
 ## The start of a Mac program
 
@@ -92,6 +173,20 @@ is proved for one thread, under premises that no theorem about a built program m
 is to meet each. That the runtime's `report` is the 37 words that are proved (`NamedReport.antt`), and the one call
 that the link fills in, is shown (`report_agrees`, `report_code` and `has_report` of `NamedWords.antt`), as for a call by
 name (`words_agree`, `by_name_code`, `has_named`); that the built file has them there is the link's theorem.
+The premise that no run asks for another call or starts a thread (`keeps`) is met for a program that the build says
+"macOS calls covered by the theorem: yes" of (`check_covered`, `NamedCovered.antt`). The check is of every function of every crate of
+the program, also those that `main` can't reach, so a program that links `std` gets "no". A program may ask for pages (`map_pages`, `unmap_pages`, `remap_pages`),
+and may wait and wake: the runtime's five routines for these are served (`NamedPages.antt`), and `NamedLinkedPages.antt`
+shows that a linked program's words and calls are as they ask.
+
+**Since this, the theorem assumes `HasThreads`** (`specs/Threads.antt`, the text as it was), which is what says that
+macOS answers these calls; before, it assumed nothing of them, and the start alone assumes the narrower `ClosesPages`. Of
+its fields these are used: `serves_map`, `serves_mapping`, `is_mapped` (`task_self_trap` and the mapping call),
+`serves_unmap` (`munmap`), `serves_wait`, `serves_wake_one`, `serves_wake_all`, `serves_yield`, `returns` and
+`keeps_stack`. `serves_create`, `is_created` and `begins`, of a new thread, aren't used; `new_stack_has_room`,
+`serves_close` and `serves_exit` aren't needed by these five routines either. It is also new that the theorem asks of the
+host `guard = 16384` and `freed = freed_on_darwin`, and room on the stack for libSystem (`HasRoom`).
+
 Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
 answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
@@ -150,3 +245,12 @@ calls is macOS's in it.
 | Target | the fix is an `aarch64_macos` target through the backend's proofs, which rewrite the target to `x86_64` in many places (237 by roscopeco's count). Not done |
 | Loader | nothing `linux_loader` says is false of macOS's data, but the claim it makes about the start is proved for Linux's start. On a Mac a reader has to trust the start, which this verdict doesn't cover: a `macos_loader` of its own isn't written |
 | Executable | the theorem is about MIR. The executable comes from the runtime and, per function, from the baseline generator or, with `-O3`, from O3, Quick or the baseline |
+
+## The end form: the config comes from the run (`Bridged.built_run_from_mac_launch`, `built_threads_from_mac_launch`)
+
+- The config's stack size is what this run's start stored. Nothing ties it to the answers of `getrlimit` and `sysconf`.
+- It is from 16384 to 2^40. It isn't said to be a multiple of the page: the start doesn't round, and nothing is assumed of macOS
+  for that.
+- Running out of stack is an allowed end of the source, so the theorems don't promise that a program has enough stack.
+- `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
+  aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.

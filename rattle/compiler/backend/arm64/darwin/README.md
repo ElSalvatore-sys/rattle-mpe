@@ -146,8 +146,8 @@ its machine has the memory order of x86, and an ARM64 processor allows more (see
 Such a program needs one premise more, `HasThreads`: what macOS promises of the functions that the six routines call.
 `ThreadedWhole.antt` has a program with the six routines that meets every premise, but its `main` starts no thread.
 What the memory order of ARM64 allows a program that does start threads is in `lemmas/Sourced.antt`
-([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (`lemmas/AskedStarts.antt`, assumption
-21 below), that a new thread of the run begins as `pthread_create` was asked to begin it. No program is yet shown to meet every
+([see order](../order/README.md#from-a-safe-source-on-macos)): it takes that a new thread of the run begins as
+`pthread_create` was asked to begin it (assumption 21 below). No program is yet shown to meet every
 premise of it at once. It doesn't yet cover a real program's started thread, which calls
 `pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
 show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
@@ -416,15 +416,15 @@ for a program that has them. What that takes for granted:
   SP, where `main`'s stack ends. No theorem about a program takes it: it is what makes "C changes none of the program's memory"
   fair to assume. `tests/rattle-mac/spawns/stacks.c` compares SP with what is mapped while a program runs, which is a
   measurement and no proof.
-- **A new thread sees what was stored before it was started.** Two barriers here are ours: a `DMB ISH` right before the
-  call of `pthread_create`, and another as the new thread's first word. For them to order anything, the new
-  thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
-  That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
-  functions that synchronize memory (XBD 4.12). That both are in the routine's words is `lemmas/ThreadBarriers.antt`. The
+- **A new thread sees what was stored before it was started.** That happens in libSystem and the kernel, so it is assumed
+  (assumption 22). POSIX says it outright: `pthread_create` is on the list of functions that synchronize memory (XBD 4.12). Two
+  barriers here are ours: a `DMB ISH` right before the call of `pthread_create`, which the theorem about threads uses for what
+  the caller does after the call, and another as the new thread's first word, which it no longer needs. Both are in the
+  routine's words (`lemmas/ThreadBarriers.antt`). The
   routine is that of the encoder that the proofs are about (`WRITES_A64` is false in `../over`'s assembler). A program that
   C calls, or one of the encoder that writes A64, starts its threads by `../../runtime/darwin/threads.c`, which
-  has no barrier of ours and rests on POSIX's promise alone. No rule of a graph gives it anything, and no theorem covers
-  it. In `order`, `pthread_create_starts` is assumption 22 below, which says less than POSIX.
+  has no barrier of ours and rests on POSIX's promise alone. No theorem covers it. In `order`, `pthread_create_starts` is
+  assumption 22 below.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
   original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
 - **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
@@ -506,6 +506,9 @@ following.
 14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
     process if SIGPIPE isn't ignored. After a failed `read`, `pread` or `write` the thread's `errno` is the number of the failure, above
     0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
+    **The words for `read` and `write` in a program with threads assume more** (`../order/lemmas/Calls.antt`): the two give -1 with
+    `errno` 1 to 4095, or a count no greater than asked and below 2^63. `Replying.antt` shows that these are the answers that
+    Linux's rows for the two calls allow.
 15. A word of zeros ends the process as a panic does, and `BRK #0` as an overflow does: the runtime's own overflow routine holds that word.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 17. `__error` gives the place of the thread's `errno` and leaves it as it is. `OSAtomicAdd32` adds to a number in memory and
@@ -534,16 +537,15 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16. The theorem about a
-    program's threads in turns (`Sourced.antt`) takes this as `StartsAsAsked` in `lemmas/AskedStarts.antt`, of the threads of its run.
-    It follows from `HasThreads` where the kernel started them with the run's registers (`starts_as_the_kernel_gave` in
-    `Starting.antt`).
-22. **A thread doesn't run before the call of `pthread_create` that starts it.** A call that is granted stores something,
-    after the caller's instructions before it, and the new thread loads it before its first instruction. Neither is taken
-    to be a release or an acquire. POSIX asks for more (XBD 4.12 in POSIX.1-2017). With Arm's rules this puts each `DMB
-    ISH` of the caller's before the call before each `DMB ISH` of the new thread, which is the rule
-    `pthread_create_starts` in [`Graph`](../order/specs/Graph.antt). So what is published at a start is by the two
-    barriers of our own words. No such rule is taken for a thread's end: who waits for it learns of it from a word in
-    memory, and only the barriers order that. No theorem uses the rule for a whole program yet.
+    program's threads in turns (`Sourced.antt`) takes of the run's calls that each asks for what the thread of its number begins
+    with (`asked_for` in `FromRun`), and of each start a stack with room (`StartsAreReady`). A thread whose gate isn't opened by
+    such a call never runs.
+22. **What a thread did before a granted `pthread_create` is ordered before everything that the new thread does.** Sources:
+    POSIX.1-2017, XBD 4.12 "Memory Synchronization", and C11 7.26.5.1 of `thrd_create`. Nothing is claimed of the caller's own
+    accesses after the call, of a refused call, or of a thread's end: who waits for that learns of it from a word in memory, and
+    only the barriers order that. For programs with races this says more than C11 does. It is still held of macOS: our own
+    `DMB ISH` stands before the call, and the thread is handed over through locks in libpthread and the kernel, which in Arm's
+    model give the same order. The rule is `pthread_create_starts` in [`Graph`](../order/specs/Graph.antt).
 
 **For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
 
@@ -604,7 +606,7 @@ It also lets `grind` look for a contradiction in the premises, and in one case w
 macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). `starts_inside` in `Kept.antt` shows it of the process
 that `program_follows` is about.
 It also has 18 changes to what `threads_never_race` says: that a step leaves the other threads' pictures as they are, that no two
-threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes.
+threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes and both of them read.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. They were checked
 for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of all 77
