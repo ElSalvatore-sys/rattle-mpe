@@ -18,11 +18,12 @@ ghost { from Rattle.macho_image.specs.Writing use AreImports, is_name };
 ghost { from RattleLemmas.Results use IfOk, IsOk };
 
 mod commands;
+pub mod guard;
 mod plan;
 pub mod sign;
 
 use link::{Layout, MACOS_PAGE_BYTES, Section};
-use object::{Contents, Object, Runtime, Symbol};
+use object::{Contents, Field, Object, Runtime, Symbol};
 use plan::Plan;
 use pool::Pool;
 
@@ -78,6 +79,39 @@ pub fn write(
 ) -> Result<Vec<u8>, Error>
     ensures { IfOk result (IsLinked objects.now (names_of imports.now)) }
 {
+    match written(objects, imports, identifier, pool) {
+        Ok((file, _)) => Ok(file),
+        Err(error) => Err(error),
+    }
+}
+
+/// `write`, and what `guard` says of the text that it wrote, for the stubs of `calls`: `mmap`,
+/// `munmap`, the mapping call and `pthread_create`, in this order.
+#[partial]
+pub fn write_guarded(
+    objects: &[Object],
+    imports: &[&[u8]],
+    identifier: &[u8],
+    calls: &[Symbol; 4],
+    pool: &Pool,
+) -> Result<(Vec<u8>, Result<(), Vec<u8>>), Error>
+    ensures { IfOk result (λ made. IsLinked objects.now (names_of imports.now) made.0) }
+{
+    let (file, layout) = written(objects, imports, identifier, pool)?;
+    let answer = guards(objects, &layout, file.as_slice(), calls);
+    Ok((file, answer))
+}
+
+/// The file, and the layout that it was written with.
+#[partial]
+fn written<'objects>(
+    objects: &'objects [Object],
+    imports: &[&[u8]],
+    identifier: &[u8],
+    pool: &Pool,
+) -> Result<(Vec<u8>, Layout<'objects>), Error>
+    ensures { IfOk result (λ made. IsLinked objects.now (names_of imports.now) made.0) }
+{
     check_imports(imports)?;
     check_words(objects)?;
     if identifier.len() > MAX_NAME_BYTES {
@@ -114,7 +148,59 @@ pub fn write(
     let mut signature = sign::signature(file.as_slice(), identifier, MACOS_PAGE_BYTES, pool);
     signature.resize(plan.signature_size as usize, 0);
     file.extend_from_slice(signature.as_slice());
-    Ok(file)
+    Ok((file, layout))
+}
+
+/// Why the check of the text doesn't hold, in words.
+const NOT_A_BRANCH: &[u8] = b"a definition or a reference that isn't a call goes to a stub of mmap, munmap or pthread_create";
+
+fn guards(objects: &[Object], layout: &Layout<'_>, file: &[u8], calls: &[Symbol; 4]) -> Result<(), Vec<u8>> {
+    let start = layout.sizes().start(Section::Text);
+    let size = layout.sizes().size(Section::Text);
+    let text = &file[start as usize..(start + size) as usize];
+    let stubs = [
+        layout.address(calls[0]).wrapping_sub(start),
+        layout.address(calls[1]).wrapping_sub(start),
+        layout.address(calls[2]).wrapping_sub(start),
+        layout.address(calls[3]).wrapping_sub(start),
+    ];
+    match guard::check(text, &stubs) {
+        Ok(()) => {}
+        Err(guard::Refused::At(at)) => {
+            let mut why = b"code enters a call that orders memory, at byte ".to_vec();
+            push_number(&mut why, at);
+            why.extend_from_slice(b" of the text");
+            return Err(why);
+        }
+        Err(guard::Refused::Stub(_)) => {
+            return Err(b"a stub of a call that orders memory isn't as the runtime makes it".to_vec());
+        }
+    }
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let symbol = definition.symbol();
+                if !calls.contains(&symbol)
+                    && !guard::start_ok(text, &stubs, layout.address(symbol).wrapping_sub(start))
+                {
+                    return Err(NOT_A_BRANCH.to_vec());
+                }
+                for relocation in definition.contents().relocations() {
+                    if relocation.field() != Field::Branch26 && calls.contains(&relocation.target()) {
+                        return Err(NOT_A_BRANCH.to_vec());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_number(into: &mut Vec<u8>, number: u64) {
+    if number >= 10 {
+        push_number(into, number / 10);
+    }
+    into.push(b'0' + (number % 10) as u8);
 }
 
 /// Whether every branch in a text section of this many bytes reaches. `write` asks it of the layout's.
