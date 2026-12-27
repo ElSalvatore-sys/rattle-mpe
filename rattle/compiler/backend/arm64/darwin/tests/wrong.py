@@ -521,6 +521,14 @@ WN = "lemmas/NamedWitness.antt"
 wrong["a witness that reports"] = (WN, 'intrinsic (system_call "getpid") []', 'intrinsic (system_call "report") []', "witness_keeps")
 wrong["a witness that may not write"] = (WN, 'witness_called name = same_name name "getpid" || same_name name "write"',
     'witness_called name = same_name name "getpid"', "witness_keeps")
+# The places of the calls of a linked program (`lemmas/CallPlaces.antt`): what stands at a stub is claimed, and here another
+# call's place, or the stub of a function that has no stand-in, is given.
+# counts, both
+CP = "lemmas/CallPlaces.antt"
+wrong["two calls given one place"] = (CP, 'is_read a = eqb a (stub_of (codes "read"))', 'is_read a = eqb a (stub_of (codes "write"))',
+    "stands_read")
+wrong["a thread's start at the stub of a detach"] = (CP, 'is_create a = eqb a (stub_of (codes "pthread_create"))',
+    'is_create a = eqb a (stub_of (codes "pthread_detach"))', "stands_create")
 # The by-name host and what is assumed of macOS (`specs/Reporting.antt`, `lemmas/Reported.antt`, `lemmas/Clash.antt`).
 # counts: the claim is about which number a register holds, or about what the host's results are
 RP = "specs/Reporting.antt"
