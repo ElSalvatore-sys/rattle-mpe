@@ -74,7 +74,8 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
 
 `arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
 from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, wait, wake and yield, and the mapping call,
-with their arguments and the room below SP (`Strict.antt`). No program meets all of its premises yet:
+with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
+the build:
 
 - **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives ten functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
@@ -87,8 +88,8 @@ with their arguments and the room below SP (`Strict.antt`). No program meets all
 - `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
   `MacLayouts`; `computes_none` only for a program with no C of its own.
 - `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
-  `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, but **nothing applies it yet to
-  `write`, `read`, wait, wake, yield or the mapping call.** No concrete host with those words is put together.
+  `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, and `CallPlaces.linked_calls_reach`
+  applies it to all eight, which the theorem about threads takes for a built program's words (`words_given.to_system`).
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
@@ -288,9 +289,9 @@ names what an x86-64 executable is.
 
 ## Programs outside the start's theorem
 
-The start's theorem (`Joining.antt`, `Composed.antt`) is stated with `IsStart [] []`: no table is made by the start. A
-program with a static that holds `&dyn Trait` is outside it (its start makes one table), and so are the statements built
-on it, `NamedBuilt.antt` among them. This is to be widened before M7.5's and M7.8's boxes are ticked. Disassembled
+An earlier form of the start's theorem (`Joining.antt`) is stated with `IsStart [] []`: no table is made by the start.
+`mac_program_follows` goes through `Composed.antt` and `Bridged.antt`, which take the ids and holes of the build, so a
+program with a static that holds `&dyn Trait` is inside it (the build says "yes"). Disassembled
 starts with no table: `println!` and a file write (built with proofs), a local `&dyn` and `thread::spawn` with `join`
 (built without proofs).
 
@@ -330,7 +331,7 @@ calls is macOS's in it.
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
   aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.
 
-## libSystem's stack (`mac_program_follows`, 27 December; unfinished)
+## libSystem's stack (`mac_program_follows`, 27 December)
 
 Assumed of Apple's code, through the choice `may_call := threads_may_call process.stack stack_of`: each function of libSystem
 that the runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack
@@ -401,6 +402,13 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
   call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
   join reads memory written before that. That the thread is gone isn't said.
+- Among the calls without a stand-in are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may
+  hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
+- Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
+  does what `std`'s `join` says.
+- The memory model is our own rendering of Arm's rules, and is trusted.
+- `words_are`, beside the theorem in `MacFollows.antt`, says that the words that it speaks of (`word_at`) are the built
+  program's.
 - Nothing is said of what is written or of the exit status (M7.8).
 - No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
   shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
@@ -437,7 +445,7 @@ What it doesn't show:
   nothing.
 - The stubs' words and addresses in them are chosen, and the BLs are filled in by hand.
 - `guard_turns` takes `HasRoom` from `MayCall` as a premise, as the theorem's own proof does (`Bridged.antt`).
-- Nothing about runs that don't end. Nothing about which runs a real Mac has.
+- **It covers finite runs only:** the premises of the endless part have no guard. Nothing about which runs a real Mac has.
 - `LDAR`, `STLR` and the updates aren't asked to be aligned.
 
 ## The premises of `mac_program_follows` about the process can hold (27 December)

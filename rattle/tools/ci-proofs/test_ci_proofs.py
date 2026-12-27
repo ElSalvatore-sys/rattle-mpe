@@ -1193,7 +1193,8 @@ except recheck.prove.Surprise: print("stopped")"""
         documents name is in prove.py's THEOREMS and has a row, and so are the Mac's end theorems, what gives their premise
         about calls and what shows that their premises hold together."""
         named = {"mac_program_follows", "mac_fair_program_follows", "theorem_applies", "covered_keeps",
-                 "mac_threads_follow", "spawn_from_run", "guard_turns", "threads_theorem_applies"}
+                 "mac_threads_follow", "spawn_from_run", "guard_turns", "threads_theorem_applies",
+                 "words_are", "fair_theorem_applies"}
         for at in ("README.md", "rattle/docs/STATUS.md", "rattle/tools/arm64-port/M7/UNCHECKED.md"):
             with open(f"{ci_proofs.REPO}/{at}") as f:
                 for quoted in re.findall(r"`([^`\n]*)`", f.read()):
