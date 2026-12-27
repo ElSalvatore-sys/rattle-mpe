@@ -983,6 +983,7 @@ class Rows:
         self.kind, self.prove, self.its, self.part = kind, prove, its, kind.split("-")[0]
         self.tree = prove.OUT + "/tree" if prove else None
         self.of = {v[0]: v for v in its.WRONG} if its else {}
+        self.owned = self.written = None
 
     def names(self):
         if self.kind == "darwin-wrong": return darwin_names()
@@ -1020,33 +1021,63 @@ class Rows:
         return [it for it in getattr(self.prove, listed) if it[1 if kind == "threads" else 0] == name]
 
     def declared(self, row):
-        """What a row reads besides the crates that its commands name."""
+        """The crates that a row reads, if no command of it names them. All other files are in every row's key."""
         if self.kind == "darwin-wrong": return self.closure("arm64_darwin")
-        common = [["repo", "rattle/logic"], ["repo", "rattle/antt"], ["repo", "antt"]]
-        if row.startswith("threads "): return [["repo", self.prove.REFINEMENT], *common]
-        if row == "several order": return [["repo", "rattle/" + self.prove.A + "order"], ["repo", "rattle/" + self.prove.A + "order/tests/check.py"], *common]
+        if row.startswith("threads ") or row == "several order": return [["repo", "rattle"]]  # no crate, so only those of all rows
         return []
 
     def closure(self, crate):
         return [["tree", "rattle/" + self.prove.CRATES[c][0]] for c in [*self.prove.below(crate), crate]]
 
+    def scripts(self):
+        its = [f"{ARM64}/prove.py"] + [f"{ARM64}/{SCRIPTS[p][0]}" for p in {"o3": ["o3"], "quick": ["o3", "quick"]}.get(self.part, [])]
+        return its + [DARWIN] * (self.part == "darwin")
+
     def code(self):
         """The code that runs a row of this list and judges it."""
         arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
-        scripts = [f"{ARM64}/prove.py"] + [f"{ARM64}/{SCRIPTS[p][0]}" for p in {"o3": ["o3"], "quick": ["o3", "quick"]}.get(self.part, [])]
-        if self.part == "darwin": scripts.append(DARWIN)
+        scripts = self.scripts()
         return [rows.code(os.path.abspath(__file__), "GROUPS|SECONDS|LAST_STEP", RUNNERS), *(rows.file_sum(f) for f in arm64),
                 *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
 
+    def owners(self):
+        """Each keyed file of the repository with the crate folder that it belongs to, or None."""
+        if self.owned is None:
+            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()}
+            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
+            over = f"rattle/{self.prove.A}over/"
+            self.owned = {p: rows.owner(p, crates, (), shared) for p in rows.listing(REPO)}
+            for path in self.owned:  # a file of over/ belongs to the crate that it takes the place of
+                if path.startswith(over): self.owned[path] = rows.owner("rattle/" + path.removeprefix(over), crates, (), shared)
+        return self.owned
+
+    def read(self, folders):
+        """The files of the repository that are in the key of a row whose commands name these folders: all but those of other
+        crates, and the scripts whose text is in `code`, without the rows' tables."""
+        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts())}
+        covered.add(os.path.relpath(pin.HERE + "/pin.json", REPO))  # which earlier results count, and no command reads it
+        named, owners = {path for _, path in folders}, self.owners()
+        return [(p, what) for p, what in sorted(rows.listing(REPO).items()) if p not in covered and (owners[p] is None or owners[p] in named)]
+
+    def made(self):
+        """The files of the tree that lay_out writes, instead of linking them: what they are made from may belong to a crate that
+        is out of a row's key. Asked first before any row has changed the tree."""
+        if self.written is None:
+            tops = ["rattle/build", f"rattle/{self.prove.B}abi/tables/listings"]
+            found = [os.path.join(at, n) for top in tops for at, _, names in os.walk(f"{self.tree}/{top}") for n in names]
+            self.written = sorted((os.path.relpath(p, self.tree), rows.file_sum(p)) for p in found if not os.path.islink(p))
+        return self.written
+
     def key(self, row, folders):
-        always = [["tree", "rattle/" + f] for _, f in self.prove.LOGIC + self.prove.X86_LOGIC]
-        always += [["tree", "rattle/" + f] for _, f in getattr(self.its, "PASSES", ())]  # Quick's logic has these too
-        always += [["tree", "rattle/build"], ["tree", f"rattle/{self.prove.B}abi/tables/listings"]]
-        always += [["repo", f"rattle/{self.prove.A}{f}left_out.tsv"] for f in ("", "performs/", "quick/")]
-        at = {"tree": self.tree, "repo": REPO}
-        read = [(where, path, rows.folder_sum(f"{at[where]}/{path}")) for where, path in sorted({tuple(f) for f in [*folders, *always]})]
+        code = self.code()
+        read = hashlib.sha256("".join(f"{path}\0{what}\n" for path, what in self.read(folders)).encode())
         tools = [rows.file_sum(os.environ[t]) for t in ("RATTLE", "ANTT", "ANTT_CORE") if os.path.isfile(os.environ.get(t, ""))]
-        return rows.key([self.kind, row, tools, self.code(), self.value(row), read])
+        return rows.key([self.kind, row, tools, code, self.value(row), self.made(), read.hexdigest()])
+
+    def unneeded(self, crate):
+        """The files that a command about this crate is run without, or about none."""
+        needed = {path for _, path in self.closure(crate)} if crate in self.prove.CRATES else set()
+        return [p for p, of in self.owners().items() if of is not None and of not in needed]
 
     def refuses(self, row, entry):
         """Why an earlier result of the row isn't taken, or None."""
@@ -1065,6 +1096,7 @@ class Recorder:
     changed file's crate was among them, the lines that are printed and the refusals that are kept."""
     def __init__(self, its, tree):
         self.its, self.tree, self.before, self.found = its, tree, snapshot(tree), {}
+        self.aside, self.lock = rows.is_copy(REPO), threading.Lock()
         self.reset()
 
     def reset(self):
@@ -1074,9 +1106,11 @@ class Recorder:
 
     def wrap(self, run):
         def recorded(words, cwd):
-            try: self.command(words[1], words[words.index("--crate-name") + 1])
+            crate = None
+            try: crate = words[words.index("--crate-name") + 1]; self.command(words[1], crate)
             except Exception as e: self.edited["?"] = False; print(f"  not noted, so the row isn't stored: {e}", flush=True)
-            return run(words, cwd)
+            if not self.aside or crate is None: return run(words, cwd)
+            with self.lock, rows.hidden(REPO, self.its.unneeded(crate)): return run(words, cwd)
         return recorded
 
     def command(self, step, crate):
@@ -1171,6 +1205,7 @@ def run_rows(of, job, result):
     planned = list(dict.fromkeys(s for n in mine for s in of.steps(n)))
     if not todo: return planned
     import refused
+    if rows.is_copy(REPO): of.owners(); of.made()  # before the first row, so that nothing that a row writes is among them
     recorder, keep = Recorder(of, of.tree), refused.keep
     def kept(folder, name, text): recorder.texts.append(text or ""); keep(folder, name, text)
     refused.keep = kept
@@ -1197,7 +1232,7 @@ def run_rows(of, job, result):
                 said["stale"].append(name)
                 print(f"STALE: {name}: run {entries[name]['run']} stored {entries[name]['steps']} {entries[name]['judged']}, and now it is {got} {new and new['judged']}", flush=True)
                 continue
-        if not new or not clean or not all(v.startswith("accepted") for v in got.values()): continue
+        if not new or not clean or not recorder.aside or not all(v.startswith("accepted") for v in got.values()): continue
         if it["unread"]: print(f"  {name}: no command read the crate of {', '.join(os.path.relpath(p, of.tree) for p in it['unread'])}, so the row isn't stored", flush=True); continue
         if not it["folders"] and not of.declared(name): print(f"  {name}: nothing says what it reads, so the row isn't stored", flush=True); continue
         try: said["kept"][name] = new | {"key": of.key(name, folders)}
@@ -1843,6 +1878,19 @@ def verdict(parts, folder, needs):
     sys.exit(1 if found else 0)
 
 
+def of_rows(job): return job in ROWS.values() or job.rsplit("-", 1)[0] in ROWS
+
+
+def run_in_copy(job, out):
+    """A job of wrong variants, or the ground job that they start from, runs in a copy of the repository with the files that
+    `rows.keyed` names and no others, so that no result can rest on a file that isn't in its row's key."""
+    out = os.path.abspath(out)
+    copy = out + "-keyed"
+    rows.export(REPO, copy)
+    words = [sys.executable, "-B", f"{copy}/rattle/tools/ci-proofs/ci_proofs.py", "run", job, out]
+    return subprocess.run(words, cwd=copy, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).returncode
+
+
 def main():
     match sys.argv[1:]:
         case ["plan", parts]:
@@ -1856,6 +1904,7 @@ def main():
         case ["expected", parts]:
             for job, steps in expected(asked(parts)).items():
                 for step in steps: print(f"{job}\t{step}")
+        case ["run", job, out] if of_rows(job) and not rows.is_copy(REPO): sys.exit(run_in_copy(job, out))
         case ["run", job, out]: run(job, out)
         case ["pack", job, out, archive]: pack(job, out, archive)
         case ["unpack", archive, out, *sum] if len(sum) < 2: unpack_or_fetch(archive, out, *sum)

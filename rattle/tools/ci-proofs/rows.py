@@ -3,19 +3,27 @@
 """rows.py: when a wrong variant's result may be taken from an earlier run, and the check on that.
 
 A row is one wrong variant, or one of prove.py's functions that try several. Its key has everything that decides what the check
-says of it: the compiler and AnTT, the code that runs and judges it, the row itself, and the text of every folder that its
-steps can read, before the change. The changed text is that text, the row and the code, so an equal key means the very same
-check. Which folders that is comes from the commands of the real run, not from a list that somebody keeps.
+says of it: the compiler and AnTT, the code that runs and judges it, the row itself, and every file of the repository but two
+kinds: those that LEFT_OUT names, and those of crates that none of its commands names. So a file that nobody thought of is in
+the key. Both kinds are away while the row runs: its job runs in a copy of the repository without the first (`export`), and
+during each command the files of the other crates are moved aside (`hidden`). A command that needs one of them fails.
 
 Where in doubt the row runs. About 1 in 20 of those that could be taken runs all the same, and has to say what it said.
 
 ci_proofs.py has what knows the scripts. This file has no knowledge of them."""
-import ast, functools, hashlib, json, math, os, re, time
+import ast, contextlib, functools, hashlib, json, math, os, re, shutil, subprocess, time
 
-VERSION = 1  # of the key and the stored entry. Another number takes nothing.
+VERSION = 2  # of the key and the stored entry. Another number takes nothing.
 MAX_AGE = 30 * 24 * 3600  # seconds since the row last ran
 SHARE = 0.05
 SKEW = 3600  # seconds that the clocks of two runners may differ
+# What no row reads, as paths from the repository's root. A row's job runs without these files, so a wrong entry here makes a
+# job fail, and takes nothing that it shouldn't. Forgetting one only makes rows run again.
+LEFT_OUT = re.compile(r"\.md$|^(docs|hotswap|skills|\.github|\.claude)/|^rattle/(docs|bench-native|examples|reference|tests)/"
+                      r"|^rattle/tools/(?!ci-proofs/|rattle-store/)|^rattle/tools/ci-proofs/(test_ci_proofs|preflight|rows_to_try)\.py$"
+                      r"|^rattle/compiler/backend/arm64/([^/]+/)*(test_[^/]*\.py|statements\.tsv)$")
+COPY = ".rows-copy"  # the file that marks a copy made by `export`
+AWAY = ".hidden-row"  # the end of a file's name while it is moved aside
 
 
 def text_sum(text): return hashlib.sha256(text.encode() if isinstance(text, str) else text).hexdigest()
@@ -25,20 +33,78 @@ def file_sum(path):
     with open(path, "rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def is_copy(root): return os.path.isfile(os.path.join(root, COPY))
+
+
+def keyed(root):
+    """The repository's files that a row may read, as paths from its root: git's tracked ones, or all that a folder without git
+    has, but for LEFT_OUT, and with what the links among them lead to."""
+    if os.path.exists(os.path.join(root, ".git")):
+        every = subprocess.run(["git", "-C", root, "ls-files", "-z"], check=True, capture_output=True, text=True).stdout.split("\0")[:-1]
+    else:
+        every = [os.path.relpath(os.path.join(at, n), root) for at, folders, names in os.walk(root)
+                 for n in names + [f for f in folders if os.path.islink(os.path.join(at, f))] if "__pycache__" not in at and n != COPY]
+    found = {p for p in every if not LEFT_OUT.search(p)}
+    real, ahead = os.path.realpath(root), [p for p in found if os.path.islink(os.path.join(root, p))]
+    while ahead:
+        path = ahead.pop()
+        to = os.path.relpath(os.path.realpath(os.path.join(root, path)), real)
+        if to == ".." or to.startswith("../"): raise SystemExit(f"{path} is a link that leads out of the repository, so no key can have what it names")
+        its = {p for p in every if p == to or p.startswith(to + "/")} - found
+        ahead += [p for p in its if os.path.islink(os.path.join(root, p))]
+        found |= its
+    return sorted(found)
+
+
+def export(root, to):
+    """A copy of the repository with the files of `keyed` and no others."""
+    if os.path.lexists(to):
+        if not is_copy(to): raise SystemExit(f"{to} is there already, and isn't a copy that a job of rows made")
+        shutil.rmtree(to)
+    files = keyed(root)
+    for path in files:
+        at, new = os.path.join(root, path), os.path.join(to, path)
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        if os.path.lexists(at) and not os.path.isdir(at) or os.path.islink(at): shutil.copy2(at, new, follow_symlinks=False)
+    with open(os.path.join(to, COPY), "w") as f: f.write("")
+    print(f"the rows run on a copy with {len(files)} files of the repository: {to}", flush=True)
+
+
 @functools.cache
-def folder_sum(path):
-    """Every file in it, links followed. Python and Markdown files aren't read by any step, and the code that runs a row is in
-    the key by itself."""
-    if not os.path.exists(path): return "absent"
-    if os.path.isfile(path): return file_sum(path)
-    h = hashlib.sha256()
-    for at, folders, names in os.walk(path, followlinks=True):
-        folders[:] = sorted(f for f in folders if f not in ("__pycache__", "target"))
-        for name in sorted(names):
-            if name.endswith((".py", ".pyc", ".md")): continue
-            file = os.path.join(at, name)
-            h.update(f"{os.path.relpath(file, path)}\0{file_sum(file) if os.path.exists(file) else 'absent'}\n".encode())
-    return h.hexdigest()
+def listing(root):
+    """Each keyed file with what it is. A link counts by where it leads, and what is there is listed by itself."""
+    found = {}
+    for path in keyed(root):
+        at = os.path.join(root, path)
+        if os.path.islink(at): found[path] = f"link {os.readlink(at)}"
+        elif os.path.isfile(at): found[path] = f"{'program' if os.access(at, os.X_OK) else 'file'} {file_sum(at)}"
+        else: found[path] = "absent"
+    return found
+
+
+def owner(path, folders, stripped=(), shared=()):
+    """The folder of `folders` that a file belongs to, the deepest one, or None: then every row has it in its key. `stripped`
+    are starts that a path may have before such a folder, and `shared` folders whose files belong to all."""
+    for start in stripped:
+        if path.startswith(start): path = path.removeprefix(start); break
+    if any(path.startswith(f + "/") for f in shared): return None
+    while "/" in path:
+        path = path.rsplit("/", 1)[0]
+        if path in folders: return path
+    return None
+
+
+@contextlib.contextmanager
+def hidden(root, paths):
+    """Moves these files aside, so that whatever runs meanwhile can't read them."""
+    away = []
+    try:
+        for path in paths:
+            at = os.path.join(root, path)
+            if os.path.lexists(at): os.rename(at, at + AWAY); away.append(at)
+        yield
+    finally:
+        for at in away: os.rename(at + AWAY, at)
 
 
 @functools.cache

@@ -164,12 +164,18 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
 - the code that runs and judges it: `refused.py`, `parts.py`, `layers.py`, `rows.py`, `rattle-store.py`, `one_step.py`, and of `ci_proofs.py`
   and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables,
 - the row: its edits, what is expected, and its kind,
-- the unchanged text of every folder that its steps can read: each crate that its commands named when it ran, with all below it, the folder
-  of each file that it changes, the logic, and `left_out.tsv`. The thread models and `order/` have their own list, as they run AnTT.
+- every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
+  project, the other tools, `statements.tsv`), and the files of crates that none of the row's commands names, not even as one below. The
+  scripts count by their code, as above. Nothing lists what a row reads, so a file that nobody thought of is in the key.
+
+What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
+start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder), and
+during each command of a row the files of the other crates are moved aside. A command that needs one of them fails. Only the commands are
+held to this: what the scripts themselves read of another crate, to choose a command's words, isn't checked.
 
 The changed text is that text, the row and the code, so an equal key means the very same check. **Never stored:** a row that failed or shows
-nothing, one that changes a file of a crate which none of its commands read, and any row of a job that left the tree changed. A missing or
-unreadable entry means that the row runs, and so does one that last ran more than 30 days ago.
+nothing, one that changes a file of a crate which none of its commands read, a row of a job that didn't run in a copy, and any row of a job
+that left the tree changed. A missing or unreadable entry means that the row runs, and so does one that last ran more than 30 days ago.
 
 **The check on this.** About 1 in 20 of the rows that could be taken, and at least one of each list, run all the same, chosen from the
 run's number. If verdict, claim or place differ from what was stored, the job fails and names the row, and later runs don't take it. The
@@ -184,7 +190,8 @@ row is in some job of its list.
 `library` builds its own compiler and proves from nothing. Where an earlier run did that with the very same input, its whole result is
 taken, and the log says from which run. The input is `tools.py`'s `library_inputs`: the compiler's sources, ARM64's too, but no proof of the
 compiler, AnTT, the logic, the library, the program, the scripts, the seed and the image. `mac-library.sh` takes every other file out of the
-tree that it builds in, so a step can't rest on one that isn't in the key.
+two copies that it works in, the one that the compiler is built in and the one that `rattle-prove` reads, and reads nothing else of the
+checkout, so a step can't rest on a file that isn't in the key.
 
 **What the run says about it.** The summary counts the steps that were taken and those that ran, with the runs and commits that first proved the taken ones, and
 whether those were from nothing. Its list has each taken step with its key, and for each other step the inputs that have changed since the earlier run. A taken step is

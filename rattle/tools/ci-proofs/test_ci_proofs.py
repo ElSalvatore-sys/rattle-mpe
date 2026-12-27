@@ -1332,6 +1332,8 @@ class World:
         self.write(f"{self.arm64}/prove.py", "def judge(): return LIMIT\nLIMIT = 1\nWRONG = [1]\n")
         self.write(f"{self.arm64}/performs/prove.py", "def one_wrong(): pass\n")
         self.write(f"{self.repo}/rattle/tools/rattle-store/rattle-store.py", "")
+        self.write(f"{self.repo}/{ci_proofs.rows.COPY}", "")  # as `export` marks the copy that the rows run in
+        self.seen = []  # for each command, which crates' sources it could read
         self.write(f"{at}/rattle", "one compiler")
 
     def write(self, path, text):
@@ -1343,6 +1345,7 @@ class World:
         def below(crate): return crates[crate][1:]
         class Surprise(Exception): pass
         prove = types.SimpleNamespace(OUT=out, A="a/", B="b/", CRATES=crates, below=below, LOGIC=[("L", "logic")], X86_LOGIC=[], Surprise=Surprise,
+                                      libraries=lambda: ([("L", "logic/src")], None),
                                       Proof=lambda *_: None, run=None)
         def one_wrong(tree, proof, variant):
             name, edited, read = variant[0], variant[1], variant[2]
@@ -1357,6 +1360,11 @@ class World:
 
     line = 1
 
+    def command(self, words, cwd):
+        crate = words[words.index("--crate-name") + 1]
+        self.seen.append((crate, {c for c in ("low", "mid", "other", "logic") if os.path.exists(f"{self.repo}/rattle/{c}/src/lib.rt")}))
+        return 0, ""
+
     def go(self, earlier=None, **more):
         """One run: the ground job shares the rows out, and one job takes or runs them. Gives its result and the fault."""
         self.run += 1
@@ -1367,13 +1375,13 @@ class World:
             os.symlink(f"{self.repo}/rattle/{crate}/src/lib.rt", f"{out}/tree/rattle/{crate}/src/lib.rt")
         env = {"RUN": str(self.run), "RATTLE": self.at + "/rattle", "ImageOS": "one", "ImageVersion": "1", **more}
         with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.multiple(ci_proofs, ARM64=self.arm64, REPO=self.repo,
-                load_script=lambda part, out: self.script(out), measured=lambda *_: (lambda words, cwd: (0, "")),
+                load_script=lambda part, out: self.script(out), measured=lambda *_: self.command,
                 GROUPS={**ci_proofs.GROUPS, "o3-wrong": 1}), contextlib.redirect_stdout(io.StringIO()) as self.said:
             os.environ.pop("EARLIER_ROWS", None)
             if earlier:
                 os.environ["EARLIER_ROWS"] = out + "/earlier.json"
                 put(out + "/earlier.json", json.dumps({"o3-wrong": {"entries": earlier, "times": {}}}))
-            ci_proofs.rows.folder_sum.cache_clear(); ci_proofs.rows.code.cache_clear()
+            ci_proofs.rows.listing.cache_clear(); ci_proofs.rows.code.cache_clear()
             its = self.script(out)
             ci_proofs.share("o3-ground", its.prove, None)
             result = ci_proofs.Result("o3-wrong-1", out)
@@ -1434,6 +1442,56 @@ class Rows(unittest.TestCase):
         taken, _, _ = self.taken()
         self.assertFalse(taken & {"a change in mid", "another in mid"})
 
+    def test_a_command_reads_only_the_files_of_its_key(self):
+        of = {"mid": {"mid", "low", "logic"}, "other": {"other", "logic"}}
+        self.assertEqual({c for c, _ in self.world.seen}, set(of))
+        for crate, could in self.world.seen: self.assertEqual(could, of[crate], crate)
+        for crate in ("low", "mid", "other", "logic"): self.assertTrue(os.path.exists(f"{self.world.repo}/rattle/{crate}/src/lib.rt"))
+
+    def test_only_a_copy_stores_a_row(self):
+        os.remove(f"{self.world.repo}/{ci_proofs.rows.COPY}")
+        result, fault = self.world.go()
+        self.assertEqual((fault, result["rows"]["kept"]), (None, {}))
+
+    def test_a_file_that_nobody_listed(self):
+        for path in ("rattle/somewhere/new/file.antt", "x86-model/x86-user/antt/New.antt", "rattle/logic/target/File.antt"):
+            self.world.write(f"{self.world.repo}/{path}", "new\n")
+            self.assertEqual(self.taken()[0], set(), path)
+            os.remove(f"{self.world.repo}/{path}")
+
+    def test_a_link_and_where_it_leads(self):
+        os.makedirs(f"{self.world.repo}/rattle/third_party")
+        put(f"{self.world.repo}/rattle/third_party/a", "a\n"); put(f"{self.world.repo}/rattle/third_party/b", "a\n")
+        os.symlink("../third_party/a", f"{self.world.repo}/rattle/logic/linked")
+        self.first, _ = self.world.go(); self.kept = self.first["rows"]["kept"]
+        os.remove(f"{self.world.repo}/rattle/logic/linked"); os.symlink("../third_party/b", f"{self.world.repo}/rattle/logic/linked")
+        self.assertEqual(self.taken()[0], set())
+
+    def test_a_file_that_the_layout_writes(self):
+        real = self.world.go
+        def laid_out(earlier=None, **more):
+            out = f"{self.world.at}/out{self.world.run + 1}"
+            self.world.write(f"{out}/tree/rattle/build/call-table/src/lib.antt", "another table\n")
+            with unittest.mock.patch.object(os, "makedirs", functools.partial(os.makedirs, exist_ok=True)): return real(earlier, **more)
+        self.world.go = laid_out
+        self.assertEqual(self.taken()[0], set())
+
+    def test_a_link_out_of_the_repository(self):
+        os.symlink(f"{self.world.at}/rattle", f"{self.world.repo}/rattle/logic/out")
+        ci_proofs.rows.listing.cache_clear()
+        with self.assertRaisesRegex(SystemExit, "leads out of the repository"): ci_proofs.rows.listing(self.world.repo)
+
+    def test_the_copy(self):
+        kept = ("rattle/logic/tests/a.antt", "rattle/logic/target/a.antt", "rattle/mid/src/lib.rt")
+        gone = ("rattle/README.md", "rattle/tests/a.rt", "rattle/tools/other/a.py", "rattle/compiler/backend/arm64/statements.tsv")
+        for path in (*kept[:2], *gone): self.world.write(f"{self.world.repo}/{path}", "x\n")
+        to = self.world.at + "/copy"
+        with contextlib.redirect_stdout(io.StringIO()): ci_proofs.rows.export(self.world.repo, to)
+        for path in kept: self.assertTrue(os.path.isfile(f"{to}/{path}"), path)
+        for path in gone: self.assertFalse(os.path.exists(f"{to}/{path}"), path)
+        ci_proofs.rows.listing.cache_clear()
+        self.assertEqual(ci_proofs.rows.listing(to), ci_proofs.rows.listing(self.world.repo))
+
     def test_a_changed_row(self):
         self.world.rows[0][2] = "other"  # reads another crate
         self.world.rows[0][1] = "other"
@@ -1457,7 +1515,7 @@ class Rows(unittest.TestCase):
     def test_a_changed_checker_or_environment(self):
         for more in ({"ImageVersion": "2"}, {"RATTLE_FUEL": "3"}):
             self.assertEqual(self.taken(**more)[0], set(), more)
-        with unittest.mock.patch.object(ci_proofs.rows, "VERSION", 2): self.assertEqual(self.taken()[0], set())
+        with unittest.mock.patch.object(ci_proofs.rows, "VERSION", 3): self.assertEqual(self.taken()[0], set())
         put(self.world.at + "/rattle", "another compiler")
         self.assertEqual(self.taken()[0], set())
 
@@ -1564,8 +1622,98 @@ class Rows(unittest.TestCase):
         files = set(tools.library_inputs())
         self.assertFalse([f for f in files if f.startswith("rattle/compiler/") and f.endswith(".antt") and not tools.is_read(f)])
         for path in ("rattle/compiler/backend/arm64/assembler/src/lib.rt", "rattle/tools/arm64-port/M4.2/gen-crates.sh",
-                     "rattle/tools/release/build-native.sh", "rattle/tests/rattle-mac/darwin/main.rt"):
+                     "rattle/tools/release/build-native.sh", "rattle/tests/rattle-mac/darwin/main.rt",
+                     "rattle/tools/rattle-mac/lay_std.py"):
             self.assertIn(path, files)
+
+
+class Environment(unittest.TestCase):
+    def test_the_grounds_own_checks_leave_no_variable(self):
+        """The ground job makes keys after them, and a job of rows has to make the same ones."""
+        before = dict(os.environ)
+        with unittest.mock.patch.object(ci_proofs.own_checks.one_step, "run", lambda *_: (0, "", None)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ci_proofs.own_checks.run_antt(types.SimpleNamespace(command=lambda *_: None, step=lambda *_: None), "a check", [], ".")
+        self.assertEqual(dict(os.environ), before)
+
+
+class RowsOfThisTree(unittest.TestCase):
+    """The key of a row on the repository as it is."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tools = tempfile.TemporaryDirectory()
+        cls.env = unittest.mock.patch.dict(os.environ, stand_in_tools(cls.tools.name))
+        cls.env.start()
+        cls.prove = ci_proofs.load("/none")
+        cls.of = ci_proofs.Rows("arm64-wrong", cls.prove)
+        cls.listing = ci_proofs.rows.listing(ci_proofs.REPO)
+
+    @classmethod
+    def tearDownClass(cls): cls.env.stop(); cls.tools.cleanup()
+
+    def key(self, crate, changed=None):
+        """A row's key, with one file of the listing changed, added or gone."""
+        listing = self.listing | ({changed: "file another"} if changed else {})
+        with unittest.mock.patch.object(ci_proofs.rows, "listing", lambda root: listing), \
+                unittest.mock.patch.object(self.of, "value", lambda row: row):
+            return self.of.key("word a row", self.of.closure(crate))
+
+    def in_code(self): return {os.path.relpath(f, ci_proofs.REPO) for f in self.of.scripts()}
+
+    def folders_read(self, crate):
+        """Every folder that a command about the crate can read, with one file of each, from the tree as it is: the libraries
+        of the logic, the crate and all below it, and what takes their places in over/."""
+        rattle = ci_proofs.REPO + "/rattle"
+        tops = [f.removesuffix("/src") for _, f in self.prove.libraries()[0] if not f.startswith("build/")]
+        tops += [self.prove.CRATES[c][0] for c in [*self.prove.below(crate), crate]]
+        inner = {self.prove.CRATES[c][0] for c in self.prove.CRATES}
+        found = {}
+        for top in tops:
+            for at, folders, names in os.walk(os.path.normpath(f"{rattle}/{top}"), followlinks=True):
+                folders[:] = [f for f in folders if os.path.relpath(f"{at}/{f}", rattle) not in inner]  # another crate's own
+                its = [n for n in sorted(names) if n.endswith((".antt", ".rt", ".rs", ".bazel", ".json", ".lock"))]
+                if its: found[os.path.relpath(os.path.realpath(f"{at}/{its[0]}"), ci_proofs.REPO)] = top
+        return found
+
+    def test_an_edit_in_every_folder_that_a_row_can_read_changes_its_key(self):
+        for crate in ("arm64_darwin", "codegen", "runtime"):
+            read, key = self.folders_read(crate), self.key(crate)
+            keyed = {p for p, _ in self.of.read(self.of.closure(crate))} | self.in_code()  # `key` hashes exactly what `read` gives
+            self.assertGreater(len(read), 100, crate)
+            self.assertFalse([p for p in read if p not in keyed], crate)
+            for path in sorted(set(read) - self.in_code())[::100]: self.assertNotEqual(self.key(crate, path), key, path)
+
+    def test_the_files_that_were_missing(self):
+        key = self.key("arm64_darwin")
+        model = "rattle/compiler/backend/arm64/model/src/Decode.antt"
+        semantics = min(p for p in self.listing if p.startswith("rattle/logic/semantics/") and p.endswith(".antt"))
+        x86, user = (min(p for p in self.listing if p.startswith(f"x86-model/{d}/antt/")) for d in ("x86", "x86-user"))
+        target = min(p for p in self.listing if p.startswith("rattle/compiler/backend/codegen/optimizing/x86/target/"))
+        for path in (model, semantics, x86, user):
+            self.assertIn(path, self.listing)
+            self.assertNotEqual(self.key("arm64_darwin", path), key, path)
+        self.assertNotEqual(self.key("codegen", target), self.key("codegen"), target)
+
+    def test_another_crates_lemma_leaves_the_key(self):
+        lemma = "rattle/compiler/backend/arm64/darwin/lemmas/Commands.antt"
+        self.assertIn(lemma, self.listing)
+        self.assertNotEqual(self.key("arm64_darwin", lemma), self.key("arm64_darwin"))
+        self.assertEqual(self.key("assembler", lemma), self.key("assembler"))
+        self.assertIn(lemma, self.of.unneeded("assembler"))
+        self.assertNotIn(lemma, self.of.unneeded("arm64_darwin"))
+
+    def test_what_a_row_is_run_without_is_not_in_its_key(self):
+        for crate in ("arm64_darwin", "assembler"):
+            gone = self.of.unneeded(crate)
+            key = self.key(crate)
+            self.assertFalse([p for p in gone[::200] if self.key(crate, p) != key], crate)
+
+    def test_links_lead_to_keyed_files(self):
+        real = os.path.realpath(ci_proofs.REPO)
+        for path, what in self.listing.items():
+            if not what.startswith("link "): continue
+            to = os.path.relpath(os.path.realpath(f"{real}/{path}"), real)
+            self.assertTrue(to in self.listing or any(p.startswith(to + "/") for p in self.listing), f"{path} -> {to}")
 
 
 class TheoremsAndFollows(unittest.TestCase):
