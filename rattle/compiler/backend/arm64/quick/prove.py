@@ -71,6 +71,9 @@ mir_optimizer {P}optimize core layout mir_library codegen x64_backend hooks inli
 rewrite_theory {B}build/theory core codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std
 optimizing_mir {B}build/optimizing core layout mir_library rewrite_theory codegen one_thread plain_atomics apply rewrite mir_optimizer pruned pruning recurred recursion_outcome recursion folded static_loads profile base goal_lemmas limits mir pool std
 mac_optimized {B}build/mac/optimized core layout recipes mir_library codegen x64_linking lanes mac_objects inlined rewrite rewrite_theory mir_optimizer profile optimizing_mir object runtime base goal_lemmas limits mir pool std
+specialized {P}quick-specialize/executable core layout recipes codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std
+specializing {B}build/specializing core layout tables recipes lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std
+mac_quick {B}build/mac/quick core codegen mac_objects specializing specialized specializer fallback object runtime base goal_lemmas limits pool std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
@@ -99,7 +102,9 @@ check = performs.check  # contracts, with the interfaces first, or theorem, with
 # Some lemmas about the passes over MIR compose a pass with the theorem about an x86-64 executable, through `beside`, which
 # isn't checked on ARM64. These crates are checked in part, without the modules that name it and those that need them:
 # left_out.tsv lists them.
-for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory"): prove.PARTLY[name] = set()
+for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory", "specialized", "specializing"): prove.PARTLY[name] = set()
+# `holds_program` puts what `Holding` finds into x86-64 Linux's `HoldsProgram`.
+prove.PARTLY["specialized"] = {"Lemmas.Items.Running"}
 
 named, sizes = prove.libraries()
 prove.libraries = lambda: (named + [(name, at + "/src") for name, at in PASSES], {**sizes, "passes": len(named) + len(PASSES)})
