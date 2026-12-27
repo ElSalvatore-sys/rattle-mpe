@@ -349,3 +349,14 @@ nothing about the source.
 - **That the file on disk is the program of the statement.** Trusted: that the command line tool hands the linker exactly
   the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
   and started is the `file` of the statement.
+
+## The premises of `mac_program_follows` about the process can hold (27 December)
+
+For each built program that has a linked file there is a process that `dyld` could have left, a macOS and a first state
+of which all of the theorem's premises about them hold at once (`darwin/lemmas/ProcessMac.antt`, which hands them to the
+theorem). So those premises don't make the theorem empty. Two things are asked of the file: its values are bytes, and it
+ends below 2^46 - 2^32 - 4096, which every process that the theorem takes gives anyway (`ProcessExists.is_asked`). The
+macOS there is a kernel that is made up to meet the assumptions, so this says nothing on whether the real macOS is like
+that. And no lemma builds hello: that a program with `built` and `verified` exists is what the build's own checked run
+says, not a theorem.
+

@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- `spawn` as code that a program is linked with: the 85 words of the thread that spawns, the 43 of the new one, and a stub
--- for each of the seven functions of libSystem that they call.
+-- `spawn` as code that a program is linked with: the 85 words of the thread that spawns and the 43 of the new one. It
+-- calls seven functions of libSystem with a `BL` each, to stubs that are items of their own (`runtime::stubs::linked`).
 --
--- The linker fills in ten addresses, each an `ADRP` with an `ADD`, and for each stub its distance to the table of
--- imports.
+-- The linker fills in ten addresses, each an `ADRP` with an `ADD`, and the eight `BL`s. `spawn_is` says that this is the
+-- routine that the runtime makes (`spawn_itself`), so the two can't drift apart.
 
 from Arm64.Decode use decode, richer
 from Arm64.Richer use page_address, sum_constant
@@ -12,6 +12,8 @@ from Arm64.RicherRuns use extended
 from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
 from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use branch_word
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use only_low
 from Rattle.arm64_darwin.specs.Lemmas.Library use move
 from Rattle.arm64_darwin.specs.Lemmas.Masks use low_is_set, page_is_set
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
@@ -21,17 +23,22 @@ from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.arm64_theory.specs.Lemmas.Steps use
     AreWords, HasWords, and_word, ends, no_words, then, word_at
 from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.object.specs.Contents use size_of
 from Rattle.object.specs.Code use
     Code, distance, little_endian, overwrite, pages, relocate, set_bits, word_at as read_at
 from Rattle.object.types use
-    AdrpAdd, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Marker, NearWord,
+    AdrpAdd, Branch26, contents-Contents as Kinds, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Marker,
     Runtime, Settings, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Written use bytes_of, code_in, foreign, relocations_in
 from RattleFunction.Processor use Image
+from Rattle.base.specs.Text use Text
 from RattleLemmas.Digits use read_le
+from RattleLemmas.Text use codes
+use Rattle.runtime.specs.Darwin
 from native.Bool use eqb, ltb
-from native.List use drop
+from native.List use drop, length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
@@ -45,71 +52,59 @@ abbrev pub low_word : (d number : ℕ) → ℕ
 low_word d number = 0x91000000 + number * 2 ^ 10 + d * 2 ^ 5 + d
 
 -- As the linker writes them, over the words without an address.
-abbrev raw_page : (d count : ℕ) → ℕ
+abbrev pub raw_page : (d count : ℕ) → ℕ
 raw_page d count =
     bit_or (bit_and (0x90000000 + d) 0x9F00001F)
       (bit_and (count % 4 * 2 ^ 29 + count / 4 % 2 ^ 19 * 32) 0x60FFFFE0)
 
-abbrev raw_low : (d number : ℕ) → ℕ
+abbrev pub raw_low : (d number : ℕ) → ℕ
 raw_low d number =
     bit_or (bit_and (0x91000000 + d * 2 ^ 5 + d) 0xFFC003FF) (bit_and (number * 2 ^ 10) 0x3FFC00)
 
 -- ## The code
 
 -- A word that is always the same, or one that the linker fills in. `page d k` and `within d k` are for register `d` and the
--- address that starts at word `k`, and `gap k` is itself word `k`.
+-- address that starts at word `k`, and `call k` is the `BL` at word `k`, to `callee k`.
 pub data Piece : Type 0 where
   fixed : ℕ → Piece
   page : (d k : ℕ) → Piece
   within : (d k : ℕ) → Piece
-  gap : (k : ℕ) → Piece
+  call : (k : ℕ) → Piece
 
--- The last 49 are the stubs for `mmap`, `mprotect`, `pthread_create`, `munmap`, `pthread_self`, `pthread_detach` and
--- `pthread_exit`, which are at 48 to 96 in the table.
 abbrev pub pieces : List Piece
 pieces = [
     fixed (move 19 4), fixed (move 20 3), fixed (move 23 5), fixed (move 24 12), fixed (move 25 13),
     fixed (move 26 14), fixed (move 27 15), fixed 0xB5000082, page 9 8, within 9 8,
     fixed 0xF9400922, fixed 0xD2D00008, fixed 0xEB08005F, fixed 0x54000049, fixed (move 2 8),
     page 9 15, within 9 15, page 10 17, within 10 17, fixed 0xCB0A0129, fixed 0x8B090041,
-    fixed 0xD28A06E9, fixed 0xF2A00009, fixed 0xF2C00009, fixed 0xF2E00009, fixed 0x8B090021,
+    fixed 0xD28A08E9, fixed 0xF2A00009, fixed 0xF2C00009, fixed 0xF2E00009, fixed 0x8B090021,
     fixed 0xD2880008, fixed 0x9AC80821, fixed 0x9B087C21, fixed 0x8B080021, fixed 0xA93F1887,
     fixed 0xA93E0481, fixed 0xD2800000, fixed 0xD2800062, fixed 0xD2820043, fixed 0xD29FFFE4,
-    fixed 0xF2BFFFE4, fixed 0xD2800005, fixed 0x9400005A, fixed 0x91000408, fixed 0xB4000468,
-    fixed 0xD1008269, fixed 0xF9000120, fixed 0xD2880001,
-    fixed 0xD2800002, fixed 0x9400005A, fixed 0x2A0003E8, fixed 0xB5000328, page 9 48, within 9 48,
-    page 10 50, within 10 50, fixed 0xCB0A0129, fixed 0xA97E0E68, fixed 0x8B080063,
-    fixed 0xCB090063, fixed 0xD1006063, fixed 0xA97F2E6A, fixed 0xC89FFC6A, fixed 0x91002069,
-    fixed 0xC89FFD2B, fixed 0x91004069, fixed 0xC89FFD28, fixed 0xD100A260, fixed 0xD2800001, fixed 0x10000282, fixed 0xD5033BBF,
-    fixed 0x9400004B, fixed 0x2A0003E8, fixed 0xB5000068, fixed 0xD2800020, fixed 0x14000005,
-    fixed 0xA97E0660, fixed 0xD5033BBF, fixed 0x9400004B, fixed 0xD2800000, fixed (move 4 19),
+    fixed 0xF2BFFFE4, fixed 0xD2800005, call 38, fixed 0x91000408, fixed 0xB4000468,
+    fixed 0xD1008269, fixed 0xF9000120, fixed 0xD2880001, fixed 0xD2800002, call 45,
+    fixed 0x2A0003E8, fixed 0xB5000328, page 9 48, within 9 48, page 10 50, within 10 50,
+    fixed 0xCB0A0129, fixed 0xA97E0E68, fixed 0x8B080063, fixed 0xCB090063, fixed 0xD1006063,
+    fixed 0xA97F2E6A, fixed 0xC89FFC6A, fixed 0x91002069, fixed 0xC89FFD2B, fixed 0x91004069,
+    fixed 0xC89FFD28, fixed 0xD100A260, fixed 0xD2800001, fixed 0x10000282, fixed 0xD5033BBF,
+    call 67, fixed 0x2A0003E8, fixed 0xB5000068, fixed 0xD2800020, fixed 0x14000005,
+    fixed 0xA97E0660, fixed 0xD5033BBF, call 74, fixed 0xD2800000, fixed (move 4 19),
     fixed (move 3 20), fixed (move 5 23), fixed (move 12 24), fixed (move 13 25),
     fixed (move 14 26), fixed (move 15 27), fixed 0xF8408490, fixed 0xD65F0200, fixed 0xD5033BBF,
-    fixed (move 19 0), fixed 0x94000045, fixed 0x9400004B, fixed 0xF940026A, fixed 0xF9400667,
-    fixed 0xF9400A63, fixed 0x91006260, fixed 0xD28A020F, fixed 0xF2A0000F, fixed 0xF2C0000F,
-    fixed 0xF2E0000F, fixed 0x8B0301EF, page 9 98, within 9 98, page 12 100, within 12 100,
-    fixed 0xCB0C0129, fixed 0xD100052B, fixed 0x8B0B000B, fixed 0x9AC9096B, fixed 0x9B097D6B,
-    page 12 107, within 12 107, fixed 0xCB0C016E, fixed 0x927CEC04, fixed 0xD2800005,
-    fixed 0xF85F8151, fixed 0x10000070, fixed 0xF81F8C90, fixed 0xD61F0220, page 9 116,
-    within 9 116, page 10 118, within 10 118, fixed 0xCB0A0129, fixed 0x8B040121, fixed 0xCB030021,
-    fixed (move 0 3), fixed 0xD5033BBF, fixed 0x94000018, fixed 0xD2800000, fixed 0x9400002B,
-    fixed 0x100000B0, fixed 0x98000071, fixed 0x8B110210, fixed 0x14000002, gap 132,
-    fixed 0xF8430210, fixed 0xD61F0200, fixed 0x100000B0, fixed 0x98000071, fixed 0x8B110210,
-    fixed 0x14000002, gap 139, fixed 0xF8438210, fixed 0xD61F0200, fixed 0x100000B0,
-    fixed 0x98000071, fixed 0x8B110210, fixed 0x14000002, gap 146, fixed 0xF8440210,
-    fixed 0xD61F0200, fixed 0x100000B0, fixed 0x98000071, fixed 0x8B110210, fixed 0x14000002,
-    gap 153, fixed 0xF8448210, fixed 0xD61F0200, fixed 0x100000B0, fixed 0x98000071,
-    fixed 0x8B110210, fixed 0x14000002, gap 160, fixed 0xF8450210, fixed 0xD61F0200,
-    fixed 0x100000B0, fixed 0x98000071, fixed 0x8B110210, fixed 0x14000002, gap 167,
-    fixed 0xF8458210, fixed 0xD61F0200, fixed 0x100000B0, fixed 0x98000071, fixed 0x8B110210,
-    fixed 0x14000002, gap 174, fixed 0xF8460210, fixed 0xD61F0200 ]
+    fixed (move 19 0), call 87, call 88, fixed 0xF940026A, fixed 0xF9400667, fixed 0xF9400A63,
+    fixed 0x91006260, fixed 0xD28A040F, fixed 0xF2A0000F, fixed 0xF2C0000F, fixed 0xF2E0000F,
+    fixed 0x8B0301EF, page 9 98, within 9 98, page 12 100, within 12 100, fixed 0xCB0C0129,
+    fixed 0xD100052B, fixed 0x8B0B000B, fixed 0x9AC9096B, fixed 0x9B097D6B, page 12 107,
+    within 12 107, fixed 0xCB0C016E, fixed 0x927CEC04, fixed 0xD2800005, fixed 0xF85F8151,
+    fixed 0x10000070, fixed 0xF81F8C90, fixed 0xD63F0220, page 9 116, within 9 116, page 10 118,
+    within 10 118, fixed 0xCB0A0129, fixed 0x8B040121, fixed 0xCB030021, fixed (move 0 3),
+    fixed 0xD5033BBF, call 125, fixed 0xD2800000, call 127 ]
 
-mod _ (page_of low_of : (d k : ℕ) → ℕ) (gap_of : ℕ → ℕ) where
+mod _ (page_of low_of : (d k : ℕ) → ℕ) (call_of : ℕ → ℕ) where
   abbrev value : Piece → ℕ
   value (fixed n) = n
   value (page d k) = page_of d k
   value (within d k) = low_of d k
-  value (gap k) = gap_of k
+  value (call k) = call_of k
 
   abbrev filled : List Piece → List ℕ
   filled [] = []
@@ -119,7 +114,7 @@ mod _ (page_of low_of : (d k : ℕ) → ℕ) (gap_of : ℕ → ℕ) where
   is_small (fixed n) = ltb n (2 ^ 32)
   is_small (page d _) = ltb d 31
   is_small (within d _) = ltb d 31
-  is_small (gap _) = true
+  is_small (call _) = true
 
   abbrev are_small : List Piece → Bool
   are_small [] = true
@@ -127,49 +122,92 @@ mod _ (page_of low_of : (d k : ℕ) → ℕ) (gap_of : ℕ → ℕ) where
 
   mod _ (page_fits : (d k : ℕ) → d < 31 → page_of d k < 2 ^ 32)
       (low_fits : (d k : ℕ) → d < 31 → low_of d k < 2 ^ 32)
-      (gap_fits : (k : ℕ) → gap_of k < 2 ^ 32) where
+      (call_fits : (k : ℕ) → call_of k < 2 ^ 32) where
     fits : (piece : Piece) → is_small piece ≡ true → value piece < 2 ^ 32
     fits (fixed n) small = grind_qf only small
     fits (page d k) small = page_fits d k (grind_qf only small)
     fits (within d k) small = low_fits d k (grind_qf only small)
-    fits (gap k) _ = gap_fits k
+    fits (call k) _ = call_fits k
 
     all_fit : (all : List Piece) → are_small all ≡ true → AreWords (filled all)
     all_fit [] _ = no_words
     all_fit (piece ∷ rest) small =
         and_word (fits piece (grind_qf only small)) (all_fit rest (grind_qf only small))
 
-abbrev to_address : (offset : ℕ) (target : Symbol) → Relocation Symbol
+abbrev pub to_address : (offset : ℕ) (target : Symbol) → Relocation Symbol
 to_address offset target = record { offset = offset; field = AdrpAdd; target = target }
 
-abbrev to_table : (offset : ℕ) → Relocation Symbol
-to_table offset = record { offset = offset; field = NearWord; target = Marker LocalsEnd }
+abbrev pub to_call : (offset : ℕ) (target : Symbol) → Relocation Symbol
+to_call offset target = record { offset = offset; field = Branch26; target = target }
+
+-- The function that the `BL` at word `k` calls.
+abbrev pub callee : (k : ℕ) → Text
+callee k =
+    cond (eqb k 38) (codes "mmap") (
+    cond (eqb k 45) (codes "mprotect") (
+    cond (eqb k 67) (codes "pthread_create") (
+    cond (eqb k 74) (codes "munmap") (
+    cond (eqb k 87) (codes "pthread_self") (
+    cond (eqb k 88) (codes "pthread_detach") (
+    cond (eqb k 125) (codes "munmap") (
+    codes "pthread_exit")))))))
 
 abbrev pub spawn_code : Code
 spawn_code = record {
   bytes =
       code_bytes
-        (filled (λ d _. 0x90000000 + d) (λ d _. 0x91000000 + d * 2 ^ 5 + d) (λ _. 0) pieces);
+        (filled (λ d _. 0x90000000 + d) (λ d _. 0x91000000 + d * 2 ^ 5 + d) (λ _. 0x94000000) pieces);
   relocations = [
     to_address 32 (Runtime Settings),
     to_address 60 (Marker LocalsEnd),
     to_address 68 (Marker LocalsStart),
+    to_call 152 (foreign (codes "mmap")),
+    to_call 180 (foreign (codes "mprotect")),
     to_address 192 (Marker LocalsEnd),
     to_address 200 (Marker LocalsStart),
+    to_call 268 (foreign (codes "pthread_create")),
+    to_call 296 (foreign (codes "munmap")),
+    to_call 348 (foreign (codes "pthread_self")),
+    to_call 352 (foreign (codes "pthread_detach")),
     to_address 392 (Marker LocalsAlign),
     to_address 400 (Marker LoadAddress),
     to_address 428 (Marker FirstLocal),
     to_address 464 (Marker LocalsEnd),
     to_address 472 (Marker LocalsStart),
-    to_table 528,
-    to_table 556,
-    to_table 584,
-    to_table 612,
-    to_table 640,
-    to_table 668,
-    to_table 696,
+    to_call 500 (foreign (codes "munmap")),
+    to_call 508 (foreign (codes "pthread_exit")),
   ];
 }
+
+-- The words that the runtime writes, with no address in them.
+abbrev pub blank_words : List ℕ
+blank_words =
+    filled (λ d _. 0x90000000 + d) (λ d _. 0x91000000 + d * 2 ^ 5 + d) (λ _. 0x94000000) pieces
+
+same_bytes : (words : List ℕ) → bytes_of words ≡ code_bytes words
+unfolding code_bytes little_endian
+same_bytes [] = refl
+same_bytes (first ∷ rest) = ap (λ more. little_endian 4 first ++ more) (same_bytes rest)
+
+words_agree : (Darwin.spawn_itself 4128).words ≡ blank_words
+unfolding native.List.replicate Darwin.last_of_enter
+words_agree = refl
+
+refers : (main : Symbol)
+    → relocations_in main (Darwin.spawn_itself 4128).references ≡ spawn_code.relocations
+unfolding native.List.replicate Darwin.last_of_enter
+refers _ = refl
+
+-- The routine that the runtime makes for a program that reserves 4128 bytes of each stack.
+pub spawn_is : (main : Symbol) → code_in (Darwin.spawn_itself 4128) main ≡ spawn_code
+spawn_is main =
+    let bytes : bytes_of (Darwin.spawn_itself 4128).words ≡ spawn_code.bytes =
+      ap bytes_of words_agree ∙ same_bytes blank_words in
+    λ i. record { bytes = bytes i; relocations = refers main i }
+
+pub spawn_length : size_of (Kinds.Code spawn_code) ≡ 512
+unfolding code_bytes little_endian
+spawn_length = refl
 
 -- What the address at word `k` is of.
 abbrev pub target_of : (k : ℕ) → Symbol
@@ -189,19 +227,23 @@ mod _ (offset : Symbol → ℕ) (at : ℕ) where
   abbrev pub count_at : ℕ → ℕ
   count_at k = pages (at + 4 * k) (offset (target_of k))
 
-  abbrev pub gap_at : ℕ → ℕ
-  gap_at k = distance (at + 4 * k + 4) (offset (Marker LocalsEnd))
+  -- The `BL` at word `k`, as the linker fills it in.
+  abbrev pub call_at : ℕ → ℕ
+  call_at k = branch_word (at + 4 * k) (offset (foreign (callee k))) % 2 ^ 32
+
+  abbrev raw_call : ℕ → ℕ
+  raw_call k = branch_word (at + 4 * k) (offset (foreign (callee k)))
 
   -- The routine as it is linked at `at`.
   abbrev pub linked_words : List ℕ
   linked_words =
       filled (λ d k. page_word d (count_at k)) (λ d k. low_word d (offset (target_of k) % 2 ^ 12))
-        gap_at pieces
+        call_at pieces
 
   linked_raw : relocate offset at spawn_code.relocations spawn_code.bytes
       ≡ code_bytes
         (filled (λ d k. raw_page d (count_at k)) (λ d k. raw_low d (offset (target_of k) % 2 ^ 12))
-          gap_at pieces)
+          raw_call pieces)
   unfolding code_bytes little_endian overwrite read_le set_bits read_at
   linked_raw = refl
 
@@ -219,39 +261,52 @@ mod _ (offset : Symbol → ℕ) (at : ℕ) where
 
   same_piece : (piece : Piece)
       → is_whole piece ≡ true
-      → value (λ d k. raw_page d (count_at k)) (λ d k. raw_low d (offset (target_of k) % 2 ^ 12))
-          gap_at piece
-        ≡ value (λ d k. page_word d (count_at k))
-            (λ d k. low_word d (offset (target_of k) % 2 ^ 12)) gap_at piece
+      → little_endian 4
+          (value (λ d k. raw_page d (count_at k))
+            (λ d k. raw_low d (offset (target_of k) % 2 ^ 12)) raw_call piece)
+        ≡ little_endian 4
+          (value (λ d k. page_word d (count_at k))
+            (λ d k. low_word d (offset (target_of k) % 2 ^ 12)) call_at piece)
   same_piece (fixed _) _ = refl
   same_piece (page d k) whole =
-      page_is_set d (count_at k % 4) (count_at k / 4 % 2 ^ 19) (grind_qf only whole)
-        (grind_qf only whole)
+      ap (little_endian 4)
+        (page_is_set d (count_at k % 4) (count_at k / 4 % 2 ^ 19) (grind_qf only whole)
+          (grind_qf only whole))
   same_piece (within d k) whole =
       let number = offset (target_of k) % 2 ^ 12 in
       let small : d < 31 = grind_qf only whole in
-      low_is_set (0x91000000 + d * 2 ^ 5 + d) number (omega only) (grind_qf only whole)
-        (omega only small)
-      ∙ omega only
-  same_piece (gap _) _ = refl
+      ap (little_endian 4)
+        (low_is_set (0x91000000 + d * 2 ^ 5 + d) number (omega only) (grind_qf only whole)
+            (omega only small)
+          ∙ omega only)
+  same_piece (call k) _ = only_low (raw_call k)
 
   same_pieces : (all : List Piece)
       → are_whole all ≡ true
-      → filled (λ d k. raw_page d (count_at k)) (λ d k. raw_low d (offset (target_of k) % 2 ^ 12))
-          gap_at all
-        ≡ filled (λ d k. page_word d (count_at k))
-            (λ d k. low_word d (offset (target_of k) % 2 ^ 12)) gap_at all
+      → code_bytes
+          (filled (λ d k. raw_page d (count_at k)) (λ d k. raw_low d (offset (target_of k) % 2 ^ 12))
+            raw_call all)
+        ≡ code_bytes
+          (filled (λ d k. page_word d (count_at k))
+            (λ d k. low_word d (offset (target_of k) % 2 ^ 12)) call_at all)
+  unfolding code_bytes
   same_pieces [] _ = refl
   same_pieces (piece ∷ rest) whole =
-      rw (same_piece piece (grind_qf only whole), same_pieces rest (grind_qf only whole)) refl
+      let one = same_piece piece (grind_qf only whole) in
+      let more = same_pieces rest (grind_qf only whole) in
+      λ i. one i ++ more i
 
   pub is_linked : relocate offset at spawn_code.relocations spawn_code.bytes ≡ code_bytes linked_words
-  is_linked = linked_raw ∙ ap code_bytes (same_pieces pieces refl)
+  is_linked = linked_raw ∙ same_pieces pieces refl
+
+  pub length_linked : length (code_bytes linked_words) ≡ 4 * length linked_words
+  unfolding code_bytes little_endian
+  length_linked = refl
 
   pub linked_fit : AreWords linked_words
   linked_fit =
       all_fit (λ d k. page_word d (count_at k)) (λ d k. low_word d (offset (target_of k) % 2 ^ 12))
-        gap_at (λ _ _ small. omega only small) (λ _ _ small. omega only small) (λ _. omega only)
+        call_at (λ _ _ small. omega only small) (λ _ _ small. omega only small) (λ _. omega only)
         pieces refl
 
   -- ## The routine's words are among them

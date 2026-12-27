@@ -38,16 +38,10 @@ mod _ {processor : Processor} (build : Build processor) where
   abbrev pub source_in : Declared.Source
   source_in = declaring build.source build.host.image.instance
 
-  -- A spawn maps pages, and puts the stack at the bottom and the thread locals at the top.
-  abbrev pub region_in : (pages : Range) → Region
-  region_in pages = record {
-    stack = range pages.start (pages.size - build.locals_size);
-    locals = pages.start + (pages.size - build.locals_size);
-    first_local = aligned_up (pages.start + (pages.size - build.locals_size)) build.locals_align;
-  }
-
-  abbrev pub pages_under : Region → Range
-  pages_under region = range region.stack.start (region.stack.size + build.locals_size)
+  -- These pages without this many bytes at the bottom.
+  abbrev pub raised_by : (below : ℕ) → Range → Range
+  raised_by zero pages = pages
+  raised_by (suc n) pages = range (pages.start + suc n) (pages.size - suc n)
 
   -- These pages with those below them that are closed, which is what a spawn maps.
   abbrev pub guarded_by : (guard : ℕ) → Range → Range
@@ -62,6 +56,21 @@ mod _ {processor : Processor} (build : Build processor) where
   abbrev pub guarded : Range → Range
   guarded = guarded_by build.host.guard
 
+  -- A spawn maps pages, and puts the stack at the bottom, above what the host keeps there, and the thread
+  -- locals at the top.
+  abbrev pub region_in : (pages : Range) → Region
+  region_in pages = record {
+    stack = range (raised_by build.host.below pages).start
+        ((raised_by build.host.below pages).size - build.locals_size);
+    locals = pages.start + (pages.size - build.locals_size);
+    first_local = aligned_up (pages.start + (pages.size - build.locals_size)) build.locals_align;
+  }
+
+  -- The pages that a region was made of.
+  abbrev pub pages_under : Region → Range
+  pages_under region =
+      guarded_by build.host.below (range region.stack.start (region.stack.size + build.locals_size))
+
   -- What a spawn asks for, to have a region of this size.
   abbrev pub guarded_size : (size : ℕ) → ℕ
   guarded_size size = (guarded (range 0 size)).size
@@ -69,10 +78,11 @@ mod _ {processor : Processor} (build : Build processor) where
   abbrev pub locals_in : Region → Range
   locals_in region = range region.locals build.locals_size
 
-  -- It includes the byte after the stack, so two stacks never touch.
+  -- It includes the byte after the stack, so two stacks never touch, and what the host keeps below the stack,
+  -- which the thread owns too.
   abbrev pub in_region : Region → (address : ℕ) → Bool
   in_region region address =
-      in_range (range region.stack.start (region.stack.size + 1)) address
+      in_range (guarded_by build.host.below (range region.stack.start (region.stack.size + 1))) address
       || in_range (locals_in region) address
 
   abbrev pub slot_at : (index : ℕ) → Range
@@ -111,7 +121,7 @@ mod _ {processor : Processor} (build : Build processor) where
 
   pub record IsRegion (region : Region) : Type 0 where
     pub has_stack : 4096 ≤ region.stack.start × end_of region.stack + 4096 < 2 ^ 47
-    pub has_room : build.least_region_size ≤ region.stack.size + build.locals_size
+    pub has_room : build.least_region_size ≤ (pages_under region).size
     pub has_locals :
         (region.locals % 4096 ≡ 0)
         × 4096 ≤ region.locals

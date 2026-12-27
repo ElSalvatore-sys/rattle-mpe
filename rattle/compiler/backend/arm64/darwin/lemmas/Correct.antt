@@ -165,8 +165,6 @@ pub record Suits (source : Behavior.Source) (objects : List Object) (called : Li
   pub is_listed : IsIn (definitions_of objects) start
   pub is_named : symbol_of start ≡ Runtime Start
   pub size : ℕ  -- of `main`'s stack
-  pub is_start : start.contents ≡ Kinds.Code (opening_code (Symbol.Function main) size 4112)
-  pub size_fits : (4128 ≤ size) × (size ≤ 2 ^ 23)
   pub overflow : HasTrap (definitions_of objects) (Runtime Overflow) break_word
   pub panic : HasTrap (definitions_of objects) (Runtime Panic) 0
   -- Its MIR asks the system for no more than these calls. It has the code for them.
@@ -181,6 +179,11 @@ pub record Suits (source : Behavior.Source) (objects : List Object) (called : Li
   pub functions : List Function
   pub has_all : AreAll source.program.functions functions
   pub uses : Uses
+  -- A program that spawns has the start with 4128, which is what the compiler writes: its threads keep 16 bytes
+  -- below their stacks, `main` too, so `main`'s stack starts 16 bytes above the pages that the start gives it.
+  pub is_start : start.contents
+      ≡ Kinds.Code (opening_code (Symbol.Function main) size (cond uses.threads 4128 4112))
+  pub size_fits : (4128 + cond uses.threads 16 0 ≤ size) × (size ≤ 2 ^ 23)
   pub keeps : keeps_to (allowed uses) functions ≡ true
   pub asks : ForeignAsks (allowed uses) source.program.foreign
   pub routines : HasRoutines uses (definitions_of objects)
@@ -259,7 +262,7 @@ locals_in layout = address_of layout (Marker LocalsEnd) - address_of layout (Mar
 -- What a thread takes besides its stack, at most. The original's theorem wants a number for a program that starts none too.
 abbrev pub Covers : Uses → Layout → RuntimeConfig → Type 0
 Covers uses layout config =
-    cond uses.threads (locals_in layout + 36919) ((locals_in layout + 4128 + 4095) / 4096 * 4096)
+    cond uses.threads (locals_in layout + 36935) ((locals_in layout + 4128 + 4095) / 4096 * 4096)
     ≤ config.thread_overhead
 
 -- The process as `dyld` leaves it, with this stack for `main`.
@@ -518,6 +521,13 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
       abbrev pub stack_there : Range
       stack_there = range (floor - suits.size) suits.size
 
+      -- `main`'s stack: the pages, but for the 16 bytes at their bottom that a program that spawns keeps.
+      abbrev pub main_size : ℕ
+      main_size = suits.size - cond suits.uses.threads 16 0
+
+      abbrev pub main_stack : Range
+      main_stack = range (floor - main_size) main_size
+
       mod _ (place : Place) where
         abbrev pub space : Space
         space =
@@ -557,7 +567,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
         pages = λ _. stack_there;
         cache = own_cache;
         build = own_build;
-        main_region = λ place. main_region (linked_of there) (space place);
+        main_region = λ place. record (main_region (linked_of there) (space place)) { stack = main_stack };
         has_source = λ _. refl;
         has_host = λ _. refl;
         has_same_code =
@@ -663,10 +673,10 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             let locals = locals_size (linked_of there) in
             elim suits.uses.threads
               as (λ b.
-                cond b (locals_in linked.layout + 36919)
+                cond b (locals_in linked.layout + 36935)
                     ((locals_in linked.layout + 4128 + 4095) / 4096 * 4096)
                   ≤ source.config.thread_overhead
-                → cond b (locals + 36919)
+                → cond b (locals + 36935)
                     ((locals + reserved_stack source.program + 16 + 4095) / 4096 * 4096)
                   ≤ source.config.thread_overhead) [
                 | true ↦ λ covers. omega only (locals_are, covers)
@@ -785,7 +795,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
         start_owns i few = record {
           is_item = suits.is_listed;
           is_inside = omega only (ap (address_in the_image) suits.is_named,
-              ap size_of suits.is_start, opening_is_whole main_symbol suits.size 4112, few);
+              ap size_of suits.is_start, opening_is_whole main_symbol suits.size (cond suits.uses.threads 4128 4112), few);
         }
 
         pub begins_there : HasStart the_image image
@@ -794,19 +804,24 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
               (Hosted.symbol_for quiet source there no_space no_space_is compiled)
               (start_owns i few) (ap is_code suits.is_start)
 
-        pub are_small : (suits.size < 2 ^ 31) × (4112 < 2 ^ 31)
-        are_small = omega only suits.size_fits
+        pub are_small : (suits.size < 2 ^ 31) × (cond suits.uses.threads 4128 4112 < 2 ^ 31)
+        are_small =
+            (omega only suits.size_fits,
+              elim suits.uses.threads as (λ b. cond b 4128 4112 < 2 ^ 31) [
+                | true ↦ omega
+                | false ↦ omega
+              ])
 
         abbrev back : ℕ
         back =
             Opened.back suits.can the_image suits.start suits.is_listed suits.is_named main_symbol
-              suits.size 4112 suits.is_start refl are_small suits.has_tables noted image
+              suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted image
               begins_there
 
         abbrev Returned : Cpu Registers → Type 0
         Returned =
             Opened.Returned suits.can the_image suits.start suits.is_listed suits.is_named
-              main_symbol suits.size 4112 suits.is_start refl are_small suits.has_tables noted image
+              main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted image
               begins_there sp leave
 
         places :
@@ -817,7 +832,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             × (table + 4096 ≤ 2 ^ 47)
         places =
             Opened.places suits.can the_image suits.start suits.is_listed suits.is_named main_symbol
-              suits.size 4112 suits.is_start refl are_small suits.has_tables noted image
+              suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted image
               begins_there
 
         traps :
@@ -825,7 +840,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             × HasWord image (entry + 100 + 40 + 88) break_word
         traps =
             Opened.traps_there suits.can the_image suits.start suits.is_listed suits.is_named
-              main_symbol suits.size 4112 suits.is_start refl are_small suits.has_tables noted image
+              main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted image
               begins_there
 
         ignores : Sigaction.asks image.bytes 13 (entry + 100 + 40 + 164) 0 ≡ true
@@ -833,7 +848,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             let same : entry + 100 + 40 + 164 ≡ entry + 100 + 204 = omega only in
             rw same (
               Opened.ignores suits.can the_image suits.start suits.is_listed suits.is_named
-                main_symbol suits.size 4112 suits.is_start refl are_small suits.has_tables noted
+                main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted
                 image begins_there)
 
         registers_are_given :
@@ -966,7 +981,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                     let is_low : ¬ (table ≤ top) = grind_qf only (unset, worked) in
                     as_prepares
                       (Opened.continues suits.can the_image suits.start suits.is_listed
-                        suits.is_named main_symbol suits.size 4112 suits.is_start refl are_small
+                        suits.is_named main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small
                         suits.has_tables noted image begins_there readable writable reads_code sp
                         leave (stack_is_known.3, stack_is_known.4, stack_is_known.5)
                         (λ never. absurd (is_low never)) (omega only suits.size_fits)
@@ -978,7 +993,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                   λ failed.
                     as_prepares
                       (Opened.gives_up suits.can the_image suits.start suits.is_listed
-                        suits.is_named main_symbol suits.size 4112 suits.is_start refl are_small
+                        suits.is_named main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small
                         suits.has_tables noted image begins_there readable writable reads_code sp
                         leave (stack_is_known.3, stack_is_known.4, stack_is_known.5) now returned
                         failed)
@@ -999,7 +1014,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             prepares_first starts =
                 as_prepares
                   (Opened.begins suits.can the_image suits.start suits.is_listed suits.is_named
-                    main_symbol suits.size 4112 suits.is_start refl are_small suits.has_tables noted
+                    main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted
                     image begins_there readable writable reads_code reads_table changes_settings
                     has_list leave ignore has_leave has_ignore process.arguments process.environment
                     list strings has_given
@@ -1226,7 +1241,8 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           prepared Promise by_exit now returned worked =
               let own = own_statics in
               let (statics, is_initial, is_first) = first_memory own here memory place in
-              let region = main_region (linked_of there) here in
+              let whole = main_region (linked_of there) here in
+              let region = record whole { stack = main_stack } in
               let above : table ≤ top = omega only place in
               let known : Knowledge (own_build place) = record {
                 memory = statics;
@@ -1234,7 +1250,15 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
               } in
               let has_pages =
                 Hosted.loaded_too quiet source there here (is_space place) compiled
-                  (own_kernel place) suits.uses.threads
+                  (own_kernel place) suits.uses.threads {region = whole} region
+                  (elim suits.uses.threads
+                    as (λ b. floor - (suits.size - cond b 16 0)
+                      ≡ floor - suits.size + cond b 16 0) [
+                    | true ↦ omega only (suits.size_fits, place)
+                    | false ↦ omega only (suits.size_fits, place)
+                  ])
+                  (omega only (suits.size_fits, place)) refl refl
+                  (omega only (suits.size_fits, place))
                   (is_loaded_there there here symbols (own_kernel place) source (is_space place)
                     (omega only suits.size_fits, omega only place) statics cache.empty
                     (Placed.is_finished suits.can the_image its_inputs noted floor 0 omega fits
@@ -1246,14 +1270,15 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
               let first_local_is_low = the_image.program.has_bounds.last (Marker FirstLocal) refl in
               let begins =
                 main_begins quiet (Hosted.linking quiet source there here (is_space place) compiled)
-                  (own_build place) region suits.main false main_at floor suits.size sp leave back memory
+                  (own_build place) region suits.main false main_at floor
+                  main_size sp leave back memory
                   refl refl (omega only (first_local_is_low, places)) suits.fits.is_for_x86
                   (omega only (place, stack_is_known)) (omega only (place, stack_is_known))
                   (omega only (suits.size_fits, place)) (omega only places) process.address_of
                   may_call (own_macos place) refl (darwin_at place) refl Promise by_exit
                   (λ readable writable last at keeps.
                     Opened.ends_at_exit suits.can the_image suits.start suits.is_listed
-                      suits.is_named main_symbol suits.size 4112 suits.is_start refl are_small
+                      suits.is_named main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small
                       suits.has_tables noted image begins_there readable writable leave last at
                       keeps)
                   known now returned.has_ram
@@ -1262,21 +1287,37 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                       (λ last ended. elim ended [
                         | inl (_, never) ↦ absurd (omega only (never, above))
                         | inr (_, there_now) ↦ Runs.arrives (
-                            subst⁻¹
-                              (λ n.
+                            -- The start's limit, said from `main`'s stack.
+                            let same_limit :
+                                floor - suits.size + cond suits.uses.threads 4128 4112
+                                  ≡ floor - main_size + 4112 =
+                              elim suits.uses.threads
+                                as (λ b. floor - suits.size + cond b 4128 4112
+                                  ≡ floor - (suits.size - cond b 16 0) + 4112) [
+                                | true ↦ omega only (suits.size_fits, place)
+                                | false ↦ omega only (suits.size_fits, place)
+                              ] in
+                            subst
+                              (λ limit.
                                 Knows main_at sp
-                                  [
-                                    (4, n - 8),
-                                    (14, 0),
-                                    (15, n - suits.size + 4112),
-                                    (13, leave),
-                                    (12, sp),
-                                  ]
-                                  (stored 8 (n - 8) back memory) last)
-                              place.0 there_now)
+                                  [ (4, floor - 8), (14, 0), (15, limit), (13, leave), (12, sp) ]
+                                  (stored 8 (floor - 8) back memory) last)
+                              same_limit
+                              (subst⁻¹
+                                (λ n.
+                                  Knows main_at sp
+                                    [
+                                      (4, n - 8),
+                                      (14, 0),
+                                      (15, n - suits.size + cond suits.uses.threads 4128 4112),
+                                      (13, leave),
+                                      (12, sp),
+                                    ]
+                                    (stored 8 (n - 8) back memory) last)
+                                place.0 there_now))
                       ])
                       (Opened.continues suits.can the_image suits.start suits.is_listed
-                        suits.is_named main_symbol suits.size 4112 suits.is_start refl are_small
+                        suits.is_named main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small
                         suits.has_tables noted image begins_there readable writable
                         (λ i few. can_read (front + i) (ap is_some (begins_there i few).0)) sp leave
                         (stack_is_known.3, stack_is_known.4, stack_is_known.5)
