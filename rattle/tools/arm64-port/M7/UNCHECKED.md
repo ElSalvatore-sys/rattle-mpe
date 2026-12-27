@@ -197,10 +197,26 @@ as `Behaves` says and there is room for its function. The theorem of the Darwin 
 Left out too:
 
 - Which error a failed `report` had: MIR is told `EIO` for every one.
-- `readv`, `writev` and the other vectored calls, `sendmsg` and `recvmsg`: their memory is that of a list's buffers,
-  which a row's kinds don't say.
+- `preadv`, `pwritev` and `recvmsg`: their memory is that of a list's buffers, which a row's kinds don't say, and
+  `Listed.antt` doesn't describe them yet. (`writev`, `readv` and `sendmsg` are covered.)
 - `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
   assumption can't stand beside it.
+
+## What is assumed of the calls on a list of buffers
+
+`Listed.antt` (the field `listed` of `Behaves`) says what `writev`, `readv` and `sendmsg` may read and store and what
+they return: Linux's description of the list and of the header, with macOS's flags. Sources: `write(2)`, `read(2)`,
+`send(2)` of macOS 26.7 and XNU at tag `xnu-12377.121.6` (`bsd/kern/sys_generic.c`, `bsd/kern/uipc_syscalls.c`,
+`bsd/kern/kern_subr.c`); the Mac that the probes ran on has a later XNU whose source isn't published.
+Nothing is said of which bytes go out, of the count beyond what `std`'s contract says, or of a buffer that another
+thread changes during the call.
+
+Limits, as for `write`:
+
+- A write to a closed pipe or socket raises `SIGPIPE`. The start ignores it, so the call answers `EPIPE`. A foreign host
+  that runs Rattle code without our start isn't covered.
+- A write past the file size limit raises `SIGXFSZ`, which nothing ignores: the model has such a call as one that never
+  answers.
 
 ## What macOS does that no row says
 
