@@ -284,7 +284,7 @@ wrong |= {
     "a new thread without room": (S, "→ MayCall quiet may_call child.sp", "→ MayCall quiet may_call parent.sp", "keeps_good"),
     "the words without pthread_create's": ("lemmas/Chosen.antt", "cond (is_create a) to_create", "cond (is_create a) 0", "creates_at"),
     "no word for a function that shows nothing": ("lemmas/Chosen.antt", "quiet_word (some gave) = silent_word (gave % 256)", "quiet_word (some gave) = 0", "shows_nothing_at"),
-    "a new thread that calls past `pthread_self`'s stub": ("lemmas/SpawnCode.antt", "fixed 0x94000045", "fixed 0x9400004C", "asks_who_it_is"),
+    "a new thread that calls past `pthread_self`'s stub": ("lemmas/SpawnInline.antt", "fixed 0x94000045", "fixed 0x9400004C", "asks_who_it_is"),
     "a first thread's room that nothing promises": (LC1, "of_call = λ call. gives (symbol_for_call call);",
         "of_call = λ call. grind_qf only stack_is_known;", "has_room_first"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
@@ -343,7 +343,7 @@ wrong |= {
     "the two mapping functions in each other's places": (CO, ("mapping_symbol, task_symbol ]", "to_map = at 10 omega;"),
         ("task_symbol, mapping_symbol ]", "to_map = let is_tenth : get_or thread_names 10 [] ≡ mapping_symbol = refl in\n"
          "                    subst (λ name. IsImported there 128 (process.address_of name)) is_tenth (at 10 omega);"), "imports"),
-    "a thread that takes less than its guard and its page": (CO, "cond uses.threads (locals_in layout + 36919)", "cond uses.threads (locals_in layout + 20535)", "covers_too"),
+    "a thread that takes less than its guard and its page": (CO, "cond uses.threads (locals_in layout + 36935)", "cond uses.threads (locals_in layout + 20551)", "covers_too"),
     "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks",
         "λ _ symbol needs. grind_qf only ((is_darwin.new_stack_has_room parent child forks).of_call, needs)", "keeps_good"),
     "transfers among the services with no number": (f"{TH} lemmas/ToldThreads.antt",
@@ -351,6 +351,16 @@ wrong |= {
         ("is_transfer (finds_transfer _) = false", "tells_nothing (finds_transfer _) (pos _) never = grind_qf only never\n"
          "tells_nothing (finds_transfer _) (negsuc _) never = grind_qf only never\n"), "tells_nothing"),
     "an object without the routine that wakes": ("lemmas/Joined.antt", "one_of_them 4, one_of_them 5 ]", "one_of_them 4, one_of_them 4 ]", "has_thread_routines"),
+}
+# A thread keeps 16 bytes below its stack, where the start of a program that spawns says 4128.
+wrong |= {
+    "a start that says 4112 for a program that spawns": (LT4, "(cond threads 4128 4112)", "(cond threads 4112 4112)", "suits_there"),
+    "a host that keeps nothing below a thread's stack": (HO,
+        "            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 16384 0)",
+        "            below = cond spawns 0 0;\n            below_fits = elim spawns as (λ b. cond b 0 0 ≤ cond b 16384 0)", "has_spawn"),
+    "a built program that keeps nothing below a thread's stack": ("lemmas/MacLayouts.antt",
+        "          below = cond spawns 16 0;\n          below_fits = elim spawns as (λ b. cond b 16 0 ≤ 16384)",
+        "          below = cond spawns 0 0;\n          below_fits = elim spawns as (λ b. cond b 0 0 ≤ 16384)", "has_spawn"),
 }
 BH = "specs/Behaves.antt"
 wrong |= {
@@ -419,7 +429,7 @@ wrong |= {
     "a wait that is given 0 for the value": ("lemmas/Sleeping.antt lemmas/ShortCode.antt",
         ("0x2A0603E2", "lsl 0 2 31 6)}", "(word_moved _ _ c.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0)"),
         ("0x2A1F03E2", "lsl 0 2 31 31)}", "(grind_qf only c.has)"), "waits_for"),
-    "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnCode.antt",
+    "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnInline.antt",
         ("0xD5033BBF, 0, 0xD2800000, 0 ]", "fixed 0x94000018, fixed 0xD2800000,",
          "leaves_one (movz 0 0 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl\n            refl tt\n"),
         ("0xD5033BBF, 0, 0xF8400260, 0 ]", "fixed 0x94000018, fixed 0xF8400260,",

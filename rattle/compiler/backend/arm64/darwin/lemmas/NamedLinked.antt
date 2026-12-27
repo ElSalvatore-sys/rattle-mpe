@@ -31,7 +31,11 @@ from Rattle.arm64_darwin.specs.Lemmas.NamedWords use layout, report_agrees, repo
 from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, IsNear, long_words
 use Rattle.arm64_darwin.specs.Lemmas.Routed
 from Rattle.arm64_darwin.specs.Lemmas.Routed use both_fit, all_fit, fits_a_word, moves_along, read_word
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use
+    is_linked, length_linked, linked_fit, linked_words, spawn_code, spawn_length
+from Rattle.arm64_darwin.specs.Lemmas.SpawnLinked use HasSpawnCalls
 from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Threads use exit_symbol, unmap_symbol
 from Rattle.arm64_darwin.specs.Reporting use report_symbol
 from Rattle.arm64_loading.specs.Image use BranchesAreNear, IsNearBranch
 from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_number
@@ -49,7 +53,7 @@ from Rattle.object.specs.Code use
 from Rattle.object.specs.Contents use relocations_of, size_of
 from Rattle.object.specs.Object use Definition, symbol_of
 from Rattle.object.types use
-    Branch26, LocalsEnd, Marker, NearWord, Runtime, contents-Contents as Kinds,
+    Branch26, LocalsEnd, Marker, NearWord, Runtime, Spawn, contents-Contents as Kinds,
     relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.runtime.specs.Darwin use c_function
 use Rattle.runtime.specs.Syscalls as calls
@@ -519,6 +523,70 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
           there in
       reaches_stub at c name (omega only (placed.is_aligned, whole))
         (omega only (placed.is_below, inside)) (omega only near) word ram holds
+
+  -- ### `spawn`'s eight calls
+  --
+  -- The routine is the runtime's (`SpawnCode.spawn_is`), and `knows` and `detaches` are `pthread_self` and
+  -- `pthread_detach`.
+  pub has_spawn_calls : (has : Routed.HasRoutine (items mapped) (Symbol.Runtime Spawn) spawn_code)
+      → HasName cnames (codes "mmap") → HasName cnames (codes "mprotect")
+      → HasName cnames (codes "pthread_create") → HasName cnames (codes "munmap")
+      → HasName cnames (codes "pthread_self") → HasName cnames (codes "pthread_detach")
+      → HasName cnames (codes "pthread_exit")
+      → (ram : ℕ → ℕ) → Holds ram the_image.bytes
+      → HasSpawnCalls the_image ram (address_of mapped (Symbol.Runtime Spawn)) library
+          (library (95 ∷ codes "pthread_self")) (library (95 ∷ codes "pthread_detach"))
+  has_spawn_calls (it, listed, named, is) has_map has_close has_create has_unmap has_know has_detach
+        has_exit_name ram holds =
+      let symbol : Symbol = Symbol.Runtime Spawn in
+      let long : length spawn_code.bytes ≡ 512 = spawn_length in
+      let placed =
+        routine_at {symbol = symbol} {code = spawn_code} it 512 listed named is long
+          (λ id never. cc only never) in
+      let base = address_of mapped symbol in
+      let at = offset symbol in
+      let words = linked_words offset at in
+      let there : HasWords the_image base words =
+        Routed.words_are mapped space symbol_for {symbol = symbol} spawn_code words
+          (it, listed, named, is) (is_linked offset at) (linked_fit offset at) (length_linked offset at) in
+      let calls = λ (index at_byte : ℕ) (to : Text) (has_name : HasName cnames to)
+          (whole : at_byte % 4 ≡ 0) (small : at_byte < 512)
+          (few : index < length spawn_code.relocations)
+          (is_the : (other : Relocation Symbol)
+              → get_or spawn_code.relocations index other ≡ branches at_byte (foreign to))
+          (word : HasWord the_image (base + at_byte)
+              (branch_word (at + at_byte) (offset (foreign to)) % 2 ^ 32)).
+        calls_name {symbol = symbol} {code = spawn_code} it 512 listed named is placed index at_byte
+          to has_name whole small few is_the word ram holds in
+      let count : length spawn_code.relocations ≡ 18 = refl in
+      let found = λ (k : ℕ) (inside : k < 128).
+        word_of there k (omega only inside) in
+      record {
+        maps = inr (calls 3 152 (codes "mmap") has_map refl (omega only)
+            (omega only count) (λ _. refl) (found 38 (omega only)));
+        closes = inr (calls 4 180 (codes "mprotect") has_close refl (omega only)
+            (omega only count) (λ _. refl) (found 45 (omega only)));
+        creates = inr (calls 7 268 (codes "pthread_create") has_create refl (omega only)
+            (omega only count) (λ _. refl) (found 67 (omega only)));
+        gives_back = inr (calls 8 296 (codes "munmap") has_unmap refl (omega only)
+            (omega only count) (λ _. refl) (found 74 (omega only)));
+        knows =
+            subst (λ place. Gets the_image ram place (library (95 ∷ codes "pthread_self"))) {x = base + 348} (omega only)
+              (inr (calls 9 348 (codes "pthread_self") has_know refl (omega only)
+                  (omega only count) (λ _. refl) (found 87 (omega only))));
+        detaches_it =
+            subst (λ place. Gets the_image ram place (library (95 ∷ codes "pthread_detach"))) {x = base + 352} (omega only)
+              (inr (calls 10 352 (codes "pthread_detach") has_detach refl (omega only)
+                  (omega only count) (λ _. refl) (found 88 (omega only))));
+        ends_with =
+            subst (λ place. Gets the_image ram place (library unmap_symbol)) {x = base + 500} (omega only)
+              (inr (calls 16 500 (codes "munmap") has_unmap refl (omega only)
+                  (omega only count) (λ _. refl) (found 125 (omega only))));
+        leaves_by =
+            subst (λ place. Gets the_image ram place (library exit_symbol)) {x = base + 508} (omega only)
+              (inr (calls 17 508 (codes "pthread_exit") has_exit_name refl (omega only)
+                  (omega only count) (λ _. refl) (found 127 (omega only))));
+      }
 
   -- ### The stub as `Reached.calls_reach` asks for it
   --
