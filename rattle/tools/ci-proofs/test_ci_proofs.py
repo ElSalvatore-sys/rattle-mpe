@@ -8,7 +8,7 @@ with those of the jobs, word for word."""
 import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, types, unittest, unittest.mock
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
-for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
+for name in ("PUT_TOGETHER", "FROM_NOTHING", "DAILY", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
 import ci_proofs, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
@@ -259,7 +259,7 @@ class Steps(unittest.TestCase):
             its = results_of(at + "/out")
             want = ci_proofs.expected(["arm64", "hardware"])
             sums = {k: ci_proofs.sum_of(tools[k.upper()]) for k in ("rattle", "antt")}
-            needs = {n: {"result": "success"} for n in ("plan", "build", "arm64-ground", "arm64-theorems", "arm64-wrong", "arm64-model", "hardware")}
+            needs = {n: {"result": "success"} for n in ("plan", "tool-tests", "build", "arm64-ground", "arm64-theorems", "arm64-wrong", "arm64-model", "hardware")}
             check = lambda results=its, needs=needs, want=want: ci_proofs.faults(want, results, needs, "c" * 40, "1", sums)
             self.assertEqual(check(), [])
             def edited(job, edit):
@@ -386,7 +386,7 @@ class Steps(unittest.TestCase):
             self.reads_its_statements_again(part, at, tools)
             want, its = ci_proofs.expected([part]), results_of(at + "/out")
             sums = {k: ci_proofs.sum_of(p) for k, p in (("rattle", tools["RATTLE"]), ("antt", tools["ANTT"]), ("antt_core", at + "/antt-core"))}
-            needs = {n: {"result": "success"} for n in ("plan", "build", part + "-ground", part + "-theorems", part + "-wrong", part + "-recheck")}
+            needs = {n: {"result": "success"} for n in ("plan", "tool-tests", "build", part + "-ground", part + "-theorems", part + "-wrong", part + "-recheck")}
             self.assertEqual(ci_proofs.faults(want, its, needs, "c" * 40, "1", sums), [])
             print(f"\n{ci_proofs.SCRIPTS[part][0]} --wrong runs {len(whole)} commands, and the jobs the same")
             # With a compiler that accepts every wrong variant, each is a fault of its own, and only the control stands.
@@ -532,7 +532,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn("another compiler", r.stderr)
             # The verdict: a fault in a run that may take none, and never a full check in one that may.
             want = {"arm64-ground": ci_proofs.fresh("steps", "arm64-ground").splitlines()}
-            needs = {n: {"result": "success"} for n in ("plan", "build", "arm64-ground")}
+            needs = {n: {"result": "success"} for n in ("plan", "tool-tests", "build", "arm64-ground")}
             sums = {k: again["used"][k] for k in ("rattle", "antt")}
             self.assertEqual(ci_proofs.faults(want, [again], needs, "c" * 40, "2", sums, True), [])
             self.assertEqual(ci_proofs.faults(want, [again], needs, "c" * 40, "2", sums), ["arm64-ground: steps of runs 1, and this run may take none"])
@@ -591,7 +591,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         with unittest.mock.patch.object(hardware, "key", lambda commit: commit), self.assertRaisesRegex(ValueError, "has changed since"): hardware.take(steps)
         # The verdict takes it itself, and a job that was skipped without that is a fault.
         with tempfile.TemporaryDirectory() as at:
-            os.makedirs(at + "/results"); put(at + "/needs", json.dumps({"plan": {"result": "success"}, "hardware": {"result": "skipped"}}))
+            os.makedirs(at + "/results"); put(at + "/needs", json.dumps({"plan": {"result": "success"}, "tool-tests": {"result": "success"}, "hardware": {"result": "skipped"}}))
             def gone(steps): raise ValueError("no such artifact")
             for take, together, code in (lambda steps: json.loads(json.dumps(good)), True, 0), (gone, True, 1), (lambda steps: good, False, 1):
                 said = io.StringIO()
@@ -754,7 +754,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             entry = {"key": "k", "exact": "e", "said": False, "files": {}, "from_nothing": True}
             branch = {"1": "work", "2": "work", "3": "main", "4": "main"}
             has = {"1": {"a": entry}, "2": dict.fromkeys("abcd", entry), "3": dict.fromkeys("ab", entry), "4": {n: entry | {"from_nothing": n == "a"} for n in "abc"}}
-            taken = []
+            taken, red = [], {}
             def download(run, name, folder, repo):
                 os.makedirs(folder, exist_ok=True)
                 if name.startswith("result-"): put(f"{folder}/x86-ground.json", json.dumps({"job": "x86-ground", "run": run, "commit": "c", "used": {"rattle": own}, "made": {"x86-ground.tar.zst": "s"}, "finished": True, "kept": {n: {"run": run, **it} for n, it in has[run].items()}}))
@@ -762,11 +762,74 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             def which(runs):
                 taken.clear()
                 with (unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, unpack=lambda *_: None), unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"run": "1", "seed_step": ""}),
-                      unittest.mock.patch.multiple(tools, download=download, runs_with=lambda *_: iter(runs), gh=lambda _, path: json.dumps({"head_branch": branch[path.split("/")[-1]]})),
+                      unittest.mock.patch.multiple(tools, download=download, runs_with=lambda *_: iter(runs), gh=lambda _, path: json.dumps({"jobs": [{"name": "tool-tests", "conclusion": red.get(path.split("/")[-2], "success")}]} if "/jobs" in path else {"head_branch": branch[path.split("/")[-1]]})),
                       unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "a/b", "RATTLE": at + "/rattle", "RUN": "9"}), contextlib.redirect_stdout(io.StringIO())): ci_proofs.earlier("x86-ground", at + "/earlier")
                 return taken
             self.assertEqual(which(["4", "3", "2"]), ["3"])
             self.assertEqual(which(["2"]), ["1"])  # the pin's own is on a branch here, and pin.json names it
+            red.update({"3": "failure"})
+            self.assertEqual(which(["4", "3", "2"]), ["4"])  # a run whose tools failed their tests gives nothing
+            # The ordinary mode, and a daily run, which also looks at the run that its checker is from.
+            def ordinary(runs, **more):
+                with unittest.mock.patch.multiple(ci_proofs, TOGETHER=False, **more): return which_in(runs)
+            def which_in(runs):
+                taken.clear()
+                with (unittest.mock.patch.object(ci_proofs, "unpack", lambda *_: None), unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"daily": {"run": "2"}}),
+                      unittest.mock.patch.multiple(tools, download=download, runs_with=lambda *_: iter(runs), gh=lambda _, path: json.dumps({"jobs": [{"name": "tool-tests", "conclusion": red.get(path.split("/")[-2], "success")}]})),
+                      unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "a/b", "RATTLE": at + "/rattle", "RUN": "9"}), contextlib.redirect_stdout(io.StringIO())): ci_proofs.earlier("x86-ground", at + "/earlier")
+                return taken
+            self.assertEqual(ordinary(["3", "4"], DAILY=False), ["4"])  # in progress, cancelled or failed tests: passed over
+            self.assertEqual(ordinary(["3"], DAILY=False), [])
+            self.assertEqual(ordinary(["3"], DAILY=True), ["2"])
+            red.update({"2": None})
+            self.assertEqual(ordinary(["3"], DAILY=True), [])
+
+    def test_a_daily_run(self):
+        pin = ci_proofs.pin
+        folders = pin.built_in_logic()
+        self.assertIn("rattle/logic/contracts/", folders)
+        self.assertNotIn("rattle/logic/darwin/", folders)  # an input in the keys, which the compiler doesn't hold to its own
+        stopping = ["antt/src/lib.rs", "rattle/bootstrap/steps.sh", "rattle/bazel/BUILD.bazel", "rattle/compiler/antt-facade/src/lib.rt", "x86-model/a", "rattle/logic/contracts/src/Lib.antt"]
+        going = ["rattle/compiler/cli/src/steps.rt", "rattle/compiler/backend/codegen/src/lib.rt", "rattle/logic/darwin/src/Lib.antt", "rattle/logic/contracts/README.md", "rattle/library/std/src/lib.rt"]
+        with unittest.mock.patch.object(pin, "names", lambda *_: stopping + going): self.assertEqual(pin.stops("a", "b"), stopping)
+        jobs = [{"name": n, "conclusion": "success", "steps": [{"name": pin.PINNING, "conclusion": "skipped"}]} for n in sorted(pin.GROUNDS)]
+        def ended(jobs, its=None):
+            answers = [json.dumps({"status": "completed", "head_sha": "c"}), json.dumps({"total_count": len(jobs), "jobs": jobs})]
+            named = {"run": "1", "commit": "x", "daily": its or {"run": "7", "commit": "c", "rattle": "ab" * 32}}
+            with unittest.mock.patch.object(pin, "pin", lambda: named), unittest.mock.patch.object(pin.tools, "gh", lambda *w: answers["/jobs" in w[1]]), \
+                    unittest.mock.patch.dict(os.environ, GITHUB_REPOSITORY="a/b", DAILY="yes"), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(pin.name(), "pin-" + "ab" * 16)
+                pin.same_red()
+        ended(jobs)
+        with self.assertRaisesRegex(SystemExit, "no green quick-ground"): ended([j for j in jobs if j["name"] != "quick-ground"])
+        with self.assertRaisesRegex(SystemExit, "checked with a pinned checker"): ended([jobs[0] | {"steps": [{"name": pin.PINNING, "conclusion": "success"}]}, *jobs[1:]])
+        with self.assertRaisesRegex(SystemExit, "red in arm64-theorems-1"): ended(jobs + [{"name": "arm64-theorems (1)", "conclusion": "failure"}])
+        # The step by that name is the one that the workflow has, and it runs for a daily run.
+        flow = text_of(os.path.join(ci_proofs.REPO, ".github/workflows/ci-proofs.yml"))
+        self.assertIn(f"      - name: {pin.PINNING}\n        id: pin\n        if: env.PUT_TOGETHER == 'yes' || env.DAILY == 'yes'\n", flow)
+        self.assertIn("needs: [tool-tests, plan,", flow)
+
+    def test_the_verdict_of_a_daily_run(self):
+        its = {"run": "7", "commit": "c" * 40, "rattle": "ab" * 32, "antt": "cd" * 32, "antt_core": "ef" * 32}
+        sums = {k: its[k] for k in ("rattle", "antt", "antt_core")}
+        def told(**more):
+            with tempfile.TemporaryDirectory() as at:
+                os.makedirs(at + "/results")
+                put(at + "/needs", json.dumps({n: {"result": "success"} for n in ("plan", "tool-tests")}))
+                env = {"COMMIT": "d" * 40, "RUN": "9", "REUSE": "yes", "NEW_SUM": "12" * 32} | {f"{k.upper()}_SUM": v for k, v in (sums | more).items()}
+                with (unittest.mock.patch.multiple(ci_proofs, DAILY=True, expected=lambda _: {}), unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"daily": its}),
+                      unittest.mock.patch.multiple(ci_proofs.pin, have=lambda _: None, changed=lambda *_: ["rattle/compiler/cli/src/steps.rt"]),
+                      unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as heard, self.assertRaises(SystemExit) as end):
+                    ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
+                return end.exception.code, heard.getvalue()
+        code, said = told()
+        self.assertEqual(code, 0, said)
+        self.assertTrue(said.startswith(f"## ACCEPTED BY THE PINNED COMPILER (daily): rattle {'ab' * 8}, itself accepted at {'c' * 9} in run 7, accepts these sources."), said[:300])
+        for text in ("full: no.", "doesn't say that the commit's own compiler accepts", "- `rattle/compiler/cli/src/steps.rt`", "12" * 32): self.assertIn(text, said)
+        code, said = told(rattle="0" * 64)
+        self.assertEqual(code, 1)
+        self.assertIn("pin.json's daily checker has", said)
+
 
     def test_preflight(self):
         """Each kind of reference is broken once, in the texts that it reads and not on the disk. Then a result in a small repository of its own."""

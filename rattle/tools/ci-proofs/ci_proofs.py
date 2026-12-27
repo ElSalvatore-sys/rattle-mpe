@@ -18,7 +18,7 @@ no ARM64 part proves, and `library` the standard library for aarch64-macos. The 
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
 takes those that a run from nothing ran, by the checker that pin.json names."""
-import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, glob
+import contextlib, functools, glob, hashlib, importlib.util, io, itertools, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
 import one_step, own_checks, pin
 
@@ -27,6 +27,7 @@ REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
 PARTS = ("arm64", "recheck", "hardware", "darwin")
 FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get("PUT_TOGETHER") == "yes"
+DAILY = os.environ.get("DAILY") == "yes"  # the ordinary mode, with pin.json's daily checker in the place of the commit's own
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
 MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared", "library")
@@ -42,7 +43,7 @@ AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step 
 GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10, "darwin-wrong": 6}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
-           "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
+           "arm64_theory": 140, "table_listings": 135, "tables": 100, "proof_terms": 7300, "statements": 2900, "simplify": 2100, "resolve": 1500, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
 # The crates whose theorem isn't checked on ARM64, with what isn't known because of it.
 UNCHECKED = REPO + "/rattle/tools/arm64-port/M7/UNCHECKED.md"
 # The changes that prove.py tries one at a time, each in a function of its own.
@@ -1197,6 +1198,16 @@ def on_main(run, repo):
     return json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}"))["head_branch"] == "main"
 
 
+def tested(run, repo):
+    """Whether a run may give steps: its job `tool-tests`, which tests the tools that note them, is green. A run from before that job had those
+    tests in `plan`, without which no step ran. This is GitHub's own list of the jobs, not something that the run wrote."""
+    import tools
+    jobs = json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100"))["jobs"]
+    if all(j["conclusion"] == "success" for j in jobs if j["name"] == "tool-tests"): return True
+    print(f"  run {run}: its tool-tests aren't green, so nothing is taken from it")
+    return False
+
+
 def earlier(job, folder):
     """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
     A fault here only means that all steps run."""
@@ -1214,13 +1225,16 @@ def earlier(job, folder):
     def found():
         runs = (run for run in tools.runs_with(f"result-{job}", repo) if run != os.environ["RUN"])
         if not TOGETHER:
-            for run in runs:
-                if said := said_by(run): yield said
+            # A daily run also has the run that its checker is from, which may be far down the list, or not in it.
+            own_run = [pin.pin()["daily"]["run"]] if DAILY else []
+            for run in itertools.chain(runs, own_run):
+                if tested(run, repo) and (said := said_by(run)): yield said
             return
         old = []
         for run in dict.fromkeys([pin.pin()["run"], *runs]):  # the pin's own first, as many runs may have come after it
             try:
                 if run != pin.pin()["run"] and not on_main(run, repo): continue
+                if not tested(run, repo): continue
                 if (said := said_by(run)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
             except (OSError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}")
         for _, said in sorted(old, key=lambda it: -it[0]): yield said
@@ -1254,6 +1268,7 @@ def earlier_rows(job, folder):
                 if run == os.environ["RUN"]: continue
                 try:
                     if TOGETHER and run not in first and not on_main(run, repo): continue
+                    if not tested(run, repo): continue
                     shutil.rmtree(folder, ignore_errors=True)
                     tools.download(run, f"result-{name}", folder + "/said", repo)
                     with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
@@ -1398,8 +1413,8 @@ def broken(results, tools, lists={}):
 
 def faults(want, results, needs, commit, run, tools, may_reuse=False):
     """Everything that keeps this from being a pass. `want` has each job with its steps."""
-    ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
-    if ids - {"plan", "hardware", "library"}: ids.add("build")
+    ids = {"plan", "tool-tests"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
+    if ids - {"plan", "tool-tests", "hardware", "library"}: ids.add("build")
     found = [f"job {name}: {needs[name]['result'] if name in needs else 'the verdict did not wait for it'}"
              for name in sorted(ids | set(needs)) if needs.get(name, {}).get("result") != ("success" if name in ids else "skipped")]
     by_job = {}
@@ -1448,7 +1463,7 @@ def verdict(parts, folder, needs):
     found += other_scripts([r for r in results if not (from_mac and r["job"] == "hardware")])  # that one ran the pinned commit's
     if TOGETHER: found += broken(results, tools, lists_read(results))
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
-    is_full = set(parts) >= set(PARTS) and not reused
+    is_full = set(parts) >= set(PARTS) and not reused and not DAILY
     lists = [r["left_out"] for r in results if "left_out" in r]
     in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
     full = "ACCEPTED: the full check for ARM64 and macOS" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
@@ -1458,6 +1473,15 @@ def verdict(parts, folder, needs):
         head = (f"ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: {count - reused} of {count} steps ran now, and {reused} are from "
                 f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
                 + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
+    daily, differ = pin.pin()["daily"] if DAILY else {}, []
+    if DAILY:
+        found += [f"{name} has the sum {sum or 'of nothing'}, and pin.json's daily checker has {daily[name]}" for name, sum in tools.items() if sum != daily[name]]
+        try: pin.have(daily["commit"]); differ = pin.changed(daily["commit"], commit)
+        except (OSError, subprocess.SubprocessError) as e: found.append(f"the files that differ from the pinned compiler's can't be listed: {e}")
+        if found: head = "FAILED"
+        else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, itself accepted at {daily['commit'][:9]} in run {daily['run']}, accepts these sources. "
+                      f"{count - reused} of {count} steps ran now" + (f", {reused} are from runs {', '.join(origins(results))}" if reused else "")
+                      + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}") + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
     if from_mac and not found: head += f". The model's test on a Mac didn't run now, and is from run {from_mac}, as nothing that it rests on has changed"
     rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
     if rests and not found: head += ". " + ". ".join(rests)
@@ -1472,10 +1496,16 @@ def verdict(parts, folder, needs):
           + (f"**Run {its['run']} ended red, in jobs that no run takes from, those with wrong variants and the second checks, and in no other.** Nothing was taken from them, and all of those of the parts named here ran now:\n\n"
              + "".join(f"- `{n}`: {why}\n" for n, why in its["red"].items()) + "\n" if its.get("red") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
+    if DAILY:
+        by = (f"**This doesn't say that the commit's own compiler accepts these sources, or its own.** The proofs were checked by the `rattle` for x86-64 Linux with the sum {daily['rattle']}, "
+              f"with its AnTT and `antt-core`, built from commit {daily['commit']}. This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
+              "A run from nothing says it: the weekly one, and the one before a release. The part `library`, if it ran, built and used its own.\n\n"
+              + (f"{len(differ)} files that a check's answer may rest on differ from the pinned compiler's commit:\n\n" + "".join(f"- `{n}`\n" for n in differ[:100])
+                 + (f"- and {len(differ) - 100} more\n" if len(differ) > 100 else "") if differ else "No file that a check's answer may rest on differs from the pinned compiler's commit.") + "\n\n")
     # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
     full_check = "yes" if is_full and not found else "no"
     if to := os.environ.get("GITHUB_OUTPUT"):
-        short = "FAILED" if found else f"ACCEPTED, {reused} of {count} steps reused, {'the full check' if is_full else 'no full check from nothing'}"
+        short = "FAILED" if found else f"ACCEPTED{' BY THE PINNED COMPILER (daily)' if DAILY else ''}, {reused} of {count} steps reused, {'the full check' if is_full else 'no full check from nothing'}"
         with open(to, "a") as f: f.write(f"said={short}\nfull={full_check}\n")
     said = [f"## {head}", "", f"full: {full_check}. Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +

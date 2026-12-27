@@ -29,7 +29,8 @@ The commit has to have this folder and be on that branch. Without one, it is the
 
 | Job | What it does | Starts from |
 | --- | --- | --- |
-| `plan` | Lists the steps, and runs `plan.sh`. Run `plan.sh PARTS` on a commit yourself before you start a run on it. Sees that the jobs together run `check.sh --slow`'s commands | |
+| `plan` | Lists the steps, and runs `plan.sh`, but for the tools' tests, which are in `tool-tests`. Run `plan.sh PARTS` on a commit yourself before you start a run on it. Sees that the jobs together run `check.sh --slow`'s commands | |
+| `tool-tests` | `test_ci_proofs.py`, the tests of these tools, beside the builds. The verdict needs it, and no later run takes a step from a run where it isn't green | `plan` |
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
@@ -129,6 +130,7 @@ The `verdict_test`s are proofs about whole programs. On ARM64 the same is a late
 | --- | --- | --- |
 | `from_nothing`, and the weekly one | built again, and compared with the kept ones | all run |
 | `put_together` | as below, and then the pinned checker takes the compiler's place | from runs from nothing, if the whole input is the same |
+| `daily` | as below, and then the daily checker takes the compiler's place | as the last two rows, by the daily checker's bytes |
 | Others of a commit on main | from an earlier run, if the input is the same | all run |
 | Others, of a work branch | from an earlier run, if the input is the same | from an earlier run, if the whole input is the same |
 
@@ -225,6 +227,29 @@ memory and the runner's image, which can only make a step fail.
 kept for 14 days, so after two weeks without such a run a new one from nothing is needed.
 
 This hasn't run on GitHub yet, only in the tests below.
+
+## A daily run
+
+`-f daily=true` is for rounds that change the compiler. It is the ordinary mode with one difference: what checks is not the commit's own
+compiler but the one that `pin.json` names under `daily`, with its AnTT and `antt-core`. A step's key has the checker's bytes, which in the
+ordinary mode change with every edit of the compiler. Here they don't, so an edit of `cli` or `codegen` runs only the steps that read the
+edited files. Steps are taken from any run of ours with the same checker, of any branch, as in the ordinary mode.
+
+**What a pass says:** `ACCEPTED BY THE PINNED COMPILER (daily): ... accepts these sources`. The terms are checked by the same AnTT as in
+any run. **It doesn't say that the commit's own compiler accepts anything.** A change in what the compiler asks of a proof, such as a
+mended check, isn't seen until a run that checks with the new compiler: the weekly run from nothing, and the one before a release. The
+verdict names each file that a check's answer may rest on and that differs from the checker's commit. It is never `full: yes`.
+
+- The commit's own compiler is still built. No step but the part `library` uses it, and `library` builds and uses its own, as always.
+- `plan` stops the run if AnTT, `x86-model`, the bootstrap, `bazel/`, `compiler/antt-facade` or a `.antt` file of the logic's libraries in
+  `compiler_logic` and `stated_logic` has changed since the daily checker's commit. A compiler holds those libraries to the hashes that it was
+  built with, so it would refuse them. The other libraries, such as `logic/darwin` and `logic/macos`, are inputs in the steps' keys.
+- If the daily checker can't read the new sources, a step is refused. Then start an ordinary run.
+- **The daily checker** comes from a run that checked with its own compiler (ordinary or from nothing, never daily or put together) with
+  all four grounds green, and no other job red but those with wrong variants and second checks, each named in `red` as below. `guard` asks
+  GitHub. To move it, set `run`, `commit` and the three sums of `daily` to those of that run. The checker is kept for 90 days, and each daily
+  run keeps it again.
+- Rows of part `darwin` are taken as in the ordinary mode: their key has the contracts of `arm64_darwin`, and the files of `darwin/` and `macho/`.
 
 ## When it is a pass
 
@@ -332,6 +357,7 @@ proof. It sees that
 - the pin has to move for AnTT, the logic and the crates that a check rests on, and for a file that isn't known,
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
 - tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
+- a daily run stops for AnTT, the bootstrap and the logic that the compiler holds, refuses a checker from a run that didn't accept it, and says in its first line that the pinned compiler accepts,
 - a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,
 - `statements.tsv` has a row for every theorem of `prove.py`,
 - [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
