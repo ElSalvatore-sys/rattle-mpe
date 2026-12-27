@@ -1378,16 +1378,17 @@ WRONG_MACOS = [
         ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0"),
         ("starts has_stack safe\n", "starts has_stack.0 safe\n")], "Turns"),
     ("the new thread's argument is taken from X2", "darwin/lemmas/Starting.antt", [
-        ("has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega);",
-         "has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega);")], "Starting"),
+        ("of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega) in",
+         "of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega) in")], "Starting"),
     ("a started thread's turn at its gate isn't counted", "darwin/lemmas/Sourced.antt", [("skip_of (suc _) = 1", "skip_of (suc _) = 0")], "Sourced"),
     ("a load is looked for at its slot among the given pieces", "darwin/lemmas/Sourced.antt", [
         ("wide_slot t s = s + more_of word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed\n        size is_size cl_asked all_started t (suc (parts.number t s))",
          "wide_slot t s = s")], "Sourced"),
     ("a byte that no store wrote ends as 0", "darwin/lemmas/Sourced.antt", [
         ("→ (run its_words ram turns).memory a ≡ ram a", "→ (run its_words ram turns).memory a ≡ 0")], "Sourced"),
-    ("the example's new thread begins at its argument", "darwin/lemmas/HandedStarts.antt", [
-        ("at_routine = sym (ap (λ x. x % 2 ^ 64) asks_routine);", "at_routine = sym (ap (λ x. x % 2 ^ 64) asks_argument);")], "HandedStarts"),
+    ("the example's new thread begins with SP off 16 bytes", "order/lemmas/Handed.antt", [
+        ("start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }",
+         "start (suc zero) = record blank { pc = 20; sp = 8; x = λ n. cond (eqb n 0) 64 0; }")], "HandedStarts"),
     ("thread's calls: only a comment in `Reached`", "darwin/lemmas/Reached.antt", [
         ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("thread's calls: only a comment in `Strict`", "darwin/lemmas/Strict.antt", [
