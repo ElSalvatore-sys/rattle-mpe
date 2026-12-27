@@ -1,0 +1,79 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The declared C functions that a proved build for aarch64-macos can't have, each with its reason. It runs
+//! after the verdict with axioms, which has a contract of each.
+
+use base::{ItemId, Name};
+use foreign::Role;
+use mir::Ty;
+use prover::{ConditionalVerdict, Import};
+use runtime::macos_arm64::stubs;
+
+#[never_panics]
+pub fn check(verdict: &ConditionalVerdict) -> Result<(), String> {
+    let mut ids = Vec::new();
+    for import in verdict.imports() {
+        check_import(import)?;
+        ids.push(import.function().id());
+    }
+
+    // The last unit has the imports' own functions.
+    let crates = verdict.crates();
+    let Some((_, program)) = crates.split_last() else {
+        return Ok(());
+    };
+    match codegen::check_only_called(program, &ids) {
+        Ok(()) => Ok(()),
+        Err(id) => Err(format!(
+            "error: the declared C function `{}` is used as a function pointer. It can only be called directly \
+             here: a limit of this build, not of the theorem",
+            name_of(verdict.imports(), id)
+        )),
+    }
+}
+
+#[never_panics]
+fn name_of(imports: &[Import], id: ItemId) -> &str {
+    for import in imports {
+        if import.function().id() == id {
+            return import.function().name().as_str();
+        }
+    }
+    "?"
+}
+
+#[never_panics]
+fn check_import(import: &Import) -> Result<(), String> {
+    let (name, symbol) = (import.function().name().as_str(), import.symbol().as_str());
+    if import.crossing().role() != Role::Import {
+        return Err(format!(
+            "error: `{name}` is a Rust function, and only declared C functions are covered"
+        ));
+    }
+    if stubs::RUNTIME_NAMES.contains(&symbol) {
+        return Err(format!(
+            "error: `{name}` is declared as `{symbol}`, a function of libSystem that std already uses; a declared \
+             one of the same name isn't covered yet"
+        ));
+    }
+    if !has_covered_signature(import) {
+        return Err(format!(
+            "error: the declared C function `{name}` has a signature that isn't covered yet: it takes at most 8 \
+             integers or `bool`s and returns one, none of them `usize`, `isize`, `u128` or `i128`"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the adapter that Rattle calls it by can be made.
+#[never_panics]
+fn has_covered_signature(import: &Import) -> bool {
+    let header = import.function().item().get();
+    let (mut parameters, mut types) = (header.parameters, Vec::new());
+    while let Some(it) = parameters.next() {
+        types.push(it);
+    }
+    let id = import.function().id();
+    mac_objects::declared_adapter(types.as_slice(), header.result, id, id).is_some()
+}
