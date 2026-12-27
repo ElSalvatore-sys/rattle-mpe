@@ -1,0 +1,104 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The steps of a build that prepare for the MIR optimizer and clean up after it.
+
+ghost { from Rattle.optimizing_mir.specs.Internal use Finishes, IsHollowed, IsSourceFor };
+ghost { from Rattle.pruning.specs.Roots use PrunesFrom };
+ghost { from Rattle.rewrite.specs.Internal.Applied use Applies };
+ghost { from RattleLemmas.Results use IfOk };
+
+use crate::units::Units;
+use crate::{exposed, recur};
+use apply::Misfit;
+use base::ItemId;
+use codegen::{BuildError, Named, Unit};
+use limits::CompilationConfig;
+use mir::PackedFunction;
+use plain_atomics::make_plain;
+use pool::Pool;
+use rewrite::Rewrite;
+use static_loads::fold_loads;
+
+/// What the passes after the optimizer's runs give back.
+#[derive(Drop)]
+pub struct Finished {
+    pub units: Vec<Unit>,
+    /// The instances that a descriptor may lead to.
+    pub copies: Vec<Named<PackedFunction>>,
+}
+
+/// Applies the runs to `source`, and cleans up after them.
+pub fn finish(
+    source: &[Unit],
+    runs: &[Rewrite],
+    main: ItemId,
+    limits: CompilationConfig,
+    pool: &Pool,
+) -> Result<Finished, BuildError>
+    ensures { IfOk result λ it. Finishes limits source.now main runs.now it.units it.copies }
+{
+    // These aren't `Pass`es, since they have to keep the copies, which `main` may not reach.
+    let copies = exposed::all(runs);
+    let roots = exposed::ids(&copies);
+    let applied = apply(source, runs, limits)?;
+    let recurred = recur::crates(&applied, pool);
+    let folded = fold_loads(&recurred, pool);
+    let hollowed = hollow(folded, main, &roots, pool);
+    let kept = prune(&hollowed, main, roots, pool)?;
+    Ok(Finished {
+        units: kept,
+        copies,
+    })
+}
+
+/// If the program starts a thread, this turns the setting off, so that no retry blames it.
+pub fn remove_atomics<'a>(crates: &'a [Unit], removes_atomics: &mut bool) -> Units<'a>
+    ensures { IsSourceFor crates.now result }
+{
+    if *removes_atomics
+        && let Some(plain) = make_plain(crates)
+    {
+        return Units::Changed(plain);
+    }
+    *removes_atomics = false;
+    Units::Given(crates)
+}
+
+pub fn apply(
+    crates: &[Unit],
+    runs: &[Rewrite],
+    limits: CompilationConfig,
+) -> Result<Vec<Unit>, BuildError>
+    ensures { IfOk result (Applies limits crates.now runs.now) }
+{
+    match apply::apply(crates, runs, limits) {
+        Ok(applied) => Ok(applied),
+        Err(Misfit::Stale(id)) => Err(BuildError::StaleRewrite(id)),
+        Err(Misfit::SameId(id)) => Err(BuildError::SameId(id)),
+        Err(Misfit::OtherLimits) => Err(BuildError::OtherLimits),
+    }
+}
+
+pub fn hollow(crates: Vec<Unit>, main: ItemId, roots: &[ItemId], pool: &Pool) -> Vec<Unit>
+    ensures { IsHollowed crates main roots.now result }
+{
+    match pruning::hollow(&crates, main, roots, pool) {
+        Some(hollowed) => hollowed,
+        None => crates,
+    }
+}
+
+pub fn prune(
+    crates: &[Unit],
+    main: ItemId,
+    roots: Vec<ItemId>,
+    pool: &Pool,
+) -> Result<Vec<Unit>, BuildError>
+    ensures { IfOk result (PrunesFrom crates.now main roots) }
+{
+    match pruning::prune_from(crates, main, roots, pool) {
+        Ok(kept) => Ok(kept),
+        Err(same) => Err(BuildError::SameId(same.0)),
+    }
+}

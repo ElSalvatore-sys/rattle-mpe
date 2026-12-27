@@ -10,21 +10,17 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 | Crate | What isn't known |
 | --- | --- |
-| `mir_optimizer` | that the optimizer's own functions meet their contracts: what it inlines and specializes for O3 |
-| `rewrite` | that one run of the MIR optimizer gives what its record says |
-| `apply` | that the optimizer's functions are put in place of the crates' own only if they fit |
-| `inlined` | that an executable of the inlined program is one of the program as written |
-| `recurred` | the same after the pass on recursion |
-| `pruning`, `pruned` | that dropping what `main` can't reach is done as specified, and leaves an executable of the same program |
 | `specialized` | that an executable of the specialized program is one of the program as written |
-| `plain_atomics`, `one_thread` | that making atomics plain is only done where no thread is ever started, and leaves an executable of the same program |
+
+The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build rests on. `inlined`, `recurred`, `pruned`,
+`one_thread` and `rewrite_theory` are checked in part: their theorems that join a pass to an x86-64 executable are left out
+(`compiler/backend/arm64/quick/left_out.tsv`). What the passes keep for a Mac program is said by `mac_objects`' theorem.
 
 ## The build
 
 | Crate | What isn't known |
 | --- | --- |
 | `backend` | that the stages put together, from a program's MIR to its executable, give an executable of that program. Its statement is about an x86-64 process on Linux |
-| `rewrite_theory` | the step from the optimizer's runs to that executable |
 | `specializing` | that Quick's build of a proved program (specialize, compile, link) meets its contract |
 | `beside`, `assembled` | what a program with code from outside MIR, such as an `asm fn`, does |
 | `objects` | only that its functions meet their contracts. It serves builds with no verdict, and the original says that no theorem covers the code it writes |
@@ -208,6 +204,11 @@ as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's ca
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
 
+`named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
+is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
+is defined, the theorem says nothing about a Mac for a program whose calls can fail.
+
 Left out too:
 
 - Which error a failed `report` had: MIR is told `EIO` for every one.
@@ -248,12 +249,9 @@ No script checks these, so they stay in the tables above. On 25 December 2026 th
 names what an x86-64 executable is.
 
 - `driver`, `prover`, `link_versions`: whole.
-- `rewrite`, `apply`, `folded`, `pruning`, `plain_atomics`, `mir_optimizer`: whole.
-- In part, with these modules left out: `inlined` (`Lemmas.Hosts`, `Lemmas.Theorem`), `recurred` (`Lemmas.Theorem`),
-  `one_thread` (`Lemmas.Chain`), `pruned` (`Hollowing`, `Vacating`, `Lemmas.Crates`, `Lemmas.Hollowed`, `Lemmas.Theorem`,
-  `Lemmas.Vacated`), `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`: `Copies`, `Holding`,
-  `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
-  composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
+- In part, with these modules left out: `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`:
+  `Copies`, `Holding`, `Reaching`, `Specializing`, `Theorem`). What is left out is what composes the pass with the theorem about
+  an x86-64 executable, so no chain from it to an ARM64 program follows from this.
 
 ## Programs outside the start's theorem
 
@@ -349,3 +347,14 @@ nothing about the source.
 - **That the file on disk is the program of the statement.** Trusted: that the command line tool hands the linker exactly
   the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
   and started is the `file` of the statement.
+
+## The premises of `mac_program_follows` about the process can hold (27 December)
+
+For each built program that has a linked file there is a process that `dyld` could have left, a macOS and a first state
+of which all of the theorem's premises about them hold at once (`darwin/lemmas/ProcessMac.antt`, which hands them to the
+theorem). So those premises don't make the theorem empty. Two things are asked of the file: its values are bytes, and it
+ends below 2^46 - 2^32 - 4096, which every process that the theorem takes gives anyway (`ProcessExists.is_asked`). The
+macOS there is a kernel that is made up to meet the assumptions, so this says nothing on whether the real macOS is like
+that. And no lemma builds hello: that a program with `built` and `verified` exists is what the build's own checked run
+says, not a theorem.
+

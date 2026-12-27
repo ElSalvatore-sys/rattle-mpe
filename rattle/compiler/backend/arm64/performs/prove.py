@@ -159,6 +159,7 @@ LANE_SHIFTS, LANE_SHIFT_CODE = A + "performs/specs/Forms/LaneShifts.antt", A + "
 PACKING, PACKING_CODE = A + "performs/specs/Forms/Packing.antt", A + "performs/src/packing.rt"
 LANES, LANE_LEMMAS = A + "performs/specs/Forms/Lanes.antt", A + "performs/lemmas/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
+TRUNCATING, TRUNCATING_CODE = A + "performs/specs/Forms/Truncating.antt", A + "performs/src/truncating.rt"
 SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
@@ -1144,9 +1145,6 @@ WRONG = [
         "arm64_performs contracts"),
     ("MUL writes RDX before RAX is read", PRODUCTS, "other_factor = 0", "other_factor = 16", "arm64_performs contracts"),
     ("a divisor of 32 bits keeps 64", DIVISION, [(form("Division"), "three_registers 0xD3407C00 17 m 0", "three_registers 0xAA000000 17 31 m"),
-        (lemma("Products"), "from Arm64.Decode use Instr,",
-         "from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_orr\n"
-         "from Arm64.Decode use logic, orr, Instr,"),
         (lemma("Products"), "  sign_goes : (h d : ℕ)",
          "  pub keeps_goes : (d h : ℕ) → (d < 32) × (h < 32)\n"
          "      → HasWord image pc (three_registers 0xAA000000 d 31 h)\n"
@@ -1156,7 +1154,7 @@ WRONG = [
          "      goes (logic orr d 31 h) word (is_orr d 31 h (omega only small)) refl refl is_at is_aligned\n"
          "        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))\n"
          "\n"
-         "  sign_goes : (h d : ℕ)"), (lemma("Products"), "from Prim.Native.Nat use ℕ", "from Prim.Native.Nat use bit_or, ℕ"),
+         "  sign_goes : (h d : ℕ)"),
         (lemma("Division"), "clears_goes", "keeps_goes"),
         (lemma("Division"), "Lemmas.Integers use plain_op", "Lemmas.Integers use plain_op, reg_fits\nfrom native.Bits use zero-bit_or"),
         # The register's value as it is, so that only the upper half can differ.
@@ -1229,6 +1227,35 @@ WRONG = [
          "          rw (left, right)",
          "(0 + reg now.registers 16 * reg now.registers 16) ≡ a * b % 2 ^ 64 =\n"
          "          rw right")], None, "arm64_performs contracts"),
+    ("a product is written without flags that are read", PRODUCT_CODE,
+        "if sets { signed(s, d, h, n, m) } else { low(s, d, h, n, m) }", "low(s, d, h, n, m)", "arm64_performs theorem"),
+    ("the short words of a product are said to set the flags", WORDS_FOR, [
+        (WORDS_FOR, "operation_origin sets (Op.Imul _ _ _) f = cond sets (after_integers f) Origin.lost",
+         "operation_origin _ (Op.Imul _ _ _) f = after_integers f"),
+        (lemma("Products"), "origin sets it f ≡ cond sets (after_integers f) Origin.lost)", "origin sets it f ≡ after_integers f)"),
+        (lemma("Products"), "is_set {host = host} {sets = sets} {loud = sets}", "is_set {host = host} {sets = sets} {loud = true}")],
+        None, "arm64_performs contracts"),
+    ("a wide product writes RAX before the upper half is made", PRODUCTS, [
+        (form("Products"), "[ three_registers 0x9BC07C00 16 0 m, three_registers 0x9B007C00 0 other_factor m, three_registers 0xAA000000 2 31 16 ]",
+         "[ three_registers 0x9B007C00 0 other_factor m, three_registers 0x9BC07C00 16 0 m, three_registers 0xAA000000 2 31 16 ]"),
+        (lemma("Products"), """        high_unsigned_goes now pc is_at is_aligned 16 0 m (omega only small) first λ one wrote.
+        let high_is : reg one.registers 16 ≡ high =
+          wrote_here wrote (omega only [], rw (left, right) small_high) ∙ rw (left, right) refl in
+        let one_at : one.registers.pc ≡ pc + 4 = omega only (wrote.goes_on.0, is_at, ends_at, is_low) in
+        on (low_goes one (pc + 4) one_at (omega only is_aligned) 0 other_factor m (omega only small) second λ two writes.
+        let product : wrap (0 + reg one.registers 0 * reg one.registers m) ≡ first_factor * b % 2 ^ 64 =
+          rw (wrote_apart 0 wrote omega refl, wrote_apart m wrote small.0 small.1, left, right) (ap (◌% 2 ^ 64) (zero-add _)) in
+        let high_still : reg two.registers 16 ≡ high = wrote_apart 16 writes omega refl ∙ high_is in""",
+         """        low_goes now pc is_at is_aligned 0 other_factor m (omega only small) first λ one wrote.
+        let one_at : one.registers.pc ≡ pc + 4 = omega only (wrote.goes_on.0, is_at, ends_at, is_low) in
+        on (high_unsigned_goes one (pc + 4) one_at (omega only is_aligned) 16 0 m (omega only small) second λ two writes.
+        let high_is : reg two.registers 16 ≡ high =
+          wrote_here writes (omega only [], high_small (reg one.registers 0) (reg one.registers m) (reg_fits one.registers 0, reg_fits one.registers m)) in
+        let product : wrap (0 + reg now.registers 0 * reg now.registers m) ≡ first_factor * b % 2 ^ 64 =
+          rw (left, right) (ap (◌% 2 ^ 64) (zero-add _)) in
+        let high_still : reg two.registers 16 ≡ high = high_is in""")], None, "arm64_performs contracts"),
+    ("the constant of the flagless multiply is written another way (control)", PRODUCT_CODE,
+        "const MOV: u32 = 0xAA000000;", "const MOV: u32 = 0xAA00_0000;", None),
     ("the encoder multiplies the wrong register", PRODUCT_CODE, "registers(0x9B007C00, d, n, m)", "registers(0x9B007C00, d, n, n)", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
@@ -1657,6 +1684,10 @@ WRONG = [
         (PACKED, "0x6F7A0411", "0x6F790411"),
         (PACKED_WORDS, "decode (0x6F7A0411 + n * 32) ≡ some (richer (Richer.shift_right 3 6 17 n))", "decode (0x6F790411 + n * 32) ≡ some (richer (Richer.shift_right 3 7 17 n))"),
         (SHIFTING, "Richer.shift_right 3 6 17 b", "Richer.shift_right 3 7 17 b")], None, "arm64_performs contracts"),
+    ("the encoder keeps what FCVTZS gave for a float too large", TRUNCATING_CODE,
+        "registers(0x9A802000, dst.n, 16, dst.n)", "registers(0x9A802000, dst.n, dst.n, dst.n)", "arm64_performs theorem"),
+    ("the limit of a double to an integer is 2^32", TRUNCATING, [
+        (TRUNCATING, "0xD2E87C10", "0xD2E83E10"), (TRUNCATING_CODE, "0xD2E87C10", "0xD2E83E10")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
     ("code that may write X18 to X29 is handed out all the same", PASS, "if !leaving::are_low(lines, &ends, &bytes) {", "if !leaving::are_low(lines, &ends, &bytes) && bytes.is_empty() {", "o3_emit theorem"),
     ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),

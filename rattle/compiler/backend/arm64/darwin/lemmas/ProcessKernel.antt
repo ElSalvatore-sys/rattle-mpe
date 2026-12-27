@@ -1,0 +1,767 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`MacWitness.antt`'s kernel, for the image of any built program.** Its records are of one example image. A program's
+-- images differ from it in three clauses of `IsDarwin`: where a trap stops the program, what `sigaction` reads, and where
+-- the processor runs a word. So this kernel answers as `MacWitness`'s does at libSystem's addresses, which are all at
+-- 2^46 and above, serves `sigaction` without reading the image, and stops at the traps of `traps_of`'s image below 2^46.
+--
+-- It holds for every image whose code bytes are those of `traps_of`, whose code is below 2^46 and which has no byte at
+-- 2^46 or above: the image before `main` and the image of every place of a built program.
+
+from Arm64.State use Registers
+from Prim.Native.String use String
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_darwin.specs.Lemmas.Example use example_image
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedOfMacos
+from Rattle.arm64_darwin.specs.Behaves use Behaves, row_named, row_of, symbol_of_row
+from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, darwin_chip, mapping_place, place_of, silent_symbol
+use Rattle.arm64_darwin.specs.Listed as Listed
+from Rattle.arm64_darwin.specs.Listed use Listed, BehavesListed, symbol_of_listed
+from Rattle.arm64_darwin.specs.MacAssumed use ClosesPages, IsNowhere
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Lemmas.Behaved use address, are_distinct
+from Rattle.arm64_darwin.specs.Lemmas.MacWitness use assumed_holds, quiet_holds, the_abi, the_may, the_quiet, threads_hold, witness_kernel
+from Rattle.arm64_darwin.specs.Lemmas.System use
+    AreOutside, all_calls, call_at, darwin_kernel, byte_is, found_there, is_byte, is_darwin, none_beside, none_called, trap_at, word_is
+from Rattle.arm64_darwin.specs.Reporting use IsReportServed, report_symbol
+from Rattle.arm64_darwin.specs.StartCalls use IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, Returns, argument, break_word, service_for, sets_action, symbol_of
+from Rattle.arm64_darwin.specs.Threads use
+    ComesBack, HasThreads, is_transfer, close_symbol, create_symbol, exit_symbol, map_symbol, unmap_symbol, wait_symbol, wake_symbol,
+    yield_symbol
+use RattleDarwin.Sigaction
+from RattleBehavior.Behavior use overflowed, panicked
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use only_if
+from RattleLists.Cases use by_test as by_bool
+from RattleMacos.Calls use every_row
+from RattleMacos.SystemCalls use same_name
+use RattleMacos.Calls as Table
+from RattleThreads.Kernel use Kernel, Service, ends_process, sets_up
+from RattleThreads.Machine use code_bytes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+use Rattle.assembler.specs.Lemmas.Running
+use Rattle.arm64_darwin.specs.Turning as Turning
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from X86.Std.List use ◌∈◌
+
+-- Whether the address is one of those of the functions that show nothing.
+abbrev pub silent_at : (pc : ℕ) → Bool
+silent_at pc =
+    eqb pc (address (silent_symbol Silent.asks_error))
+    || eqb pc (address (silent_symbol Silent.adds_zero))
+    || eqb pc (address (silent_symbol Silent.tells_self))
+    || eqb pc (address (silent_symbol Silent.detaches_itself))
+    || eqb pc (address (silent_symbol Silent.tells_id))
+    || eqb pc (address (silent_symbol Silent.tells_task))
+    || eqb pc (address (silent_symbol Silent.opens_map))
+    || eqb pc (address (silent_symbol Silent.closes_map))
+
+abbrev pub signal_at : (pc : ℕ) → Bool
+signal_at pc = eqb pc (address (symbol_of sets_action))
+
+-- A name that the kernel here answers for as `MacWitness`'s does: not a silent one, nor `sigaction`.
+abbrev plain : Name → Bool
+plain name = not (silent_at (address name)) && not (signal_at (address name))
+
+high : (name : Name) → leb (2 ^ 46) (address name) ≡ true
+high name =
+    let is : 2 ^ 46 ≤ address name = omega only in
+    grind_qf only (is)
+
+at_high : (name : Name) → 2 ^ 46 ≤ address name
+at_high name = omega only
+
+abbrev every : {A : Type 0} → (A → Bool) → List A → Bool
+every _ [] = true
+every p (x ∷ rest) = p x && every p rest
+
+every_in : {A : Type 0} (p : A → Bool) (x : A) (list : List A)
+    → x ∈ list → every p list ≡ true → p x ≡ true
+every_in p x (y ∷ rest) ◌∈◌.head is = grind_qf only (is)
+every_in p x (y ∷ rest) (◌∈◌.tail member) is = every_in p x rest member (grind_qf only (is))
+every_in _ _ [] never _ = elim never [ ]
+
+rows_plain : every (λ (row : Table.Row). plain (symbol_of_row row)) every_row ≡ true
+rows_plain = refl
+
+row_in : (name : String) (rows : List Table.Row) (row : Table.Row)
+    → row_named name rows ≡ some row → row ∈ rows
+row_in _ [] row never = absurd (none-ne-some row never)
+row_in name (first ∷ rest) row found =
+    by_bool (same_name first.name name)
+      (λ is.
+        subst (λ (one : Table.Row). row ∈ one ∷ rest) (sym (some-injective _ _ (rw is at found))) ◌∈◌.head)
+      λ isnt. ◌∈◌.tail (row_in name rest row (rw isnt at found))
+
+row_is_plain : (name : String) (row : Table.Row) → row_of name ≡ some row → plain (symbol_of_row row) ≡ true
+row_is_plain name row found =
+    every_in (λ (row : Table.Row). plain (symbol_of_row row)) row every_row (row_in name every_row row found)
+      rows_plain
+
+listed_is_plain : (it : Listed) → plain (symbol_of_listed it) ≡ true
+listed_is_plain Listed.gathering = refl
+listed_is_plain Listed.scattering = refl
+listed_is_plain Listed.sending = refl
+listed_is_plain Listed.gathering_at = refl
+listed_is_plain Listed.scattering_at = refl
+listed_is_plain Listed.receiving = refl
+
+comes_plain : (symbol : Name) → ComesBack symbol → plain symbol ≡ true
+comes_plain _ ComesBack.from_wait = refl
+comes_plain _ ComesBack.from_wake = refl
+comes_plain _ ComesBack.from_yield = refl
+comes_plain _ ComesBack.from_unmap = refl
+comes_plain _ ComesBack.from_map = refl
+comes_plain _ ComesBack.from_close = refl
+
+only_if_some : {A : Type 0} (c : Bool) (x y : A) → only_if c x ≡ some y → x ≡ y
+only_if_some true x y is = some-injective _ _ is
+only_if_some false _ _ never = absurd (none-ne-some _ never)
+
+mod _ (abi : the_abi) (traps_of : Image) where
+  abbrev old_kernel : Kernel (processor_of (darwin_chip the_quiet) abi)
+  old_kernel = witness_kernel abi
+
+  abbrev top : (pc : ℕ) → Bool
+  top pc = leb (2 ^ 46) pc && not (silent_at pc)
+
+  abbrev trap : (pc : ℕ) → Option Service
+  trap pc =
+      cond (word_is traps_of pc 0) (some (ends_process panicked))
+        (cond (word_is traps_of pc break_word) (some (ends_process overflowed)) none)
+
+  abbrev signalled : Registers → Service
+  signalled registers = sets_up (Sigaction.reads (argument registers 1))
+
+  abbrev upper : Registers → Option Service
+  upper registers =
+      cond (signal_at registers.pc) (some (signalled registers)) (old_kernel.service_at registers)
+
+  abbrev service : Registers → Option Service
+  service registers = cond (top registers.pc) (upper registers) (trap registers.pc)
+
+  abbrev Resumed : Bool → Registers → ℤ → Registers → Type 0
+  Resumed true before result after = Returns (signalled before) before result after
+  Resumed false before result after = old_kernel.Resumes before result after
+
+  abbrev pub the_kernel : Kernel (processor_of (darwin_chip the_quiet) abi)
+  the_kernel = record {
+    service_at = service;
+    Resumes = λ before result after. Resumed (signal_at before.pc) before result after;
+    Forks = old_kernel.Forks;
+  }
+
+  at_name : (registers : Registers) (name : Name) → registers.pc ≡ address name → plain name ≡ true
+      → service registers ≡ old_kernel.service_at registers
+  at_name registers name at is =
+      let up : top registers.pc ≡ true =
+        let quiet : silent_at (address name) ≡ false = grind_qf only (is) in
+        rw (at, high name, quiet) refl in
+      let other : signal_at registers.pc ≡ false =
+        let not_it : signal_at (address name) ≡ false = grind_qf only (is) in
+        ap signal_at at ∙ not_it in
+      rw (up, other) refl
+
+  serve : (registers : Registers) (name : Name) → registers.pc ≡ address name → plain name ≡ true
+      → (found : Option Service) → old_kernel.service_at registers ≡ found → service registers ≡ found
+  serve registers name at is _ had = at_name registers name at is ∙ had
+
+  back : (before after : Registers) (result : ℤ) (name : Name)
+      → before.pc ≡ address name → plain name ≡ true
+      → Resumed (signal_at before.pc) before result after
+      → old_kernel.Resumes before result after
+  back before after result name at is has =
+      let other : signal_at before.pc ≡ false =
+        let not_it : signal_at (address name) ≡ false = grind_qf only (is) in
+        ap signal_at at ∙ not_it in
+      subst (λ (signals : Bool). Resumed signals before result after) other has
+
+  old_served : (name : Name) (before : Registers) → before.pc ≡ address name → plain name ≡ true
+      → (found : Option Service) → service before ≡ found → old_kernel.service_at before ≡ found
+  old_served name before at is _ had = sym (at_name before name at is) ∙ had
+
+  mod _ (image : Image) (same : code_bytes image ≡ code_bytes traps_of)
+      (code_low : (a : ℕ) → in_range image.code a ≡ true → a < 2 ^ 46)
+      (no_byte : (a : ℕ) → 2 ^ 46 ≤ a → image.bytes a ≡ none) where
+    -- ## Traps
+
+    word_same : (pc word : ℕ) → word_is image pc word ≡ word_is traps_of pc word
+    word_same pc word =
+        rw (byte_same pc word 0, byte_same pc word 1, byte_same pc word 2, byte_same pc word 3) refl
+      where
+        by_test_true : (b : Bool) → b && true ≡ b
+        by_test_true true = refl
+        by_test_true false = refl
+
+        by_test_false : (b : Bool) → b && false ≡ false
+        by_test_false true = refl
+        by_test_false false = refl
+
+        by_code : (some_image : Image) (address word i : ℕ)
+            → byte_is some_image address word i ≡ is_byte (code_bytes some_image (address + i)) (word / 256 ^ i % 256)
+        by_code some_image address word i =
+            by_bool (in_range some_image.code (address + i))
+              (λ inside. rw inside (by_test_true (is_byte (some_image.bytes (address + i)) (word / 256 ^ i % 256))))
+              λ outside. rw outside (by_test_false (is_byte (some_image.bytes (address + i)) (word / 256 ^ i % 256)))
+
+        byte_same : (address word i : ℕ) → byte_is image address word i ≡ byte_is traps_of address word i
+        byte_same address word i =
+            by_code image address word i
+            ∙ ap (λ (bytes : (at : ℕ) → Option ℕ). is_byte (bytes (address + i)) (word / 256 ^ i % 256)) same
+            ∙ sym (by_code traps_of address word i)
+
+    word_there : {pc word : ℕ} → HasWord image pc word → word_is image pc word ≡ true
+    word_there {pc} {word} has =
+        grind_qf only (has.byte 0 omega, has.byte 1 omega, has.byte 2 omega, has.byte 3 omega,
+          has.is_code 0 omega, has.is_code 1 omega, has.is_code 2 omega, has.is_code 3 omega)
+
+    in_code_is_low : (registers : Registers) (word : ℕ) → HasWord image registers.pc word
+        → top registers.pc ≡ false
+    in_code_is_low registers word has =
+        let inside : in_range image.code (registers.pc + 0) ≡ true = has.is_code 0 omega in
+        let here : registers.pc + 0 ≡ registers.pc = omega only in
+        let low : registers.pc < 2 ^ 46 = code_low registers.pc (ap (in_range image.code) (sym here) ∙ inside) in
+        let past : leb (2 ^ 46) registers.pc ≡ false = grind_qf only (low) in
+        rw past refl
+
+    -- ## `IsDarwin`
+
+    other_calls : (call : Call) → signal_at (address (symbol_of call)) ≡ false → (x : ℕ → ℕ)
+        → service_for image call x ≡ service_for example_image call x
+    other_calls Call.exits _ _ = refl
+    other_calls Call.maps_pages _ _ = refl
+    other_calls Call.unmaps_pages _ _ = refl
+    other_calls Call.reads_file _ _ = refl
+    other_calls Call.reads_nothing _ _ = refl
+    other_calls Call.writes_file _ _ = refl
+    other_calls Call.waits_on _ _ = refl
+    other_calls Call.wakes_one _ _ = refl
+    other_calls Call.wakes_all _ _ = refl
+    other_calls Call.gives_way _ _ = refl
+    other_calls Call.sets_action never _ = absurd (false≢true (sym never ∙ signals))
+      where
+        signals : signal_at (address (symbol_of sets_action)) ≡ true
+        signals = refl
+
+    call_is_quiet : (call : Call) → silent_at (address (symbol_of call)) ≡ false
+    call_is_quiet Call.exits = refl
+    call_is_quiet Call.maps_pages = refl
+    call_is_quiet Call.unmaps_pages = refl
+    call_is_quiet Call.reads_file = refl
+    call_is_quiet Call.reads_nothing = refl
+    call_is_quiet Call.writes_file = refl
+    call_is_quiet Call.waits_on = refl
+    call_is_quiet Call.wakes_one = refl
+    call_is_quiet Call.wakes_all = refl
+    call_is_quiet Call.gives_way = refl
+    call_is_quiet Call.sets_action = refl
+
+    call_is_top : (call : Call) → top (address (symbol_of call)) ≡ true
+    call_is_top Call.exits = refl
+    call_is_top Call.maps_pages = refl
+    call_is_top Call.unmaps_pages = refl
+    call_is_top Call.reads_file = refl
+    call_is_top Call.reads_nothing = refl
+    call_is_top Call.writes_file = refl
+    call_is_top Call.waits_on = refl
+    call_is_top Call.wakes_one = refl
+    call_is_top Call.wakes_all = refl
+    call_is_top Call.gives_way = refl
+    call_is_top Call.sets_action = refl
+
+    signal_serves : (registers : Registers) → registers.pc ≡ address (symbol_of sets_action)
+        → service registers ≡ some (signalled registers)
+    signal_serves registers at =
+        let signals : signal_at (address (symbol_of sets_action)) ≡ true = refl in
+        let is : signal_at registers.pc ≡ true = ap signal_at at ∙ signals in
+        let up : top registers.pc ≡ true =
+          let here : top (address (symbol_of sets_action)) ≡ true = refl in
+          ap top at ∙ here in
+        rw (up, is) refl
+
+    mod _ (called : String → Bool) where
+      abbrev old : IsDarwin abi old_kernel example_image address the_may
+      old = (assumed_holds abi called).is_darwin tt
+
+      not_silent : (registers : Registers) (which : Silent)
+          → registers.pc ≡ address (silent_symbol which) → silent_at registers.pc ≡ false → ⊥
+      not_silent registers which at never = false≢true (sym never ∙ ap silent_at at ∙ is_one which)
+        where
+          is_one : (which : Silent) → silent_at (address (silent_symbol which)) ≡ true
+          is_one Silent.asks_error = refl
+          is_one Silent.adds_zero = refl
+          is_one Silent.tells_self = refl
+          is_one Silent.detaches_itself = refl
+          is_one Silent.tells_id = refl
+          is_one Silent.tells_task = refl
+          is_one Silent.opens_map = refl
+          is_one Silent.closes_map = refl
+
+      -- Above 2^46 the processor runs no word of the program, and at none of the silent functions is the kernel here asked.
+      not_above : (moves : (address from to : ℕ) → Bool) (rights : Rights) (cpu : Cpu Registers)
+          → (Turning.starting_chip moves the_quiet).MayRun image rights cpu
+          → top cpu.registers.pc ≡ true → ⊥
+      not_above moves rights cpu may_run up =
+          let pc = cpu.registers.pc in
+          let past : leb (2 ^ 46) pc ≡ true = grind_qf only (up) in
+          let apart : silent_at pc ≡ false = grind_qf only (up) in
+          let above : 2 ^ 46 ≤ pc = grind_qf only (past) in
+          let word : (word : ℕ) → HasWord image pc word → ⊥ =
+            λ number has. false≢true (sym (in_code_is_low cpu.registers number has) ∙ up) in
+          let silent : (which : Silent) → pc ≡ address (silent_symbol which) → ⊥ =
+            λ which at. not_silent cpu.registers which at apart in
+          elim may_run [
+          | inl unmoved ↦ elim unmoved [
+            | inl here ↦ word _ here.2.0.has_word
+            | inr (inl (_, _, inl (_, which))) ↦ elim which [
+                | inl at ↦ silent Silent.asks_error at
+                | inr (inl (at, _)) ↦ silent Silent.adds_zero at
+                | inr (inr computes) ↦ false≢true computes
+              ]
+            | inr (inl (_, _, inr (_, inl at))) ↦ silent Silent.tells_self at
+            | inr (inl (_, _, inr (_, inr (at, _)))) ↦ silent Silent.detaches_itself at
+            | inr (inr (inl (_, at, _))) ↦ silent Silent.tells_id at
+            | inr (inr (inr (_, inl (at, _, _)))) ↦ silent Silent.tells_task at
+            | inr (inr (inr (_, inr (inl (at, _, _, _))))) ↦ silent Silent.opens_map at
+            | inr (inr (inr (_, inr (inr (at, _))))) ↦ silent Silent.closes_map at
+            ]
+          | inr (_, runs, _) ↦ word _ runs.0.has_word
+          ]
+
+      as_darwin : IsDarwin abi (darwin_kernel address the_may [] image abi) image address the_may
+      as_darwin =
+          is_darwin address the_may [] image abi are_distinct
+            (record {
+              calls = λ call. by_bool (in_range image.code (address (symbol_of call)))
+                  (λ inside.
+                    let low = code_low _ inside in
+                    let up : 2 ^ 46 ≤ address (symbol_of call) = omega only in
+                    absurd (omega only (low, up)))
+                  λ outside. outside;
+              silent = λ which. no_byte _ (at_high (silent_symbol which));
+            })
+            none_called none_beside
+
+      not_run : (moves : (address from to : ℕ) → Bool) (rights : Rights) (cpu : Cpu Registers)
+          → (Turning.starting_chip moves the_quiet).MayRun image rights cpu
+          → service cpu.registers ≡ none
+      not_run moves rights cpu may_run =
+          by_bool (top cpu.registers.pc)
+            (λ up. absurd (not_above moves rights cpu may_run up))
+            λ below.
+              let none_there : call_at address the_may [] image abi cpu.registers.pc ≡ none =
+                no_call cpu.registers.pc below (call_at address the_may [] image abi cpu.registers.pc) refl in
+              let had = as_darwin.is_not_run moves rights cpu may_run in
+              let traps_there : trap_at address the_may [] image abi cpu.registers.pc ≡ none =
+                sym (ap (λ (found : Option Call). elim found [
+                        | some call ↦ service_for image call (argument cpu.registers)
+                        | none ↦ trap_at address the_may [] image abi cpu.registers.pc
+                      ]) none_there)
+                ∙ had in
+              let same_traps : trap cpu.registers.pc ≡ trap_at address the_may [] image abi cpu.registers.pc =
+                rw (word_same cpu.registers.pc 0, word_same cpu.registers.pc break_word) refl in
+              rw below (same_traps ∙ traps_there)
+        where
+          no_call : (pc : ℕ) → top pc ≡ false → (found : Option Call) → call_at address the_may [] image abi pc ≡ found
+              → call_at address the_may [] image abi pc ≡ none
+          no_call _ _ none same = same
+          no_call pc below (some call) same =
+              let is : pc ≡ address (symbol_of call) = found_there address the_may [] image abi pc all_calls call same in
+              let up : top pc ≡ true = ap top is ∙ call_is_top call in
+              absurd (false≢true (sym below ∙ up))
+
+      pub darwin : IsDarwin abi the_kernel image address the_may
+      darwin = record {
+        is_quiet = old.is_quiet;
+        asks_room = old.asks_room;
+        finds_error = record {
+          outside = λ which. no_byte (place_of the_quiet which) (silent_high which);
+          among = old.finds_error.among;
+          are_others = λ _ computes. absurd (false≢true computes);
+        };
+        is_not_run = not_run;
+        panics = λ registers has.
+            let low = in_code_is_low registers 0 has in
+            let zero : word_is traps_of registers.pc 0 ≡ true = sym (word_same registers.pc 0) ∙ word_there has in
+            rw (low, zero) refl;
+        overflows = λ registers has.
+            let low = in_code_is_low registers break_word has in
+            let is : word_is traps_of registers.pc break_word ≡ true =
+              sym (word_same registers.pc break_word) ∙ word_there has in
+            let other : word_is image registers.pc 0 ≡ false = not_zero registers.pc has in
+            let zero : word_is traps_of registers.pc 0 ≡ false = sym (word_same registers.pc 0) ∙ other in
+            rw (low, zero, is) refl;
+        serves = serves;
+        resumes = resumes;
+        keeps_stack = keeps;
+        new_stack_has_room = old.new_stack_has_room;
+      }
+        where
+          silent_high : (which : Silent) → 2 ^ 46 ≤ place_of the_quiet which
+          silent_high Silent.asks_error = at_high (silent_symbol Silent.asks_error)
+          silent_high Silent.adds_zero = at_high (silent_symbol Silent.adds_zero)
+          silent_high Silent.tells_self = at_high (silent_symbol Silent.tells_self)
+          silent_high Silent.detaches_itself = at_high (silent_symbol Silent.detaches_itself)
+          silent_high Silent.tells_id = at_high (silent_symbol Silent.tells_id)
+          silent_high Silent.tells_task = at_high (silent_symbol Silent.tells_task)
+          silent_high Silent.opens_map = at_high (silent_symbol Silent.opens_map)
+          silent_high Silent.closes_map = at_high (silent_symbol Silent.closes_map)
+
+          not_zero : (pc : ℕ) → HasWord image pc break_word → word_is image pc 0 ≡ false
+          not_zero pc has = grind_qf only (has.byte 2 omega)
+
+          serves : (registers : Registers) (call : Call) (found : Service)
+              → registers.pc ≡ address (symbol_of call)
+              → the_may (symbol_of call) registers.sp ≡ true
+              → service_for image call (argument registers) ≡ some found
+              → service registers ≡ some found
+          serves registers call found at may asks =
+              by_bool (signal_at (address (symbol_of call)))
+                (λ is. signal registers call found at is asks)
+                λ isnt.
+                  let is_plain : plain (symbol_of call) ≡ true =
+                    let quiet = call_is_quiet call in
+                    grind_qf only (quiet, isnt) in
+                  serve registers (symbol_of call) at is_plain (some found)
+                    (old.serves registers call found at may
+                      (sym (other_calls call isnt (argument registers)) ∙ asks))
+            where
+              not_signal : (call : Call) → signal_at (address (symbol_of call)) ≡ false
+                  → signal_at (address (symbol_of call)) ≡ true → ⊥
+              not_signal _ isnt is = false≢true (sym isnt ∙ is)
+
+              signal : (registers : Registers) (call : Call) (found : Service)
+                  → registers.pc ≡ address (symbol_of call)
+                  → signal_at (address (symbol_of call)) ≡ true
+                  → service_for image call (argument registers) ≡ some found
+                  → service registers ≡ some found
+              signal registers Call.sets_action found at _ asks =
+                  signal_serves registers at
+                  ∙ ap (λ (it : Service). some it) (only_if_some _ _ _ asks)
+              signal registers Call.exits _ _ is _ = absurd (not_signal Call.exits refl is)
+              signal registers Call.maps_pages _ _ is _ = absurd (not_signal Call.maps_pages refl is)
+              signal registers Call.unmaps_pages _ _ is _ = absurd (not_signal Call.unmaps_pages refl is)
+              signal registers Call.reads_file _ _ is _ = absurd (not_signal Call.reads_file refl is)
+              signal registers Call.reads_nothing _ _ is _ = absurd (not_signal Call.reads_nothing refl is)
+              signal registers Call.writes_file _ _ is _ = absurd (not_signal Call.writes_file refl is)
+              signal registers Call.waits_on _ _ is _ = absurd (not_signal Call.waits_on refl is)
+              signal registers Call.wakes_one _ _ is _ = absurd (not_signal Call.wakes_one refl is)
+              signal registers Call.wakes_all _ _ is _ = absurd (not_signal Call.wakes_all refl is)
+              signal registers Call.gives_way _ _ is _ = absurd (not_signal Call.gives_way refl is)
+
+          resumes : (before after : Registers) (call : Call) (found : Service) (result : ℤ)
+              → before.pc ≡ address (symbol_of call)
+              → service_for image call (argument before) ≡ some found
+              → Resumed (signal_at before.pc) before result after
+              → Returns found before result after
+          resumes before after call found result at asks has =
+              by_bool (signal_at (address (symbol_of call)))
+                (λ is.
+                  let signals : signal_at before.pc ≡ true = ap signal_at at ∙ is in
+                  let returned : Returns (signalled before) before result after =
+                    subst (λ (on : Bool). Resumed on before result after) signals has in
+                  subst (λ (it : Service). Returns it before result after)
+                    (signal_found call before found is asks) returned)
+                λ isnt.
+                  let is_plain : plain (symbol_of call) ≡ true =
+                    let quiet = call_is_quiet call in
+                    grind_qf only (quiet, isnt) in
+                  old.resumes before after call found result at
+                    (sym (other_calls call isnt (argument before)) ∙ asks)
+                    (back before after result (symbol_of call) at is_plain has)
+            where
+              signal_found : (call : Call) (before : Registers) (found : Service)
+                  → signal_at (address (symbol_of call)) ≡ true
+                  → service_for image call (argument before) ≡ some found
+                  → signalled before ≡ found
+              signal_found Call.sets_action _ _ _ asks = only_if_some _ _ _ asks
+              signal_found Call.exits _ _ is _ = absurd (false≢true is)
+              signal_found Call.maps_pages _ _ is _ = absurd (false≢true is)
+              signal_found Call.unmaps_pages _ _ is _ = absurd (false≢true is)
+              signal_found Call.reads_file _ _ is _ = absurd (false≢true is)
+              signal_found Call.reads_nothing _ _ is _ = absurd (false≢true is)
+              signal_found Call.writes_file _ _ is _ = absurd (false≢true is)
+              signal_found Call.waits_on _ _ is _ = absurd (false≢true is)
+              signal_found Call.wakes_one _ _ is _ = absurd (false≢true is)
+              signal_found Call.wakes_all _ _ is _ = absurd (false≢true is)
+              signal_found Call.gives_way _ _ is _ = absurd (false≢true is)
+
+          keeps : (before after : Registers) (result : ℤ)
+              → Resumed (signal_at before.pc) before result after
+              → after.sp ≡ before.sp
+          keeps before after result has = keeps_of (signal_at before.pc) before after result has
+            where
+              keeps_of : (signals : Bool) (before after : Registers) (result : ℤ)
+                  → Resumed signals before result after → after.sp ≡ before.sp
+              keeps_of true _ _ _ has = has.keeps_stack
+              keeps_of false before after result has = old.keeps_stack before after result has
+
+      -- ## The records about calls at a name, which are `MacWitness`'s
+
+      pub behaves : Behaves called abi the_kernel address the_may
+      behaves = record {
+        serves = λ name row is found_row registers covered at may found asks.
+            serve registers (symbol_of_row row) at (row_is_plain name row found_row) _
+              (was.serves name row is found_row registers covered at may found asks);
+        resumes = λ name row is found_row before after result covered at found asks has.
+            was.resumes name row is found_row before after result covered at found asks
+              (back before after result (symbol_of_row row) at (row_is_plain name row found_row) has);
+        listed = record {
+          serves = λ it is registers at may asks.
+              serve registers (symbol_of_listed it) at (listed_is_plain it) _
+                (was.listed.serves it is registers at may asks);
+          resumes = λ it is before after result at asks has.
+              was.listed.resumes it is before after result at asks
+                (back before after result (symbol_of_listed it) at (listed_is_plain it) has);
+        };
+      }
+        where
+          was : Behaves called abi old_kernel address the_may
+          was = (assumed_holds abi called).behaves tt
+
+      pub assumed : IsAssumedOfMacos abi the_kernel address the_may
+      assumed = record {
+        reporting = record {
+          serves = λ registers found at may asks.
+              serve registers report_symbol at refl _ (was.reporting.serves registers found at may asks);
+          resumes = λ before after found result at asks has.
+              was.reporting.resumes before after found result at asks
+                (back before after result report_symbol at refl has);
+        };
+        read_answers = λ before after result at has.
+            was.read_answers before after result at
+              (back before after result (symbol_of Call.reads_file) at refl has);
+        write_answers = λ before after result at has.
+            was.write_answers before after result at
+              (back before after result (symbol_of Call.writes_file) at refl has);
+      }
+        where
+          was : IsAssumedOfMacos abi old_kernel address the_may
+          was = (assumed_holds abi called).assumed tt
+
+      pub started : IsStarted abi the_kernel address the_may
+      started = record {
+        serves_limits = λ registers at may asks.
+            serve registers limits_symbol at refl _ (was.serves_limits registers at may asks);
+        serves_count = λ registers at may asks.
+            serve registers count_symbol at refl _ (was.serves_count registers at may asks);
+        serves_leave = λ registers at may.
+            serve registers leave_symbol at refl _ (was.serves_leave registers at may);
+        leaves_room = was.leaves_room;
+        serves_ignores = λ registers at may first second.
+            serve registers ignore_symbol at refl _ (was.serves_ignores registers at may first second);
+        ignored_back = λ before after result at has.
+            was.ignored_back before after result at
+              (back before after result ignore_symbol at refl has);
+        comes_back = comes;
+      }
+        where
+          was : IsStarted abi old_kernel address the_may
+          was = (assumed_holds abi called).is_started
+
+          comes : (before after : Registers) (symbol : Name) (found : Service) (result : ℤ)
+              → ((symbol ≡ limits_symbol) × (argument before 0 % 2 ^ 32 ≡ 3))
+                ⊎ ((symbol ≡ count_symbol) × (argument before 0 % 2 ^ 32 ≡ 200))
+              → before.pc ≡ address symbol
+              → service before ≡ some found
+              → Resumed (signal_at before.pc) before result after
+              → Returns found before result after
+          comes before after symbol found result which at served has =
+              let is_plain : plain symbol ≡ true =
+                elim which [
+                  | inl is ↦ ap plain is.0 ∙ refl
+                  | inr is ↦ ap plain is.0 ∙ refl
+                ] in
+              was.comes_back before after symbol found result which at
+                (old_served symbol before at is_plain _ served)
+                (back before after result symbol at is_plain has)
+
+      pub closing : ClosesPages abi the_kernel address the_may
+      closing = record {
+        serves_close = λ registers at may asks.
+            serve registers close_symbol at refl _ (was.serves_close registers at may asks);
+        comes_back = λ before after bytes result at may served has.
+            was.comes_back before after bytes result at may
+              (old_served close_symbol before at refl _ served)
+              (back before after result close_symbol at refl has);
+      }
+        where
+          was : ClosesPages abi old_kernel address the_may
+          was = (assumed_holds abi called).closes_pages
+
+      pub threads : HasThreads abi the_kernel address the_may
+      threads = record {
+        serves_wait = λ registers at may asks.
+            serve registers wait_symbol at refl _ (was.serves_wait registers at may asks);
+        serves_wake_one = λ registers at may asks.
+            serve registers wake_symbol at refl _ (was.serves_wake_one registers at may asks);
+        serves_wake_all = λ registers at may asks.
+            serve registers wake_symbol at refl _ (was.serves_wake_all registers at may asks);
+        serves_create = λ registers at may asks.
+            serve registers create_symbol at refl _ (was.serves_create registers at may asks);
+        is_created = λ before after result at may served has.
+            was.is_created before after result at may (old_served create_symbol before at refl _ served)
+              (back before after result create_symbol at refl has);
+        serves_map = λ registers at may asks.
+            serve registers map_symbol at refl _ (was.serves_map registers at may asks);
+        serves_mapping = λ registers at may asks.
+            serve registers mapping_place at refl _ (was.serves_mapping registers at may asks);
+        is_mapped = λ before after result at may served has.
+            was.is_mapped before after result at may (old_served mapping_place before at refl _ served)
+              (back before after result mapping_place at refl has);
+        serves_close = λ registers at may asks.
+            serve registers close_symbol at refl _ (was.serves_close registers at may asks);
+        serves_exit = λ registers at may.
+            serve registers exit_symbol at refl _ (was.serves_exit registers at may);
+        serves_yield = λ registers at may.
+            serve registers yield_symbol at refl _ (was.serves_yield registers at may);
+        serves_unmap = λ registers at may asks.
+            serve registers unmap_symbol at refl _ (was.serves_unmap registers at may asks);
+        returns = returns;
+        keeps_stack = darwin.keeps_stack;
+        new_stack_has_room = was.new_stack_has_room;
+        begins = was.begins;
+      }
+        where
+          was : HasThreads abi old_kernel address the_may
+          was = (threads_hold abi).threads tt
+
+          returns : (before after : Registers) (found : Service) (result : ℤ) {symbol : Name}
+              → ComesBack symbol
+              → is_transfer found ≡ false
+              → before.pc ≡ address symbol
+              → the_may symbol before.sp ≡ true
+              → service before ≡ some found
+              → Resumed (signal_at before.pc) before result after
+              → Returns found before result after
+          returns before after found result {symbol = symbol} comes transfers at may served has =
+              let is_plain = comes_plain symbol comes in
+              was.returns before after found result comes transfers at may
+                (old_served symbol before at is_plain _ served)
+                (back before after result symbol at is_plain has)
+
+    -- ## `MacQuiet`: where macOS is asked for nothing
+
+    mod _ (called : String → Bool) where
+      pub serves_nowhere : (registers : Registers) → IsNowhere image address registers.pc
+          → service registers ≡ none
+      serves_nowhere registers there = elim there [
+        | IsNowhere.past_memory past ↦
+            let up : top registers.pc ≡ true =
+              let loud : silent_at registers.pc ≡ false = not_past registers.pc past in
+              let above : leb (2 ^ 46) registers.pc ≡ true =
+                let is : 2 ^ 46 ≤ registers.pc = omega only (past) in
+                grind_qf only (is) in
+              rw (above, loud) refl in
+            let other : signal_at registers.pc ≡ false =
+              by_bool (signal_at registers.pc)
+                (λ is.
+                  let at : registers.pc ≡ address (symbol_of sets_action) = grind_qf only (is) in
+                  absurd (omega only (at, past, address_is_short (symbol_of sets_action))))
+                λ isnt. isnt in
+            let had = (quiet_holds abi).quiet_serves_nothing tt registers (IsNowhere.past_memory past) in
+            rw (up, other) had
+        | IsNowhere.shows_nothing which _ at ↦
+            let is_silent : silent_at registers.pc ≡ true = ap silent_at at ∙ silent_is which in
+            let down : top registers.pc ≡ false =
+              ap (λ (silent : Bool). leb (2 ^ 46) registers.pc && not silent) is_silent
+              ∙ and_false (leb (2 ^ 46) registers.pc) in
+            let high_pc : 2 ^ 46 ≤ registers.pc = omega only (at, at_high (silent_symbol which)) in
+            rw (down, nothing_above registers.pc 0 high_pc, nothing_above registers.pc break_word high_pc) refl
+        | IsNowhere.own_code _ inside not_zero not_break ↦
+            let code : in_range image.code (registers.pc + 0) ≡ true = inside 0 omega in
+            let here : registers.pc + 0 ≡ registers.pc = omega only in
+            let low : registers.pc < 2 ^ 46 = code_low registers.pc (ap (in_range image.code) (sym here) ∙ code) in
+            let past : leb (2 ^ 46) registers.pc ≡ false = grind_qf only (low) in
+            let zero : word_is traps_of registers.pc 0 ≡ false =
+              sym (word_same registers.pc 0)
+              ∙ by_bool (word_is image registers.pc 0)
+                (λ is. absurd (not_zero (has_of registers.pc 0 omega inside is))) λ isnt. isnt in
+            let broken : word_is traps_of registers.pc break_word ≡ false =
+              sym (word_same registers.pc break_word)
+              ∙ by_bool (word_is image registers.pc break_word)
+                (λ is. absurd (not_break (has_of registers.pc break_word omega inside is))) λ isnt. isnt in
+            rw (past, zero, broken) refl
+      ]
+        where
+          and_false : (b : Bool) → b && false ≡ false
+          and_false true = refl
+          and_false false = refl
+
+          address_is_short : (name : Name) → address name < 2 ^ 64
+          address_is_short [] = omega only
+          address_is_short (_ ∷ _) = omega only
+
+          silent_is : (which : Silent) → silent_at (address (silent_symbol which)) ≡ true
+          silent_is Silent.asks_error = refl
+          silent_is Silent.adds_zero = refl
+          silent_is Silent.tells_self = refl
+          silent_is Silent.detaches_itself = refl
+          silent_is Silent.tells_id = refl
+          silent_is Silent.tells_task = refl
+          silent_is Silent.opens_map = refl
+          silent_is Silent.closes_map = refl
+
+          off : (pc one : ℕ) → 2 ^ 64 ≤ pc → one < 2 ^ 64 → eqb pc one ≡ false
+          off pc one past short =
+              by_bool (eqb pc one)
+                (λ is.
+                  let same : pc ≡ one = grind_qf only (is) in
+                  absurd (omega only (past, short, same)))
+                λ isnt. isnt
+
+          not_past : (pc : ℕ) → 2 ^ 64 ≤ pc → silent_at pc ≡ false
+          not_past pc past =
+              rw (off pc (address (silent_symbol Silent.asks_error)) past (address_is_short (silent_symbol Silent.asks_error)),
+                off pc (address (silent_symbol Silent.adds_zero)) past (address_is_short (silent_symbol Silent.adds_zero)),
+                off pc (address (silent_symbol Silent.tells_self)) past (address_is_short (silent_symbol Silent.tells_self)),
+                off pc (address (silent_symbol Silent.detaches_itself)) past (address_is_short (silent_symbol Silent.detaches_itself)),
+                off pc (address (silent_symbol Silent.tells_id)) past (address_is_short (silent_symbol Silent.tells_id)),
+                off pc (address (silent_symbol Silent.tells_task)) past (address_is_short (silent_symbol Silent.tells_task)),
+                off pc (address (silent_symbol Silent.opens_map)) past (address_is_short (silent_symbol Silent.opens_map)),
+                off pc (address (silent_symbol Silent.closes_map)) past (address_is_short (silent_symbol Silent.closes_map)))
+                refl
+
+          nothing_above : (pc word : ℕ) → 2 ^ 46 ≤ pc → word_is traps_of pc word ≡ false
+          nothing_above pc word above =
+              sym (word_same pc word)
+              ∙ by_bool (word_is image pc word)
+                (λ is.
+                  let code : in_range image.code (pc + 0) ≡ true = grind_qf only (is) in
+                  let here : pc + 0 ≡ pc = omega only in
+                  let low = code_low pc (ap (in_range image.code) (sym here) ∙ code) in
+                  absurd (omega only (low, above)))
+                λ isnt. isnt
+
+          byte_of : (found : Option ℕ) (wanted : ℕ) → is_byte found wanted ≡ true → found ≡ some wanted
+          byte_of none _ never = absurd (false≢true never)
+          byte_of (some byte) wanted is =
+              let same : byte ≡ wanted = grind_qf only (is) in
+              ap (λ (it : ℕ). some it) same
+
+          has_of : (pc word : ℕ) → word < 2 ^ 32
+              → ((i : ℕ) → i < 4 → in_range image.code (pc + i) ≡ true)
+              → word_is image pc word ≡ true → HasWord image pc word
+          has_of pc word small inside is = record {
+            is_word = small;
+            byte = λ i few. byte_of _ _ (each i few);
+            is_code = inside;
+          }
+            where
+              each : (i : ℕ) → i < 4 → is_byte (image.bytes (pc + i)) (word / 256 ^ i % 256) ≡ true
+              each zero _ = grind_qf only (is)
+              each (suc zero) _ = grind_qf only (is)
+              each (suc (suc zero)) _ = grind_qf only (is)
+              each (suc (suc (suc zero))) _ = grind_qf only (is)
+              each (suc (suc (suc (suc _)))) never = absurd (omega only never)
