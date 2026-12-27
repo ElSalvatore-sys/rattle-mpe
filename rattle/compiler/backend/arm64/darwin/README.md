@@ -176,7 +176,9 @@ for a large block: every other program is to look in `Sourced.antt`.
   and puts its own number in `errno`. The routine then asks `__error` where that is and `OSAtomicAdd32` what is there, and
   looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
   `EIO`, as `std` does. macOS may fail with any number in the model, as it does. What changes is only how the result shows
-  in MIR's trace (`as_told` in `specs/Told.antt`), so two of macOS's errors that Linux has as one are told as one.
+  in MIR's trace (`as_told` in `specs/Told.antt`), so two of macOS's errors that Linux has as one are told as one. This is
+  of the program that names Linux's calls. What is assumed is of macOS's own kernel, and what the routines take of the told
+  one is proved from it.
 - **SP stays where `dyld` put it, and that is no premise about the program.** To run an instruction takes that it doesn't
   write SP (`KeepsSp`, a part of `MayRun` in `../processor/specs/Chip.antt`). The proof of each step gives it, and the theorem
   shows that each instruction a thread runs may run, so every routine finds SP as it was (`step_keeps_sp` in `Promise.antt`,
@@ -587,6 +589,13 @@ and `report`'s `write$NOCANCEL` each answer with a `long`, a success below 2^63 
 `write_answers` and `IsReporting`), and `report` that what libSystem is asked is MIR's `report`
 (`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program that calls `pread`
 isn't covered. Neither is one with threads, a vectored call or a message.
+
+**Every assumption about macOS is about macOS's own kernel**, with its results and error numbers as it has them
+(`MacAssumed`: a failed `read` of a pipe that doesn't block gives 35, EAGAIN). A program that calls by name gets that
+number, as minus it, and its trace has it. The one thing that is told otherwise is a failed report, which Rattle's own
+report routine gives MIR as `EIO`: the host of the theorem is `as_reported` of macOS's kernel (`Reporting.antt`), and
+`lemmas/Reported.antt` proves that what is assumed of macOS holds of it too, as far as the theorem needs. An assumption
+of this shape about the kernel as Linux numbers it (`as_told`) would be false of macOS (`lemmas/Clash.antt`).
 
 `lemmas/NamedProgram.antt` proves the theorem about a whole program that makes these calls
 (`named_program_follows_at_main`): the process does what the MIR says. It has the premises in a table at its head, and no
