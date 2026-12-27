@@ -34,8 +34,9 @@ memory equal at calls. It is a middle step, not what is claimed of a function.
 - On ARM64 the chain is `arm64_implements` and `follows` (`compiler/backend/arm64/theorems`), then
   `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
 
-What is missing for a Mac program is the same for all three generators: its objects are stated with macOS's table of calls and
-`arm64_implements` takes Linux's (M7.5, M7.8), and M7.4's open items.
+For a whole Mac program on one thread the way is there for the baseline's build and for `-O3`'s
+(`mac_program_follows`, `mac_optimized_program_follows`). What is missing is Quick's own build of a program (`specialized`,
+below), and for threads in O3's and Quick's code M7.4's open items.
 
 ## Passes on MIR. These come first, as they change every program
 
@@ -482,5 +483,5 @@ says, not a theorem.
 The build says "macOS calls covered by the theorem: yes (mac_optimized_program_follows)" where the check of the calls, of
 the statics and of the table space passes for the MIR that the passes made, and `macho_image` wrote the file. That the
 command line hands the writer these objects and the stubs of libSystem is trusted, as for a plain build. The theorem says
-that a run of the source which explains what was seen exists, not which run. It is accepted with stored results only; no
+that a run of the source which explains what was seen exists, not which run. It is accepted from nothing on our Mac (`82d1a0668`); no
 lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
