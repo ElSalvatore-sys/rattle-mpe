@@ -33,9 +33,9 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `tool-tests` | `test_ci_proofs.py`, the tests of these tools, beside the builds. The verdict needs it, and no later run takes a step from a run where it isn't green | `plan` |
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
-| `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
-| `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
-| `darwin-wrong` 1 to 6 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
+| `arm64-theorems` 1 and 2 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
+| `arm64-wrong` 1 to 6 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
+| `darwin-wrong` 1 to 5 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
@@ -44,12 +44,13 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
-| `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
+| `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
+| `x86-long` 1 and 2 | The theorems of [the two crates of `shared` that take longest](#how-the-jobs-are-cut), after the logic and the contracts below them | `build` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor, and the memory that AnTT gets from macOS: its numbers for `mmap` and its own tests of them. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
-With `all`, at most 16 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
+With `all`, at most 20 jobs run at once, as GitHub allows a free account, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
@@ -60,6 +61,23 @@ fails if `prove.py` gets a step that no job runs.
 **The jobs `x86-original` and `antt-tests` haven't been run on Linux yet.** `own_checks.py` runs both, and `original.tsv` says what is left out.
 `lemmas_test` sees that no spec names a module of `lemmas/`, which a reader of the specs may skip. It finds crates by their build files, so
 `lemmas.py` gives it one tree for x86-64 and one for ARM64, and fails if it would pass over a crate.
+
+## How the jobs are cut
+
+GitHub runs 20 of a free account's jobs at once, and a job that waits for a machine starts in about the order in which it became ready. So a
+round ends early if the longest chains start early and no job is much longer than the rest.
+
+- **[times.json](times.json) has what each theorem and each wrong variant took in a run.** The jobs are cut by it, the longest first.
+  `times.py FOLDER` takes a run's results into it: `gh run download RUN -p 'result-*' -D FOLDER`. Take an accepted run. A name that it lacks has
+  a guess. It decides only the order and which job runs what, so a wrong or missing time can't keep anything from running. The times in it
+  now are those of run 52133686750, with those of the wrong variants read from the times of its log's lines.
+  The file is in the key of every row of wrong variants, so after a new one no row is taken from an earlier run, once.
+- **A function of `prove.py` that runs its wrong variants one after another gives each variant as a row of its own** (`LISTS` in
+  `ci_proofs.py`), so that they can be in different jobs. `wrong_steps` changes many functions at once, and `order/` is one script, which
+  took 45 minutes. Those two are still whole.
+- **The two longest theorems of `shared`, `proof_terms` and `simplify`, have a job each, `x86-long`.** It doesn't wait for `x86-ground`,
+  which took 44 minutes: it makes the logic and the contracts below its crate itself, which `x86-ground` also does, and notes only its
+  theorem and typing. So a crate's theorem is still in one job.
 
 ## The part `o3`
 
@@ -76,7 +94,7 @@ accepted. The verdict names them. The whole text of each refusal that the script
 
 `arm64/quick/prove.py` proves the encoder of Quick on ARM64, and `quick` runs it as `o3` runs its script: the contracts of every crate below,
 the theorems of the crates that have code and that a file of ours reaches, and every wrong variant in `WRONG`. `flat` has a job to itself. A
-variant that breaks `flat`'s code goes through its whole theorem, so those are spread over the 10 jobs. The split is a guess. `quick` has a
+variant that breaks `flat`'s code goes through its whole theorem, so those are spread over the 8 jobs. `quick` has a
 ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
 stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
 
@@ -86,7 +104,7 @@ We prove macOS only. A round is `all o3 quick shared library`. The parts `x86`, 
 `x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
 
 `shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
-of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-shared-*`, as they
+of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-long-*` and `x86-shared-*`, as they
 run the original's files with the target x86_64-linux, like every step of the ARM64 parts. The crates that UNCHECKED.md names
 are in no part.
 

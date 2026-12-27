@@ -40,10 +40,17 @@ X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_i
 UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10, "darwin-wrong": 6}
+GROUPS = {"arm64-theorems": 2, "arm64-wrong": 6, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 6, "o3-wrong": 10, "quick-theorems": 3, "quick-wrong": 8, "darwin-wrong": 5}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "proof_terms": 7300, "statements": 2900, "simplify": 2100, "resolve": 1500, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
+# The crates of `shared` whose theorems take longest, each in a job `x86-long-N` of its own, which makes the contracts below it and doesn't
+# wait for `x86-ground`. One that isn't in `shared` any more leaves its job empty, and any other is in an `x86-shared` job.
+LONG = ("proof_terms", "simplify")
+GROUPS["x86-long"] = len(LONG)
+# Seconds that an earlier run took (times.py). Like SECONDS, they only decide the order and which job runs what, never whether something
+# runs, so a missing or unreadable one is no fault.
+TIMES_AT = HERE + "/times.json"
 # The crates whose theorem isn't checked on ARM64, with what isn't known because of it.
 UNCHECKED = REPO + "/rattle/tools/arm64-port/M7/UNCHECKED.md"
 # The changes that prove.py tries one at a time, each in a function of its own.
@@ -53,6 +60,12 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
 SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
            "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)), "wrong_steps": ("macOS's machine code", ("WRONG_STEPS",)),
            "wrong_races": ("several threads", ("WRONG_RACES",)), "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
+# Those of SEVERAL that run their rows one after another, so that each row is a row of its own here too: by the kind that the row has
+# here, the function and the list. wrong_steps changes many functions in one round, and order/ is one script, so those two stay whole.
+LISTS = {"limits": ("wrong_limits", "WRONG_LIMITS"), "encoder": ("wrong_limits", "WRONG_ENCODER"), "writer": ("wrong_limits", "WRONG_WRITER"),
+         "programs": ("wrong_programs", "WRONG_PROGRAMS"), "code": ("wrong_programs", "WRONG_CODE"), "routines": ("wrong_routines", "WRONG_ROUTINES"),
+         "macos": ("wrong_macos", "WRONG_MACOS"), "races": ("wrong_races", "WRONG_RACES")}
+SPLIT = {function for function, _ in LISTS.values()}
 # Part `darwin`: the wrong variants of arm64_darwin, which their own script tries. A job gives it some of their names.
 DARWIN = ARM64 + "/darwin/tests/wrong.py"
 # How a row of the baseline's script ends that is wrong and still accepted, and the seconds for a variant by the crate of its last step.
@@ -324,14 +337,14 @@ def crates_of_tests():
 
 def for_x86(prove, kind="x86"):
     """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/. In the jobs `x86-all`,
-    `x86-shared` and `x86-tests` it is about the crates of those parts, and not those in X86."""
+    `x86-shared`, `x86-long` and `x86-tests` it is about the crates of those parts, and not those in X86."""
     with_tests = {l.split(":")[1].removesuffix(".tests") for l in crates_of_tests() if l.endswith(".tests")} if kind == "x86-tests" else set()
-    tops = {"x86-all": theorem_tests()[0], "x86-shared": theorem_tests()[0], "x86-tests": [l.removesuffix(".tests") for l in crates_of_tests()]}.get(kind, [])
+    tops = {"x86-all": theorem_tests()[0], "x86-shared": theorem_tests()[0], "x86-long": theorem_tests()[0], "x86-tests": [l.removesuffix(".tests") for l in crates_of_tests()]}.get(kind, [])
     import layers
     prove.CRATES.clear(); prove.CRATES.update(x86_crates([*X86_TOPS, *tops]))
     # A crate below another is built without its tests, so one can't be both.
     if both := sorted(with_tests & {d for it in prove.CRATES.values() for d in it[1:]}): raise SystemExit(f"these are proved with their tests, and other crates use them: {', '.join(both)}")
-    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else the_shared() if kind == "x86-shared" else [l.split(":")[-1] for l in tops] if tops else X86)}
+    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else the_shared() if kind in ("x86-shared", "x86-long") else [l.split(":")[-1] for l in tops] if tops else X86)}
     prove.below.cache_clear()
     for c in X86:
         if c in UNPROVED or not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no theorem")
@@ -423,6 +436,17 @@ def lay_out_x86(prove, tree):
 
 # ---------------------------------------------------------------------------------------------------- the plan
 
+@functools.cache
+def times():
+    try:
+        with open(TIMES_AT) as f: its = json.load(f)
+        return {kind: {name: float(seconds) for name, seconds in of.items()} for kind, of in its.items()}
+    except (OSError, ValueError, TypeError, AttributeError): return {}
+
+
+def timed(kind, name): return times().get(kind, {}).get(name)
+
+
 def split(names, count, weight):
     """Puts the names in groups of about the same weight, the heaviest first."""
     groups = [[] for _ in range(count)]
@@ -435,7 +459,9 @@ def changes(prove):
     """Every wrong variant that prove.py tries on finished outputs: words, theorems, macOS's routines, the thread model, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
             + [("system", name) for name, *_ in getattr(prove, "WRONG_SYSTEM", ())] + [("threads", name) for _, name, *_ in getattr(prove, "WRONG_THREADS", ())]
-            + [("single", name) for name in SINGLE if hasattr(prove, name)] + [("several", name) for name in SEVERAL if hasattr(prove, name)])
+            + [("single", name) for name in SINGLE if hasattr(prove, name)]
+            + [(kind, row[0]) for kind, (function, listed) in LISTS.items() if hasattr(prove, function) for row in getattr(prove, listed, ())]
+            + [("several", name) for name in SEVERAL if name not in SPLIT and hasattr(prove, name)])
 
 
 def control_theorems(prove): return {name for name, _, module in prove.WRONG_THEOREMS if module is None}
@@ -448,6 +474,7 @@ def said_accepted(prove, name): return f"arm64 {'wrong one accepted' if name in 
 def weight_of(prove, change):
     """Seconds, from a few logs. A variant that brings a proof of its own says which steps it runs, and the last takes most of the time."""
     kind, name = change
+    if seconds := timed("arm64-wrong", f"{kind} {name}"): return seconds
     its = next((it for n, it, _ in prove.WRONG_THEOREMS if n == name), None) if kind == "theorem" else None
     if its and isinstance(its, tuple): return LAST_STEP.get(its[0][-1].split()[0], 150)
     return {"word": 150, "several": 500}.get(kind, 100)
@@ -458,6 +485,13 @@ def several(prove, name):
     about, lists = SEVERAL[name]
     if name == "wrong_steps": return [f"arm64 wrong one refused: {about}, a wrong step in {goal}" for _, goal, *_ in prove.WRONG_STEPS]
     return [f"arm64 {'control accepted' if it[-1] is None else 'wrong one refused'}: {about}, {it[0]}" for l in lists for it in getattr(prove, l)]
+
+
+def listed_step(prove, kind, name):
+    """The step of a row of one of LISTS, as `several` gives it."""
+    function, listed = LISTS[kind]
+    row, = [it for it in getattr(prove, listed) if it[0] == name]
+    return f"arm64 {'control accepted' if row[-1] is None else 'wrong one refused'}: {SEVERAL[function][0]}, {name}"
 
 
 def controls_of(prove):
@@ -500,6 +534,7 @@ def darwin_step(name):
 
 def darwin_weight(name):
     """Seconds on an M1: 22 for a row, and 26 where the writer of the file changes."""
+    if seconds := timed("darwin-wrong", name): return seconds
     if name == "alarms": return 30
     its = darwin_rows()
     return 26 if (its["controls"].get(name) or its["wrong"][name])[0].startswith("image/") else 22
@@ -508,9 +543,11 @@ def darwin_weight(name):
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
     if kind == "darwin-wrong": return split(darwin_names(), GROUPS[kind], darwin_weight)[int(number) - 1]
-    if kind in ("x86-all", "x86-tests", "x86-shared"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
+    if kind == "x86-long": return [c for c in LONG[int(number) - 1:int(number)] if c in prove.THEOREMS]
+    if kind == "x86-shared": return split([c for c in prove.THEOREMS if c not in LONG], GROUPS[kind], lambda c: timed(kind, c) or guess(prove, c))[int(number) - 1]
+    if kind in ("x86-all", "x86-tests"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
     if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: weight_of(prove, c))[int(number) - 1]
-    return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
+    return split(list(prove.THEOREMS), GROUPS[kind], lambda c: timed("arm64", c) or SECONDS.get(c, 60))[int(number) - 1]
 
 
 def asked(text):
@@ -527,7 +564,7 @@ def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"])), *own_checks.JOBS],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
-           "shared": ["x86-ground", *(f"x86-shared-{i + 1}" for i in range(GROUPS["x86-shared"]))],
+           "shared": ["x86-ground", *(f"{k}-{i + 1}" for k in ("x86-long", "x86-shared") for i in range(GROUPS[k]))],
            "x86-tests": ["x86-ground", *(f"x86-tests-{i + 1}" for i in range(GROUPS["x86-tests"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
@@ -549,12 +586,12 @@ def steps_of(job):
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")] + (own_checks.mac_steps() if job == "arm64-ground" else [])
-    if re.search(r"-(theorems|all|tests|shared)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
+    if re.search(r"-(theorems|all|tests|shared|long)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = controls_of(prove)
         its = group(prove, job)
-        found = [said_accepted(prove, n) if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
-        for kind, name in its: found += several(prove, name) if kind == "several" else []
+        found = [said_accepted(prove, n) if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several" and k not in LISTS]
+        for kind, name in its: found += several(prove, name) if kind == "several" else [listed_step(prove, kind, name)] if kind in LISTS else []
         if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
@@ -583,13 +620,14 @@ def script_theorems(its, job):
     """O3's are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
     crates = its.theorems_needed()
     if job == "o3-theorems": return crates
-    rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: guess(its.prove, c))
+    rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: timed("quick", c) or guess(its.prove, c))
     return [["flat"], *rest][int(job.split("-")[-1]) - 1]
 
 
 def script_weight(its, kind, variant):
     """A guess. One that `theorem` has to refuse, and the control, go through every crate's contracts first, and in Quick
     through `flat`'s theorem."""
+    if seconds := timed(kind, variant[0]): return seconds
     if kind == "o3-wrong": return 5 if (variant[-1] or "").endswith("theorem") else 2
     want = its.refused_by(variant)
     return 16 if want is None or want[1] == "theorem" else 3
@@ -783,7 +821,7 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
 def may_keep(job):
     """Jobs whose steps a later run may take. The wrong variants are taken row by row (`run_rows`), and `recheck` always reads
     all terms."""
-    return re.search(r"-(ground|theorems|all|shared)(-|$)|^x86-tests-", job) is not None
+    return re.search(r"-(ground|theorems|all|shared|long)(-|$)|^x86-tests-", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -846,6 +884,24 @@ def x86_all(prove, Proof, tree, crates, result):
                 if f"x86 {crate} {s}" not in result.has["steps"]: result.step(f"x86 {crate} {s}", "not tried")
             print(f"REFUSED: {crate}: {e}", flush=True)
     if refused: raise prove.Surprise(f"refused, with the reasons in the log: {', '.join(refused)}")
+
+
+def x86_long(prove, Proof, tree, crates, result):
+    """A job `x86-long-N`: what `x86_all` needs of the ground, which is the logic and the interfaces and contracts below the crates, and
+    then the theorems. The steps of the logic and the contracts are `x86-ground`'s, and aren't noted here."""
+    if not crates: return
+    own, threads = Proof(tree, prove.OUT + "/proved"), prove.THREADS
+    own.logic()
+    if prove.JOBS > 1: prove.THREADS = str(max(1, int(prove.THREADS) // 2))
+    def contracts(crate):
+        code, said = own.contracts(crate)
+        if code: raise prove.Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
+    import layers
+    below = list(dict.fromkeys(d for c in crates for d in [*prove.below(c), c]))
+    layers.together([task for d in below for task in ((d + " interface", [e + " interface" for e in prove.below(d)], lambda d=d: own.interface(d)),
+                                                       (d + " contracts", [d + " interface", *(e + " contracts" for e in prove.below(d))], lambda d=d: contracts(d)))], prove.JOBS)
+    prove.THREADS = threads
+    x86_all(prove, Proof, tree, crates, result)
 
 
 def outcome(prove, crate, step, found):
@@ -998,6 +1054,7 @@ class Rows:
         if row == COMMENT: return ["arm64 control accepted: only a comment"]
         kind, name = row.split(" ", 1)
         if kind == "several": return several(self.prove, name)
+        if kind in LISTS: return [listed_step(self.prove, kind, name)]
         first = [said_accepted(self.prove, name) if name in controls_of(self.prove) else f"arm64 wrong one refused: {SINGLE.get(name, name)}"]
         return first + [f"arm64 control accepted: {SINGLE['first_value']}"] * (row == "single first_value")
 
@@ -1018,6 +1075,7 @@ class Rows:
         kind, name = row.split(" ", 1)
         if kind == "single": return name
         if kind == "several": return [getattr(self.prove, l) for l in SEVERAL[name][1] if hasattr(self.prove, l)]
+        if kind in LISTS: return [it for it in getattr(self.prove, LISTS[kind][1]) if it[0] == name]
         listed = {"word": "WRONG_WORDS", "theorem": "WRONG_THEOREMS", "system": "WRONG_SYSTEM", "threads": "WRONG_THREADS"}[kind]
         return [it for it in getattr(self.prove, listed) if it[1 if kind == "threads" else 0] == name]
 
@@ -1281,7 +1339,7 @@ def wrong(prove, tree, todo, result, recorder):
             done.add(m[1]); result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
         elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): done.add(m[1]); result.step(f"arm64 wrong one refused: {about}{m[1]}")
         else: return
-        if row: recorder.done(f"{row} {m[1]}")
+        if row: recorder.done(f"{row if isinstance(row, str) else row[m[1]]} {m[1]}")
     about = row = ""
     prove.run = recorder.wrap(measured(result))
     proof = prove.Proof(tree, prove.OUT + "/proved")
@@ -1302,6 +1360,13 @@ def wrong(prove, tree, todo, result, recorder):
         if system: prove.WRONG_SYSTEM = system; tried("wrong_system", lambda: prove.wrong_system(tree, proof), "WRONG_SYSTEM")
         row = "threads"
         if threads: prove.WRONG_THREADS = threads; tried("wrong_threads", lambda: prove.wrong_threads(), "WRONG_THREADS")
+        for function in SEVERAL:
+            listed = {kind: its_list for kind, (of_function, its_list) in LISTS.items() if of_function == function}
+            row = {name: kind for kind in listed for name in of(kind)}
+            if not row: continue
+            about = SEVERAL[function][0] + ", "
+            for kind, its_list in listed.items(): setattr(prove, its_list, [it for it in getattr(prove, its_list) if it[0] in of(kind)])
+            tried(function, lambda: getattr(prove, function)(tree, proof), *listed.values())
         row = ""
         about = " "  # not wrong_words' any more, so a control with that name is a row's
         for name in SINGLE:
@@ -1547,6 +1612,7 @@ def run(job, out):
             if job.startswith("x86"): Proof = for_x86(prove, kind_of(job)); lay_out_x86(prove, tree)
             if job == "x86-ground": ground(prove, Proof, tree, result)
             elif kind_of(job) in ("x86-all", "x86-tests", "x86-shared"): x86_all(prove, Proof, tree, group(prove, job), result)
+            elif kind_of(job) == "x86-long": x86_long(prove, Proof, tree, group(prove, job), result)
             else:
                 side = job.split("-")[0]
                 found, left_out = {}, prove.parts.left_out

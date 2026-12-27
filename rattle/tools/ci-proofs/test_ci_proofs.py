@@ -1382,6 +1382,100 @@ print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in
         for words in ("std has unproved modules", "the compiler's own tests weren't checked here"): self.assertIn(words, said)
 
 
+class Layout(unittest.TestCase):
+    """How the steps are cut into jobs: times.json and the guesses decide only which job runs what."""
+
+    def arm64_wrong(self, prove):
+        """The steps of all jobs `arm64-wrong`, as the plan lists them."""
+        with unittest.mock.patch.object(ci_proofs, "load", lambda out="/none": prove):
+            return [s for i in range(ci_proofs.GROUPS["arm64-wrong"]) for s in ci_proofs.steps_of(f"arm64-wrong-{i + 1}")]
+
+    def test_every_variant_of_a_list_is_in_one_job(self):
+        prove = ci_proofs.load()
+        steps = self.arm64_wrong(prove)
+        control = "arm64 control accepted: only a comment"
+        self.assertEqual([s for s, n in collections.Counter(steps).items() if n > 1 and s != control], [])
+        # By `several`, which reads every list of a function and knows nothing of LISTS. So a list that LISTS lacks shows here.
+        of_functions = [s for name in ci_proofs.SEVERAL if hasattr(prove, name) for s in ci_proofs.several(prove, name)]
+        self.assertGreater(len(of_functions), 300)
+        self.assertEqual(sorted(set(of_functions) - set(steps)), [])
+        for function in ci_proofs.SPLIT:
+            self.assertEqual(sorted(ci_proofs.SEVERAL[function][1]), sorted(listed for of, listed in ci_proofs.LISTS.values() if of == function))
+            names = [row[0] for listed in ci_proofs.SEVERAL[function][1] for row in getattr(prove, listed)]
+            self.assertEqual(len(names), len(set(names)), function)
+        rows = ci_proofs.Rows("arm64-wrong", prove)
+        self.assertEqual(sorted(s for n in rows.names() for s in rows.steps(n)), sorted(set(steps)))
+
+    def test_a_job_runs_only_its_own_variants_of_a_function(self):
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            os.makedirs(at + "/tree")
+            calls, steps = [], []
+            def wrong_programs(tree, proof):
+                calls.append(([r[0] for r in prove.WRONG_PROGRAMS], [r[0] for r in prove.WRONG_CODE]))
+                for name, *_ in prove.WRONG_PROGRAMS + prove.WRONG_CODE: print(f"refused in there: {name}")
+            prove = types.SimpleNamespace(OUT=at, Surprise=Exception, Proof=lambda *_: None, WRONG_WORDS=[], WRONG_THEOREMS=[], wrong_programs=wrong_programs,
+                                          WRONG_PROGRAMS=[("a", "M"), ("b", "M")], WRONG_CODE=[("c", "M"), ("d", "M")])
+            recorder = ci_proofs.Recorder(None, at + "/tree")
+            with unittest.mock.patch.multiple(ci_proofs, of_order=lambda _: set(), measured=lambda *_: None), contextlib.redirect_stdout(io.StringIO()):
+                ci_proofs.wrong(prove, at + "/tree", ["programs b", "code c"], types.SimpleNamespace(step=lambda name, *_: steps.append(name)), recorder)
+            self.assertEqual(calls, [(["b"], ["c"])])
+            self.assertEqual(steps, ["arm64 wrong one refused: a program, b", "arm64 wrong one refused: a program, c"])
+            self.assertEqual(sorted(recorder.found), ["code c", "programs b"])
+
+    def test_a_time_that_is_missing_or_wrong_drops_nothing(self):
+        prove = ci_proofs.load()
+        x86 = types.SimpleNamespace(THEOREMS={c: [] for c in [*ci_proofs.LONG, "resolve", "rattle", "cli", "macho"]})
+        def cut():
+            ci_proofs.times.cache_clear()
+            theorems = [c for kind in ("x86-long", "x86-shared") for i in range(ci_proofs.GROUPS[kind]) for c in ci_proofs.group(x86, f"{kind}-{i + 1}")]
+            return sorted(set(self.arm64_wrong(prove))), sorted(theorems), sorted(n for i in range(ci_proofs.GROUPS["darwin-wrong"]) for n in ci_proofs.group(None, f"darwin-wrong-{i + 1}"))
+        try:
+            with tempfile.TemporaryDirectory() as at:
+                measured = cut()
+                self.assertEqual(measured[1], sorted(x86.THEOREMS))  # each in one job
+                self.assertEqual(measured[2], sorted(ci_proofs.darwin_names()))
+                for text in (None, "not json", "[1]", json.dumps({"arm64-wrong": {"no such row": 1e9}, "x86-shared": {"gone": 1}})):
+                    if text is not None: put(at + "/times.json", text)
+                    with unittest.mock.patch.object(ci_proofs, "TIMES_AT", at + "/times.json"): self.assertEqual(cut(), measured, text)
+        finally: ci_proofs.times.cache_clear()
+
+    def test_the_long_theorems_have_jobs_of_their_own(self):
+        self.assertLessEqual(set(ci_proofs.LONG), set(ci_proofs.the_shared()))
+        workflow = text_of(ci_proofs.REPO + "/.github/workflows/ci-proofs.yml")
+        job = workflow[workflow.index("\n  x86-long:\n"):workflow.index("\n  x86-shared:\n")]
+        self.assertIn("needs: [plan, build]\n", job)
+        self.assertNotIn("ground", job.replace("with the grounds", ""))
+        self.assertIn(" x86-long,", workflow[workflow.index("\n  verdict:\n"):])
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            commands, _ = played("x86-long-1", at + "/out", JOBS="3", THREADS="4", **stand_in_tools(at))
+            named = lambda step: [c[c.index("--crate-name") + 1] for c in commands if c[0] == step]
+            self.assertEqual(named("theorem"), [ci_proofs.LONG[0]])
+            self.assertEqual(named("typing"), [ci_proofs.LONG[0]])
+            self.assertIn(ci_proofs.LONG[0], named("contracts"))
+            self.assertEqual(len(named("contracts")), len(set(named("contracts"))))
+            self.assertEqual(sorted(named("contracts")), sorted(named("interface")))
+            self.assertTrue(named("logic"))
+            result, = results_of(at + "/out")
+            self.assertEqual(sorted(result["steps"]), sorted(f"x86 {ci_proofs.LONG[0]} {s}" for s in ("theorem", "typing")))
+            self.assertTrue(result["finished"])
+
+    def test_the_times_of_a_run(self):
+        import times
+        results = [{"job": "x86-long-1", "commands": [["a theorem", 0, 10.4, 1, 1], ["a typing", 0, 2, 1, 1], ["a contracts", 0, 99, 1, 1]]},
+                   {"job": "x86-shared-2", "commands": [["b theorem", 0, 5, 1, 1]]},
+                   {"job": "arm64-wrong-1", "commands": [], "rows": {"kind": "arm64-wrong", "seconds": {"word x": 3}}},
+                   {"job": "arm64-wrong-2", "commands": [], "rows": {"kind": "arm64-wrong", "seconds": {"word x": 7.6, "word y": 1}}}]
+        with tempfile.TemporaryDirectory() as at:
+            for r in results:
+                os.makedirs(f"{at}/results/result-{r['job']}")
+                put(f"{at}/results/result-{r['job']}/{r['job']}.json", json.dumps(r))
+            put(at + "/times.json", json.dumps({"x86-shared": {"old": 4, "b": 1}}))
+            with contextlib.redirect_stdout(io.StringIO()): times.main(at + "/results", at + "/times.json")
+            self.assertEqual(json.loads(text_of(at + "/times.json")), {"arm64-wrong": {"word x": 8, "word y": 1}, "x86-shared": {"a": 12, "b": 5, "old": 4}})
+
+
 class World:
     """A small tree of crates and a script with rows, for part `o3`: `low`, `mid` on it, and `other` beside them."""
     ROWS = [("a change in mid", "mid", "mid"), ("another in mid", "mid", "mid"), ("a change in other", "other", "other"), ("another in other", "other", "other")]
