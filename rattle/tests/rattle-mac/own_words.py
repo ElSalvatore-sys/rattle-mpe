@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""own_words.py PROGRAM...: no word of a built program's own code is an SVC.
+"""own_words.py PROGRAM...: no word of a built program's own code is an SVC. A sanity check.
 
-`MacQuiet` (arm64/darwin/specs/MacAssumed.antt) assumes that macOS is asked for nothing at a word of the program's code,
-other than its two traps. That is false of an SVC: there the kernel is asked. A program reaches the kernel only through
-libSystem, whose code is not in the file. This looks at everything in the Mach-O file that is mapped to run. A constant
-in them that reads as an SVC would fail this too."""
+`MacQuiet` (arm64/darwin/specs/MacAssumed.antt) assumes that macOS is asked for nothing at a word of the program's code
+that the model decodes, other than its two traps. An SVC, where the kernel is asked, decodes to no instruction, so the
+assumption says nothing of it, and no theorem rests on this script. A program reaches the kernel through libSystem, whose
+code is not in the file. This looks at everything in the Mach-O file that is mapped to run. A constant in them that reads
+as an SVC would fail this too."""
 import struct
 import sys
 
