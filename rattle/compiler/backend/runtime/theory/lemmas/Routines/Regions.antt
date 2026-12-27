@@ -10,12 +10,12 @@ from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use Core
 from Rattle.assembler.types use Rdi, Rdx, Rsi
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbols
-from Rattle.runtime_theory.specs.Built use IsBuilt, settings_address
+from Rattle.runtime_theory.specs.Built use IsBuilt, settings_address, locals_size
 from Rattle.runtime_theory.specs.Lemmas.Asking use
     IsWaiting, asks, asks_linux, asks_reading, gets, gets_reading, joins, on_answer, on_result
 from Rattle.runtime_theory.specs.Lemmas.Bridge use At, Implies, shows_itself
 from Rattle.runtime_theory.specs.Lemmas.Locking use at_swap, clears, defaults, releases
-from Rattle.runtime_theory.specs.Lemmas.Regions use HasLocalsOnTop
+from Rattle.runtime_theory.specs.Lemmas.Regions use HasLocalsOnTop, IsStack
 from Rattle.runtime_theory.specs.Lemmas.Requests use Goal, Returning
 from Rattle.runtime_theory.specs.Lemmas.Runs use Runs, Site
 from Rattle.runtime_theory.specs.Lemmas.Simple use is_advice, needs_no_advice
@@ -42,6 +42,7 @@ from RattleMemory.Memory use pointer_into
 from RattleThreads.Build use
     ArePages, Build, IsRegion, Region, guarded_by, kept_at, past_guard, region_in
 from RattleThreads.Kernel use maps, unmaps
+from RattleThreads.Proofs.Guards use raised_is
 from RattleThreads.Stubs use
     Closes, Condition, DoesMap, DoesSpawn, GivesBack, HandsOver, HasImage, IsAtLock, Knowledge,
     MakesRoom, MakesRoomWith, MapsRegion, OnResult, Releases, Requests, Reuses, RunsWithin,
@@ -274,8 +275,54 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                       (Closes build region known Routine.spawn arguments start guard invocation new)
                       cpu)
 
+      -- It keeps nothing below a stack, so a region's stack starts where its pages do.
+      start_is : (new : Range) → (region_in build new).stack.start ≡ new.start
+      start_is new =
+          let none : build.host.below ≡ 0 =
+              omega only (build.host.below_fits, built.closes_nothing) in
+          omega only (none, (raised_is build build.host.below new).0)
+
+      at_start : (new : Range)
+          → IsStack (stack_of built (region_in build new))
+          → IsStack (record (stack_of built (region_in build new)) { base = new.start })
+      at_start new usable =
+          subst
+            (λ start. IsStack (record (stack_of built (region_in build new)) { base = start }))
+            (start_is new) usable
+
+      -- The routine starts the thread on a stack that begins with the pages. That is the region's stack.
+      on_its_stack : (new : Range) {from : ℕ} {s : Core}
+          → Runs build.host.image scratch scratch
+              (IsCloning build.host.image linked (defaults built) scratch first
+                (record (stack_of built (region_in build new)) { base = new.start }))
+              from s
+          → Runs build.host.image scratch scratch
+              (IsCloning build.host.image linked (defaults built) scratch first
+                (stack_of built (region_in build new)))
+              from s
+      on_its_stack new {from} {s = s} runs =
+          subst
+            (λ start.
+              Runs build.host.image scratch scratch
+                (IsCloning build.host.image linked (defaults built) scratch first
+                  (record (stack_of built (region_in build new)) { base = start }))
+                from s)
+            (sym (start_is new)) runs
+
+      locals_end_stack : (new : Range)
+          → end_of (region_in build new).stack + locals_size linked ≡ new.size + new.start
+          → (region_in build new).locals ≡ end_of (region_in build new).stack
+      locals_end_stack new fits =
+          let none : build.host.below ≡ 0 =
+              omega only (build.host.below_fits, built.closes_nothing) in
+          let up = raised_is build build.host.below new in
+          omega only (fits, built.has_locals, none, up)
+
       on_top : (new : Range) → HasLocalsOnTop linked (stack_of built (region_in build new))
-      on_top _ = (rw built.has_align.0, built.has_align.1)
+      on_top _ =
+          let none : build.host.below ≡ 0 =
+              omega only (build.host.below_fits, built.closes_nothing) in
+          (rw (none, built.has_align.0), built.has_align.1)
 
       maps_region : {readable : ℕ → Bool} {pc : ℕ} {s : Core}
           → Implies readable
@@ -311,8 +358,9 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                     (on_result built (pos address) _ mapping
                       λ word pc s is_word is_address mapped.
                         starts_thread new is_new pc s (
-                          (rw (sign_of word is_word (pos address) is_address).0 at mapped).succeeded
-                            _ _ sizes.1 sizes.0.0 (on_top new)))))
+                          on_its_stack new
+                            ((rw (sign_of word is_word (pos address) is_address).0 at mapped).succeeded
+                              _ _ sizes.1 (at_start new sizes.0.0) (on_top new))))))
             registers shows)
 
       takes : {IfEmpty : Goal} (index : ℕ) (Else : Condition build)
@@ -341,11 +389,13 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                   let sizes = stack_fits built new is_new in
                   (count, omega only built.has_locals,
                     omega only (is_new.3, built.least_region_size, built.has_locals),
-                    clears built _ (hands_over new is_new) count _
+                    rw (locals_end_stack new sizes.1) (clears built _
+                      (λ pc s runs. hands_over new is_new pc s (on_its_stack new runs)) count _
                       (omega only (is_new, sizes.1, built.has_locals)) next last
                       (after.1 (λ never. omega only (never, is_new.1)) count
-                        (omega only built.has_locals) _ _ sizes.1 sizes.0.0 (on_top new))
-                      registers shows))
+                        (omega only built.has_locals) _ _ sizes.1 (at_start new sizes.0.0)
+                        (on_top new))
+                      registers shows)))
 
       abbrev MapsNew : Condition build
       MapsNew = MapsRegion build region known Routine.spawn arguments start invocation asked
