@@ -309,7 +309,8 @@ the same at every call. Not measured on a Mac.
 `stack_of` says which range holds the stack that an SP is on. It is a parameter of the theorem that its reader chooses, and
 nothing proves it of a run: meant is the range that macOS gave the thread (`pthread_get_stackaddr_np`,
 `pthread_get_stacksize_np`), and an empty range for an SP on no thread's stack. A wrong choice makes a premise false of
-macOS, and then the theorem says nothing. With the main stack alone, as it was until 27 December, the premise
+macOS, and then the theorem says nothing. The empty range everywhere makes the clauses speak of the main stack only, which
+goes only with a kernel that gives no new thread. With the main stack alone, as it was until 27 December, the premise
 `new_stack_has_room` said that every new thread's stack is inside the main one, which is false of macOS.
 
 Assumed of `dyld` (`MacAssumed.file_off_stack`, `mac_program_follows`): the main stack that it gives holds no byte of a page
@@ -322,6 +323,10 @@ or below 2^46 (`program_is_low`, beside `loaded`; before, a field of `MacAssumed
 macOS.
 
 ## What `mac_program_follows`'s conclusion doesn't say (27 December)
+
+In one sentence, the hole that is left: a program whose own code does nothing but what the start does when it gives up
+(or comes back to where it began) is not told apart from a start that hasn't finished, so for such a run the theorem says
+nothing about the source.
 
 - **That the start gets to `main`.** A run may be in the start for ever, inside the `write` of a refusal (the fair form).
 - **That a run which hasn't got to `main` is away from `main`'s instructions.** The two outcomes for such a run
