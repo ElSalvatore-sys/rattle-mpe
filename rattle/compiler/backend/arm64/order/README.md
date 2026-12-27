@@ -117,7 +117,7 @@ the code with the gates has no race if the code without them has none, in such t
 the system answers 0; it touches no memory of the program. The second is one plain write of any 8 bytes, the new thread's ID, at the
 address that the caller passed in X0, also where the start is refused. The system may write the ID at any time during the call, so the
 new thread may not rely on it, and a program that reads it without an order of its own has a race. The call here is the one with no
-attributes (X1 null), which the runtime makes; with attributes it would read them, and `no_attributes` rules that out.
+attributes (X1 null), which the runtime makes; with attributes it would read them, which the words don't say; the process accepts only NULL, so a safe program makes no other call.
 
 **For the author of a program,** `NoRaces` of the code with gates means: there is no race when the threads take turns, where a new
 thread does nothing before the call that starts it. What a thread stored plainly before the call, the new one may load plainly. What it
@@ -132,12 +132,12 @@ the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 | Premise | What it says | Who shows it |
 |---|---|---|
 | `IsRun`, `HasEvents`, `IsFormed`, `IsAllowed`, a `size` | the graph is that of a run of the words, the rules allow it, and it ends | this is the run that the theorem is about |
-| `is_known`, `is_dependency` | whether an access, or a dependency, is there | as in `ByWords` |
+| `deps` (`HasWordsDependencies`) | every dependency that the words have is among the graph's `depends` | the processor's manual: a value can't reach a store's address, data or condition without one |
+| the steps of each thread, by number (`is_known`; `count` in `source_theorem`) | which steps there are | every run that ends |
+| `asked_for` in `FromRun` | a granted `pthread_create` starts a thread that runs the routine in X2 with the argument in X3 | `pthread_create(3)` |
 | `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
 | `child_begins` in `FromRun` | a started thread begins at `DMB ISH` | the same |
 | `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
-| `no_attributes` in `FromRun` | each call of `pthread_create` passes no attributes: X1 is null | the runtime's words (`start_pthread` in `pushed.rt` passes NULL, and darwin's `PthreadCreate` accepts nothing else), which aren't joined to a run yet |
-| `never_first` in `FromRun` | no start gives the number of the first thread | an assumption about macOS |
 | `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
 | `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from a safe source, by the theorem below |
 
