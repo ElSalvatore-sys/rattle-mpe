@@ -8,7 +8,7 @@ from Rattle.assembler.specs.Assembler use
     InAForm, Is, JumpsFar, Label, LoadsFar, Placement, RefersTo, RefersToAddress, from_far, from_near,
     label_address
 from Rattle.assembler.specs.Follows use
-    AllPass, Allows, HasExecuted, Quietly, Runs, advances, core_of, settles, waits
+    AllPass, Allows, HasExecuted, Quietly, Runs, advances, core_of, settles, waits, CanGo, Lands
 from Rattle.assembler.specs.Instructions use
     Call, Condition, FarCall, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, R10, R11, R12, R13, R14, R15, R8, R9,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, RelativeOp, Rsi, Rsp, Xmm
@@ -259,13 +259,13 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
 
   pub run_counted : {i : Instruction}
       → Is i at from to
-      → CanExecute i to s
+      → CanGo runner.setting.image i to s
       → Allows (rights_of w) (access_of i s)
       → ((result : ℕ)
           → MayGive i s result
           → From (after_an_instruction goal) w (destination i to s) (execute i to result s))
       → From goal w from s
-  run_counted {i} code can_execute is_allowed rest = record {
+  run_counted {i} code can_go is_allowed rest = record {
     reaches = λ registers steps count shows counts. assumes λ valid.
         let (may_run, goes) =
           runner.follows.executes runner.setting.image at (may_read w)
@@ -273,33 +273,33 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             runner.has_code code shows valid.0.has_bytes
             valid.0.has_image
             (λ address n found. grind_qf only found)
-            can_execute is_allowed in
+            can_go is_allowed in
         by_instruction may_run λ cpu went.
           finish_steps rest cpu steps count counts (goes cpu went);
   }
 
   pub run_any : {i : Instruction}
       → Is i at from to
-      → CanExecute i to s
+      → CanGo runner.setting.image i to s
       → Allows (rights_of w) (access_of i s)
       → ((result : ℕ)
           → MayGive i s result
           → From goal w (destination i to s) (execute i to result s))
       → From goal w from s
-  run_any code can_execute is_allowed rest =
-      run_counted code can_execute is_allowed
+  run_any code can_go is_allowed rest =
+      run_counted code can_go is_allowed
         λ result may_give. forget_instruction (rest result may_give)
 
   -- For an instruction that has only one result. The equation holds by `refl`.
   pub run : {i : Instruction}
       → Is i at from to
-      → CanExecute i to s
+      → CanGo runner.setting.image i to s
       → Allows (rights_of w) (access_of i s)
       → ◌≡◌ {A = ℕ → Core} (λ result. execute i to result s) (λ _. execute i to 0 s)
       → From goal w (destination i to s) (execute i to 0 s)
       → From goal w from s
-  run {i} code can_execute is_allowed is_fixed rest =
-      run_any code can_execute is_allowed λ result _.
+  run {i} code can_go is_allowed is_fixed rest =
+      run_any code can_go is_allowed λ result _.
         subst⁻¹ (λ (f : ℕ → Core). From goal w (destination i to s) (f result)) is_fixed rest
 
   pub run_jump : {target : ℕ}
@@ -308,7 +308,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
       → From (after_an_instruction goal) w target s
       → From goal w from s
   run_jump (offset, record { is_far = true; code = code }, lands) is_low rest =
-      run_counted code (subst⁻¹ IsUserAddress lands is_low) tt λ _ _. same_address (sym lands) rest
+      run_counted code (subst⁻¹ IsUserAddress lands is_low, runner.far_lands _ at _ _ runner.has_code code) tt λ _ _. same_address (sym lands) rest
   run_jump (offset, record { is_far = false; code = code }, lands) is_low rest =
       run_counted code (subst⁻¹ IsUserAddress lands is_low) tt λ _ _. same_address (sym lands) rest
 
@@ -332,7 +332,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
 
       in_form : InAForm (JumpIf c) offset at from to → From goal w from s
       in_form (record { is_far = true; code = code }) =
-          run code (subst⁻¹ IsUserAddress lands is_low, known) tt refl goes_on
+          run code ((subst⁻¹ IsUserAddress lands is_low, known), runner.far_lands _ at _ _ runner.has_code code) tt refl goes_on
       in_form (record { is_far = false; code = code }) =
           run code (subst⁻¹ IsUserAddress lands is_low, known) tt refl goes_on
 
@@ -345,7 +345,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
       → From (after_an_instruction goal) w target s
       → From goal w from s
   run_taken (offset, record { is_far = true; code = code }, lands) is_low known holds rest =
-      run_counted code (subst⁻¹ IsUserAddress lands is_low, known) tt
+      run_counted code ((subst⁻¹ IsUserAddress lands is_low, known), runner.far_lands _ at _ _ runner.has_code code) tt
         λ _ _. same_address (sym (ap (λ taken. cond taken (displace to offset) to) holds ∙ lands)) rest
   run_taken (offset, record { is_far = false; code = code }, lands) is_low known holds rest =
       run_counted code (subst⁻¹ IsUserAddress lands is_low, known) tt
@@ -484,9 +484,11 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
   run_jump_far : {from to : ℕ} {s : Core}
       → JumpsFar target at from to
       → IsUserAddress target
+      → Lands runner.setting.image target
       → From (after_an_instruction goal) w target (set_register Rax target s)
       → From goal w from s
-  run_jump_far far is_low rest = run_load_far far.first (run_counted far.rest is_low tt λ _ _. rest)
+  run_jump_far far is_low may_land rest =
+      run_load_far far.first (run_counted far.rest (is_low, may_land) tt λ _ _. rest)
 
   mod _ {from to : ℕ} {s : Core} where
     pub run_load_address : {r : Register}
@@ -504,46 +506,50 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
     pub run_jump_out :
         RefersToAddress Jump target at from to
         → IsUserAddress target
+        → Lands runner.setting.image target
         → ((junk : ℕ) → From (after_an_instruction goal) w target (set_register Rax junk s))
         → From goal w from s
-    run_jump_out (from_near near) is_low rest =
+    run_jump_out (from_near near) is_low _ rest =
         run_jump near is_low (same_core (set_register-own Rax s) (rest _))
-    run_jump_out (from_far far) is_low rest =
+    run_jump_out (from_far far) is_low may_land rest =
         run_jump far.leaves (starts_low far.goes_on.first)
-          (forget_instruction (run_jump_far far.goes_on is_low (rest target)))
+          (forget_instruction (run_jump_far far.goes_on is_low may_land (rest target)))
 
     pub run_branch_out : {c : Condition}
         → RefersToAddress (JumpIf c) target at from to
         → IsUserAddress target
+        → Lands runner.setting.image target
         → is_known c s.flags ≡ true
         → (test c s.flags ≡ true → (junk : ℕ) → From goal w target (set_register Rax junk s))
         → (test c s.flags ≡ false → From goal w to s)
         → From goal w from s
-    run_branch_out (from_near near) is_low known taken not_taken =
+    run_branch_out (from_near near) is_low _ known taken not_taken =
         run_branch near is_low known (λ holds. same_core (set_register-own Rax s) (taken holds _))
           not_taken
-    run_branch_out (from_far far) is_low known taken not_taken =
+    run_branch_out (from_far far) is_low may_land known taken not_taken =
         run_branch far.leaves (starts_low far.goes_on.first) known
-          (λ holds. run_jump_far far.goes_on is_low (forget_instruction (taken holds target)))
+          (λ holds. run_jump_far far.goes_on is_low may_land (forget_instruction (taken holds target)))
           not_taken
 
     pub run_call :
         RefersToAddress Call target at from to
         → IsUserAddress target
+        → Lands runner.setting.image target
         → 8 ≤ s.register Rsp
         → AllPass (is_writable runner.setting w.memory w.touched) (range (s.register Rsp - 8) 8)
         → ((junk : ℕ)
             → From (after_an_instruction goal) w target (push to (set_register Rax junk s)))
         → From goal w from s
-    run_call (from_near (offset, record { is_far = true; code = code }, lands)) is_low has_room is_allowed rest =
+    run_call (from_near (offset, record { is_far = true; code = code }, lands)) is_low _ has_room is_allowed rest =
+        run_counted code ((subst⁻¹ IsUserAddress lands is_low, has_room), runner.far_lands _ at _ _ runner.has_code code)
+          is_allowed
+          λ _ _.
+            same_address (sym lands) (same_core (ap (push to) (set_register-own Rax s)) (rest _))
+    run_call (from_near (offset, record { is_far = false; code = code }, lands)) is_low _ has_room is_allowed rest =
         run_counted code (subst⁻¹ IsUserAddress lands is_low, has_room) is_allowed
           λ _ _.
             same_address (sym lands) (same_core (ap (push to) (set_register-own Rax s)) (rest _))
-    run_call (from_near (offset, record { is_far = false; code = code }, lands)) is_low has_room is_allowed rest =
-        run_counted code (subst⁻¹ IsUserAddress lands is_low, has_room) is_allowed
-          λ _ _.
-            same_address (sym lands) (same_core (ap (push to) (set_register-own Rax s)) (rest _))
-    run_call (from_far far) is_low has_room is_allowed rest = by_stub far.leaves
+    run_call (from_far far) is_low may_land has_room is_allowed rest = by_stub far.leaves
       where
         lands_there : {offset : ℕ}
             → displace to offset ≡ far.stub
@@ -551,11 +557,12 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         lands_there lands =
             same_address (sym lands) (
               forget_instruction (
-                run_jump_far far.goes_on is_low (same_core (pushes_first to target s) (rest target))))
+                run_jump_far far.goes_on is_low may_land (same_core (pushes_first to target s) (rest target))))
 
         by_stub : RefersTo Call far.stub at from to → From goal w from s
         by_stub (_, record { is_far = true; code = code }, lands) =
-            run_counted code (subst⁻¹ IsUserAddress lands (starts_low far.goes_on.first), has_room)
+            run_counted code
+              ((subst⁻¹ IsUserAddress lands (starts_low far.goes_on.first), has_room), runner.far_lands _ at _ _ runner.has_code code)
               is_allowed λ _ _. lands_there lands
         by_stub (_, record { is_far = false; code = code }, lands) =
             run_counted code (subst⁻¹ IsUserAddress lands (starts_low far.goes_on.first), has_room)
