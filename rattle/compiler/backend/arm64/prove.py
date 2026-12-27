@@ -1489,6 +1489,26 @@ WRONG_MACOS = [
          "wide_slot t s = s")], "Sourced"),
     ("a byte that no store wrote ends as 0", "darwin/lemmas/Sourced.antt", [
         ("→ (run its_words ram turns).memory a ≡ ram a", "→ (run its_words ram turns).memory a ≡ 0")], "Sourced"),
+    # What a thread asked of the system, call by call (`thread_heard`), and what two threads of a schedule wrote (`Written`).
+    ("a step past those that ran is counted", "darwin/lemmas/Sourced.antt", [
+        ("((n : ℕ) → n < count → r.ran t n)", "((n : ℕ) → n ≤ count → r.ran t n)")], "Sourced"),
+    ("a thread is told one step more than is counted", "darwin/lemmas/Sourced.antt", [
+        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (suc count))")], "Sourced"),
+    ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
+        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
+    ("a write wrote all of its buffer", "darwin/lemmas/RunSaid.antt", [
+        ("= cond (eqb file fd) (take count bytes) []\nwritten_by", "= cond (eqb file fd) bytes []\nwritten_by")], "RunSaid"),
+    ("a thread's calls are told with the newest first", "darwin/lemmas/RunSaid.antt", [
+        ("upto said (suc n) = upto said n ++ said n", "upto said (suc n) = said n ++ upto said n")], "RunSaid"),
+    ("a thread's call is left out", "darwin/lemmas/RunSaid.antt", [
+        ("upto said (suc n) = upto said n ++ said n", "upto said (suc n) = upto said n")], "RunSaid"),
+    ("the two threads of the schedule wrote each other's bytes", "darwin/lemmas/Written.antt", [
+        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4 ]"),
+        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 24, 4 ]")], "Written"),
+    ("the bytes of a write are in the wrong order", "darwin/lemmas/Written.antt", [
+        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4, 24 ]")], "Written"),
+    ("a write in part wrote its whole buffer", "darwin/lemmas/Written.antt", [
+        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 4, 0 ]")], "Written"),
     ("the example's new thread begins with SP off 16 bytes", "order/lemmas/Handed.antt", [
         ("start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }",
          "start (suc zero) = record blank { pc = 20; sp = 8; x = λ n. cond (eqb n 0) 64 0; }")], "HandedStarts"),
@@ -1554,18 +1574,18 @@ WRONG_MACOS = [
         apart = apart;""")], "Kept"),
     ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
         ("""        → ThreadsChain first last labels steps
-    threads_chain_from_dyld fresh steps""", """        → {others : List Label}
+    threads_chain_from_dyld loaded_low room_low fresh steps""", """        → {others : List Label}
         → ProcessSteps (start_host quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first others last
         → ThreadsChain first last labels steps
-    threads_chain_from_dyld fresh steps other"""),
-        ("      follows = follows_at (threads_from_dyld fresh steps);", "      follows = follows_at (threads_from_dyld fresh other);")], "AtMainThreads"),
+    threads_chain_from_dyld loaded_low room_low fresh steps other"""),
+        ("      follows = follows_at loaded_low room_low (threads_from_dyld fresh steps);", "      follows = follows_at loaded_low room_low (threads_from_dyld fresh other);")], "AtMainThreads"),
     ('the joined theorem: only a comment in `Bridged`', 'darwin/lemmas/Bridged.antt', [('-- A word written again where it stands changes nothing.', '-- A word written again where it stands changes nothing at all.')], None),
     ('the joined theorem: the run follows the source whatever page its start wrote', 'darwin/lemmas/Bridged.antt', [('(λ now booted. booted.at_main.page ≤ declared.config.stack_size → FollowsSource', '(λ now booted. FollowsSource')], 'Bridged'),
     ('the joined theorem: the bound is any page the start may write', 'darwin/lemmas/Bridged.antt', [('booted.at_main.page ≤ declared.config.stack_size → FollowsSource', 'booted.at_main.page ≤ 2 ^ 40 → FollowsSource')], 'Bridged'),
     ('the joined theorem: prepared for any page the start may write, for threads', 'darwin/lemmas/Bridged.antt', [('          (abi_for (darwin_chip quiet) interface) the_host it now)\n        → booted.at_main.page ≤ declared.config.stack_size\n', '          (abi_for (darwin_chip quiet) interface) the_host it now)\n        → booted.at_main.page ≤ 2 ^ 40\n')], 'Bridged'),
     ('the joined theorem: prepared where the kernel serves nothing', 'darwin/lemmas/Bridged.antt', [('kernel_over resumes forks = record { service_at = macos.service_at;', 'kernel_over resumes forks = record { service_at = λ _. none;')], 'Bridged'),
     ("the joined theorem: a run from any process, not from `dyld`'s", 'darwin/lemmas/Bridged.antt', [('pub built_run_from_dyld :\n          {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}\n          → {labels : List Label}\n          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it first', 'pub built_run_from_dyld :\n          {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}\n          → {labels : List Label}\n          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it last')], 'Bridged'),
-    ('the joined theorem: threads of a run from any process', 'darwin/lemmas/Bridged.antt', [('pub built_threads_from_dyld :\n          {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}\n          → {labels : List Label}\n          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it first', 'pub built_threads_from_dyld :\n          {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}\n          → {labels : List Label}\n          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it last')], 'Bridged'),
+    ('the joined theorem: threads of a run from any process', 'darwin/lemmas/Bridged.antt', [('pub built_threads_from_dyld :\n          (readable_low : (address : ℕ) → readable address ≡ true → address < 2 ^ 47) → {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}\n          → {labels : List Label}\n          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it first', 'pub built_threads_from_dyld :\n          (readable_low : (address : ℕ) → readable address ≡ true → address < 2 ^ 47) → {first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}\n          → {labels : List Label}\n          → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it last')], 'Bridged'),
     ('the end theorem: only a comment in `Bridged`', 'darwin/lemmas/Bridged.antt', [('-- The sizes that a run can have.', '-- The sizes that any run can have.')], None),
     ('the end theorem: no run has less than two pages of stack', 'darwin/lemmas/Bridged.antt', [('        → (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =', '        → (32768 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =')], 'Bridged'),
     ('the end theorem: the source follows at the smallest stack, whatever the run has', 'darwin/lemmas/Bridged.antt', [('× FollowsSource the_host (ran locals_size booted.at_main.page)', '× FollowsSource the_host (ran locals_size 16384)')], 'Bridged'),

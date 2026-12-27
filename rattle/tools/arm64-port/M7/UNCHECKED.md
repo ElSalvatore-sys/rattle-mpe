@@ -107,6 +107,25 @@ run started. Not covered: a program whose own C code (or a C library it links) s
 libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
 which the thread model hasn't).
 
+**What the theorem says of the run's output** (`InSource.thread_heard`, `unnamed_silent` and `others_silent` in
+`arm64/darwin/lemmas/Sourced.antt`). For each thread that the source has a number for, the trace of that number has, in the
+thread's order, the calls of `write` and `read` that the thread made in the run: the file, address and size of the registers at the
+call, the bytes that the call's own loads read, and the run's answer. A thread without a number asks for no byte. That every
+load of those calls read what the turns have there follows from the premises that were there (`no_race`); nothing is added.
+`arm64/darwin/lemmas/Written.antt` shows what that promise computes to on a schedule of two threads that write, one in part;
+that the theorem's premises can be met by a built program is `guard_turns`', which is not instantiated on that file.
+
+- **Assumed of the word:** that macOS returned that count, and read exactly those bytes (and, of `read`, stored the bytes
+  that the process received).
+- A call that has begun but isn't finished when the run ends is no step that ran: it isn't counted and isn't on the trace,
+  though the system may have written some of its bytes. Of the steps that ran, only calls of length 0 after a thread's last
+  turn are left out.
+- Not said: the order in which the calls of different threads reach the kernel; anything of the exit status; of a program
+  with threads that reports, or calls `writev` and the like, nothing (they have no word of this kind).
+- What is shown of the run's accesses is that every load reads what it read in the real run. The ABA case (a byte written
+  twice with the same value between), Arm's order among atomic operations and the kernel's real order between threads are
+  not shown.
+
 `StartsAsAsked` is asked only of turns in which each thread runs after the call that starts it (`Starts`, as `no_race` is). Until
 2026-12-26 it was asked of every `Allowed` turns, and those let a thread run before its start. What holds of every turns holds of
 the gated ones (`starts_gated`), so no program that met the old premise is lost.
@@ -438,7 +457,21 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - The memory model is our own rendering of Arm's rules, and is trusted.
 - `words_are`, beside the theorem in `MacFollows.antt`, says that the words that it speaks of (`word_at`) are the built
   program's.
-- Nothing is said of what is written or of the exit status (M7.8).
+- Of what is written, `InSource.heard` says that the model process's trace holds what the turns of the words ask, and
+  `shown` that the source has a run with that trace. What it doesn't say (M7.8):
+  - **No lemma yet ties those turns' calls to the run's own, thread by thread:** that each thread's entries are the calls
+    that it made, none missing or added, with its registers at the call, the bytes that the call read, and the count or
+    error that it got. That the count and error are what macOS returned is assumed of the call's word.
+  - The order is one that the turns allow, in which every load reads what it read in the run. It isn't the order in which
+    the system took the calls. Where two stores wrote the same value, which one a load came after isn't fixed, and Arm's
+    order of atomic accesses (`not_ob`) isn't carried over to these turns.
+  - A request records the whole buffer that was asked for: after a partial write only the first bytes, as many as the
+    count, were written, and after a failed one none. For `read` the reply holds all the bytes asked for, as the word
+    stores them, not only as many as the count.
+  - A call of length 0 after which its thread has no turn isn't in the trace, and a run is followed only as far as the
+    words go (above).
+  - Nothing shows these two on a concrete program yet.
+- Nothing is said of the exit status (M7.8).
 - No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
   shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
 
