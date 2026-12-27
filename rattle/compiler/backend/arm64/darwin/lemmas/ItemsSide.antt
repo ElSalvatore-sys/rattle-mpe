@@ -1,0 +1,192 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The verdict's items, said of the linked program** (`mac_program_follows`'s `items`). `IsMacCode.is_code_for` says
+-- what the code holds beside any other objects, so it says it beside the stubs of libSystem's functions too. Nothing
+-- here is about the layout.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+use Rattle.arm64_darwin.specs.Lemmas.ProgramSide
+from Rattle.base.specs.Text use Text
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Internal.Copies use AreListed
+from Rattle.codegen.specs.Internal.Covered use HaveNoInputStatic
+from Rattle.codegen.specs.Internal.Definitions use IsPartOf, flattened
+from Rattle.codegen.specs.Internal.Fills use FillsObjects
+from Rattle.codegen.specs.Internal.Index use declarations_of
+from Rattle.codegen.specs.Internal.Objects use HoldsItems, IsComplete
+from Rattle.codegen.specs.Internal.Parts use OwnsData
+from Rattle.codegen.specs.Lemmas.Closed use correct_is_closed
+from Rattle.codegen.specs.Program use code_of
+from Rattle.link.specs.Link use definitions_of, local_id, local_ids
+from Rattle.mac_objects.specs.Program use IsMacProgramOf
+from Rattle.runtime.specs.Routines use Hole
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.x64_linking.specs.Objects use HoldsCode
+from Rattle.x64_linking.specs.Statics use HoldsStatic
+from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
+from RattleLanguage.Syntax use StaticId, ThreadLocal
+from std.Option use some
+from Rattle.runtime.specs.Stubs use runtime_names, stubs_from
+from Rattle.x64_linking.specs.Fills use holes_of
+from RattleBehavior.Budget use RuntimeConfig
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Guarantee use Claim, main_call
+from RattleGuarantees.Verified use IsVerified
+from RattleInstances.Program use Instances, no_instances
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use x86_64
+from RattleLinuxInputs.Inputs use Inputs, linux_loader
+from RattleMacos.SystemCalls use macos_calls
+from RattleOwnership.References use RefValue
+from RattleTables.Table use IsIn
+from std.Bool use true
+from std.List use List, [], ◌∷◌, ◌++◌, flat_map, map, append_assoc
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Appending
+
+append_nothing : {X : Type 0} (a : List X) → a ++ [] ≡ a
+append_nothing [] = refl
+append_nothing (one ∷ rest) = ap (λ more. one ∷ more) (append_nothing rest)
+
+in_appended : {X : Type 0} (x : X) (first second : List X) → IsIn x first → IsIn x (first ++ second)
+in_appended _ [] _ inside = elim inside [ ]
+in_appended x (_ ∷ rest) second (inl same) = inl same
+in_appended x (_ ∷ rest) second (inr inside) = inr (in_appended x rest second inside)
+
+flat_map_appended : {X Y : Type 0} (f : X → List Y) (first second : List X)
+    → flat_map f (first ++ second) ≡ flat_map f first ++ flat_map f second
+unfolding flat_map
+flat_map_appended _ [] _ = refl
+flat_map_appended f (one ∷ rest) second =
+    ap (λ ys. f one ++ ys) (flat_map_appended f rest second)
+    ∙ sym (append_assoc (f one) (flat_map f rest) (flat_map f second))
+
+part_of_longer : (part whole more : List Definition) → IsPartOf part whole → IsPartOf part (whole ++ more)
+part_of_longer part whole more inside = record {
+    before = inside.before;
+    after = inside.after ++ more;
+    is_whole =
+        ap (λ all. all ++ more) inside.is_whole
+        ∙ append_assoc inside.before (part ++ inside.after) more
+        ∙ ap (λ tail. inside.before ++ tail) (append_assoc part inside.after more);
+  }
+
+-- ## The stubs have no thread local
+
+stubs_have_no_locals : (slot : ℕ) (names : List (RefValue Text)) → local_ids (stubs_from slot names) ≡ []
+stubs_have_no_locals _ [] = refl
+stubs_have_no_locals slot (_ ∷ rest) = stubs_have_no_locals (slot + 1) rest
+
+-- ## No copy is listed, so no callee has an instance
+
+none_in : (all : List FunctionId) → ((id : FunctionId) → IsIn id all → ⊥) → all ≡ []
+none_in [] _ = refl
+none_in (first ∷ _) never = absurd (never first (inl refl))
+
+has_no_instances : (instances : Instances) → AreListed [] instances → instances ≡ no_instances
+has_no_instances instances listed i callee =
+    none_in (instances callee) (λ id inside. (listed callee id inside).1) i
+
+-- ## `items`
+
+mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate} {main_id : ℕ}
+    {claim : Inputs → Claim {0, 0}} {objects written : List Object} {rest : List (RefValue Text)}
+    (verified : IsVerified x86_64 limits macos_calls linux_loader (map code_of crates) main_id claim)
+    (built : IsMacProgramOf limits config crates main_id objects true)
+    (no_holes : holes_of (definitions_of objects) ≡ [])
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)) where
+
+  abbrev stubs : List Definition
+  stubs = stubs_from 0 (runtime_names ++ rest)
+
+  -- The objects and one with the stubs: what `written` defines.
+  abbrev linked : List Object
+  linked = objects ++ (record { definitions = stubs; imports = [] } ∷ [])
+
+  linked_is : definitions_of linked ≡ definitions_of objects ++ stubs
+  unfolding flat_map
+  linked_is =
+      flat_map_appended (λ (object : Object). object.definitions) objects
+          (record { definitions = stubs; imports = [] } ∷ [])
+      ∙ ap (λ tail. definitions_of objects ++ tail) (append_nothing stubs)
+
+  no_holes_written : holes_of (definitions_of written) ≡ []
+  no_holes_written = ProgramSide.no_holes_written objects written rest no_holes written_is
+
+  same : definitions_of linked ≡ definitions_of written
+  same = linked_is ∙ sym written_is
+
+  no_recipes : built.has_code.holes ≡ []
+  no_recipes = built.has_code.is_complete.fills.has_holes ∙ no_holes
+
+  complete : IsComplete limits crates built.code [] [] linked
+  unfolding flat_map
+  complete =
+      let old = built.has_code.is_complete in
+      let fills : FillsObjects built.code.copies old.holders objects [] [] =
+        subst (λ (ids : List ℕ). FillsObjects built.code.copies old.holders objects ids [])
+            (built.has_code.no_fills no_recipes)
+            (subst (λ (holes : List Hole). FillsObjects built.code.copies old.holders objects built.has_code.ids holes)
+                no_recipes old.fills) in
+      record {
+        has_own =
+            subst (λ (whole : List Definition). IsPartOf (flattened built.code.batches) whole) (sym linked_is)
+                (part_of_longer (flattened built.code.batches) (definitions_of objects) stubs old.has_own);
+        depth_fits = old.depth_fits;
+        tables =
+            let (own, inside, defines) = old.tables in
+            (own, in_appended own objects _ inside, defines);
+        byte_routines =
+            let (own, inside, has) = old.byte_routines in
+            (own, in_appended own objects _ inside, has);
+        holders = old.holders;
+        fills = record {
+          has_holes = sym (ap holes_of same ∙ no_holes_written);
+          are_holders = fills.are_holders;
+          starts = fills.starts;
+        };
+        locals =
+            subst (λ (ids : List ℕ). OwnsData (declarations_of crates) ids old.holders)
+                (sym (ap local_ids linked_is
+                    ∙ flat_map_appended (λ it. local_id (symbol_of it)) (definitions_of objects) stubs
+                    ∙ ap (λ more. local_ids (definitions_of objects) ++ more)
+                        (stubs_have_no_locals 0 (runtime_names ++ rest))
+                    ∙ append_nothing (local_ids (definitions_of objects))))
+                old.locals;
+      }
+
+  pub items : HoldsItems macos_calls config
+      (record { program = link x86_64 limits macos_calls (map code_of crates); main = main_call main_id; config = config })
+      built.holds.instances main_id built.code.entry.symbol [] [] written
+  items =
+      let held = built.is_code_for.with_runtime macos_calls [] [] linked complete in
+      let it = held.if_closed (correct_is_closed _ macos_calls _ verified.typed verified.loads) in
+      record {
+        fits = it.fits;
+        choices = it.choices;
+        code = subst (λ definitions. HoldsCode (link x86_64 limits macos_calls (map code_of crates))
+            it.choices definitions) same it.code;
+        has_copies =
+            it.has_copies
+            ∙ has_no_instances held.instances held.are_listed
+            ∙ sym (has_no_instances built.holds.instances built.holds.are_listed);
+        statics = record {
+          compiled = it.statics.compiled;
+          each = λ item inside.
+              subst (λ definitions. HoldsStatic (link x86_64 limits macos_calls (map code_of crates)) definitions item
+                  (it.statics.compiled item.id)) same (it.statics.each item inside);
+          ids_differ = it.statics.ids_differ;
+        };
+        fills = it.fills;
+        locals = subst (λ definitions. (id : StaticId) → IsIn id (local_ids definitions)
+              → (item : ThreadLocal) × ((link x86_64 limits macos_calls (map code_of crates)).declarations.thread_locals
+                  id ≡ some item))
+            same it.locals;
+        foreign = holds_no_foreign (definitions_of written);
+        by_thunk = it.by_thunk;
+        is_entry = it.is_entry;
+        has_entry = it.has_entry;
+      }
