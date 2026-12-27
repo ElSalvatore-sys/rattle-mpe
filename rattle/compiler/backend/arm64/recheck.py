@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""recheck.py OUT [--of performs|quick] [--wrong] [--write]: AnTT's checker with no elaborator checks the final theorems again.
+"""recheck.py OUT [--of performs|quick] [--wrong] [--write [--moved]]: AnTT's checker with no elaborator checks the final theorems again.
 
 It is a second check for a release, after `prove.py OUT` has run from nothing. It reads the terms that the compiler left
 in OUT/proved, and $ANTT_CORE checks all of them, from the logic up: by both kernels, or by the one that $KERNEL names
@@ -13,9 +13,10 @@ It does not say that the terms are of today's sources. That is why prove.py has 
 --of takes the theorems of performs/prove.py or quick/prove.py, the statements.tsv beside it, and an OUT that it has filled.
 
 --wrong also sees wrong ones refused: a changed statement, another theorem's term, and damaged files.
---write writes statements.tsv anew, with a row for each theorem that lacks one. Read what changed."""
+--write writes statements.tsv anew, with a row for each theorem that lacks one. It prints every row that is there and has
+another statement now, and writes nothing where there is one, unless --moved says that they are meant to change."""
 import importlib.util, os, re, struct, subprocess, sys, tempfile, time
-USAGE = "usage: ANTT_CORE=... recheck.py OUT [--of performs|quick] [--wrong] [--write]"
+USAGE = "usage: ANTT_CORE=... recheck.py OUT [--of performs|quick] [--wrong] [--write [--moved]]"
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit(USAGE)
 OPTIONS, sys.argv[2:] = sys.argv[2:], []
 OF = ""  # the folder whose prove.py says which theorems, or none for the one beside this file
@@ -24,7 +25,7 @@ if "--of" in OPTIONS:
     OF = (OPTIONS[at + 1:] or [""])[0]
     if OF not in ("performs", "quick"): sys.exit(USAGE)
     del OPTIONS[at:at + 2]
-if set(OPTIONS) - {"--wrong", "--write"} or OF and "--wrong" in OPTIONS: sys.exit(USAGE)  # --wrong changes theorems of ../prove.py
+if set(OPTIONS) - {"--wrong", "--write", "--moved"} or "--moved" in OPTIONS and "--write" not in OPTIONS or OF and "--wrong" in OPTIONS: sys.exit(USAGE)  # --wrong changes theorems of ../prove.py
 for name in ("RATTLE", "ANTT"): os.environ.setdefault(name, "/none")  # prove.py asks for them, and nothing here runs them
 sys.dont_write_bytecode = True
 import layers, prove
@@ -115,6 +116,18 @@ def full_name(crate, name):
     pieces = [m[1] for f in os.listdir(f"{PROVED}/{crate}.theorem.cache") if (m := re.fullmatch(rf"(Rattle-{crate}-crate-link\.piece'(\d+))\.oantt", f))]
     last = max(pieces, key=lambda p: int(p.rsplit("'", 1)[1]), default=f"Rattle-{crate}-crate-link")
     return last + ".theorem"
+
+
+def full_names(crate, name):
+    """What a new row of the list is named. A lemma's name in AnTT has its module, which THEOREMS doesn't say: it is read
+    from the lemmas as prove.py laid them out in OUT. Where two modules declare the name, each gets a row."""
+    if name == "theorem" or "." in name: return [full_name(crate, name)]
+    at = f"{prove.OUT}/tree/rattle/{prove.CRATES[crate][0]}/lemmas"
+    declares = re.compile(rf"^ *pub {re.escape(name)}(?![\w'])", re.M)
+    found = [os.path.relpath(os.path.join(d, f), at)[:-len(".antt")].replace(os.sep, ".")
+             for d, _, all in os.walk(at) for f in all if f.endswith(".antt") and declares.search(open(os.path.join(d, f)).read())]
+    if not found: raise prove.Surprise(f"no module under {at} declares {name}, which is listed for {crate}")
+    return [f"Rattle-{crate}-specs.Lemmas.{m}.{name}" for m in sorted(found)]
 
 
 def crate_of(name): return name.split("-")[1]
@@ -226,6 +239,15 @@ def wrong(listed):
         if by_kernel < 2: raise prove.Surprise("the kernel refused too few of the damaged files: change PLACES")
 
 
+def rewritten(listed, found, moved_too):
+    """The list's rows with the hashes of this run. A row whose statement moved is printed, and needs `moved_too`."""
+    moved = [n for n in listed if listed[n] and listed[n] != found[n][0]]
+    for n in moved: print(f"moved: {n}\t{listed[n]} -> {found[n][0]}", flush=True)
+    if moved and not moved_too:
+        raise prove.Surprise(f"{len(moved)} rows have another statement, and nothing is written: read what changed, and then --moved")
+    return {n: found[n][0] for n in listed}
+
+
 def write(of, listed):
     text = open(list_of(of)).read() if os.path.exists(list_of(of)) else ""
     head = "".join(l + "\n" for l in text.splitlines() if l.startswith("#")) or "# SPDX-License-Identifier: Apache-2.0\n"
@@ -237,7 +259,7 @@ def main():
     shared = {row: hash for row, hash in others.items() if any(is_it(row, c, n) for c, n in wanted(SHARED))}
     if "--write" in OPTIONS:
         for rows, its in ((listed, THEOREMS), (shared, SHARED)):
-            rows.update({full_name(c, n): "" for c, n in wanted(its) if not any(is_it(m, c, n) for m in rows)})
+            rows.update({f: "" for c, n in wanted(its) if not any(is_it(m, c, n) for m in rows) for f in full_names(c, n)})
     if gone := left_out(shared, SHARED): raise prove.Surprise(f"performs/statements.tsv lacks {', '.join(gone)}")
     if gone := left_out(listed, THEOREMS): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
     start = time.time()
@@ -246,7 +268,7 @@ def main():
     if "--write" in OPTIONS and not code:
         found = statements(said)
         if gone := [n for n in [*listed, *shared] if n not in found]: raise prove.Surprise(f"not shown: {', '.join(gone)}")
-        listed, new = {n: found[n][0] for n in listed}, {n: found[n][0] for n in shared if not shared[n]}
+        listed, new = rewritten(listed, found, "--moved" in OPTIONS), {n: found[n][0] for n in shared if not shared[n]}
         write(OF, listed)
         shared.update(new)  # a shared row that is there already has to agree, and only performs' own run changes it
         if new: write("performs", {**others, **new})
