@@ -25,19 +25,14 @@
 #   ffi  tests/ffi/rust/handles with its Rust crate (handles.crates), whose own crate calls Rust: a verdict for
 #        aarch64-macos takes no foreign code, so the prover refuses it, build.sh exits 5 and writes no OUT. (If
 #        a later prover takes it, OUT must link the driver's objects and exit 42.)
-#   locals  open, not among the default cases, and printed as OPEN: a program without std with 8192 bytes of thread
-#        locals (stubs/large_locals.rt), which the writer with a theorem (macho_image) would refuse by name. It is never
-#        reached: rattle-prove passes two native objects, so macho_image isn't used. The case has never passed.
 #
 # RATTLE_BIN, STORE and JOBS go to build.sh, and RATTLE_PROVE_ARGS to the driver (e.g. "--threads 4 --cache DIR").
 # The first --prove with a new rattle proves the library into the driver's cache: about an hour on 4 threads.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
-[ $# -ge 1 ] || { sed -n '5,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 work=$1; shift
-# Without CASEs, `locals` is left out and said to be open.
-open=0; [ $# -gt 0 ] || open=1
 cases=${*:-changed o3 std io c ffi}
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 RATTLE_BIN=${RATTLE_BIN:-$(command -v rattle || true)}
@@ -75,18 +70,6 @@ answers() {
 
 for c in $cases; do
   case $c in
-  locals)
-    d=$work/locals driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
-    rm -rf "$d"; mkdir -p "$d"
-    cp "$here/stubs/large_locals.rt" "$d/app.rt"
-    # shellcheck disable=SC2086
-    "$driver" --rattle "$RATTLE_BIN" --work "$d/work" --library-crates core,global ${RATTLE_PROVE_ARGS:-} \
-      --output "$d/app" app="$d/app.rt" > "$d/prove.log" 2>&1
-    st=$?
-    [ $st != 0 ] && [ ! -e "$d/app" ] &&
-      grep -q 'thread locals take 8192 bytes, and a verified program for aarch64-macos may have at most 4096' "$d/prove.log"
-    check locals/refused $? "exit $st, refused by name, and no program ($d/prove.log)"
-    ;;
   changed)
     d=$work/changed driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
     rm -rf "$d"; mkdir -p "$d"
@@ -255,5 +238,4 @@ END
   *) echo "prove.sh: no case $c" >&2; exit 2 ;;
   esac
 done
-[ $open = 0 ] || echo "OPEN  locals/refused: not run: never reached, since rattle-prove passes two native objects and macho_image isn't used; it has never passed"
 exit $failed

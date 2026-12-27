@@ -174,8 +174,10 @@ is to meet each. That the runtime's `report` is the 37 words that are proved (`N
 that the link fills in, is shown (`report_agrees`, `report_code` and `has_report` of `NamedWords.antt`), as for a call by
 name (`words_agree`, `by_name_code`, `has_named`); that the built file has them there is the link's theorem.
 The premise that no run asks for another call or starts a thread (`keeps`) is met for a program that the build says
-"macOS calls covered by the theorem: yes" of (`check_covered`, `NamedCovered.antt`). The check is of every function of every crate of
-the program, also those that `main` can't reach, so a program that links `std` gets "no". A program may ask for pages (`map_pages`, `unmap_pages`, `remap_pages`),
+"macOS calls covered by the theorem: yes" of (`check_covered`, `NamedCovered.antt`). The check is of every function of the program's MIR, those
+of `std` included, also functions that `main` can't reach. A program on `std` that starts no thread and makes no
+uncovered call gets "yes". That says only that the calls are covered, not that the theorem applies to the built file:
+its other premises aren't met yet. A program may ask for pages (`map_pages`, `unmap_pages`, `remap_pages`),
 and may wait and wake: the runtime's five routines for these are served (`NamedPages.antt`), and `NamedLinkedPages.antt`
 shows that a linked program's words and calls are as they ask.
 
