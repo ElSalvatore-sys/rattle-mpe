@@ -1464,6 +1464,26 @@ WRONG_MACOS = [
          "wide_slot t s = s")], "Sourced"),
     ("a byte that no store wrote ends as 0", "darwin/lemmas/Sourced.antt", [
         ("→ (run its_words ram turns).memory a ≡ ram a", "→ (run its_words ram turns).memory a ≡ 0")], "Sourced"),
+    # What a thread asked of the system, call by call (`thread_heard`), and what two threads of a schedule wrote (`Written`).
+    ("a step past those that ran is counted", "darwin/lemmas/Sourced.antt", [
+        ("((n : ℕ) → n < count → r.ran t n)", "((n : ℕ) → n ≤ count → r.ran t n)")], "Sourced"),
+    ("a thread's last step isn't told", "darwin/lemmas/Sourced.antt", [
+        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (count - 1))")], "Sourced"),
+    ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
+        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
+    ("a write wrote all of its buffer", "darwin/lemmas/RunSaid.antt", [
+        ("= cond (eqb file fd) (take count bytes) []\nwritten_by", "= cond (eqb file fd) bytes []\nwritten_by")], "RunSaid"),
+    ("a thread's calls are told with the newest first", "darwin/lemmas/RunSaid.antt", [
+        ("upto said (suc n) = upto said n ++ said n", "upto said (suc n) = said n ++ upto said n")], "RunSaid"),
+    ("a thread's call is left out", "darwin/lemmas/RunSaid.antt", [
+        ("upto said (suc n) = upto said n ++ said n", "upto said (suc n) = upto said n")], "RunSaid"),
+    ("the two threads of the schedule wrote each other's bytes", "darwin/lemmas/Written.antt", [
+        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4 ]"),
+        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 24, 4 ]")], "Written"),
+    ("the bytes of a write are in the wrong order", "darwin/lemmas/Written.antt", [
+        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4, 24 ]")], "Written"),
+    ("a write in part wrote its whole buffer", "darwin/lemmas/Written.antt", [
+        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 4, 0 ]")], "Written"),
     ("the example's new thread begins with SP off 16 bytes", "order/lemmas/Handed.antt", [
         ("start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }",
          "start (suc zero) = record blank { pc = 20; sp = 8; x = λ n. cond (eqb n 0) 64 0; }")], "HandedStarts"),
