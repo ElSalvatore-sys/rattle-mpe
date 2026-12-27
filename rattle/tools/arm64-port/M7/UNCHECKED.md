@@ -348,6 +348,18 @@ nothing about the source.
   the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
   and started is the `file` of the statement.
 
+## Assumed of macOS's kernel: the mapping call's address comes after its mapping (27 December)
+
+`in_the_call` (`order/specs/Graph.antt`) orders, besides two neighbouring steps of one call, the mapping call's update of the table and
+its write of the address two steps later. It is from reading XNU's source (`main` on 2026-12-27; the shipping kernel may differ), not
+Apple's promise: `_kernelrpc_mach_vm_map_trap` (`osfmk/ipc/mach_kernelrpc.c`) copies the address out only after
+`mach_vm_map_external` succeeded; `vm_map_enter` (`osfmk/vm/vm_map.c`) inserts the entry between `vm_map_lock` and `vm_map_unlock`;
+the exclusive lock (`osfmk/kern/lock_rw.c`) is taken with acquire and given back with release; `vm_fault_internal`
+(`osfmk/vm/vm_fault.c`) takes it as a reader before it looks the address up. The release alone doesn't order the `copyout` after the
+insertion. But a CPU that has read the address and uses the page faults and takes the lock after the mapper's acquire, so after its
+unlock: the address can't be used before the mapping is seen. **That rests on a newly mapped page having no old translation on any
+CPU.** Not read: arm64's expansion of those memory orders, and the fast paths before `vm_fault`.
+
 ## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
 
 - **Assumed of the run of the words, in both halves (finite and endless): nobody jumps into the middle of the `spawn`
