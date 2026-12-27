@@ -546,6 +546,16 @@ wrong["a host that tells a failed report with macOS's number"] = (RP,
 controls["the descriptor written out"] = (RP, "eqb (argument before 0 % 2 ^ 32) 2",
     "eqb (before.x 0 % 2 ^ 64 % 2 ^ 32) 2", "")
 
+# The form for threads over macOS's own kernel (`lemmas/ApartNames.antt`). counts: a function that the rows call is one
+# where an answer is added
+AS = "lemmas/Assuming.antt"
+wrong["a row at pread taken to stand apart"] = (AS,
+    'same_name name "read" || same_name name "write" || same_name name "pread"',
+    'same_name name "read" || same_name name "write"', "every_row_stands")
+controls["the three rows in another order"] = (AS,
+    'same_name name "read" || same_name name "write" || same_name name "pread"',
+    'same_name name "write" || same_name name "read" || same_name name "pread"', "")
+
 # The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
 # counts, all three: what is claimed to be in memory isn't
 NF, NM4, NB = "lemmas/LinkerFacts.antt", "lemmas/NamedMade.antt", "lemmas/NamedBuilt.antt"
