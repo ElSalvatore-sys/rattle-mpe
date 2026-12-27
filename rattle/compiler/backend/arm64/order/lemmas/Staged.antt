@@ -18,9 +18,11 @@ from Rattle.arm64_order.specs.Graph use
 from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all, IsAt
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
-from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, does_load, in_the_step, does_order
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, does_load, both_true
+from Rattle.arm64_order.specs.Lemmas.OfRun use got
 from native.Decide use ℕ_discrete, dec_le, dec_lt
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use some
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -676,3 +678,261 @@ mod _ (limit : ℕ) (g : Graph) (is_endless : g.size ≡ endless) (stage : Stage
                     λ none. kind_in x it ∙ old.1 (sym (thread_in x it) ∙ none))
               | no not ↦ (λ _. thread_out x not, λ _. kind_out x not)
             ]
+
+-- ## The run over it
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
+    (stage : Stage g) (ram : (address : ℕ) → ℕ) (r : Run (arm64 word_at) start parts g)
+    (is_run : IsRun (arm64 word_at) start parts g r) (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
+    (formed : IsFormed g) where
+  abbrev pub the_graph : Graph
+  the_graph = staged parts.limit g is_endless stage ram
+
+  -- The steps of the run that the stage has, and no others. What they are and what they found is as before.
+  abbrev pub the_run : Run (arm64 word_at) start parts the_graph
+  the_run = record {
+    ran = λ t n. r.ran t n × (n < stage.steps (suc t));
+    before = r.before;
+    load = r.load;
+    store = r.store;
+    piece_of = r.piece_of;
+    stores_too = r.stores_too;
+  }
+
+  -- An event at a step of the stage is of it.
+  at_step : (x t n a : ℕ) → ¬ (g.kind x ≡ initial) → IsAt (arm64 word_at) start parts g r t n a x → n < stage.steps (suc t)
+      → Of parts.limit g is_endless stage ram x
+  at_step x t n a other at low =
+      let done : g.slot x < stage.steps (g.thread x) =
+        subst⁻¹ (λ u. g.slot x < stage.steps u) at.0 (subst⁻¹ (λ m. m < stage.steps (suc t)) at.1 low) in
+      (stage.within x other done, inr done)
+
+  step_in : (x t n a : ℕ) → ¬ (g.kind x ≡ initial) → Of parts.limit g is_endless stage ram x
+      → IsAt (arm64 word_at) start parts g r t n a x → n < stage.steps (suc t)
+  step_in x t n a other it at =
+      let done : g.slot x < stage.steps (g.thread x) = elim it.1 [ | inl first ↦ absurd (other first) | inr it ↦ it ] in
+      subst (λ m. m < stage.steps (suc t)) at.1 (subst (λ u. g.slot x < stage.steps u) at.0 done)
+
+  not_a_first_load : (x : ℕ) → Loads g x → ¬ (g.kind x ≡ initial)
+  not_a_first_load x loads first =
+      elim loads.1 [
+        | inl is ↦ grind only (first, is)
+        | inr more ↦ elim more [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is) ]
+      ]
+
+  -- A step's events aren't first values: those are the first thread's.
+  not_first_value : (x t n a : ℕ) → IsAt (arm64 word_at) start parts g r t n a x → ¬ (g.kind x ≡ initial)
+  not_first_value x t n a at first =
+      let none = (formed.initial_apart x (in_g parts.limit g is_endless stage ram x)).0 first in
+      omega only (none, at.0)
+
+  loaded_of : (t n a : ℕ) → r.ran t n → n < stage.steps (suc t) → does_load (does_here (arm64 word_at) start parts g r t n) ≡ true
+      → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true
+      → Of parts.limit g is_endless stage ram (r.load t n a)
+  loaded_of t n a ran low loads touched =
+      let (is_load, _, at) = has.loads_it t n a ran loads touched in
+      at_step (r.load t n a) t n a (not_a_first_load (r.load t n a) is_load) at low
+
+  stored_of : (t n a : ℕ) → r.ran t n → n < stage.steps (suc t) → r.stores_too t n ≡ true
+      → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true
+      → Of parts.limit g is_endless stage ram (r.store t n a)
+  stored_of t n a ran low stores touched =
+      let (_, _, at, _) = has.stores_it t n a ran stores touched in
+      at_step (r.store t n a) t n a (not_first_value (r.store t n a) t n a at) at low
+
+  -- The store that a load of the stage reads from is of it too.
+  source_in : (l : ℕ) → Of parts.limit g is_endless stage ram l → Loads g l → Of parts.limit g is_endless stage ram (g.source l)
+  source_in l it loads =
+      let done : g.slot l < stage.steps (g.thread l) =
+        elim it.1 [ | inl first ↦ absurd (not_a_first_load l loads first) | inr it ↦ it ] in
+      let found = stage.sources l loads it.0 done in
+      (found.0,
+        elim (is (g.kind (g.source l)) initial) [
+          | yes first ↦ inl first
+          | no other ↦ inr (found.1 other)
+        ])
+
+  -- What a load of a step of the stage found is what it found before.
+  got_same : (t n : ℕ) → r.ran t n → n < stage.steps (suc t)
+      → got (arm64 word_at) start parts the_graph the_run t n ≡ got (arm64 word_at) start parts g r t n
+  got_same t n ran low = fun_ext (λ a. go a (does_load (does_here (arm64 word_at) start parts g r t n)
+      && in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a) refl)
+    where
+      go : (a : ℕ) (b : Bool) → does_load (does_here (arm64 word_at) start parts g r t n)
+          && in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ b
+          → cond b (the_graph.value (g.source (r.load t n a))) 0 ≡ cond b (g.value (g.source (r.load t n a))) 0
+      go a false _ = refl
+      go a true it =
+          let two = both_true (does_load (does_here (arm64 word_at) start parts g r t n))
+              (in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a) it in
+          let at_l = loaded_of t n a ran low two.0 two.1 in
+          let (is_load, _, _) = has.loads_it t n a ran two.0 two.1 in
+          value_in parts.limit g is_endless stage ram (g.source (r.load t n a)) (source_in (r.load t n a) at_l is_load)
+
+  pub staged_is_run : IsRun (arm64 word_at) start parts the_graph the_run
+  staged_is_run = record {
+    begins = is_run.begins;
+    goes_on = λ t n ran.
+        is_run.goes_on t n ran.0 ∙ ap ((arm64 word_at).next (r.before t n)) (sym (got_same t n ran.0 ran.1));
+    from_the_start = λ t n low ran under. (is_run.from_the_start t n low ran.0 under, omega only (under, ran.1));
+    is_known = λ t n ran. is_run.is_known t n ran.0;
+    has_all = λ t n a ran touched. is_run.has_all t n a ran.0 touched;
+    has_once = λ t n slot a ran from to touched. is_run.has_once t n slot a ran.0 from to touched;
+    not_empty = λ t n slot ran from to. is_run.not_empty t n slot ran.0 from to;
+    orders_alone = λ t n ran orders. is_run.orders_alone t n ran.0 orders;
+  }
+
+  -- A start of the stage is one whose call the stage has.
+  start_kept : (t n k : ℕ) → r.ran t n → n < stage.steps (suc t) → spawns_at word_at (r.before t n) ≡ some k
+      → (the_graph.started_by (suc k) ≡ suc t) × (the_graph.started_at (suc k) ≡ suc n)
+  start_kept t n k ran low spawns =
+      let old = has.starts_it t n k ran spawns in
+      let kept = dec_le (g.started_at (suc k)) (stage.steps (g.started_by (suc k))) in
+      let it : g.started_at (suc k) ≤ stage.steps (g.started_by (suc k)) =
+        subst⁻¹ (λ u. g.started_at (suc k) ≤ stage.steps u) old.0 (omega only (old.1, low)) in
+      (pick_yes kept (g.started_by (suc k)) 0 it ∙ old.0, pick_yes kept (g.started_at (suc k)) 0 it ∙ old.1)
+
+  pub staged_has : HasEvents (arm64 word_at) start parts the_graph the_run ram (spawns_at word_at)
+  staged_has = record {
+    loads_it = λ t n a ran loads touched.
+        let (is_load, kind, at) = has.loads_it t n a ran.0 loads touched in
+        let it = loaded_of t n a ran.0 ran.1 loads touched in
+        ((it.0, subst⁻¹ (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load))
+              (kind_in parts.limit g is_endless stage ram (r.load t n a) it) is_load.1),
+          kind_in parts.limit g is_endless stage ram (r.load t n a) it ∙ kind,
+          (thread_in parts.limit g is_endless stage ram (r.load t n a) it ∙ at.0,
+            slot_in parts.limit g is_endless stage ram (r.load t n a) it ∙ at.1,
+            location_in parts.limit g is_endless stage ram (r.load t n a) it ∙ at.2));
+    stores_it = λ t n a ran stores touched.
+        let (is_store, kind, at, value) = has.stores_it t n a ran.0 stores touched in
+        let it = stored_of t n a ran.0 ran.1 stores touched in
+        ((it.0, subst⁻¹ (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store))
+              (kind_in parts.limit g is_endless stage ram (r.store t n a) it) is_store.1),
+          kind_in parts.limit g is_endless stage ram (r.store t n a) it ∙ kind,
+          (thread_in parts.limit g is_endless stage ram (r.store t n a) it ∙ at.0,
+            slot_in parts.limit g is_endless stage ram (r.store t n a) it ∙ at.1,
+            location_in parts.limit g is_endless stage ram (r.store t n a) it ∙ at.2),
+          value_in parts.limit g is_endless stage ram (r.store t n a) it ∙ value
+          ∙ ap (λ found. (arm64 word_at).leaves (r.before t n) found a) (sym (got_same t n ran.0 ran.1)));
+    loads_by = λ t n a ran loads touched.
+        system_in parts.limit g is_endless stage ram (r.load t n a) (loaded_of t n a ran.0 ran.1 loads touched)
+        ∙ has.loads_by t n a ran.0 loads touched;
+    stores_by = λ t n a ran stores touched.
+        system_in parts.limit g is_endless stage ram (r.store t n a) (stored_of t n a ran.0 ran.1 stores touched)
+        ∙ has.stores_by t n a ran.0 stores touched;
+    which_store = λ t n ran. has.which_store t n ran.0;
+    leaves_it = λ t n a ran none loads touched.
+        ap (λ found. (arm64 word_at).leaves (r.before t n) found a) (got_same t n ran.0 ran.1)
+        ∙ has.leaves_it t n a ran.0 none loads touched
+        ∙ sym (ap (λ found. found a) (got_same t n ran.0 ran.1));
+    belongs = λ x stores other.
+        let it = real parts.limit g is_endless stage ram x other in
+        let old : ¬ (g.kind x ≡ initial) = λ first. other (kind_in parts.limit g is_endless stage ram x it ∙ first) in
+        let found = has.belongs x (stores_back parts.limit g is_endless stage ram x it stores) old in
+        let t = found.0 in
+        let n = found.1 in
+        let ran = found.2 in
+        let stores_too = found.3 in
+        let touched = found.4 in
+        let same = found.5 in
+        let (_, _, at, _) = has.stores_it t n (g.location x) ran stores_too touched in
+        let low = step_in x t n (g.location x) old it (subst (IsAt (arm64 word_at) start parts g r t n (g.location x)) same at) in
+        let place = location_in parts.limit g is_endless stage ram x it in
+        (t, n, (ran, low), stores_too,
+          subst⁻¹ (λ a. in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true) place touched,
+          ap (r.store t n) place ∙ same);
+    starts_with = λ x stores first.
+        elim (of parts.limit g is_endless stage ram x) [
+          | yes it ↦
+              value_in parts.limit g is_endless stage ram x it
+              ∙ has.starts_with x (stores_back parts.limit g is_endless stage ram x it stores)
+                (sym (kind_in parts.limit g is_endless stage ram x it) ∙ first)
+              ∙ ap ram (sym (location_in parts.limit g is_endless stage ram x it))
+          | no not ↦
+              value_out parts.limit g is_endless stage ram x not
+              ∙ ap ram (sym (location_out parts.limit g is_endless stage ram x not))
+        ];
+    loads_belong = λ x loads.
+        let it = load_is_of parts.limit g is_endless stage ram x loads in
+        let old = loads_back parts.limit g is_endless stage ram x loads in
+        let found = has.loads_belong x old in
+        let t = found.0 in
+        let n = found.1 in
+        let a = found.2 in
+        let ran = found.3 in
+        let does = found.4 in
+        let touched = found.5 in
+        let same = found.6 in
+        let (_, _, at) = has.loads_it t n a ran does touched in
+        let low = step_in x t n a (not_a_first_load x old) it (subst (IsAt (arm64 word_at) start parts g r t n a) same at) in
+        (t, n, a, (ran, low), does, touched, same);
+    starts_it = λ t n k ran spawns. start_kept t n k ran.0 ran.1 spawns;
+    started_from = λ u late.
+        let kept = dec_le (g.started_at u) (stage.steps (g.started_by u)) in
+        let it : g.started_at u ≤ stage.steps (g.started_by u) =
+          elim (dec_le (g.started_at u) (stage.steps (g.started_by u))) [
+            | yes it ↦ it
+            | no not ↦
+                let gone : the_graph.started_at u ≡ 0 =
+                  pick_no (dec_le (g.started_at u) (stage.steps (g.started_by u))) (g.started_at u) 0 not in
+                absurd (omega only (gone, late))
+          ] in
+        let at : the_graph.started_at u ≡ g.started_at u = pick_yes kept (g.started_at u) 0 it in
+        let found = has.started_from u (omega only (late, at)) in
+        let t = found.0 in
+        let n = found.1 in
+        let k = found.2 in
+        let ran = found.3 in
+        let spawns = found.4 in
+        let is = found.5 in
+        let old = has.starts_it t n k ran spawns in
+        let low : n < stage.steps (suc t) =
+          let at_k : g.started_at u ≡ suc n = ap g.started_at is ∙ old.1 in
+          let by_k : g.started_by u ≡ suc t = ap g.started_by is ∙ old.0 in
+          let here : g.started_at u ≤ stage.steps (suc t) = subst (λ v. g.started_at u ≤ stage.steps v) by_k it in
+          omega only (here, at_k) in
+        (t, n, k, (ran, low), spawns, is);
+    one_load = λ t n a b ran loads first second same.
+        one_in parts.limit g is_endless stage ram (r.load t n a) (r.load t n b) (loaded_of t n a ran.0 ran.1 loads first)
+          (loaded_of t n b ran.0 ran.1 loads second)
+        ∙ has.one_load t n a b ran.0 loads first second same;
+    one_store = λ t n a b ran stores first second same.
+        one_in parts.limit g is_endless stage ram (r.store t n a) (r.store t n b) (stored_of t n a ran.0 ran.1 stores first)
+          (stored_of t n b ran.0 ran.1 stores second)
+        ∙ has.one_store t n a b ran.0 stores first second same;
+    fences_it = λ t n kind ran orders.
+        let found = has.fences_it t n kind ran.0 orders in
+        let f = found.0 in
+        let is_kind = found.2 in
+        let thread = found.3 in
+        let slot = found.4 in
+        let other : ¬ (g.kind f ≡ initial) =
+          λ first. omega only ((formed.initial_apart f (in_g parts.limit g is_endless stage ram f)).0 first, thread) in
+        let done : g.slot f < stage.steps (g.thread f) =
+          subst⁻¹ (λ u. g.slot f < stage.steps u) thread (subst⁻¹ (λ m. m < stage.steps (suc t)) slot ran.1) in
+        let it : Of parts.limit g is_endless stage ram f = (stage.within f other done, inr done) in
+        (f, it.0, kind_in parts.limit g is_endless stage ram f it ∙ is_kind,
+          thread_in parts.limit g is_endless stage ram f it ∙ thread, slot_in parts.limit g is_endless stage ram f it ∙ slot);
+    fenced_by = λ f low kind.
+        let other : ¬ (the_graph.kind f ≡ initial) =
+          λ first. elim kind [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is) ] in
+        let it = real parts.limit g is_endless stage ram f other in
+        let same = kind_in parts.limit g is_endless stage ram f it in
+        let found = has.fenced_by f (in_g parts.limit g is_endless stage ram f)
+            (elim kind [ | inl is ↦ inl (sym same ∙ is) | inr is ↦ inr (sym same ∙ is) ]) in
+        let t = found.0 in
+        let n = found.1 in
+        let ran = found.2 in
+        let thread = found.3 in
+        let slot = found.4 in
+        let orders = found.5 in
+        let done : n < stage.steps (suc t) =
+          let old : ¬ (g.kind f ≡ initial) = λ first. other (same ∙ first) in
+          let at : g.slot f < stage.steps (g.thread f) = elim it.1 [ | inl first ↦ absurd (old first) | inr it ↦ it ] in
+          subst (λ m. m < stage.steps (suc t)) slot (subst (λ u. g.slot f < stage.steps u) thread at) in
+        (t, n, (ran, done), thread_in parts.limit g is_endless stage ram f it ∙ thread,
+          slot_in parts.limit g is_endless stage ram f it ∙ slot, orders ∙ ap some (sym same));
+    always_stores = λ t n ran updates fails. has.always_stores t n ran.0 updates fails;
+    is_fenced_before = λ t n call a ran under calls touched. has.is_fenced_before t n call a ran.0 under calls touched;
+    is_fenced_after = λ t call n a ran under calls touched. has.is_fenced_after t call n a ran.0 under calls touched;
+  }
