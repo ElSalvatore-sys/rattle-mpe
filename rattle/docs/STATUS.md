@@ -112,6 +112,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   (`built_run_from_mac_launch` in `compiler/backend/arm64/darwin/lemmas/Bridged.antt`), under premises on the built program and on
   macOS that no program meets yet. In it the config's stack size is what this run's start stored; nothing ties it to the answers
   of `getrlimit` and `sysconf`. Running out of stack is an allowed end, so it doesn't promise that a program has enough.
+  Of whole fair runs, a second theorem at the same premises (`built_fair_run_from_mac_launch`; programs without threads):
+  a fair run reaches `main`, or ends in a named refusal of the start, or is still writing it; it isn't shown when a refusal
+  can come. Of a run that reaches `main`, the source allows all that it shows, from `dyld`'s state on; what the start asked of
+  the system for itself (the main stack) isn't counted as the source's. It says nothing of what `dyld` and library
+  initializers do before the entry, of signals that kill or stop the process, of an unfair scheduler, of how long anything
+  takes, or of whether a refusal's message is seen.
   Of `built_threads_from_mac_launch`, the theorem for programs with threads: no program that starts a thread is known to meet
   `stubs`.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
