@@ -21,8 +21,11 @@ check "the list of crates that depend on the target is right" python3 -B rattle/
 check "the jobs together run what prove.py runs" python3 -B $own/test_ci_proofs.py
 test=rattle/compiler/backend/arm64/quick/test_prove.py
 if [ -e $test ]; then check "what quick/prove.py says that it will run fits together" python3 -B $test; fi
-# The ARM64 scripts' own tests, each a few seconds. test_quick.py takes minutes and isn't run. test_arguments.py reads no compiler
-# or checker, but the script that it loads wants both named.
+# The ARM64 scripts' own tests, each a few seconds. test_quick.py takes minutes, so the workflow arm64-quick runs it, beside this
+# one. test_arguments.py reads no compiler or checker, but the script that it loads wants both named.
+# Two tests are run by no step on purpose, as each needs what only a run of another tool leaves behind:
+# tools/arm64-port/M7-inventory/test_program.py takes a linked program and its C objects, and
+# tools/arm64-port/M7-verdict-replay/test_inventory.py takes a retained matrix.
 for t in targets raw_code parts layers refused; do
   check "test_$t.py, on ARM64" python3 -B rattle/compiler/backend/arm64/test_$t.py
 done
