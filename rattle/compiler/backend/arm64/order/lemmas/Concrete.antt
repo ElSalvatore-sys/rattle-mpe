@@ -1,0 +1,185 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A schedule that is written down.** What `ByTurns` asks of a schedule (`Turns`) and what `Fenced` and `GatedRun` ask of a run's
+-- control are asked here of one walk over the turns, which the checker computes. So for a schedule of given words, registers and
+-- memory they're proved by `refl`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Turns, address_of, conf, does_of, is_run, run, state_at, turn_step, threads_start, parts, graph, Conf, before, ran, step_turn,
+    the_turn, run_state
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use is_known, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Calls use op_of
+from Rattle.arm64_order.specs.Lemmas.Stepped use does_order, in_all
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub and_left : (a b : Bool) → a && b ≡ true → a ≡ true
+and_left true _ _ = refl
+and_left false _ it = it
+
+pub and_right : (a b : Bool) → a && b ≡ true → b ≡ true
+and_right true _ it = it
+and_right false _ it = absurd (grind only it)
+
+pub five : (a b c d e : Bool) → a && (b && (c && (d && e))) ≡ true
+    → (a ≡ true) × (b ≡ true) × (c ≡ true) × (d ≡ true) × (e ≡ true)
+five true true true true true _ = (refl, refl, refl, refl, refl)
+five false _ _ _ _ it = absurd (grind only it)
+five true false _ _ _ it = absurd (grind only it)
+five true true false _ _ it = absurd (grind only it)
+five true true true false _ it = absurd (grind only it)
+five true true true true false it = absurd (grind only it)
+
+pub or_not : (a b : Bool) → cond a false true || b ≡ true → a ≡ true → b ≡ true
+or_not true _ it _ = it
+or_not false _ _ never = absurd (grind only never)
+
+mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : ℕ) (main : Registers)
+    (ready : (thread : ℕ) → Registers) (ram : (address : ℕ) → ℕ) (limit : ℕ)
+    -- What the caller asks of each turn: of the thread as it stands, of how many steps it has taken, and of where it is after.
+    (asked : (s : Registers) (count next : ℕ) → Bool) where
+
+  abbrev pub is_free : Option ℕ → Conf word_at who total main ready ram limit → Bool
+  is_free none _ = true
+  is_free (some k) c = eqb (c.started k) 0 && eqb (c.count k) 0
+
+  abbrev pub turn_ok : Conf word_at who total main ready ram limit → (turn : ℕ) → Bool
+  turn_ok c i =
+      is_known (op_of (word_at (c.regs (who i)).pc))
+      && ((cond (does_order (does_of word_at who total main ready ram limit (c.regs (who i)))) false true
+            || in_all limit (does_of word_at who total main ready ram limit (c.regs (who i)))
+                (address_of (does_of word_at who total main ready ram limit (c.regs (who i)))))
+      && ((eqb (who i) 0 || cond (eqb (c.started (who i)) 0) false true)
+      && (is_free (spawns_at word_at (c.regs (who i))) c
+      && asked (c.regs (who i)) (c.count (who i)) ((turn_step word_at who total main ready ram limit i c).regs (who i)).pc)))
+
+  abbrev pub walk : (left turn : ℕ) → Conf word_at who total main ready ram limit → Bool
+  walk zero _ _ = true
+  walk (suc n) i c = turn_ok c i && walk n (suc i) (turn_step word_at who total main ready ram limit i c)
+
+  walked : (n i : ℕ) → walk n i (conf word_at who total main ready ram limit i) ≡ true
+      → (j : ℕ) → i ≤ j → j < i + n → turn_ok (conf word_at who total main ready ram limit j) j ≡ true
+  walked zero i _ j low high = absurd (omega only (low, high))
+  walked (suc n) i it j low high =
+      go (native.Decide.ℕ_discrete i j) (λ under. walked n (suc i) (and_right _ _ it) j under (omega only high))
+    where
+      go : Prim.Dec (i ≡ j) → (suc i ≤ j → turn_ok (conf word_at who total main ready ram limit j) j ≡ true)
+          → turn_ok (conf word_at who total main ready ram limit j) j ≡ true
+      go (yes same) _ =
+          subst (λ k. turn_ok (conf word_at who total main ready ram limit k) k ≡ true) same (and_left _ _ it)
+      go (no other) later = later (omega only (low, other))
+
+  -- The five things of a turn, apart.
+  parts_of : (c : Conf word_at who total main ready ram limit) (i : ℕ) → turn_ok c i ≡ true
+      → (is_known (op_of (word_at (c.regs (who i)).pc)) ≡ true)
+        × ((cond (does_order (does_of word_at who total main ready ram limit (c.regs (who i)))) false true
+            || in_all limit (does_of word_at who total main ready ram limit (c.regs (who i)))
+                (address_of (does_of word_at who total main ready ram limit (c.regs (who i))))) ≡ true)
+        × ((eqb (who i) 0 || cond (eqb (c.started (who i)) 0) false true) ≡ true)
+        × (is_free (spawns_at word_at (c.regs (who i))) c ≡ true)
+        × (asked (c.regs (who i)) (c.count (who i))
+            ((turn_step word_at who total main ready ram limit i c).regs (who i)).pc ≡ true)
+  parts_of c i it = five _ _ _ _ _ it
+
+  mod _ (checked : walk total 0 (conf word_at who total main ready ram limit 0) ≡ true) where
+    pub at_turn : (j : ℕ) → j < total → turn_ok (conf word_at who total main ready ram limit j) j ≡ true
+    at_turn j low = walked total 0 checked j (omega) (omega only low)
+
+    pub asked_at : (j : ℕ) → j < total
+        → asked (state_at word_at who total main ready ram limit j)
+            ((conf word_at who total main ready ram limit j).count (who j))
+            ((conf word_at who total main ready ram limit (suc j)).regs (who j)).pc ≡ true
+    asked_at j low = (parts_of (conf word_at who total main ready ram limit j) j (at_turn j low)).4
+
+    pub turns_of : Turns word_at who total main ready ram limit
+    turns_of = record {
+      known = λ i low. (parts_of (conf word_at who total main ready ram limit i) i (at_turn i low)).0;
+      ordered_has = λ i low orders.
+          or_not _ _ (parts_of (conf word_at who total main ready ram limit i) i (at_turn i low)).1 orders;
+      begun = λ i low other gone.
+          started_one i (parts_of (conf word_at who total main ready ram limit i) i (at_turn i low)).2 other gone;
+      fresh = λ i k low found.
+          free_one i k (parts_of (conf word_at who total main ready ram limit i) i (at_turn i low)).3 found;
+    }
+      where
+        started_one : (i : ℕ)
+            → eqb (who i) 0 || cond (eqb ((conf word_at who total main ready ram limit i).started (who i)) 0) false true ≡ true
+            → ¬ (who i ≡ 0) → ¬ ((conf word_at who total main ready ram limit i).started (who i) ≡ 0)
+        started_one i it other gone =
+            let first : eqb (who i) 0 ≡ false = grind only other in
+            let second : eqb ((conf word_at who total main ready ram limit i).started (who i)) 0 ≡ true = grind only gone in
+            grind only (first, second, it)
+
+        free_one : (i k : ℕ)
+            → is_free (spawns_at word_at (state_at word_at who total main ready ram limit i))
+                (conf word_at who total main ready ram limit i) ≡ true
+            → spawns_at word_at (state_at word_at who total main ready ram limit i) ≡ some k
+            → ((conf word_at who total main ready ram limit i).started k ≡ 0)
+              × ((conf word_at who total main ready ram limit i).count k ≡ 0)
+        free_one i k it found =
+            let here : is_free (some k) (conf word_at who total main ready ram limit i) ≡ true =
+              subst (λ o. is_free o (conf word_at who total main ready ram limit i) ≡ true) found it in
+            let c = conf word_at who total main ready ram limit i in
+            (grind only (and_left (eqb (c.started k) 0) (eqb (c.count k) 0) here),
+              grind only (and_right (eqb (c.started k) 0) (eqb (c.count k) 0) here))
+
+    -- ## Where control comes from
+
+    -- A step of the run is a turn of the walk.
+    pub asked_of : (turns : Turns word_at who total main ready ram limit) (t n : ℕ)
+        → ran word_at who total main ready ram limit turns t n
+        → asked (before word_at who total main ready ram limit turns t n) n
+            ((conf word_at who total main ready ram limit
+                (suc (step_turn word_at who total main ready ram limit turns t n))).regs t).pc ≡ true
+    asked_of turns t n it =
+        let j = step_turn word_at who total main ready ram limit turns t n in
+        let taken = the_turn word_at who total main ready ram limit turns t n it in
+        let state : before word_at who total main ready ram limit turns t n ≡ state_at word_at who total main ready ram limit j =
+          run_state word_at who total main ready ram limit turns t n it in
+        let here = asked_at j taken.0 in
+        let thread : who j ≡ t = taken.1 in
+        let count : (conf word_at who total main ready ram limit j).count (who j) ≡ n =
+          ap ((conf word_at who total main ready ram limit j).count) thread ∙ taken.2 in
+        let now : state_at word_at who total main ready ram limit j ≡ before word_at who total main ready ram limit turns t n =
+          sym state in
+        let next : ((conf word_at who total main ready ram limit (suc j)).regs (who j)).pc
+            ≡ ((conf word_at who total main ready ram limit (suc j)).regs t).pc =
+          ap (λ u. ((conf word_at who total main ready ram limit (suc j)).regs u).pc) thread in
+        let st = state_at word_at who total main ready ram limit j in
+        let c = (conf word_at who total main ready ram limit j).count (who j) in
+        let p = ((conf word_at who total main ready ram limit (suc j)).regs (who j)).pc in
+        let q = ((conf word_at who total main ready ram limit (suc j)).regs t).pc in
+        let one : asked st c q ≡ true = subst (λ x. asked st c x ≡ true) next here in
+        let two : asked st n q ≡ true = subst (λ x. asked st x q ≡ true) count one in
+        subst (λ x. asked x n q ≡ true) now two
+
+    -- Control comes to `to` from `from` alone: no thread is at `to` when it has taken no step, and a step that ends there began at `from`.
+    pub comes : (turns : Turns word_at who total main ready ram limit) (to from : ℕ)
+        → ((s : Registers) (count next : ℕ) → asked s count next ≡ true
+            → (cond (eqb s.pc to) (ltb 0 count) true && cond (eqb next to) (eqb s.pc from) true) ≡ true)
+        → ComesFrom {word_at = word_at} (run word_at who total main ready ram limit turns)
+            (is_run word_at who total main ready ram limit turns) to from
+    comes turns to from has t n it there = go n it there
+      where
+        go : (n : ℕ) → ran word_at who total main ready ram limit turns t n
+            → (before word_at who total main ready ram limit turns t n).pc ≡ to
+            → (m : ℕ) × (n ≡ suc m) × ((before word_at who total main ready ram limit turns t m).pc ≡ from)
+        go zero ran_ is =
+            let fact = has _ _ _ (asked_of turns t 0 ran_) in
+            let one = and_left _ _ fact in
+            let same : eqb (before word_at who total main ready ram limit turns t 0).pc to ≡ true = grind_qf only is in
+            let low : ltb 0 0 ≡ true = subst (λ b. cond b (ltb 0 0) true ≡ true) same one in
+            absurd (grind only low)
+        go (suc m) ran_ is =
+            let earlier : ran word_at who total main ready ram limit turns t m = omega only ran_ in
+            let fact = has _ _ _ (asked_of turns t m earlier) in
+            let two = and_right _ _ fact in
+            let same : eqb (before word_at who total main ready ram limit turns t (suc m)).pc to ≡ true = grind_qf only is in
+            let gives : eqb (before word_at who total main ready ram limit turns t m).pc from ≡ true =
+              subst (λ b. cond b (eqb (before word_at who total main ready ram limit turns t m).pc from) true ≡ true) same two in
+            (m, refl, grind_qf only gives)
