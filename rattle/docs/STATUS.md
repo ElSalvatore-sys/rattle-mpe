@@ -370,8 +370,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       on both sides of each call that maps or unmaps pages, and the runtime's words have both: `mmap` and both `munmap` of
       `spawn_itself`, the mapping call of `map_pages` and the `munmap` of `unmap_pages`
       ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
-      `order` from the words as linked). The two `munmap` of `spawn_itself` go to one stub, and `order` asks of a run that one `BL` leads
-      there; so, by reading, a run in which both a start fails and a thread ends doesn't meet that premise. Accepted with stored
+      `order` from the words as linked). `order`'s premise on a run (`IsCompiled.calls` in [`Fenced.antt`](../compiler/backend/arm64/order/lemmas/Fenced.antt)) is
+      asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
+      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). Accepted with stored
       results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`

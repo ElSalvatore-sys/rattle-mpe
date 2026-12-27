@@ -1391,6 +1391,7 @@ WRONG_CODE = [
 # What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
 WRONG_MACOS = [
     ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x100002A2, 0xD5033BBF, 0,", "0x100002A2, 0xD503201F, 0,")], "ThreadBarriers"),
+    ("no barrier before the `munmap` of a start that failed", "darwin/lemmas/Spawning.antt", [("0xA97E0660, 0xD5033BBF, 0,", "0xA97E0660, 0xD503201F, 0,")], "ThreadBarriers"),
     ("no barrier at the new thread's start", "darwin/lemmas/Child.antt", [("child_words = [\n    0xD5033BBF,", "child_words = [\n    0xD503201F,")], "ThreadBarriers"),
     ("only a comment in `Chosen`", "darwin/lemmas/Chosen.antt", [("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("an import may change X19", "theorems/lemmas/InProcess.antt", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "Answers"),

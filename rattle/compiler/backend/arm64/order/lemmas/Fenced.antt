@@ -3,7 +3,8 @@
 -- **The barriers around a call that `HasEvents` asks for are there in every program whose calls have the compiler's form.** A call of `mmap`
 -- or `munmap` is DMB ISH, BL and DMB ISH, and the call itself is two steps of the kernel's.
 --
--- One thing is asked for besides: no jump leads in between a form's words, so control goes there from the word before.
+-- One thing is asked for besides: a step at the call's place came over such a `BL` and its barrier (`calls`). For the runtime's own
+-- calls `came_by_call` leaves of it that no jump leads in between the `DMB ISH` and the `BL`.
 --
 -- The barrier after a compare-exchange isn't here. It's the word right after CASAL, so the order needs no form for it: see `is_fenced_at`.
 
@@ -169,10 +170,26 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
   abbrev pub IsSecond : (pc : ℕ) → Type 0
   IsSecond pc = (first : ℕ) × (pc ≡ first + 2 ^ 64) × Begins (word_at first) × (word_at pc ≡ suc (word_at first)) × ComesFrom pc first
 
+  -- **Step `n` of the thread came to its place over a call between two barriers**: two steps before it was at the `DMB ISH`, and one
+  -- before it at the `BL`. So it returns to the word after the `BL`, which is the other barrier. Many calls may lead to one place, as
+  -- the two `munmap` of `spawn_itself` do.
+  abbrev pub CameByCall : (t n : ℕ) → Type 0
+  CameByCall t n = (at : ℕ) × IsCalled word_at at × (m : ℕ) × (n ≡ suc (suc m)) × ((at_step t m).pc ≡ at)
+      × ((at_step t (suc m)).pc ≡ at + 4)
+
+  -- It does where the step before was at the `BL` of such a call and control comes there from the barrier alone. So of a routine's
+  -- own calls, only that nothing jumps in between the two is left to assume.
+  pub came_by_call : (at t n k : ℕ) → r.ran t n → IsCalled word_at at → n ≡ suc k → (at_step t k).pc ≡ at + 4
+      → ComesFrom (at + 4) at → CameByCall t n
+  came_by_call at t n k ran form is_k at_link to_link =
+      let ran_k = is_run.from_the_start t n k ran (omega only is_k) in
+      let (m, is_m, at_barrier) = to_link t k ran_k at_link in
+      (at, form, m, omega only (is_k, is_m), at_barrier, ap (λ j. (at_step t j).pc) (sym is_m) ∙ at_link)
+
   pub record IsCompiled : Type 0 where
-    -- A place that stands for the call is reached by a BL between two barriers.
-    pub calls : (pc : ℕ) → IsReached pc → Begins (word_at pc)
-        → (at : ℕ) × IsCalled word_at at × ComesFrom pc (at + 4) × ComesFrom (at + 4) at × (word_at (pc + 2 ^ 64) ≡ suc (word_at pc))
+    -- A step at a place that stands for the call came over a BL between two barriers.
+    pub calls : (t n : ℕ) → r.ran t n → Begins (word_at (at_step t n).pc)
+        → CameByCall t n × (word_at ((at_step t n).pc + 2 ^ 64) ≡ suc (word_at (at_step t n).pc))
     pub are_words : (pc : ℕ) → IsReached pc → (word_at pc < 2 ^ 32) ⊎ (Begins (word_at pc) ⊎ (IsSecond pc ⊎ (word_at pc ≡ call_of_others)))
 
   after_it : (t n word : ℕ) → r.ran t n → word_at (at_step t n).pc ≡ word → at_step t (suc n) ≡ next_by word (at_step t n) (finds t n)
@@ -263,16 +280,13 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
     before_first : (t n call a : ℕ) → r.ran t call → n < call → Begins (word_at (at_step t call).pc) → touched t n a ≡ true
         → Between t n call
     before_first t n call a ran low begins touches =
-        let (at, form, to_call, to_link, _) = compiled.calls (at_step t call).pc (t, call, ran, refl) begins in
-        let (k, is_k, at_link) = to_call t call ran refl in
-        let ran_k = is_run.from_the_start t call k ran (omega only is_k) in
-        let (m, is_m, at_barrier) = to_link t k ran_k at_link in
-        let link = subst⁻¹ (λ op. does op (at_step t k) ≡ quiet)
+        let ((at, form, m, is_m, at_barrier, at_link), _) = compiled.calls t call ran begins in
+        let link = subst⁻¹ (λ op. does op (at_step t (suc m)) ≡ quiet)
           (ap (λ p. op_of (word_at p)) at_link ∙ is_op _ _ form.is_word form.is_call) refl in
         let first = is_barrier t m 0xD5033BBF fence (ap word_at at_barrier ∙ form.has_barrier) refl (full_fence_is_quiet _) in
-        let not_k = differs_from t n k a link touches in
+        let not_k = differs_from t n (suc m) a link touches in
         let not_m = differs_from t n m a first.0 touches in
-        (m, omega only (low, is_k, is_m, not_k, not_m), omega only (is_k, is_m), first.1)
+        (m, omega only (low, is_m, not_k, not_m), omega only is_m, first.1)
 
     -- `HasEvents.is_fenced_before`.
     pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → is_memory_call (word_at (at_step t call).pc) ≡ true
@@ -304,14 +318,13 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
     after_second t call n a ran low begins is touches =
         let ran_call = is_run.from_the_start t n call ran (omega only low) in
         let ran_next = is_run.from_the_start t n (suc call) ran (omega only low) in
-        let (at, form, to_call, _, _) = compiled.calls (at_step t call).pc (t, call, ran_call, refl) begins in
-        let (k, is_k, at_link) = to_call t call ran_call refl in
-        let ran_k = is_run.from_the_start t n k ran (omega only (low, is_k)) in
+        let ((at, form, m, is_m, _, at_link), _) = compiled.calls t call ran_call begins in
+        let ran_k = is_run.from_the_start t n (suc m) ran (omega only (low, is_m)) in
         let linked : (at_step t call).x 30 ≡ at + 8 =
-          ap (λ m. (at_step t m).x 30) is_k
+          ap (λ j. (at_step t j).x 30) is_m
           ∙ ap (λ (s : Registers). s.x 30)
-              (after_it t k _ ran_k (ap word_at at_link)
-                ∙ ap (λ op. (after op (at_step t k) (finds t k)).registers) (is_op _ _ form.is_word form.is_call))
+              (after_it t (suc m) _ ran_k (ap word_at at_link)
+                ∙ ap (λ op. (after op (at_step t (suc m)) (finds t (suc m))).registers) (is_op _ _ form.is_word form.is_call))
           ∙ ap (λ p. wrap (p + 4)) at_link ∙ omega only form.is_low in
         let still : (at_step t (suc call)).x 30 ≡ at + 8 =
           ap (λ (s : Registers). s.x 30) (after_it t call _ ran_call refl)
@@ -332,7 +345,7 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
         elim (of_call t call ran_call is_call) [
           | inl begins ↦
               let ran_next = is_run.from_the_start t n (suc call) ran low in
-              let (_, _, _, _, second) = compiled.calls (at_step t call).pc (t, call, ran_call, refl) begins in
+              let (_, second) = compiled.calls t call ran_call begins in
               let there : (at_step t (suc call)).pc ≡ (at_step t call).pc + 2 ^ 64 =
                 ap (λ (s : Registers). s.pc) (after_it t call _ ran_call refl) ∙ (goes_to_second begins (at_step t call) (finds t call)).0 in
               let next = ap word_at there ∙ second in
