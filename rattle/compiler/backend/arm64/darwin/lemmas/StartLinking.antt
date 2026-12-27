@@ -42,6 +42,16 @@ from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- What the start's branches lead to.
+-- The names that the start calls. Indexed by the name itself, which a symbol's hash doesn't give back.
+pub data IsStartName : List ℕ → Type 0 where
+  is_signal : IsStartName (codes "signal")
+  is_getrlimit : IsStartName (codes "getrlimit")
+  is_sysconf : IsStartName (codes "sysconf")
+  is_mmap : IsStartName (codes "mmap")
+  is_mprotect : IsStartName (codes "mprotect")
+  is_write : IsStartName (codes "write")
+  is_exit : IsStartName (codes "exit")
+
 pub data IsStartTarget : Symbol → Type 0 where
   to_signal : IsStartTarget (foreign (codes "signal"))
   to_getrlimit : IsStartTarget (foreign (codes "getrlimit"))
@@ -74,12 +84,16 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
     (reach : (place : ℕ) → in_range image.code place ≡ true → (target : Symbol) → IsStartTarget target
         → Reach place (linked.address target))
     -- A `BL` of the start to a function of libSystem comes to it.
-    (calls : (place : ℕ) → in_range image.code place ≡ true → (name : List ℕ) → IsStartTarget (foreign name)
+    (calls : (place : ℕ) → in_range image.code place ≡ true → (name : List ℕ) → IsStartTarget (foreign name) → IsStartName name
         → place % 4 ≡ 0
         → HasWord image place (branch_word 0x94000000 place (linked.address (foreign name)))
         → IsNear image ram place (address_of (95 ∷ name)))
     (trap_is_aligned : linked.address (Symbol.Runtime Runtimes.Overflow) % 4 ≡ 0)
-    (is_small : linked.end < linked.start + 2 ^ 31) where
+    -- The program ends near its start. The linked file may say a far higher end, that of what the start has copied.
+    (program_end : ℕ) (code_below : (a : ℕ) → in_range image.code a ≡ true → a < program_end)
+    (settings_below : linked.address (Symbol.Runtime Runtimes.Settings) ≤ program_end)
+    (locals_below : linked.address (Symbol.Marker Markers.LocalsEnd) ≤ program_end)
+    (is_small : program_end < linked.start + 2 ^ 31) where
   -- Where a word of a loaded part is.
   within : {at : ℕ} → {part : Code} → IsLoaded linked at part → (front back : List ℕ) (word : ℕ)
       → part.bytes ≡ bytes_of (front ++ (word ∷ back))
@@ -115,7 +129,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
 
   -- A `BL` to a function of libSystem.
   bl : {at : ℕ} → {part : Code} → IsLoaded linked at part → (front back : List ℕ) → (name : List ℕ)
-      → IsStartTarget (foreign name)
+      → IsStartTarget (foreign name) → IsStartName name
       → (before after : List (Relocation Symbol))
       → part.bytes ≡ bytes_of (front ++ (0x94000000 ∷ back))
       → are_inside part.relocations (length part.bytes) ≡ true
@@ -125,11 +139,11 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
       → Clear (4 * length front) (4 * length front + 4) before
       → Clear (4 * length front) (4 * length front + 4) after
       → IsNear image ram (at + 4 * length front) (address_of (95 ∷ name))
-  bl {at} {part} loaded front back name called before after is all_inside same clear_before clear_after =
+  bl {at} {part} loaded front back name called known before after is all_inside same clear_before clear_after =
       let inside = within loaded front back 0x94000000 is all_inside in
       let fit : branch_word 0x94000000 (at + 4 * length front) (linked.address (foreign name)) < 2 ^ 32 =
         rw (call_is (at + 4 * length front) (linked.address (foreign name))) (omega only) in
-      calls (at + 4 * length front) inside.0 name called (omega only (loaded.is_aligned))
+      calls (at + 4 * length front) inside.0 name called known (omega only (loaded.is_aligned))
         (lands loaded 0x94000000 (omega only) branches_call front back (foreign name) called before
           after is all_inside same clear_before clear_after fit)
 
@@ -175,13 +189,20 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
   -- An `adrp` and `add` of a loaded part are low, and what they name is within their reach.
   far : {at : ℕ} → {part : Code} → IsLoaded linked at part → (front back : List ℕ) → (target : Symbol)
       → 4 * length front + 8 ≤ length part.bytes
+      → are_inside part.relocations (length part.bytes) ≡ true
+      → linked.address target ≤ program_end
       → (at + 4 * length front < 2 ^ 47)
         × (at + 4 * length front < linked.address target + 2 ^ 31)
         × (linked.address target < at + 4 * length front + 2 ^ 31)
-  far loaded front back target inside =
+  far {at} {part} loaded front back target inside all_inside below =
+      let offset = 4 * length front in
+      let few : offset < length part.bytes = omega only (inside) in
+      let filled = length-linked_bytes loaded.detours at linked part (inside_of part.relocations _ all_inside) in
+      let text = loaded.has_text.byte offset (omega only (few, filled)) in
+      let early = code_below (at + offset) (has_code (at + offset) _ text).1 in
       (omega only (inside, loaded.is_inside, linked.in_user_space),
-        omega only (inside, loaded.is_inside, linked.has_symbol target, is_small),
-        omega only (loaded.is_inside, linked.has_symbol target, is_small))
+        omega only (early, linked.has_symbol target, is_small),
+        omega only (early, below, loaded.is_inside, linked.has_symbol target, is_small))
 
   pub start_is_linked : linked.end + 4096 ≤ 2 ^ 47
       → linked.address (Symbol.Runtime Runtimes.Settings) + 4096 + 24 < 2 ^ 47
@@ -202,54 +223,54 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         is_low = is_low;
         ignores =
             bl loaded_takes (take 4 begin.takes.words) (drop 5 begin.takes.words)
-              (codes "signal") to_signal (take 0 (code_in begin.takes main).relocations) (drop 1 (code_in begin.takes main).relocations)
+              (codes "signal") to_signal is_signal (take 0 (code_in begin.takes main).relocations) (drop 1 (code_in begin.takes main).relocations)
               refl refl refl tt (inl refl, inr (omega only), (inl refl, inr (omega only), tt));
         limits =
             bl loaded_sizes (take 3 (begin.picks_sizes (begin.default_of stack)).words) (drop 4 (begin.picks_sizes (begin.default_of stack)).words)
-              (codes "getrlimit") to_getrlimit (take 0 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations) (drop 1 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations)
+              (codes "getrlimit") to_getrlimit is_getrlimit (take 0 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations) (drop 1 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations)
               refl refl refl tt (inl refl, inr (omega only), tt);
         counts =
             bl loaded_sizes (take 9 (begin.picks_sizes (begin.default_of stack)).words) (drop 10 (begin.picks_sizes (begin.default_of stack)).words)
-              (codes "sysconf") to_sysconf (take 1 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations) (drop 2 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations)
+              (codes "sysconf") to_sysconf is_sysconf (take 1 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations) (drop 2 (code_in (begin.picks_sizes (begin.default_of stack)) main).relocations)
               refl refl refl (inl refl, inl (omega only), tt) tt;
         maps =
             bl loaded_maps (take 24 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 25 (begin.maps_stack tables (parts.reserved reserve) 128).words)
-              (codes "mmap") to_mmap (take 0 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) (drop 1 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
+              (codes "mmap") to_mmap is_mmap (take 0 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) (drop 1 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
               refl refl refl tt (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), (inr refl, inr (omega only), tt)))));
         closes =
             bl loaded_maps (take 30 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 31 (begin.maps_stack tables (parts.reserved reserve) 128).words)
-              (codes "mprotect") to_mprotect (take 1 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) (drop 2 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
+              (codes "mprotect") to_mprotect is_mprotect (take 1 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) (drop 2 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
               refl refl refl (inl refl, inl (omega only), tt) (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), (inr refl, inr (omega only), tt))));
         leaves =
             bl loaded_ends (take 1 begin.ends.words) (drop 2 begin.ends.words)
-              (codes "exit") to_exit (take 0 (code_in begin.ends main).relocations) (drop 1 (code_in begin.ends main).relocations)
+              (codes "exit") to_exit is_exit (take 0 (code_in begin.ends main).relocations) (drop 1 (code_in begin.ends main).relocations)
               refl refl refl tt (inl refl, inr (omega only), tt);
         locals_end =
             points_to has_code loaded_maps 9 (omega only) filled_two9 (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words)
               (Symbol.Marker Markers.LocalsEnd) (take 4 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
               (drop 5 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) refl refl (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), tt)))) (inr refl, inr (omega only), tt)
-              (far loaded_maps (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Marker Markers.LocalsEnd) (omega only)).0
-              ((far loaded_maps (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Marker Markers.LocalsEnd) (omega only)).1, (far loaded_maps (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Marker Markers.LocalsEnd) (omega only)).2);
+              (far loaded_maps (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Marker Markers.LocalsEnd) (omega only) refl locals_below).0
+              ((far loaded_maps (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Marker Markers.LocalsEnd) (omega only) refl locals_below).1, (far loaded_maps (take 69 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 71 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Marker Markers.LocalsEnd) (omega only) refl locals_below).2);
         settings =
             points_to has_code loaded_maps 9 (omega only) filled_two9 (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words)
               (Symbol.Runtime Runtimes.Settings) (take 5 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
               (drop 6 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) refl refl (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) tt
-              (far loaded_maps (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Runtime Runtimes.Settings) (omega only)).0
-              ((far loaded_maps (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Runtime Runtimes.Settings) (omega only)).1, (far loaded_maps (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Runtime Runtimes.Settings) (omega only)).2);
+              (far loaded_maps (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Runtime Runtimes.Settings) (omega only) refl settings_below).0
+              ((far loaded_maps (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Runtime Runtimes.Settings) (omega only) refl settings_below).1, (far loaded_maps (take 76 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 78 (begin.maps_stack tables (parts.reserved reserve) 128).words) (Symbol.Runtime Runtimes.Settings) (omega only) refl settings_below).2);
         settings_low = settings_low;
         bounds_low = bounds_low;
         main_low = main_low;
         writes_signal =
             bl loaded_takes (take 36 begin.takes.words) (drop 37 begin.takes.words)
-              (codes "write") to_write (take 1 (code_in begin.takes main).relocations) (drop 2 (code_in begin.takes main).relocations)
+              (codes "write") to_write is_write (take 1 (code_in begin.takes main).relocations) (drop 2 (code_in begin.takes main).relocations)
               refl refl refl (inl refl, inl (omega only), tt) (inl refl, inr (omega only), tt);
         writes_number =
             bl loaded_setting (take 95 begin.reads_setting.words) (drop 96 begin.reads_setting.words)
-              (codes "write") to_write (take 0 (code_in begin.reads_setting main).relocations) (drop 1 (code_in begin.reads_setting main).relocations)
+              (codes "write") to_write is_write (take 0 (code_in begin.reads_setting main).relocations) (drop 1 (code_in begin.reads_setting main).relocations)
               refl refl refl tt (inl refl, inr (omega only), tt);
         writes_stack =
             bl loaded_maps (take 67 (begin.maps_stack tables (parts.reserved reserve) 128).words) (drop 68 (begin.maps_stack tables (parts.reserved reserve) 128).words)
-              (codes "write") to_write (take 2 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) (drop 3 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
+              (codes "write") to_write is_write (take 2 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations) (drop 3 (code_in (begin.maps_stack tables (parts.reserved reserve) 128) main).relocations)
               refl refl refl (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) (inl refl, inr (omega only), (inr refl, inr (omega only), (inr refl, inr (omega only), tt)));
         jumps_signal =
             jump loaded_takes (take 37 begin.takes.words) (drop 38 begin.takes.words)

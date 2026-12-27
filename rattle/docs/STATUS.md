@@ -435,7 +435,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     about Mac files, when it's written, has to cover them and mustn't take over that count: what `mac_objects` says of a program's objects has
     no size limit and no such count.
     The end theorem for a program that starts no thread, `mac_program_follows`
-    (`compiler/backend/arm64/darwin/lemmas/MacFollows.antt`), is stated and composed, and **not proved: 4 of its lemmas are open.**
+    (`compiler/backend/arm64/darwin/lemmas/MacFollows.antt`), is stated and proved: no lemma of it is open. Accepted
+    with a proof store (arm64_darwin contracts and typing); not yet from nothing, and its premises are not yet all shown
+    to be met together (see `tools/arm64-port/M7/UNCHECKED.md`).
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
