@@ -322,6 +322,13 @@ process starts (`Prepares` in `refinement/threads/src/Start.antt`), where a star
 message is kept. No theorem yet says what such a run has shown: `lemmas/Joining.antt`'s `from_start` says that it
 ended as `overflowed` or hasn't ended, and nothing about its trace.
 
+## The end theorem isn't empty
+
+`mac_program_follows` takes assumptions of `dyld` and macOS. For each built program that has a linked file there is a
+process, a macOS and a first state of which all of them hold at once (`lemmas/ProcessMac.antt`). The macOS there is a
+kernel that is made up to meet them: it says nothing on whether the real macOS is like that. And no lemma builds hello:
+that a program with `built` and `verified` exists is what the build's own checked run says.
+
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
