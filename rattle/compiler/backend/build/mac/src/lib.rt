@@ -9,18 +9,20 @@
 #![never_panics]
 
 ghost { from Rattle.codegen.specs.Internal.Covered use HaveNoInputStatic };
+ghost { from Rattle.mac_objects.specs.Built use IsDeclaredBuilt };
 ghost { from Rattle.mac_objects.specs.Program use IsMacProgramOf };
 ghost { from Rattle.link.specs.Link use definitions_of };
 ghost { from RattleLemmas.Results use IfOk, is_ok };
 ghost { from std.Bool use true };
 
-use base::ItemId;
+use base::{ItemId, Name};
+mod built;
 mod declared;
-pub use declared::{declared_adapter, declared_call_c};
+pub use declared::{CFunction, declared_adapter, declared_call_c};
 use codegen::{BuildError, ProvedBackend, Unit, check_covered, code_beside, has_no_input_static};
 use lanes::context;
 use limits::CompilationConfig;
-use object::Object;
+use object::{Contents, Declaration, Definition, Object, Symbol};
 use pool::Pool;
 use runtime::RuntimeConfig;
 
@@ -92,6 +94,63 @@ where
     )?;
     *covered = check_covered(crates, COVERED);
     let objects = unlinked.with_macos_runtime(crates, limits, config)?;
+    note_input(crates, covered);
+    note_tables(config, covered);
+    Ok(objects)
+}
+
+/// As `mac_objects`, of a program that calls declared C functions: `crates` are the program's, without the functions that
+/// stand for them, and the objects have an adapter at the id of each, the routine that calls C and an import of each name.
+pub fn mac_declared_objects<level l, B: ProvedBackend + Send + Drop>(
+    crates: &[Unit],
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    declared: &[CFunction<'_>],
+    backends: &mut Vec<B>,
+    covered: &mut Result<(), Vec<u8>>,
+    pool: &Pool,
+) -> Result<Vec<Object>, BuildError>
+where
+    l >= 1,
+    logic l
+    requires never_panics { (call : _) → (it : _) → (id : _) → (function : _) → (layouts : _) → (signatures : _) → B-ProvedBackend.compile_proved-allows call it id function layouts signatures panic → ⊥ }
+    ensures {
+        IfOk result (λ objects.
+          IsMacProgramOf limits config crates.now main objects (is_ok covered.new))
+    }
+    ensures {
+        IfOk result (λ objects.
+          is_ok covered.new ≡ true
+          → HaveNoInputStatic crates.now × (config.table_space ≡ 2 ^ 28))
+    }
+    ensures built { IfOk result (λ objects. IsDeclaredBuilt declared.now (definitions_of objects)) }
+{
+    let parts = lanes::parts_of(crates);
+    let context = context::of_units(crates, limits, pool);
+    let pieces = lanes::whole_program(&parts, &[], &context, backends, pool)?;
+
+    // No name in a program leads to a crate `extern`, so none has this id.
+    let call_c = ItemId::root("extern").child("").child("call_c");
+    let mut more = Vec::new();
+    let routine = Declaration::new(Symbol::Function(call_c), Name::new("call_c"), Vec::new());
+    built::add_adapters(declared, call_c, &mut more)?;
+    more.push(Definition::new(routine, Contents::Code(declared_call_c())));
+
+    let unlinked = code_beside(
+        pieces,
+        crates,
+        &[],
+        more,
+        main,
+        limits,
+        config,
+        pool,
+    )?;
+    *covered = check_covered(crates, COVERED);
+    let mut imports = Vec::new();
+    built::add_imports(declared, &mut imports);
+    let objects = unlinked.with_macos_runtime_importing(imports, crates, limits, config)?;
     note_input(crates, covered);
     note_tables(config, covered);
     Ok(objects)
