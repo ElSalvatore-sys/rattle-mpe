@@ -549,7 +549,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
     program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
     so where the verified program is safe, as a verified one is. What it says of the passes is over the machine with
-    threads; what it says of the code that a generator wrote for a function is as one thread sees it.
+    threads; what it says of the code that a generator wrote for a function is about one thread that runs it, which is the
+    form that the original's theorem about threads takes of each function.
     **Instruction selection.** Each function that Quick or O3 compiles has its generator's theorem, as in M7.2.
     **Fallback.** Each function gets O3's, Quick's or the baseline's code, in that order. A build that fails is made again with
     fewer optimizations, as for Linux. The statement about the objects holds for whichever try succeeded; which one that was is
