@@ -88,8 +88,8 @@ read, and a `SeqCst` store is an exchange (`SWPAL`). So the theorem says of x86'
 
 **One gap is left in that theorem, and it is a premise there, not an assumption that we keep: `to_system`, the way from the program's call to libSystem itself.** The theorem takes a program that maps pages, gives them back, waits, wakes or yields.
 It asks that the import's words reach the function with the same request, and that is still to be proved. One half is done:
-[`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
-`unmap_pages` does so far: a thread's end and a start that fails have the first alone.
+[`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. A call that maps or unmaps pages also has to lie between two `DMB ISH`,
+and the runtime's words have both at each ([`ThreadBarriers`](../darwin/lemmas/ThreadBarriers.antt)).
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started
 later. So that theorem, from a safe source, doesn't cover a program that starts a thread in the middle of its run. The next one does,
@@ -175,7 +175,8 @@ compiled program's threads are covered. We read this off the code; no theorem st
 - A program whose own C code, or a C library it links, starts threads that call back into Rattle, gives libdispatch a callback into it,
   or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step, which the thread model hasn't):
   `all_started` rules them out.
-- A thread's end, and so a join.
+- A thread's end, and so std's `join`. That the one that joins finds what the ended thread wrote is `finds_later` and `gets_written` in
+  [`Joined`](lemmas/Joined.antt): an atomic load that reads an atomic store comes after all that the storing thread did before it.
 - That the call that starts a thread has the form that `FromRun` asks in the words of a whole program.
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
