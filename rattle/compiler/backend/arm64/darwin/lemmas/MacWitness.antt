@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **The assumptions about macOS and `dyld` can all hold at once** (`specs/MacAssumed.antt`): one hand-made kernel and
--- process that meet `MacAssumed`, `MacThreads` and `NamesApart` together, whatever names a program calls. A theorem that
+-- process that meet `MacAssumed`, `MacThreads`, `MacQuiet` and `NamesApart` together, whatever names a program calls. A theorem that
 -- takes two clauses that contradict each other says nothing, and no check of the theorem shows that. `Clashing.antt` has one
 -- such pair that was found.
 --
@@ -27,7 +27,18 @@ from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use closes_pages, creates, ma
 from Rattle.arm64_darwin.specs.Listed use
     Listed, gathering, gathering_at, may_ask_listed, receiving, scattering, scattering_at, sending, symbol_of_listed
 from Rattle.arm64_darwin.specs.MacAssumed use
-    ClosesPages, IsAsked, MacAssumed, MacThreads, NamesApart
+    ClosesPages, IsAsked, IsNowhere, MacAssumed, MacQuiet, MacThreads, NamesApart
+from Rattle.arm64_darwin.specs.Lemmas.Behaved use serves_none
+from Rattle.arm64_darwin.specs.Lemmas.System use
+    GuardedAlone, IsSpoken, byte_is as holds_byte, guarded, is_byte, spoken_texts, word_is
+from Rattle.arm64_darwin.specs.System use break_word
+from Rattle.arm64_darwin.specs.Chip use created_place, mapped_place
+from RattleMacos.SystemCalls use same_name
+from RattleLanguage.Options use any
+from RattleLists.Cases use both_true
+from Prim.Native.Nat use Ordering, zero, ◌/◌
+from Prim.Native.String use compare
+from text.TextEquality use path_by_compare
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.Lemmas.FromFile use IsInProcess
 from Rattle.arm64_loading.specs.Image use address_in
@@ -309,6 +320,128 @@ own_unmap_symbol = ◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tai
 own_map_symbol : map_symbol ∈ own_names
 own_map_symbol = ◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail ◌∈◌.head))))))))))
 
+-- ## Where nothing is asked, and where the guarded functions are
+
+address_bounds : (name : Name) → (2 ^ 46 ≤ address name) × (address name < 2 ^ 46 + 2 ^ 40 + 2 ^ 35)
+address_bounds [] = (omega only [], omega only [])
+address_bounds (c ∷ rest) = (omega only [], omega only [])
+
+abbrev served : List Name
+served = own_names ++ (first_part ++ (row_part ++ listed_part))
+
+abbrev nowhere_silents : List Silent
+nowhere_silents = [ asks_error, tells_self, detaches_itself, tells_task ]
+
+silents_apart : every (λ which. every (λ name. not (eqb (address (silent_symbol which)) (address name))) served)
+    nowhere_silents ≡ true
+silents_apart = refl
+
+split_in : {A : Type 0} (x : A) (one other : List A) → x ∈ one ++ other → (x ∈ one) ⊎ (x ∈ other)
+split_in _ [] _ member = inr member
+split_in _ (_ ∷ _) _ ◌∈◌.head = inl ◌∈◌.head
+split_in x (_ ∷ rest) other (◌∈◌.tail member) = elim (split_in x rest other member) [
+  | inl here ↦ inl (◌∈◌.tail here)
+  | inr there ↦ inr there
+]
+
+served_asked : (name : Name) → name ∈ served → name ∈ asked
+served_asked name member = elim (split_in name own_names (first_part ++ (row_part ++ listed_part)) member) [
+  | inl own ↦ own_in_asked name own
+  | inr later ↦ elim (split_in name first_part (row_part ++ listed_part) later) [
+    | inl first ↦ in_part_1 name first
+    | inr last ↦ elim (split_in name row_part listed_part last) [
+      | inl row ↦ in_part_3 name row
+      | inr listed ↦ in_part_4 name listed
+    ]
+  ]
+]
+
+-- A word of the image is in its code.
+word_in_code : (pc word : ℕ) → word_is example_image pc word ≡ true → in_range example_image.code pc ≡ true
+word_in_code pc word is =
+    let first = (both_true _ _ (both_true _ _ (both_true _ _ is).0).0).0 in
+    let code : in_range example_image.code (pc + 0) ≡ true = (both_true _ _ first).1 in
+    let here : pc + 0 ≡ pc = omega only in
+    subst (λ at. in_range example_image.code at ≡ true) here code
+
+no_word_outside : (pc word : ℕ) → in_range example_image.code pc ≡ false → word_is example_image pc word ≡ false
+no_word_outside pc word outer = by_case (word_is example_image pc word)
+    (λ is. absurd (false≢true (sym outer ∙ word_in_code pc word is)))
+    λ isnt. isnt
+
+one_byte : (found : Option ℕ) (wanted : ℕ) (code : Bool) → is_byte found wanted && code ≡ true
+    → (found ≡ some wanted) × (code ≡ true)
+one_byte none wanted code it = absurd (grind only it)
+one_byte (some byte) wanted code it = grind_qf only it
+
+has_of_is : (pc word : ℕ) → word < 2 ^ 32 → word_is example_image pc word ≡ true → HasWord example_image pc word
+has_of_is pc word fits is = record {
+  is_word = fits;
+  byte = λ i low. (one_byte (example_image.bytes (pc + i)) (word / 256 ^ i % 256) (in_range example_image.code (pc + i))
+      (at_byte i low)).0;
+  is_code = λ i low. (one_byte (example_image.bytes (pc + i)) (word / 256 ^ i % 256) (in_range example_image.code (pc + i))
+      (at_byte i low)).1;
+}
+  where
+    at_byte : (i : ℕ) → i < 4 → holds_byte example_image pc word i ≡ true
+    at_byte zero _ = (both_true _ _ (both_true _ _ (both_true _ _ is).0).0).0
+    at_byte (suc zero) _ = (both_true _ _ (both_true _ _ (both_true _ _ is).0).0).1
+    at_byte (suc (suc zero)) _ = (both_true _ _ (both_true _ _ is).0).1
+    at_byte (suc (suc (suc zero))) _ = (both_true _ _ is).1
+    at_byte (suc (suc (suc (suc i)))) low = absurd (omega only low)
+
+no_word_but : (pc word : ℕ) → word < 2 ^ 32 → ¬ (HasWord example_image pc word) → word_is example_image pc word ≡ false
+no_word_but pc word fits none_there = by_case (word_is example_image pc word)
+    (λ is. absurd (none_there (has_of_is pc word fits is)))
+    λ isnt. isnt
+
+abbrev spoken_names : List Name
+spoken_names = map (λ (text : String). 95 ∷ codes text) spoken_texts
+    ++ (map symbol_of_row every_row ++ [ created_place, mapping_place, mapped_place ])
+
+guarded_apart : every (λ name. every (apart_addresses name) spoken_names) guarded ≡ true
+guarded_apart = refl
+
+among_texts : (text : String) (texts : List String) → any (λ it. same_name it text) texts ≡ true → text ∈ texts
+among_texts _ [] never = absurd (false≢true never)
+among_texts text (first ∷ rest) found =
+    by_case (same_name first text)
+      (λ is.
+        let equal : first ≡ text = path_by_compare first text (is_eq (compare first text) is) in
+        subst (λ (one : String). one ∈ first ∷ rest) equal ◌∈◌.head)
+      λ isnt. ◌∈◌.tail (among_texts text rest (rw isnt at found))
+  where
+    is_eq : (order : Ordering) → elim order [ Ordering.eq ↦ true | _ ↦ false ] ≡ true → order ≡ Ordering.eq
+    is_eq Ordering.lt never = absurd (false≢true never)
+    is_eq Ordering.eq _ = refl
+    is_eq Ordering.gt never = absurd (false≢true never)
+
+spoken_in : (other : Name) → IsSpoken other → other ∈ spoken_names
+spoken_in _ (IsSpoken.listed text is) =
+    in_first _ (map (λ (it : String). 95 ∷ codes it) spoken_texts) _
+      (mapped (λ (it : String). 95 ∷ codes it) text spoken_texts (among_texts text spoken_texts is))
+spoken_in _ (IsSpoken.of_row row member) =
+    in_second _ (map (λ (it : String). 95 ∷ codes it) spoken_texts) _
+      (in_first _ (map symbol_of_row every_row) _ (mapped symbol_of_row row every_row member))
+spoken_in _ IsSpoken.telling_id =
+    in_second _ (map (λ (it : String). 95 ∷ codes it) spoken_texts) _
+      (in_second _ (map symbol_of_row every_row) _ ◌∈◌.head)
+spoken_in _ IsSpoken.asking_map =
+    in_second _ (map (λ (it : String). 95 ∷ codes it) spoken_texts) _
+      (in_second _ (map symbol_of_row every_row) _ (◌∈◌.tail ◌∈◌.head))
+spoken_in _ IsSpoken.telling_map =
+    in_second _ (map (λ (it : String). 95 ∷ codes it) spoken_texts) _
+      (in_second _ (map symbol_of_row every_row) _ (◌∈◌.tail (◌∈◌.tail ◌∈◌.head)))
+
+pub guarded_alone : GuardedAlone address
+guarded_alone = record {
+  alone = λ name other member spoken same.
+      let row = every_in (λ a. every (apart_addresses a) spoken_names) name guarded member guarded_apart in
+      let one = every_in (apart_addresses name) other spoken_names (spoken_in other spoken) row in
+      let equal : same_name_of name other ≡ true = grind_qf only (one, same) in
+      sym (same_name_is name other equal);
+}
+
 -- ## What answers
 
 -- The thread's calls, by `thread_service`, and the three of `IsDarwin`'s that come back to the runtime.
@@ -450,6 +583,85 @@ mod _ (abi : the_abi) where
 
   at_own : (r : Registers) → is_own r ≡ true → service r ≡ own_at r
   at_own r is = ap (λ (b : Bool). cond b (own_at r) (behaved.service_at r)) is
+
+  none_among : (pc : ℕ) (names : List Name)
+      → ((name : Name) → name ∈ names → eqb pc (address name) ≡ false)
+      → among_at pc names ≡ false
+  none_among _ [] _ = refl
+  none_among pc (first ∷ others) never =
+      let head = never first ◌∈◌.head in
+      let tail = none_among pc others (λ name member. never name (◌∈◌.tail member)) in
+      rw (head, tail) refl
+
+  -- At none of the addresses in `served`, and at neither trap, the kernel serves nothing.
+  nowhere : (r : Registers) → ((name : Name) → name ∈ served → eqb r.pc (address name) ≡ false)
+      → word_is example_image r.pc 0 ≡ false → word_is example_image r.pc break_word ≡ false
+      → service r ≡ none
+  nowhere r never zero_word brk_word =
+      let none_own : among_at r.pc own_names ≡ false =
+        none_among r.pc own_names (λ name own. never name (in_first name own_names _ own)) in
+      let first : (name : Name) → name ∈ first_part → eqb r.pc (address name) ≡ false =
+        λ name member. never name
+          (in_second name own_names (first_part ++ (row_part ++ listed_part))
+            (in_first name first_part (row_part ++ listed_part) member)) in
+      let no_count : eqb r.pc (address count_symbol) ≡ false = first count_symbol ◌∈◌.head in
+      let isnt : is_own r ≡ false = rw (none_own, no_count) refl in
+      at_elsewhere r isnt
+      ∙ serves_none abi r
+          (λ call. first _ (◌∈◌.tail (◌∈◌.tail (mapped symbol_of call all_calls (call_in call)))))
+          (λ row member. never _
+            (in_second _ own_names (first_part ++ (row_part ++ listed_part))
+              (in_second _ first_part (row_part ++ listed_part)
+                (in_first _ row_part listed_part (mapped symbol_of_row row every_row member)))))
+          (first report_symbol (◌∈◌.tail ◌∈◌.head))
+          (λ it. never _
+            (in_second _ own_names (first_part ++ (row_part ++ listed_part))
+              (in_second _ first_part (row_part ++ listed_part)
+                (in_second _ row_part listed_part (mapped symbol_of_listed it all_listed (listed_in it))))))
+          zero_word brk_word
+
+  -- In none of the three places of `IsNowhere`.
+  asks_nowhere : (r : Registers) → IsNowhere example_image address r.pc → service r ≡ none
+  asks_nowhere r (IsNowhere.past_memory far) =
+      let outer : in_range example_image.code r.pc ≡ false =
+        by_case (in_range example_image.code r.pc)
+          (λ is. absurd (grind_qf only (is, far)))
+          λ isnt. isnt in
+      nowhere r
+        (λ name _. by_case (eqb r.pc (address name))
+          (λ is.
+            let at : r.pc ≡ address name = grind_qf only (is) in
+            absurd (omega only (at, far, (address_bounds name).1)))
+          λ isnt. isnt)
+        (no_word_outside r.pc 0 outer) (no_word_outside r.pc break_word outer)
+  asks_nowhere r (IsNowhere.shows_nothing which member at) =
+      let outer : in_range example_image.code r.pc ≡ false =
+        let off = every_in (λ name. not (in_range example_image.code (address name))) (silent_symbol which) asked
+              (silent_asked which) outside in
+        let there : in_range example_image.code (address (silent_symbol which)) ≡ false = grind_qf only (off) in
+        ap (in_range example_image.code) at ∙ there in
+      let row = every_in (λ one. every (λ name. not (eqb (address (silent_symbol one)) (address name))) served)
+            which nowhere_silents member silents_apart in
+      nowhere r
+        (λ name known.
+          let one = every_in (λ n. not (eqb (address (silent_symbol which)) (address n))) name served known row in
+          let differ : eqb (address (silent_symbol which)) (address name) ≡ false = grind_qf only (one) in
+          ap (λ n. eqb n (address name)) at ∙ differ)
+        (no_word_outside r.pc 0 outer) (no_word_outside r.pc break_word outer)
+  asks_nowhere r (IsNowhere.own_code _ code no_zero no_brk) =
+      let here : r.pc + 0 ≡ r.pc = omega only in
+      let inner : in_range example_image.code r.pc ≡ true =
+        subst (λ at. in_range example_image.code at ≡ true) here (code 0 omega) in
+      nowhere r
+        (λ name known. by_case (eqb r.pc (address name))
+          (λ is.
+            let at : r.pc ≡ address name = grind_qf only (is) in
+            let off = every_in (λ n. not (in_range example_image.code (address n))) name asked
+                  (served_asked name known) outside in
+            let there : in_range example_image.code (address name) ≡ false = grind_qf only (off) in
+            absurd (false≢true (sym there ∙ sym (ap (in_range example_image.code) at) ∙ inner)))
+          λ isnt. isnt)
+        (no_word_but r.pc 0 omega no_zero) (no_word_but r.pc break_word omega no_brk)
 
   -- No row is at an address where the start or a thread is answered: `sysconf`'s row takes 58, the start asks with 200.
   rows_elsewhere : every (λ row. every (λ m. not (same_name_of (symbol_of_row row) m)) own_names) every_row ≡ true
@@ -1078,10 +1290,6 @@ mod _ (abi : the_abi) where
 
 -- ## All of them together
 
-address_bounds : (name : Name) → (2 ^ 46 ≤ address name) × (address name < 2 ^ 46 + 2 ^ 40 + 2 ^ 35)
-address_bounds [] = (omega only [], omega only [])
-address_bounds (c ∷ rest) = (omega only [], omega only [])
-
 abbrev pub example_process : Dyld.Process
 example_process = record {
   slide = 0;
@@ -1159,10 +1367,14 @@ mod _ (abi : the_abi) where
   pub threads_hold : MacThreads {quiet = the_quiet} {Places = Unit {0}} one_abi one_kernel address the_may
   threads_hold = record { threads = λ _. threads abi tt; }
 
+  pub quiet_holds : MacQuiet {quiet = the_quiet} {Places = Unit {0}} one_abi one_kernel one_image address
+  quiet_holds = record { quiet_serves_nothing = λ _ registers there. asks_nowhere abi registers there; }
+
 pub names_apart : (called : String → Bool) → NamesApart called address
 names_apart called = record {
   apart = λ name other first second same.
       meet name other (is_in name first) (is_in other second) same;
+  guarded = guarded_alone;
 }
   where
     thread_name : (name : Name)
