@@ -76,6 +76,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
+The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
+whose calls go to stubs that are items of their own. So `has_spawn` and what rests on it (`SpawnLinked.antt`) speak of
+no program that is built today.
+
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
 ## The start code of the first two programs
