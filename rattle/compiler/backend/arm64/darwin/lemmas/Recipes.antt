@@ -11,7 +11,7 @@ from Arm64.State use Registers
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Early use Judged, Keeps, Within, cpu_in, instruction_there, runs_one, view
-from Rattle.arm64_darwin.specs.Lemmas.Following use followed
+from Rattle.arm64_darwin.specs.Lemmas.Following use followed, sp_kept
 from Rattle.arm64_darwin.specs.Turning use starting_chip
 use Arm64.Execute
 use Arm64.RicherRuns
@@ -31,11 +31,10 @@ use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use ends_low, processor_of, starts_low
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked, displace
 from Rattle.assembler.specs.Machine use Core, load as word_at, push, set_register, stored
-from Rattle.assembler.types use R14, R15, Rbx, Relative, Rsp
+from Rattle.assembler.types use Relative, Rsp
 from Rattle.object.types use symbol-Symbol as Symbols
 from Rattle.runtime.specs.Routines use StartsItem, StartsItems
 use Rattle.runtime_theory.specs.Lemmas.Runs
-from Rattle.runtime_theory.specs.Lemmas.Regions use IsOnStack, Stack
 from Rattle.runtime_theory.specs.Lemmas.Runs use
     Performs, Site, Task, goes_on, loads_far, stops, symbol_is_low, takes_address, ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Bytes use Changes
@@ -43,7 +42,7 @@ from Rattle.runtime_theory.specs.Lemmas.Showing use At
 from Rattle.runtime_theory.specs.Lemmas.Starting use
     AreStarted, AreTableRights, HasTables, IsSafeForTables, is_scratch, starts_item_to,
     still_well_formed
-from Rattle.x64_refinement.specs.Convention use reserved_stack
+from Rattle.x64_refinement.specs.Convention use callee_saved, reserved_stack
 from Rattle.x64_refinement.specs.Instructions use Call, LoadAddress, Rdi, Rsi
 from Rattle.x64_refinement.specs.Internal.Generic use starting
 from Rattle.x64_refinement.specs.Internal.Startup use IsStartup
@@ -68,9 +67,8 @@ from RattleTables.View use Extends, View
 from RattleThreads.Kernel use ends_process
 from RattleThreads.Machine use Host, Process, code_bytes
 from native.Bool use eqb
-from native.List use get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -257,9 +255,10 @@ abbrev pub IsJudged : (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bo
     (abi : Running.Abi (starting_chip moves_sp quiet))
     (host : Host (processor_of (starting_chip moves_sp quiet) abi))
     (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0) (set heard : Bool)
-    (mapped : ℕ → Bool) → Cpu Registers → Type 0
-IsJudged quiet moves_sp abi host Arrived set heard mapped cpu =
-    (now : Process (processor_of (starting_chip moves_sp quiet) abi))
+    (mapped : ℕ → Bool) (sp : ℕ) → Cpu Registers → Type 0
+IsJudged quiet moves_sp abi host Arrived set heard mapped sp cpu =
+    cpu.registers.sp ≡ sp
+    → (now : Process (processor_of (starting_chip moves_sp quiet) abi))
     → now.mapped ≡ mapped
     → view host now ≡ cpu.bytes
     → Judged host Arrived set heard now cpu.registers
@@ -268,7 +267,7 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
     (abi : Running.Abi (starting_chip moves_sp quiet))
     (host : Host (processor_of (starting_chip moves_sp quiet) abi))
     (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0) (set heard : Bool)
-    (mapped : ℕ → Bool)
+    (mapped : ℕ → Bool) (sp : ℕ)
     {linked : Linked} (linking : Linking) (setting : Setting)
     (has_code : HasCode setting.image linked)
     -- The routines' own theorem, on the processor that knows no call of libSystem.
@@ -293,10 +292,10 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
     where
   pub judged_is_safe :
       IsSafeForTables (table_runner linked arm64_chip arm64_follows linking setting has_code)
-        (IsJudged quiet moves_sp abi host Arrived set heard mapped)
+        (IsJudged quiet moves_sp abi host Arrived set heard mapped sp)
   judged_is_safe = record {
-    overflowing = λ cpu is_at now _ _. Judged.gives_up (overflows cpu.registers is_at);
-    steps = λ rights cpu modest may rest now same_mapped seen.
+    overflowing = λ cpu is_at _ now _ _. Judged.gives_up (overflows cpu.registers is_at);
+    steps = λ rights cpu modest may rest sp_is now same_mapped seen.
         let within : Within host now.mapped rights = record {
           reads = λ address holds.
               subst⁻¹ (λ (pages : ℕ → Bool). (host.is_loaded address || pages address) ≡ true)
@@ -327,7 +326,8 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
                 seen went in
             let there : arm64_chip.Step setting.image rights cpu after =
               stepped_back rights cpu after here in
-            rest after there (stays_in_rights setting.image rights cpu after may there) following
+            rest after there (stays_in_rights setting.image rights cpu after may there)
+              (sp_kept {image = setting.image} {rights = rights} may there ∙ sp_is) following
               (keeps.same_mapped ∙ same_mapped) keeps.sees;
   }
 
@@ -354,10 +354,7 @@ record IsCalling (linked : Linked) (id back : ℕ) (s : Core) (pc : ℕ) (t : Co
       × (t.register Rsi ≡ linked.address (Symbols.Shortcut id))
   has_pushed :
       (t.register Rsp ≡ s.register Rsp - 8) × (t.bytes ≡ stored 8 (s.register Rsp - 8) back s.bytes)
-  keeps :
-      (t.register Rbx ≡ s.register Rbx)
-      × (t.register R14 ≡ s.register R14)
-      × (t.register R15 ≡ s.register R15)
+  keeps : map t.register callee_saved ≡ map s.register callee_saved
 
 -- A call in either of its two forms, which do the same.
 call_step : (site : Site) {readable writable : ℕ → Bool} {Then : (pc : ℕ) → Core → Type 0}
@@ -400,7 +397,7 @@ calls_start site id {to} readable writable s code has_room may_write =
                 is_at = (lands, ends_low Call code.rest.rest);
                 has_item = (refl, refl);
                 has_pushed = (refl, refl);
-                keeps = (refl, refl, refl);
+                keeps = refl;
               }))
         | from_far far ↦
             let (offset, record { is_far = is_far; code = is }, stub) = far.leaves in
@@ -415,7 +412,7 @@ calls_start site id {to} readable writable s code has_room may_write =
                       is_at = (refl, ends_low Call code.rest.rest);
                       has_item = (refl, refl);
                       has_pushed = (refl, refl);
-                      keeps = (refl, refl, refl);
+                      keeps = refl;
                     }))))
       ] in
     let names : Performs task
@@ -458,10 +455,9 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
     (is_safe : IsSafeForTables
       (table_runner linked arm64_chip arm64_follows linking setting has_code) Safe)
     (image_bytes : (address n : ℕ) → setting.image.bytes address ≡ some n → n < 256)
-    (stack : Stack)
-    (is_own : (stack.base ≡ setting.stack.start)
-      × (stack.top ≡ end_of setting.stack)
-      × (stack.reserve ≡ reserved_stack setting.program))
+    -- The stack has room for the routines below its end.
+    (room : (setting.stack.start + reserved_stack setting.program + 16 ≤ end_of setting.stack)
+      × IsUserAddress (end_of setting.stack))
     (at : Placement) (is_ours : at.image ≡ linked) where
   abbrev Holds : Tables → (bytes : ℕ → ℕ) → Type 0
   Holds = HasTables (table_runner linked arm64_chip arm64_follows linking setting has_code)
@@ -472,12 +468,13 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
   abbrev pub Starts : (ids : List ℕ) (from to : ℕ) → Type 0
   Starts ids from to =
       (tables : Tables) (s : Core)
-      → IsOnStack linked stack s
+      → s.register Rsp ≡ end_of setting.stack
       → Holds tables s.bytes
       → ((later : Tables) (t : Core)
           → Extends tables.view later.view
           → AreStarted linking.executable linked later.view ids
-          → IsOnStack linked stack t
+          → t.register Rsp ≡ s.register Rsp
+          → map t.register callee_saved ≡ map s.register callee_saved
           → Holds later t.bytes
           → Changes (is_scratch setting) s.bytes t.bytes
           → IsSafe to t)
@@ -494,12 +491,11 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
       → StartsItem id at from to
       → IsStartup linking.executable linked id
       → Starts [ id ] from to
-  starts_one id {to} code it tables s on_stack holds rest registers shows =
+  starts_one id {to} code it tables s on_top holds rest registers shows =
       let site : Site = record { image = setting.image; at = at; has_code = rw is_ours has_code } in
       let has_room : (setting.stack.start + reserved_stack setting.program + 16 ≤ s.register Rsp)
-          × (s.register Rsp ≡ end_of setting.stack)
           × IsUserAddress (s.register Rsp) =
-        omega only (on_stack.1, on_stack.4, is_own) in
+        omega only (on_top, room) in
       let writable : ℕ → Bool = in_range setting.stack in
       let readable : ℕ → Bool =
         λ address. in_range setting.stack address || is_some (setting.image.bytes address) in
@@ -510,7 +506,7 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
         in_scratch = λ address allowed. grind_qf only (allowed);
       } in
       let runs = calls_start site id readable writable s code (omega only has_room) (record {
-        each = λ _ above below. grind_qf only (above, below, has_room);
+        each = λ _ above below. grind_qf only (above, below, has_room, on_top);
         is_low = omega only has_room;
       }) in
       runs_safe linking is_safe (plain readable writable) are_rights
@@ -525,9 +521,9 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
                 starts_item_to arm64_follows linking setting has_code runtime Safe is_safe id to
                   tables u it calling.has_item
                   (record {
-                    has_room = omega only (has_room, calling.has_pushed.0);
+                    has_room = omega only (has_room, on_top, calling.has_pushed.0);
                     is_free =
-                        λ _ above below. grind_qf only (above, below, has_room, calling.has_pushed.0);
+                        λ _ above below. grind_qf only (above, below, has_room, on_top, calling.has_pushed.0);
                     goes_back =
                         ((λ i. word_at 8 (calling.has_pushed.0 i) (calling.has_pushed.1 i))
                             ∙ load-stored 8 (s.register Rsp - 8) to s.bytes
@@ -544,7 +540,6 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
                         holds.holds_tables address inside, holds.well_formed.image_is_apart address);
                   })
                   λ later t started still changes.
-                    let saved = λ (index : ℕ). ap (λ words. get_or words index 0) started.is_back.1 in
                     rest later t (only_extends started.grows)
                       (λ other. elim [
                         | inl same ↦
@@ -555,10 +550,8 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
                               same started.is_started
                         | inr never ↦ absurd never
                       ])
-                      (saved 0 ∙ calling.keeps.0 ∙ on_stack.0,
-                        omega only (started.is_back.0, calling.has_pushed.0, has_room, on_stack.1),
-                        saved 5 ∙ calling.keeps.2 ∙ on_stack.2, saved 4 ∙ calling.keeps.1 ∙ on_stack.3,
-                        on_stack.4)
+                      (omega only (started.is_back.0, calling.has_pushed.0, has_room, on_top))
+                      (started.is_back.1 ∙ calling.keeps)
                       still λ address. grind_qf only (changed address, changes address) in
               subst⁻¹ (λ address. IsSafe address u) calling.is_at.0 goes there shows_there))
 
@@ -566,18 +559,19 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
       → StartsItems ids at from to
       → ((id : ℕ) → IsIn id ids → IsStartup linking.executable linked id)
       → Starts ids from to
-  starts_items [] code _ tables s on_stack holds rest =
+  starts_items [] code _ tables s on_top holds rest =
       subst (λ address. IsSafe address s) code
-        (rest tables s (same_view _) (λ _ never. absurd never) on_stack holds λ _. inl refl)
-  starts_items (id ∷ others) code each tables s on_stack holds rest =
-      starts_one id code.first (each id (inl refl)) tables s on_stack holds
-        λ middle u grown first still_on still changes.
-          starts_items others code.rest (λ other listed. each other (inr listed)) middle u still_on
-            still
-            λ later t further started last_on last more.
+        (rest tables s (same_view _) (λ _ never. absurd never) refl refl holds λ _. inl refl)
+  starts_items (id ∷ others) code each tables s on_top holds rest =
+      starts_one id code.first (each id (inl refl)) tables s on_top holds
+        λ middle u grown first still_top kept still changes.
+          starts_items others code.rest (λ other listed. each other (inr listed)) middle u
+            (still_top ∙ on_top) still
+            λ later t further started last_top last_kept last more.
               rest later t (grown then further)
                 (λ other. elim [
                   | inl same ↦ still_started linking.executable further (first other (inl same))
                   | inr listed ↦ started other listed
                 ])
-                last_on last λ address. grind_qf only (changes address, more address)
+                (last_top ∙ still_top) (last_kept ∙ kept)
+                last λ address. grind_qf only (changes address, more address)
