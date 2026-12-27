@@ -1377,8 +1377,7 @@ WRONG_MACOS = [
         ("(first.memory.ram a) 1\n", "(first.memory.ram a) 0\n")], "Turns"),
     ("`Safe` asks that the first thread has its stack and has none", "theorems/lemmas/Safe.antt", [
         ("(has_stack : is_some given ≡ true)\n", "(has_stack : (is_some given ≡ true) × (is_some given ≡ false))\n"),
-        ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0"),
-        ("starts has_stack safe\n", "starts has_stack.0 safe\n")], "Turns"),
+        ("starts has_stack safe\n", "starts has_stack.0 safe\n")], "Loosest"),
     ("the new thread's argument is taken from X2", "darwin/lemmas/Starting.antt", [
         ("of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega) in",
          "of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega) in")], "Starting"),
