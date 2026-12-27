@@ -298,3 +298,9 @@ calls is macOS's in it.
   threads was not affected. The counts are bounded now (`IsBounded`).
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
   aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.
+
+## libSystem's stack (`mac_program_follows`, 27 December; unfinished)
+
+Assumed of Apple's code, through the choice `may_call := stack_may_call process.stack`: each function of libSystem that the
+runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack below SP.
+No instruction of a program writes SP, so the room is the same at every call. Not measured on a Mac.
