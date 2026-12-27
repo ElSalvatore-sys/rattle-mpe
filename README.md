@@ -134,6 +134,7 @@ the kernel or the processor: both are trusted, on Linux and on macOS alike. What
 | [Your first program](rattle/tools/release/GETTING-STARTED.md) | Installing, building and proving on a Mac |
 | [The language guide](rattle/docs/GUIDE.md) | Writing Rattle and its contracts |
 | [How the port works](rattle/docs/ARM64-MACOS.md) | Design and plan of the Mac port |
+| [Benchmarks](rattle/docs/BENCHMARKS.md) | Speed against Rust and Blood on Apple silicon, losses included |
 | [The threat model](rattle/docs/THREAT_MODEL.md) | What the proofs trust, and known holes |
 | [RMPE](rattle/docs/RMPE.md) | A plan for programs that their users can change |
 | [The original README](rattle/docs/UPSTREAM.md) | Anthropic's Rattle: goals, demos, open questions and acknowledgments |
@@ -141,6 +142,8 @@ the kernel or the processor: both are trusted, on Linux and on macOS alike. What
 > [!WARNING]
 > This is a research preview. Neither Rattle nor this port is security audited, so don't use it for deployment, or to verify
 > untrusted or malicious code.
+
+**Is Rattle MPE useful to you?** A star on GitHub helps others find it. Thank you!
 
 ## License
 
