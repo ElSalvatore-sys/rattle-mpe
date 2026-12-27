@@ -659,7 +659,9 @@ def try_steps(tree, proof, edits, steps, then):
 # (name, (the steps, what to change), the lemma or function that has to refuse it, or None if it has to be accepted). variants.py says why.
 WRONG_THEOREMS = [(name, (steps, edits), claim) for name, claim, steps, edits in variants.REFUSED] + [
     (name, (steps, edits), None) for name, steps, edits in variants.CONTROLS] + [
-    (f"{name}, as the theorem says nothing of order", (steps, edits), None) for name, steps, edits in variants.ORDER_ONLY]
+    (f"{name}, as the theorem says nothing of order", (steps, edits), None) for name, steps, edits in variants.ORDER_ONLY] + [
+    (name, (steps, edits), claim) for name, claim, steps, edits in variants.END_REFUSED] + [
+    (name, (steps, edits), None) for name, steps, edits in variants.END_CONTROLS]
 
 
 def wrong_theorems(tree, proof):
@@ -673,7 +675,7 @@ def wrong_theorems(tree, proof):
             counts(tree, name, said, claim)
             print(f"refused in {claim}, {step}: {name}", flush=True)
         try_steps(tree, proof, edits, steps, see)
-    return len(variants.REFUSED)
+    return len(variants.REFUSED) + len(variants.END_REFUSED)
 
 
 def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems|darwin)/(?:lemmas|specs)/(\w+)\.antt", said))
