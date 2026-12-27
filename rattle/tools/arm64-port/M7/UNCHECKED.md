@@ -426,13 +426,13 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   call doesn't end that: the routine's two calls that read `errno`, `__error` and `OSAtomicAdd32`, have stand-ins
   (`silent_gave`), so a run goes on past it. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
   join reads memory written before that. That the thread is gone isn't said.
-- **The stand-in for `OSAtomicAdd32` stores nothing.** The runtime adds nothing, so that macOS stores at most the value
-  that was there, into the thread's own `errno`. In the model that is a register of the thread and no byte of memory, and
-  no code of the program has its address but what the runtime's routine holds between the two calls. So no load of the
-  program is one that the store could change. That the number is an `int` is all that is asked of it (`gets_number`).
-  That no word of the model's thread lies where two of libSystem's functions share an address isn't said of
-  `OSAtomicAdd32`: `NamesApart` doesn't ask about it, and the lemma `CallPlaces.linked_has_words`, which no theorem uses,
-  takes it as a premise (`adds_apart`).
+- **The stand-in for `OSAtomicAdd32` stores nothing.** The runtime adds nothing, so what macOS stores is the value that
+  was there, into the thread's own `errno`. In the model the error is a register of the thread and no byte of memory, and
+  the cell behind it is libSystem's: no allocation of the program, and no other thread's `errno`. So the store that is left
+  out changes no value that a load of the program could read. Of the answer only the low half is taken (`gets_number`):
+  the function returns an `int`.
+- `NamesApart` doesn't ask that `OSAtomicAdd32` has another address than the calls of `IsDarwin`. The lemma
+  `CallPlaces.linked_has_words`, which no theorem uses, takes it as a premise (`adds_apart`).
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
