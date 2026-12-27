@@ -71,6 +71,9 @@ mir_optimizer {P}optimize core layout mir_library codegen x64_backend hooks inli
 rewrite_theory {B}build/theory core codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std
 optimizing_mir {B}build/optimizing core layout mir_library rewrite_theory codegen one_thread plain_atomics apply rewrite mir_optimizer pruned pruning recurred recursion_outcome recursion folded static_loads profile base goal_lemmas limits mir pool std
 mac_optimized {B}build/mac/optimized core layout recipes mir_library codegen x64_linking lanes mac_objects inlined rewrite rewrite_theory mir_optimizer profile optimizing_mir object runtime base goal_lemmas limits mir pool std
+specialized {P}quick-specialize/executable core layout recipes codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std
+specializing {B}build/specializing core layout tables recipes lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std
+mac_quick {B}build/mac/quick core codegen mac_objects specializing specialized specializer fallback object runtime base goal_lemmas limits pool std
 mac_followed {B}build/mac/followed core arm64_darwin mac_optimized mac_objects codegen link inlined object mir std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):
@@ -79,7 +82,7 @@ chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback
 # `lanes` compiles a program's functions in parallel, for each of the three generators. `mac_optimized` makes a Mac program's
 # objects of them after the passes over MIR. `chosen` is what gives it an optimizing build: O3, then Quick, then the baseline for each function.
 # `mac_followed` has the theorem about the run of such a build's program, so it brings `arm64_darwin` and what is below it.
-GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "chosen", "mac_followed")
+GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "specializing", "mac_quick", "chosen", "mac_followed")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
 # that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about
@@ -104,7 +107,9 @@ check = performs.check  # contracts, with the interfaces first, or theorem, with
 # Some lemmas about the passes over MIR compose a pass with the theorem about an x86-64 executable, through `beside`, which
 # isn't checked on ARM64. These crates are checked in part, without the modules that name it and those that need them:
 # left_out.tsv lists them.
-for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory"): prove.PARTLY[name] = set()
+for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory", "specialized", "specializing"): prove.PARTLY[name] = set()
+# `holds_program` puts what `Holding` finds into x86-64 Linux's `HoldsProgram`.
+prove.PARTLY["specialized"] = {"Lemmas.Items.Running"}
 
 named, sizes = prove.libraries()
 prove.libraries = lambda: (named + [(name, at + "/src") for name, at in PASSES], {**sizes, "passes": len(named) + len(PASSES)})
