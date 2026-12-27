@@ -76,6 +76,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
+The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
+whose calls go to stubs that are items of their own. So `has_spawn` and what rests on it (`SpawnLinked.antt`) speak of
+no program that is built today.
+
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
 ## The start code of the first two programs
@@ -611,6 +615,11 @@ of this shape about the kernel as Linux numbers it (`as_told`) would be false of
 theorem about a built program meets all of them yet. `core`, which every program links whole, calls `report` in its
 panics, which `lemmas/NamedReport.antt` proves for the 37 words of the runtime's routine. `tests/witness` is the program
 that is to meet them all; `tests/witness/run.sh` builds it with no verdict and runs it.
+
+`named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
+is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
+is defined, the theorem says nothing about a Mac for a program whose calls can fail.
 
 ## Checking
 

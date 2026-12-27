@@ -1,0 +1,122 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program's objects for arm64 macOS, of the MIR that the passes over MIR make of the one that it's given: an -O3
+//! build. Its own crate, so that `mac_objects`, and with it the theorem about a program's run, doesn't depend on the passes.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![never_panics]
+
+ghost { from Rattle.mac_optimized.specs.Program use IsOptimizedMacProgramOf };
+ghost { from Rattle.codegen.specs.Internal.Index use Every };
+ghost { from Rattle.rewrite.specs.Internal.Rewrite use IsRewrite };
+ghost { from RattleLemmas.Results use IfOk, is_ok };
+
+use base::ItemId;
+use codegen::{BuildError, ProvedBackend, Unit};
+use limits::CompilationConfig;
+use mac_objects::mac_objects;
+use mir_library::{Bodies, Library};
+use mir_optimizer::{Budget, Outgrown};
+use object::Object;
+use optimizing_mir::optimize::{finish, remove_atomics};
+use optimizing_mir::rewrites::program_runs;
+use optimizing_mir::signature::crates_suit;
+use pool::Pool;
+use profile::Profile;
+use rewrite::Rewrite;
+use runtime::RuntimeConfig;
+
+/// The objects, with what the passes over MIR did, for the build's notes.
+#[derive(Drop)]
+pub struct Optimized {
+    pub objects: Vec<Object>,
+    /// The MIR whose code the objects hold.
+    pub units: Vec<Unit>,
+    pub runs: Vec<Rewrite>,
+}
+
+/// The same as `mac_objects`, of the MIR that the passes over MIR make of `crates`: those of an -O3 build, without the ones
+/// that are only for a library. `hints` needn't be trusted. The caller may turn `rewrites` and `removes_atomics` off, as it
+/// does to try again after a failure, and `removes_atomics` is turned off for a program that starts a thread. Whatever they
+/// say, the result is the same statement.
+pub fn optimized_mac_objects<level l, B: ProvedBackend + Send + Drop>(
+    crates: &[Unit],
+    hints: &[Bodies],
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    is_whole_program: bool,
+    rewrites: bool,
+    removes_atomics: &mut bool,
+    profile: &Profile,
+    backends: &mut Vec<B>,
+    covered: &mut Result<(), Vec<u8>>,
+    pool: &Pool,
+) -> Result<Optimized, BuildError>
+where
+    l >= 1,
+    logic l
+    requires never_panics { (call : _) → (it : _) → (id : _) → (function : _) → (layouts : _) → (signatures : _) → B-ProvedBackend.compile_proved-allows call it id function layouts signatures panic → ⊥ }
+    ensures { IfOk result λ it. IsOptimizedMacProgramOf limits config crates.now main it.objects (is_ok covered.new) }
+{
+    if !crates_suit(crates, main) {
+        return Err(BuildError::NoMain);
+    }
+    // A program that starts a thread keeps its atomics.
+    let plain = remove_atomics(crates, removes_atomics);
+    let source = plain.as_slice();
+    let library = Library::of_functions(hints, limits);
+    let outgrown = Outgrown::none();
+    let runs = runs_of(
+        rewrites,
+        crates,
+        source,
+        &library,
+        limits,
+        is_whole_program,
+        *removes_atomics,
+        profile,
+        &outgrown,
+        pool,
+    );
+    let finished = finish(source, &runs, main, limits, pool)?;
+    let objects = mac_objects(&finished.units, main, limits, config, backends, covered, pool)?;
+    Ok(Optimized {
+        objects,
+        units: finished.units,
+        runs,
+    })
+}
+
+/// The optimizer's runs, and none without `rewrites`, as the backend's `rewrites::run` has it.
+fn runs_of(
+    rewrites: bool,
+    crates: &[Unit],
+    source: &[Unit],
+    library: &Library<'_>,
+    limits: CompilationConfig,
+    is_whole_program: bool,
+    removes_atomics: bool,
+    profile: &Profile,
+    outgrown: &Outgrown,
+    pool: &Pool,
+) -> Vec<Rewrite>
+    ensures { Every IsRewrite result }
+{
+    if !rewrites {
+        return Vec::new();
+    }
+    program_runs(
+        crates,
+        source,
+        library,
+        limits,
+        Budget::large(),
+        is_whole_program,
+        removes_atomics,
+        profile,
+        outgrown,
+        pool,
+    )
+}
