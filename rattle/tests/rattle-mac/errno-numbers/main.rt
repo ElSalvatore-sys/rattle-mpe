@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+// Calls that fail, most with a number that Linux numbers differently from macOS. Each line says what std gives the
+// program: the call, ErrorKind and raw_os_error. errno.c makes the same calls, and errno.sh compares the two.
+#![dialect(Rust)]
+
+use std::fs::File;
+use std::io::{self, IoSlice, IoSliceMut, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+
+fn show(name: &str, error: io::Error) {
+    let raw = match error.raw_os_error() {
+        Some(number) => number,
+        None => -1,
+    };
+    println!("{name} {raw} {:?}", error.kind());
+}
+
+fn expect_error<T>(name: &str, result: io::Result<T>) {
+    match result {
+        Ok(_) => println!("{name} 0 no-error"),
+        Err(error) => show(name, error),
+    }
+}
+
+fn expect_errno<T>(name: &str, result: Result<T, io::Errno>) {
+    match result {
+        Ok(_) => println!("{name} 0 no-error"),
+        Err(error) => show(name, io::Error::from(error)),
+    }
+}
+
+fn sockets() {
+    let (mut left, _right) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(error) => return show("pair", error),
+    };
+    if let Err(error) = left.set_nonblocking(true) {
+        return show("nonblocking", error);
+    }
+    let mut first = [0u8; 4];
+    let mut second = [0u8; 4];
+    expect_error("read", left.read(&mut first));
+    expect_error(
+        "readv",
+        left.read_vectored(&mut [IoSliceMut::new(&mut first), IoSliceMut::new(&mut second)]),
+    );
+    let fd = left.as_raw_fd() as u32;
+    expect_errno("readv-fd", std::io::read_vectored(fd, &mut [IoSliceMut::new(&mut first)]));
+    let mut address = [0u8; 16];
+    expect_errno(
+        "recvmsg",
+        std::io::receive_message(fd, &mut [IoSliceMut::new(&mut first)], &mut address, 0),
+    );
+    expect_errno(
+        "preadv-socket",
+        std::io::read_vectored_at(fd, &mut [IoSliceMut::new(&mut first)], 0),
+    );
+    // Writes until the socket's buffer is full.
+    let block = [7u8; 4096];
+    let full = loop {
+        match left.write(&block) {
+            Ok(_) => {}
+            Err(error) => break error,
+        }
+    };
+    show("write-full", full);
+    expect_error("writev-full", left.write_vectored(&[IoSlice::new(&block)]));
+    expect_errno(
+        "sendmsg-full",
+        std::io::send_message(fd, &[IoSlice::new(&block)], &[], 0),
+    );
+}
+
+fn pipes() {
+    let (reader, writer) = match std::io::pipe() {
+        Ok(pair) => pair,
+        Err(error) => return show("pipe", error),
+    };
+    let mut buffer = [0u8; 4];
+    let fd = reader.as_raw_fd() as u32;
+    expect_errno("preadv-pipe", std::io::read_vectored_at(fd, &mut [IoSliceMut::new(&mut buffer)], 0));
+    let fd = writer.as_raw_fd() as u32;
+    expect_errno("pwritev-pipe", std::io::write_vectored_at(fd, &[IoSlice::new(b"abc")], 0));
+}
+
+fn files() {
+    if let Err(error) = std::os::unix::fs::symlink("round-b", "round-a") {
+        return show("symlink", error);
+    }
+    if let Err(error) = std::os::unix::fs::symlink("round-a", "round-b") {
+        return show("symlink", error);
+    }
+    expect_error("link-loop", File::open("round-a"));
+    let long = "x".repeat(300);
+    expect_error("long-name", File::create(long.as_str()));
+    if let Err(error) = std::fs::create_dir("full") {
+        return show("create-dir", error);
+    }
+    if let Err(error) = std::fs::write("full/file", b"abc") {
+        return show("write-file", error);
+    }
+    expect_error("not-empty", std::fs::remove_dir("full"));
+}
+
+fn network() {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(error) => return show("bind", error),
+    };
+    let address = match listener.local_addr() {
+        Ok(address) => address,
+        Err(error) => return show("local-addr", error),
+    };
+    expect_error("in-use", TcpListener::bind(address));
+    drop(listener);
+    expect_error("refused", TcpStream::connect(address));
+}
+
+fn main() {
+    sockets();
+    pipes();
+    files();
+    network();
+}
