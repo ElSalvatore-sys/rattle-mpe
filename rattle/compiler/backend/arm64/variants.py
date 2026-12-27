@@ -1003,6 +1003,22 @@ END_REFUSED = [
         (MAC_FOLLOWS, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
 ]
+# That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
+# them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.
+END_REFUSED += [
+    # A thread's stack lies outside the main one, so no thread has room on both.
+    ("a call of libSystem that needs room on the main stack and on the thread's", "assumed_holds", END_ALONE, [
+        (MAC_ASSUMED, "from std.Bool use Bool, false, true, ◌||◌", "from std.Bool use Bool, false, true, ◌&&◌, ◌||◌"),
+        (MAC_ASSUMED, "stack_may_call stack name sp || has_library_room (stack_of sp) name sp",
+         "stack_may_call stack name sp && has_library_room (stack_of sp) name sp")]),
+    # The start asks `sysconf` with 200 and the program's own calls with 58, which are answered differently.
+    ("`sysconf` asked with 58 told to answer as the start's question", "started", END_ALONE, [
+        ("darwin/specs/StartCalls.antt",
+         "→ argument registers 0 % 2 ^ 32 ≡ 200\n      → kernel.service_at registers ≡ some yields",
+         "→ argument registers 0 % 2 ^ 32 ≡ 58\n      → kernel.service_at registers ≡ some yields")]),
+    ("a first state that already has every page mapped", "is_fresh", END_ALONE, [
+        ("darwin/lemmas/ProcessExists.antt", "mapped = λ _. false;", "mapped = λ _. true;")]),
+]
 END_CONTROLS = [
     ("control, only a comment in the words of what a Mac build holds", TO_END, [
         (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
@@ -1014,4 +1030,8 @@ END_CONTROLS = [
         (MAC_FOLLOWS, "-- ## One build gives all the premises", "-- ## One build gives every premise")]),
     ("control, only a comment on where dyld puts the stack", END_ALONE, [
         (MAC_ASSUMED, "-- dyld's main stack is above the first page.", "-- The main stack that dyld gives is above the first page.")]),
+    ("control, only a comment on what is asked of the start's calls", END_ALONE, [
+        ("darwin/specs/StartCalls.antt", "-- `long sysconf(int name)`. It writes no memory", "-- `long sysconf(int name)`. It stores into no memory")]),
+    ("control, only a comment on the first state", END_ALONE, [
+        ("darwin/lemmas/ProcessExists.antt", "-- ## The first state\n", "-- ## A first state\n")]),
 ]

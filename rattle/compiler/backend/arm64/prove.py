@@ -631,8 +631,19 @@ def counts(tree, name, said, claim=None):
     print(f"    {it.place}, {it.claim}: {it.reason}", flush=True)
 
 
+def unproved_bodies(edits, steps):
+    """What is wrong with steps that don't prove the functions of a changed .rt file: `contracts` proves none, so a change to a body or a clause
+    passes it, and a control would show nothing."""
+    for file, *_ in edits:
+        if not file.endswith(".rt"): continue
+        path = os.path.normpath(file.removeprefix("over/") if file.startswith("over/") else A + file)
+        crate = next((c for c, its in CRATES.items() if path.startswith(its[0] + "/")), None)
+        if f"{crate} theorem" not in steps: return f"{file} is changed, and `{crate} theorem` isn't among the steps: {', '.join(steps)}"
+
+
 def try_steps(tree, proof, edits, steps, then):
     """Runs the steps on a copy of what was accepted, with the changes, up to the first that is refused. `then` gets that step, or None, and what was said."""
+    if said := unproved_bodies(edits, steps): raise Surprise(said)
     keep, by_file = OUT + "/wrong", {}
     shutil.rmtree(keep, ignore_errors=True)
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
