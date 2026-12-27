@@ -87,7 +87,7 @@ from RattleThreads.Kernel use ends_process
 from RattleThreads.Machine use Host, Process
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
 from RattleLists.Cases use by_test
-from native.Bool use eqb
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, false, true, cond, false≢true, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from native.List use drop, length, length-append
@@ -120,6 +120,10 @@ from Rattle.arm64_darwin.specs.Lemmas.Composed use main_follows, start_runs, ran
 from Rattle.arm64_darwin.specs.Lemmas.AtMainThreads use threads_at_main, ThreadsFollow, threads_follow
 from Rattle.arm64_theorems.specs.Lemmas.Safe use IsThreadsStart
 from RattleBehavior.Budget use bytes_for
+from Rattle.arm64_darwin.specs.Launched use answered_limit, built_stack, machine_memory, mac_config_at, mac_launched, mac_stack_size
+from Rattle.linux.specs.Settings use inputs_of
+from RattleBehavior.Budget use RuntimeConfig
+from X86User.Linux.Execve.Loaded use Launch
 
 -- A word written again where it stands changes nothing.
 mod _ (count at word : ℕ) (bytes : ℕ → ℕ) where
@@ -143,6 +147,17 @@ mod _ (count at word : ℕ) (bytes : ℕ → ℕ) where
         λ outside.
           (stored_writes count at word (stored count at word bytes)).keeps address
             (grind_qf only (outside))
+
+-- The start stores no thread stack size below a page.
+pub at_least_a_page : (configured status limit pages : ℕ)
+    → 16384 ≤ mac_stack_size configured status limit pages
+at_least_a_page configured status limit pages =
+    let answered = answered_limit status limit in
+    let size = cond (leb answered (machine_memory pages)) answered (built_stack configured) in
+    let capped = cond (ltb (2 ^ 40) size) (2 ^ 40) size in
+    by_test (ltb capped 16384)
+      (λ small. rw small omega)
+      λ enough. rw enough (grind_qf only (enough))
 
 mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
     (arguments variables : List (List ℕ))
@@ -836,6 +851,50 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
         })
         choices.tables.copies
 
+    -- The sizes that a run can have.
+    pub size_in_range : {now : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}
+        → (booted : AtMainNow quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it now)
+        → (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)
+    size_in_range booted =
+        (subst⁻¹ (λ (page : ℕ). 16384 ≤ page) booted.at_main.page_is
+            (at_least_a_page stack booted.at_main.status booted.at_main.limit booted.at_main.pages),
+          booted.at_main.page_is_small)
+
+    -- `ran` at this run's size is the launched config of the Mac (`mac_launched`) at the run's answers, where the source has the
+    -- launch's inputs and the start was written with the source's size.
+    pub ran_is_launched : (launch : Launch) (locals_size : ℕ)
+        → source.config.inputs ≡ some (inputs_of launch)
+        → stack ≡ source.config.stack_size
+        → {now : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it}
+        → (booted : AtMainNow quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it now)
+        → ran locals_size booted.at_main.page
+          ≡ declaring
+              (mac_launched launch booted.at_main.status booted.at_main.limit booted.at_main.pages
+                locals_size source)
+              choices.tables.copies
+    ran_is_launched launch locals_size inputs_are stack_is booted =
+        let same_size : booted.at_main.page
+              ≡ mac_stack_size source.config.stack_size booted.at_main.status booted.at_main.limit
+                  booted.at_main.pages =
+          booted.at_main.page_is
+          ∙ ap (λ (configured : ℕ).
+                mac_stack_size configured booted.at_main.status booted.at_main.limit
+                  booted.at_main.pages)
+              stack_is in
+        let same_config : record source.config {
+                stack_size = booted.at_main.page; thread_overhead = overhead_for locals_size;
+              }
+            ≡ mac_config_at launch booted.at_main.status booted.at_main.limit booted.at_main.pages
+                locals_size source.config =
+          λ i. record source.config {
+            stack_size = same_size i;
+            thread_overhead = overhead_for locals_size;
+            inputs = inputs_are i;
+          } in
+        ap (λ (config : RuntimeConfig).
+              declaring (record source { config = config; }) choices.tables.copies)
+          same_config
+
     -- The user's proof doesn't read either size. A change that makes `IsSafe` read one breaks here.
     pub safe_at_any_size : (locals_size page : ℕ) → IsSafe (ran locals_size page) ≡ IsSafe declared
     safe_at_any_size _ _ = refl
@@ -892,14 +951,15 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
           → IsFresh quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it first
           → ProcessSteps (start_host quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it) first labels last
           → FromDyld quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it
-              (λ now booted. FollowsSource the_host (ran locals_size booted.at_main.page)
+              (λ now booted. (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)
+                × FollowsSource the_host (ran locals_size booted.at_main.page)
                 (main_process quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it booted))
               first last
       built_run_from_mac_launch fresh steps =
           start_runs quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it
             (λ now booted.
               let page = booted.at_main.page in
-              main_follows quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host (ran locals_size page) (ran_layouts locals_size page) it
+              let followed = main_follows quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host (ran locals_size page) (ran_layouts locals_size page) it
                 uses false (built page) of_macos no_pread no_listed (keeps page) (overflows page) (panics page)
                 (rows page) (exit page) (reports page) report_room room (darwin page) (behaves page)
                 (assumed page) (λ _ yes. absurd (false≢true yes)) safe
@@ -907,7 +967,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                   prepared_within_over (as_told macos).Resumes (as_told macos).Forks later then_booted
                     (omega only (then_booted.at_main.page_is_small, roomy)) page (overhead_for locals_size)
                     page small)
-                booted (omega only []))
+                booted (omega only []) in
+              ((size_in_range booted).0, (size_in_range booted).1, followed))
             fresh steps
 
     abbrev pub thread_layouts : (locals_size page : ℕ)
@@ -938,7 +999,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
 
       abbrev pub LaunchedFromDyld : (first last : Real quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it) → Type 0
       LaunchedFromDyld first last = FromDyld quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it
-          (λ now booted. IsThreadsStart (host_over thread_resumes thread_forks) (ran locals_size booted.at_main.page)
+          (λ now booted. (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)
+            × IsThreadsStart (host_over thread_resumes thread_forks) (ran locals_size booted.at_main.page)
             (main_process quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it booted))
           first last
 
@@ -973,8 +1035,9 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
       built_threads_from_mac_launch fresh steps =
           let run : LaunchedFromDyld _ _ = start_runs quiet main linked load_address start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) the_host it
                 (λ now booted.
-                  threads_at_main quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host it (ran locals_size booted.at_main.page)
+                  let begun = threads_at_main quiet main linked load_address start stack tables reserve is_start loaded_start interface the_host it (ran locals_size booted.at_main.page)
                     (thread_layouts locals_size booted.at_main.page) (linked_but booted.at_main.page)
-                    (stubs booted.at_main.page) safe (prepared_of_run booted.at_main.page) booted (omega only []))
+                    (stubs booted.at_main.page) safe (prepared_of_run booted.at_main.page) booted (omega only []) in
+                  ((size_in_range booted).0, (size_in_range booted).1, begun))
                 fresh steps in
           record { from_dyld = run; follows = launched_follows run; }
