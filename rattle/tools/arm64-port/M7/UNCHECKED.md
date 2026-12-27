@@ -391,3 +391,10 @@ macOS there is a kernel that is made up to meet the assumptions, so this says no
 that. And no lemma builds hello: that a program with `built` and `verified` exists is what the build's own checked run
 says, not a theorem.
 
+## The theorem of an `-O3` build (`mac_optimized_program_follows`, 27 December)
+
+The build says "macOS calls covered by the theorem: yes (mac_optimized_program_follows)" where the check of the calls, of
+the statics and of the table space passes for the MIR that the passes made, and `macho_image` wrote the file. That the
+command line hands the writer these objects and the stubs of libSystem is trusted, as for a plain build. The theorem says
+that a run of the source which explains what was seen exists, not which run. It is accepted with stored results only; no
+lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).

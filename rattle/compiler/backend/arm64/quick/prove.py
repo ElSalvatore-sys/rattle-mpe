@@ -78,7 +78,8 @@ chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback
 
 # `lanes` compiles a program's functions in parallel, for each of the three generators. `mac_optimized` makes a Mac program's
 # objects of them after the passes over MIR. `chosen` is what gives it an optimizing build: O3, then Quick, then the baseline for each function.
-GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "chosen")
+# `mac_followed` has the theorem about the run of such a build's program, so it brings `arm64_darwin` and what is below it.
+GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "chosen", "mac_followed")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
 # that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about
@@ -88,7 +89,10 @@ GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "ch
 NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"],
          "flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
          "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"],
-         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"]}
+         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"],
+         "mac_followed": ["specs.Lemmas.Follows.mac_optimized_program_follows",
+                          "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
+                          "specs.Lemmas.Together.optimized_holds_together"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -213,6 +217,21 @@ WRONG = [
     ("a call that pushes nothing", Q + "src/encode/control.rt", "    out.word(NEXT);\n    out.word(PUSH);\n}", "    out.word(NEXT);\n    out.word(0xD503_201F);\n}", "Control"),
     ("the encoder's calls return to their last word", Q + "src/encode/control.rt", "NEXT: u32 = 0x1000_0070", "NEXT: u32 = 0x1000_0050", "Control"),
     ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Branch26, symbol);", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "Control"),
+]
+
+
+# About the theorem of a build with the passes over MIR (`mac_optimized_program_follows`). Each is refused at the claim that it
+# makes false.
+FOLLOWED = "compiler/backend/build/mac/followed/lemmas/Follows.antt"
+WRONG += [
+    ("an optimized program taken to be safe because the source is, though nothing carries that over", FOLLOWED,
+     """((stands_at (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
+              written_is_safe)""", "written_is_safe", "Follows"),
+    ("a file without the objects of the optimized program", FOLLOWED,
+     "(written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))",
+     "(written_is : definitions_of written ≡ stubs_from 0 (runtime_names ++ rest))", "Follows"),
+    ("control, only a comment on what the passes keep", FOLLOWED,
+     "-- What the passes keep, of the two programs", "-- What the passes keep of the two programs", None),
 ]
 
 
