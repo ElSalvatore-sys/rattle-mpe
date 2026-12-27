@@ -978,7 +978,7 @@ ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
 ITEMS_LEMMA = "../codegen/lemmas/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
 IMAGE_WRITER = "../macho/image/src/lib.rt"
-TO_END = ["codegen contracts", "mac_objects contracts", "arm64_darwin contracts"]
+TO_END = ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 END_ALONE = ["arm64_darwin contracts"]
 END_REFUSED = [
     # A build whose start runs recipes although no static needs one: `items` needs that it runs none.
@@ -987,9 +987,9 @@ END_REFUSED = [
         (ITEMS_LEMMA, """      no_fills = λ empty.
           none (no_holders (subst (λ (all : List Hole). AreHolders all holders) empty are_holders));""",
          "      no_fills = λ _. refl;")]),
-    ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts"], [
+    ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
-    ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts"], [
+    ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
     ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
         (MAC_FOLLOWS, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
@@ -1003,15 +1003,35 @@ END_REFUSED = [
         (MAC_FOLLOWS, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
 ]
+# That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
+# them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.
+END_REFUSED += [
+    # A thread's stack lies outside the main one, so no thread has room on both.
+    ("a call of libSystem that needs room on the main stack and on the thread's", "assumed_holds", END_ALONE, [
+        (MAC_ASSUMED, "from std.Bool use Bool, false, true, ◌||◌", "from std.Bool use Bool, false, true, ◌&&◌, ◌||◌"),
+        (MAC_ASSUMED, "stack_may_call stack name sp || has_library_room (stack_of sp) name sp",
+         "stack_may_call stack name sp && has_library_room (stack_of sp) name sp")]),
+    # The start asks `sysconf` with 200 and the program's own calls with 58, which are answered differently.
+    ("`sysconf` asked with 58 told to answer as the start's question", "started", END_ALONE, [
+        ("darwin/specs/StartCalls.antt",
+         "→ argument registers 0 % 2 ^ 32 ≡ 200\n      → kernel.service_at registers ≡ some yields",
+         "→ argument registers 0 % 2 ^ 32 ≡ 58\n      → kernel.service_at registers ≡ some yields")]),
+    ("a first state that already has every page mapped", "is_fresh", END_ALONE, [
+        ("darwin/lemmas/ProcessExists.antt", "mapped = λ _. false;", "mapped = λ _. true;")]),
+]
 END_CONTROLS = [
     ("control, only a comment in the words of what a Mac build holds", TO_END, [
         (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
-    ("control, only a comment on the check of the table space", ["mac_objects contracts"], [
+    ("control, only a comment on the check of the table space", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "/// The theorem about the program's start is of the default space", "/// The theorem about the program's start holds for the default space")]),
-    ("control, only a comment on the check of the code's size", ["macho_image contracts"], [
+    ("control, only a comment on the check of the code's size", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "/// Whether every branch in a text section", "/// Whether each branch in a text section")]),
     ("control, only a comment on what one build gives", END_ALONE, [
         (MAC_FOLLOWS, "-- ## One build gives all the premises", "-- ## One build gives every premise")]),
     ("control, only a comment on where dyld puts the stack", END_ALONE, [
         (MAC_ASSUMED, "-- dyld's main stack is above the first page.", "-- The main stack that dyld gives is above the first page.")]),
+    ("control, only a comment on what is asked of the start's calls", END_ALONE, [
+        ("darwin/specs/StartCalls.antt", "-- `long sysconf(int name)`. It writes no memory", "-- `long sysconf(int name)`. It stores into no memory")]),
+    ("control, only a comment on the first state", END_ALONE, [
+        ("darwin/lemmas/ProcessExists.antt", "-- ## The first state\n", "-- ## A first state\n")]),
 ]
