@@ -422,9 +422,17 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - **Assumed of the run of the words, in both halves (finite and endless): nobody jumps into the middle of the `spawn`
   routine.** That is `to_call` (a thread at the stub of `pthread_create` came from the BL of `spawn`) and `to_link`
   (a thread at that BL came from the `DMB ISH` before it). True of the code that is linked, proved of no run.
-- A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
-  call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
+- A thread is followed to the step before its first call of libSystem that has no stand-in. The others go on. A failed
+  call doesn't end that: the routine's two calls that read `errno`, `__error` and `OSAtomicAdd32`, have stand-ins
+  (`silent_gave`), so a run goes on past it. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
   join reads memory written before that. That the thread is gone isn't said.
+- **The stand-in for `OSAtomicAdd32` stores nothing.** The runtime adds nothing, so that macOS stores at most the value
+  that was there, into the thread's own `errno`. In the model that is a register of the thread and no byte of memory, and
+  no code of the program has its address but what the runtime's routine holds between the two calls. So no load of the
+  program is one that the store could change. That the number is an `int` is all that is asked of it (`gets_number`).
+  That no word of the model's thread lies where two of libSystem's functions share an address isn't said of
+  `OSAtomicAdd32`: `NamesApart` doesn't ask about it, and the lemma `CallPlaces.linked_has_words`, which no theorem uses,
+  takes it as a premise (`adds_apart`).
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
