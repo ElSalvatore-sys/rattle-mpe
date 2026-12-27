@@ -6,6 +6,14 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 `ci_proofs.py unchecked` fails if such a crate isn't named here, or if one that is named has got its check.
 
+## Premises that the checked theorems take
+
+The theorems of the compiler's crates that are checked here, `mac_objects`' among them, take premises about hidden fields of the
+compiler's own library types: the reader of a type's private fields, and proofs that it agrees with what the type owns. They are
+about the compiler, not about the program that it compiles. Each is proved in the theorem of the crate that owns the type, and
+nobody has put these parts together on ARM64 yet: the original's verdict for the compiler does, and none is made for ARM64.
+It is M7.8's work.
+
 ## Passes on MIR. These come first, as they change every program
 
 | Crate | What isn't known |

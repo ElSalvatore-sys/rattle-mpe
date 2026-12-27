@@ -31,8 +31,8 @@ functions of `runtime` and of the tables also write what their specifications as
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
 its MIR says, in an image of less than 2 GiB. That is the file of the linker for Linux, and it says nothing about the process.
 
-**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that `--compact`, or O3 without
-`--proved-quick`, writes what its MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). Those two use the
+**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that `--compact` or
+`--quick-arm64` writes what its MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). The two options use the
 older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
@@ -175,8 +175,9 @@ picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py`
 about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
 the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
 
-The theorems of `flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat` also have premises about hidden fields of library types. A
-program's verdict supplies such premises. There is none for the compiler on ARM64, so here they are assumed.
+The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
+compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them
+together. There is none for the compiler on ARM64, so here they are assumed.
 
 ### What O3 leaves out
 
