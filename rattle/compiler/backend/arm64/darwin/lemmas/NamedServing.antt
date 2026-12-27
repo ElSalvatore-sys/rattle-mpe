@@ -6,6 +6,8 @@
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Prim.Native.String use String, compare
+from std.Bool use false≢true
+from Rattle.arm64_darwin.specs.Lemmas.Spawns use HasSpawn, does_kept_spawn
 from Rattle.arm64_darwin.specs.Lemmas.Moving use not_run_unmoved
 from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
 from Rattle.arm64_darwin.specs.Behaves use
@@ -368,29 +370,37 @@ mod _ {quiet : Quiet} {interface : Interface}
                         by_other name is_called not_report not_exit not_read not_write operands
                           values same
 
-  -- What the program may ask of the system: calls of the names in `called`, and, where `asks`, pages, to wait and to
-  -- wake.
-  abbrev pub one_thread : (asks : Bool) → Allows
-  one_thread asks = record { calls = called; asks = asks; spawns = false }
+  -- What the program may ask of the system: calls of the names in `called`; where `asks`, pages, to wait and to wake;
+  -- and where `spawns`, to start a thread.
+  abbrev pub allows : (asks spawns : Bool) → Allows
+  allows asks spawns = record { calls = called; asks = asks; spawns = spawns }
 
-  -- All that the theorem about threads asks for besides compiled code, for a program that starts no thread.
-  pub has_named_stubs : (asks : Bool)
+  -- Of a program that starts no thread.
+  abbrev pub one_thread : (asks : Bool) → Allows
+  one_thread asks = allows asks false
+
+  -- All that the theorem about threads asks for besides compiled code.
+  pub has_stubs_allowing : (asks spawns : Bool)
       → ((pc : ℕ) → build.host.image.entry overflow ≡ some pc
         → HasWord build.host.image pc break_word)
       → ((pc : ℕ) → build.host.image.entry panic ≡ some pc → HasWord build.host.image pc 0)
       → ((operation : Builtin) → MayReach (source_in own) operation
-          → may_perform (one_thread asks) (inl operation) ≡ true)
+          → may_perform (allows asks spawns) (inl operation) ≡ true)
       -- Only where `asks`: the five routines of pages, waiting and waking, and what they ask of macOS and of the host.
       → (asks ≡ true → HasAsks {quiet = quiet} {interface = interface} build address_of may_call)
+      -- Only where `spawns`: the routine `spawn` as linked, with what it asks of macOS and of the host.
+      → (spawns ≡ true
+          → HasSpawn {quiet = quiet} {interface = interface} build address_of
+            × HasAsks {quiet = quiet} {interface = interface} build address_of may_call)
       → Stubs own
   unfolding std.Option.bind
-  has_named_stubs asks overflows panics reaches when_asks = record {
+  has_stubs_allowing asks spawns overflows panics reaches when_asks when_spawns = record {
     are_not_run = λ rights cpu may.
         not_run_unmoved darwin rights (bare the_processor Good cpu) may;
     do_overflow = λ registers is_at. darwin.overflows registers.0 (overflows _ is_at);
     do_panic = λ registers is_at. darwin.panics registers.0 (panics _ is_at);
     do_routines = λ region known o routine arguments start is_region is_routine caller.
-        by_test (may_perform (one_thread asks) (inl o))
+        by_test (may_perform (allows asks spawns) (inl o))
           (λ is_allowed. inl (
             serves region known start is_region o routine arguments is_routine is_allowed caller))
           λ refused. inr λ reached. absurd (cc only (refused, reaches _ reached));
@@ -420,7 +430,7 @@ mod _ {quiet : Quiet} {interface : Interface}
           (start : Cpu (KeptRegisters the_processor Good)) (is_region : IsRegion own region)
           (o : Builtin) (routine : Routine) (arguments : List Value)
           → IsRoutine o routine arguments
-          → may_perform (one_thread asks) (inl o) ≡ true
+          → may_perform (allows asks spawns) (inl o) ≡ true
           → IsCalled own (setting_of own region) known routine arguments start
           → Does own region known routine arguments start o
       serves region known start is_region _ _ _ IsRoutine.maps asked =
@@ -433,10 +443,31 @@ mod _ {quiet : Quiet} {interface : Interface}
           pages_serve region known start is_region _ _ _ IsRoutine.waits asked refl
       serves region known start is_region _ _ _ IsRoutine.wakes asked =
           pages_serve region known start is_region _ _ _ IsRoutine.wakes asked refl
-      serves _ _ _ _ _ _ _ IsRoutine.spawns never = absurd (cc only never)
+      serves region known start is_region _ _ _
+            (IsRoutine.spawns {callee} {origin} {argument} {asked}) is_allowed =
+          λ called.
+            let (has, it) = when_spawns (grind_qf only is_allowed) in
+            does_kept_spawn {quiet = quiet} {interface = interface} may_call Good
+              (λ registers good. it.room registers.sp good)
+              build region known start is_region is_for_x86 address_of darwin.is_quiet
+              darwin.finds_error (λ rights cpu may. not_run_unmoved darwin rights cpu may)
+              it.threads has callee origin argument asked called
       serves region known start is_region _ _ _ (IsRoutine.calls_system {name} {operands})
             is_called =
           by_name region known start is_region name operands operands (inl refl) is_called
       serves region known start is_region _ _ _
             (IsRoutine.calls_system_with_six {name} {operands}) is_called =
           by_name region known start is_region name operands (take 6 operands) (inr refl) is_called
+
+  -- For a program that starts no thread.
+  pub has_named_stubs : (asks : Bool)
+      → ((pc : ℕ) → build.host.image.entry overflow ≡ some pc
+        → HasWord build.host.image pc break_word)
+      → ((pc : ℕ) → build.host.image.entry panic ≡ some pc → HasWord build.host.image pc 0)
+      → ((operation : Builtin) → MayReach (source_in own) operation
+          → may_perform (one_thread asks) (inl operation) ≡ true)
+      → (asks ≡ true → HasAsks {quiet = quiet} {interface = interface} build address_of may_call)
+      → Stubs own
+  has_named_stubs asks overflows panics reaches when_asks =
+      has_stubs_allowing asks false overflows panics reaches when_asks
+        (λ never. absurd (false≢true never))
