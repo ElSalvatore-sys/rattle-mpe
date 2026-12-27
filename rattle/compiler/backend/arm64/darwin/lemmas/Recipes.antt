@@ -44,7 +44,9 @@ from Rattle.runtime_theory.specs.Lemmas.Showing use At, shows_itself
 from Rattle.runtime_theory.specs.Lemmas.Starting use
     AreStarted, AreTableRights, HasTables, IsSafeForTables, is_scratch, starts_item_to,
     still_well_formed
-from Rattle.runtime_theory.specs.Lemmas.Memory.Holes use HoleFits, entry_for, fills_holes
+from Rattle.runtime_theory.specs.Lemmas.Memory.Holes use HoleFits, NamesAt, entry_for, fills_holes
+from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
+from Rattle.link.specs.Link use is_from_linux
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, cache_range, is_present, linked_of, may_be_written
 from Rattle.runtime_theory.specs.Lemmas.Memory.Loads use writable_is_present
@@ -467,7 +469,11 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
     -- The stack has room for the routines below its end.
     (room : (setting.stack.start + reserved_stack setting.program + 16 ≤ end_of setting.stack)
       × IsUserAddress (end_of setting.stack))
-    (at : Placement) (is_ours : at.image ≡ linked) where
+    -- Where the start's words are placed. It may name the symbols that stand for Linux's inputs elsewhere.
+    (at : Placement)
+    (is_ours : (symbol : Symbols) → is_from_linux symbol ≡ false
+        → at.image.address symbol ≡ linked.address symbol)
+    (its_code : HasCode setting.image at.image) where
   abbrev Holds : Tables → (bytes : ℕ → ℕ) → Type 0
   Holds = HasTables (table_runner linked arm64_chip arm64_follows linking setting has_code)
 
@@ -501,7 +507,7 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
       → IsStartup linking.executable linked id
       → Starts [ id ] from to
   starts_one id {to} code it tables s on_top holds rest registers shows =
-      let site : Site = record { image = setting.image; at = at; has_code = rw is_ours has_code } in
+      let site : Site = record { image = setting.image; at = at; has_code = its_code } in
       let has_room : (setting.stack.start + reserved_stack setting.program + 16 ≤ s.register Rsp)
           × IsUserAddress (s.register Rsp) =
         omega only (on_top, room) in
@@ -525,7 +531,14 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
           Safe writable (λ _ may. may) runs shows holds.well_formed.has_bytes holds.well_formed.has_image
           λ pc u there pushed shows_there _ changed.
             arrives (
-              let calling = subst (λ own. IsCalling own id to s pc u) is_ours pushed in
+              let calling : IsCalling linked id to s pc u = record {
+                is_at = (pushed.is_at.0 ∙ is_ours _ refl, pushed.is_at.1);
+                has_item =
+                    (pushed.has_item.0 ∙ is_ours (Symbols.Recipe id) refl,
+                      pushed.has_item.1 ∙ is_ours (Symbols.Shortcut id) refl);
+                has_pushed = pushed.has_pushed;
+                keeps = pushed.keeps;
+              } in
               let goes : At arm64_chip Safe (routine_address linked starting) u =
                 starts_item_to arm64_follows linking setting has_code runtime Safe is_safe id to
                   tables u it calling.has_item
@@ -628,8 +641,9 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
       × IsUserAddress (end_of setting.stack))
     -- The statics' side: the description of memory that the holes are filled in, and what the image has to be to it.
     (described : Mapped) (is_linked : linked_of described ≡ linked)
-    (host_code : HasCode host.image linked)
     (holes : List Hole) (fits : Each (HoleFits described) holes)
+    -- A static that holds a pointer is an item, so it isn't one of Linux's inputs.
+    (are_linked : Each (λ (hole : Hole). is_from_linux (Symbols.Static hole.id) ≡ false) holes)
     (in_tables : (address : ℕ)
         → in_range (cache_range described) address ≡ true
         → in_cache setting.image address ≡ true)
@@ -647,6 +661,18 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
     (statics_written : (address : ℕ) → may_be_written described address ≡ true
         → (host.is_loaded_writable address || mapped address) ≡ true)
     where
+  names_here : (image : Linked)
+      → ((symbol : Symbols) → is_from_linux symbol ≡ false → image.address symbol ≡ linked.address symbol)
+      → (some : List Hole)
+      → Each (λ (hole : Hole). is_from_linux (Symbols.Static hole.id) ≡ false) some
+      → Each (NamesAt described image) some
+  names_here _ _ [] _ = tt
+  names_here image same (hole ∷ rest) (first, others) =
+      let there = λ (symbol : Symbols). sym (ap (λ (it : Linked). it.address symbol) is_linked) in
+      ((same (Symbols.Static hole.id) first ∙ there (Symbols.Static hole.id),
+          same (Symbols.Shortcut hole.id) refl ∙ there (Symbols.Shortcut hole.id)),
+        names_here image same rest others)
+
   -- What the holes are filled with, from the tables that the calls made.
   abbrev pub late_of : Tables → List Entry
   late_of tables = map (entry_for described ((cache_of linking).bytes tables)) holes
@@ -663,7 +689,10 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
 
   pub phase : (ids : List ℕ)
       → ((id : ℕ) → IsIn id ids → IsStartup linking.executable linked id)
-      → (at : Placement) → at.image ≡ linked
+      → (at : Placement)
+      → ((symbol : Symbols) → is_from_linux symbol ≡ false
+          → at.image.address symbol ≡ linked.address symbol)
+      → HasCode setting.image at.image → HasCode host.image at.image
       → {from middle to : ℕ} → StartsItems ids at from middle → FillsHoles holes at middle to
       → (cpu : Cpu Registers)
       → cpu.registers.pc ≡ from
@@ -688,24 +717,24 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
           → ((address : ℕ) → last.bytes address < 256)
           → Judged host Arrived true false next last.registers)
       → Judged host Arrived true false now cpu.registers
-  phase ids each at is_ours {from} {middle} {to} starts fill cpu is_at has_sp on_top holds image_at now same_mapped
+  phase ids each at is_ours its_code host_code {from} {middle} {to} starts fill cpu is_at has_sp on_top holds image_at now same_mapped
         seen goes =
       let is_safe =
         judged_is_safe quiet moves_sp abi host Arrived true false mapped sp linking setting has_code
           runtime has_same_code may_run stepped_back overflows can_read can_write in
       let s = core_of arm64_chip cpu in
       starts_items linking setting has_code runtime
-        (IsJudged quiet moves_sp abi host Arrived true false mapped sp) is_safe image_bytes room at is_ours
+        (IsJudged quiet moves_sp abi host Arrived true false mapped sp) is_safe image_bytes room at is_ours its_code
         ids starts each (cache_of linking).empty s on_top holds
         (λ later t _ started still_top kept holds_later changed registers shows still_sp next same_next seen_next.
           let site : Site = record {
             image = host.image;
             at = at;
-            has_code = rw is_ours host_code;
+            has_code = host_code;
           } in
           let runs =
-            fills_holes described site (is_ours ∙ sym is_linked) ((cache_of linking).bytes later) holes
-              fits t fill λ address inside. holds_later.holds_tables address (in_tables address inside) in
+            fills_holes described site holes (names_here at.image is_ours holes are_linked)
+              ((cache_of linking).bytes later) fits t fill λ address inside. holds_later.holds_tables address (in_tables address inside) in
           let has_image : (address n : ℕ) → host.image.bytes address ≡ some n → t.bytes address ≡ n =
             λ address n found.
               elim (changed address) [
