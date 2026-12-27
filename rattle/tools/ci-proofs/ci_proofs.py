@@ -20,7 +20,7 @@ script or to its lists comes along. $COMMIT and $RUN say what is checked, and in
 takes those that a run from nothing ran, by the checker that pin.json names."""
 import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, glob
 
-import one_step, own_checks, pin
+import one_step, own_checks, pin, rows
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
@@ -195,7 +195,15 @@ def library_steps(): return [PROGRAM, *(f"library {c} theorem" for c in library_
 
 def run_library(result, out, words=None):
     """Proves the library with mac-library.sh, from nothing: it builds its own compiler, and starts with an empty cache. A crate
-    counts if rattle-prove left the mark of a finished proof."""
+    counts if rattle-prove left the mark of a finished proof. Where an earlier run did that with the very same input, its whole
+    result is taken."""
+    key = library_key()
+    if not FROM_NOTHING and os.environ.get("REUSE") in ("yes", "together") and (old := earlier_library(key)):
+        result.has["whole"] = old["whole"] | {"taken": True}
+        print(f"library: taken whole from run {old['whole']['run']}, which had the same input", flush=True)
+        for step in library_steps(): result.step(step)
+        return
+    result.has["whole"] = {"key": key, "run": result.has["run"], "date": round(time.time()), "from_nothing": FROM_NOTHING, "taken": False}
     at, work = out + "/library", out + "/library-work"
     if os.path.exists(at) or os.path.exists(work): raise SystemExit(f"{at} or {work} is there already, and the library is proved from nothing")
     words = words or ["bash", HERE + "/mac-library.sh", os.environ["LIBRARY_SEED"], work, at]
@@ -578,16 +586,19 @@ def script_theorems(its, job):
     return [["flat"], *rest][int(job.split("-")[-1]) - 1]
 
 
-def script_wrong(its, job):
-    """The weights are guesses. One that `theorem` has to refuse, and the control, go through every crate's contracts first, and in Quick
+def script_weight(its, kind, variant):
+    """A guess. One that `theorem` has to refuse, and the control, go through every crate's contracts first, and in Quick
     through `flat`'s theorem."""
+    if kind == "o3-wrong": return 5 if (variant[-1] or "").endswith("theorem") else 2
+    want = its.refused_by(variant)
+    return 16 if want is None or want[1] == "theorem" else 3
+
+
+def script_wrong(its, job):
+    """The job's variants, where no run has shared them out."""
     kind, number = job.rsplit("-", 1)
     of = {variant[0]: variant for variant in its.WRONG}
-    def weight(name):
-        if kind == "o3-wrong": return 5 if (of[name][-1] or "").endswith("theorem") else 2
-        want = its.refused_by(of[name])
-        return 16 if want is None or want[1] == "theorem" else 3
-    weights = {name: weight(name) for name in of}  # once each, as refused_by reads the sources
+    weights = {name: script_weight(its, kind, of[name]) for name in of}  # once each, as refused_by reads the sources
     return [of[n] for n in split(list(of), GROUPS[kind], weights.get)[int(number) - 1]]
 
 
@@ -769,9 +780,9 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
 
 
 def may_keep(job):
-    """Jobs whose steps a later run may take. The wrong variants always run, but for those of part `darwin`, and `recheck` always reads
+    """Jobs whose steps a later run may take. The wrong variants are taken row by row (`run_rows`), and `recheck` always reads
     all terms."""
-    return re.search(r"-(ground|theorems|all|shared)(-|$)|^x86-tests-|^darwin-wrong-", job) is not None
+    return re.search(r"-(ground|theorems|all|shared)(-|$)|^x86-tests-", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -892,14 +903,7 @@ def run_script(job, out, result):
         layers.together([(c, prove.below(c), lambda c=c: must(c, "contracts")) for c in its.crates_needed()], prove.JOBS)
     elif "-theorems" in job:
         for crate in script_theorems(its, job): must(crate, "theorem")
-    else:
-        prove.run, failed = measured(result), []
-        for variant in script_wrong(its, job):
-            name = variant_name(part, variant, getattr(its, "UNORDERED", ()))
-            try: its.one_wrong(tree, proof, variant)
-            except prove.Surprise as e: failed.append(variant[0]); result.step(name, "shows nothing"); print(f"FAILED: {e}", flush=True)
-            else: result.step(name)
-        if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
+    else: return run_rows(Rows(job.rsplit("-", 1)[0], prove, its), job, result)
 
 
 def snapshot(tree):
@@ -962,104 +966,450 @@ def one_by_one(prove, what, call, lists, done, bad, back):
         if not any(getattr(prove, listed) for listed in lists): return None
 
 
-def wrong(prove, tree, job, result):
+# ---------------------------------------------------------------------------------------------------- the rows
+
+# The lists of wrong variants, whose rows a later run may take, and the ground job of each, which shares them out.
+ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong": "o3-ground", "quick-wrong": "quick-ground"}
+# The rows' tables in the scripts, which aren't a part of the code that a row's key has. A row's own value is.
+TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
+# Where the rows of a list are run. These functions and all that they reach here are in each row's key.
+RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows")
+COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
+
+
+class Rows:
+    """One list of wrong variants: each row's name, its value, the steps that it gives, and its key."""
+    def __init__(self, kind, prove, its=None):
+        self.kind, self.prove, self.its, self.part = kind, prove, its, kind.split("-")[0]
+        self.tree = prove.OUT + "/tree" if prove else None
+        self.of = {v[0]: v for v in its.WRONG} if its else {}
+
+    def names(self):
+        if self.kind == "darwin-wrong": return darwin_names()
+        if self.its: return list(self.of)
+        words = [("word", n) for n, *_ in self.prove.WRONG_WORDS]
+        return [COMMENT] * bool(words) + [f"{k} {n}" for k, n in changes(self.prove)]
+
+    def steps(self, row):
+        if self.kind == "darwin-wrong": return [darwin_step(row)]
+        if self.its: return [variant_name(self.part, self.of[row], getattr(self.its, "UNORDERED", ()))]
+        if row == COMMENT: return ["arm64 control accepted: only a comment"]
+        kind, name = row.split(" ", 1)
+        if kind == "several": return several(self.prove, name)
+        first = [said_accepted(self.prove, name) if name in controls_of(self.prove) else f"arm64 wrong one refused: {SINGLE.get(name, name)}"]
+        return first + [f"arm64 control accepted: {SINGLE['first_value']}"] * (row == "single first_value")
+
+    def guess(self, row):
+        """Seconds, until a run has measured the row."""
+        if self.kind == "darwin-wrong": return darwin_weight(row)
+        if self.its: return script_weight(self.its, self.kind, self.of[row])
+        return weight_of(self.prove, ("word", row) if row == COMMENT else tuple(row.split(" ", 1)))
+
+    def value(self, row):
+        if self.kind == "darwin-wrong":
+            its = darwin_rows()
+            return [its["alarms"], its["rings"]] if row == "alarms" else [its["controls"].get(row) or its["wrong"][row], row in its["premises"], row in its["controls"]]
+        if self.its:
+            variant = self.of[row]
+            return [variant, variant in getattr(self.its, "UNORDERED", ()), self.its.refused_by(variant) if self.part == "quick" else None]
+        if row == COMMENT: return row
+        kind, name = row.split(" ", 1)
+        if kind == "single": return name
+        if kind == "several": return [getattr(self.prove, l) for l in SEVERAL[name][1] if hasattr(self.prove, l)]
+        listed = {"word": "WRONG_WORDS", "theorem": "WRONG_THEOREMS", "system": "WRONG_SYSTEM", "threads": "WRONG_THREADS"}[kind]
+        return [it for it in getattr(self.prove, listed) if it[1 if kind == "threads" else 0] == name]
+
+    def declared(self, row):
+        """What a row reads besides the crates that its commands name."""
+        if self.kind == "darwin-wrong": return self.closure("arm64_darwin")
+        common = [["repo", "rattle/logic"], ["repo", "rattle/antt"], ["repo", "antt"]]
+        if row.startswith("threads "): return [["repo", self.prove.REFINEMENT], *common]
+        if row == "several order": return [["repo", "rattle/" + self.prove.A + "order"], ["repo", "rattle/" + self.prove.A + "order/tests/check.py"], *common]
+        return []
+
+    def closure(self, crate):
+        return [["tree", "rattle/" + self.prove.CRATES[c][0]] for c in [*self.prove.below(crate), crate]]
+
+    def code(self):
+        """The code that runs a row of this list and judges it."""
+        arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
+        scripts = [f"{ARM64}/prove.py"] + [f"{ARM64}/{SCRIPTS[p][0]}" for p in {"o3": ["o3"], "quick": ["o3", "quick"]}.get(self.part, [])]
+        if self.part == "darwin": scripts.append(DARWIN)
+        return [rows.code(os.path.abspath(__file__), "GROUPS|SECONDS|LAST_STEP", RUNNERS), *(rows.file_sum(f) for f in arm64),
+                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
+
+    def key(self, row, folders):
+        always = [["tree", "rattle/" + f] for _, f in self.prove.LOGIC + self.prove.X86_LOGIC]
+        always += [["tree", "rattle/" + f] for _, f in getattr(self.its, "PASSES", ())]  # Quick's logic has these too
+        always += [["tree", "rattle/build"], ["tree", f"rattle/{self.prove.B}abi/tables/listings"]]
+        always += [["repo", f"rattle/{self.prove.A}{f}left_out.tsv"] for f in ("", "performs/", "quick/")]
+        at = {"tree": self.tree, "repo": REPO}
+        read = [(where, path, rows.folder_sum(f"{at[where]}/{path}")) for where, path in sorted({tuple(f) for f in [*folders, *always]})]
+        tools = [rows.file_sum(os.environ[t]) for t in ("RATTLE", "ANTT", "ANTT_CORE") if os.path.isfile(os.environ.get(t, ""))]
+        return rows.key([self.kind, row, tools, self.code(), self.value(row), read])
+
+    def refuses(self, row, entry):
+        """Why an earlier result of the row isn't taken, or None."""
+        if FROM_NOTHING: return "a run from nothing takes nothing"
+        if not entry: return "there is no earlier result of it"
+        try:
+            if not rows.usable(entry) or set(entry["steps"]) != set(self.steps(row)): return "the earlier result is too old, not whole, or of another version"
+            if TOGETHER and not counts(entry): return "the earlier result doesn't count as proved from nothing"
+            if entry["key"] != self.key(row, entry["folders"]): return "the row, a file that it rests on, the checker or the code that judges it has changed"
+        except Exception as e: return f"the earlier result can't be read: {type(e).__name__}: {e}"
+        return None
+
+
+class Recorder:
+    """Notes, for each row, the commands that the scripts run for it and what they say: which crates they read, whether each
+    changed file's crate was among them, the lines that are printed and the refusals that are kept."""
+    def __init__(self, its, tree):
+        self.its, self.tree, self.before, self.found = its, tree, snapshot(tree), {}
+        self.reset()
+
+    def reset(self):
+        self.folders, self.edited, self.lines, self.texts, self.start = set(), {}, [], [], time.time()
+
+    def clean(self): return snapshot(self.tree) == self.before
+
+    def wrap(self, run):
+        def recorded(words, cwd):
+            try: self.command(words[1], words[words.index("--crate-name") + 1])
+            except Exception as e: self.edited["?"] = False; print(f"  not noted, so the row isn't stored: {e}", flush=True)
+            return run(words, cwd)
+        return recorded
+
+    def command(self, step, crate):
+        prove = self.its.prove
+        self.folders |= {tuple(f) for f in self.its.closure(crate)}
+        now = snapshot(self.tree)
+        for path, it in now.items():
+            if it[0] == "folder" or self.before.get(path) == it: continue
+            at = os.path.relpath(path, self.tree + "/rattle")
+            owner = max((c for c in prove.CRATES if at.startswith(prove.CRATES[c][0] + "/")), key=lambda c: len(prove.CRATES[c][0]), default=None)
+            in_logic = step == "logic" and any(at.startswith(f + "/") for _, f in prove.LOGIC + prove.X86_LOGIC)
+            self.edited[path] = self.edited.get(path, False) or owner == crate or in_logic
+            if owner: self.folders.add(("tree", "rattle/" + prove.CRATES[owner][0]))
+
+    def done(self, row):
+        self.found[row] = {"folders": self.folders, "unread": [p for p, read in self.edited.items() if not read], "lines": self.lines,
+                           "texts": self.texts, "seconds": round(time.time() - self.start, 1)}
+        self.reset()
+
+
+def rows_file(kind, out): return f"{out}/proved/rows-{kind}.json"
+
+
+def share(job, prove, result):
+    """At the end of a ground job: which job of each list runs which row, so that they end together. A row that will likely
+    be taken weighs next to nothing, and any other what it took last time. The jobs check each row's key themselves, so this
+    only decides who does what, and which of the rows that could be taken run all the same."""
+    for kind, ground in ROWS.items():
+        if ground != job: continue
+        try:
+            its = load_script(kind.split("-")[0], prove.OUT) if kind.split("-")[0] in SCRIPTS else None
+            of = Rows(kind, its.prove if its else prove, its)
+            earlier = {}
+            if at := os.environ.get("EARLIER_ROWS"):
+                with open(at) as f: earlier = json.load(f).get(kind, {})
+            entries, times, names = earlier.get("entries", {}), earlier.get("times", {}), of.names()
+            could = [n for n in names if of.refuses(n, entries.get(n)) is None]
+            sample = rows.sample(f"{os.environ['RUN']} {kind}", could)
+            skipped = set(could) - set(sample)
+            groups = split([n for n in names if n != COMMENT], GROUPS[kind], lambda n: 1 if n in skipped else times.get(n) or of.guess(n))
+            for group_ in groups:  # wrong_words runs its control wherever it runs rows
+                if COMMENT in names and any(n.startswith("word ") for n in group_): group_.insert(0, COMMENT)
+            with open(rows_file(kind, prove.OUT), "w") as f: json.dump({"assign": groups, "sample": sample, "entries": {n: entries[n] for n in names if n in entries}}, f)
+            print(f"{kind}: {len(names)} rows, of which {len(could)} can be taken and {len(sample)} of those run all the same")
+        except Exception as e: print(f"::warning::{kind}: the rows couldn't be shared out, so all of them run: {type(e).__name__}: {e}", flush=True)
+
+
+def shared_out(of, job, out):
+    """The job's rows, the earlier results of those that could be taken, and those of them that run all the same."""
+    kind, number = job.rsplit("-", 1)
+    try:
+        with open(rows_file(kind, out)) as f: its = json.load(f)
+        mine = its["assign"][int(number) - 1]
+        every = [n for group_ in its["assign"] for n in group_ if n != COMMENT]
+        if sorted(every) != sorted(n for n in of.names() if n != COMMENT) or set(mine) - set(of.names()): raise ValueError("the rows are others")
+        return mine, its["entries"], [n for n in its["sample"] if n in mine]
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        if os.path.exists(rows_file(kind, out)): print(f"::warning::{job}: the shares can't be read, so the job has its usual rows: {e}", flush=True)
+        if of.its: mine = [v[0] for v in script_wrong(of.its, job)]
+        elif kind == "darwin-wrong": mine = group(None, job)
+        else:
+            mine = [f"{k} {n}" for k, n in group(of.prove, job)]
+            if any(n.startswith("word ") for n in mine): mine.insert(0, COMMENT)
+        return mine, {}, []
+
+
+def run_rows(of, job, result):
+    """Takes each of the job's rows whose earlier result still stands, runs the others, and notes what a later run may take."""
+    mine, entries, sample = shared_out(of, job, of.prove.OUT)
+    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": []}
+    todo = []
+    for name in mine:
+        entry = entries.get(name)
+        why = of.refuses(name, entry) or name in sample and "it could be taken, and runs as the check on that"
+        if why: said["ran"][name] = why; todo.append(name); continue
+        said["taken"][name] = {"run": entry["run"], "date": entry["date"]}
+        said["kept"][name] = entry
+        print(f"  {name}: from run {entry['run']}", flush=True)
+        for step, got in entry["steps"].items(): result.step(step, got)
+    result.write()
+    planned = list(dict.fromkeys(s for n in mine for s in of.steps(n)))
+    if not todo: return planned
+    import refused
+    recorder, keep = Recorder(of, of.tree), refused.keep
+    def kept(folder, name, text): recorder.texts.append(text or ""); keep(folder, name, text)
+    refused.keep = kept
+    fault = None
+    try: {"arm64-wrong": arm64_rows, "darwin-wrong": darwin_run_rows}.get(of.kind, script_rows)(of, todo, result, recorder)
+    except of.prove.Surprise as e: fault = e
+    finally: refused.keep = keep
+    clean = recorder.clean()
+    if not clean: print("::warning::a row left the tree changed, so none of this job's rows is stored", flush=True)
+    for name, it in recorder.found.items():
+        if name not in todo: continue
+        said["seconds"][name] = it["seconds"]
+        got = {step: result.has["steps"].get(step, "not tried") for step in of.steps(name)}
+        new = None
+        try:
+            folders = sorted(map(list, it["folders"] | {tuple(f) for f in of.declared(name)}))
+            judged = rows.judgement(it["lines"], it["texts"], ((of.prove.OUT, "OUT"), (REPO, "REPO")))
+            new = {"version": rows.VERSION, "run": result.has["run"], "commit": result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
+                   "date": round(time.time()), "folders": folders, "steps": got, "judged": judged, "seconds": it["seconds"]}
+        except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
+        if name in sample:
+            said["checked"][name] = "same" if new and rows.same(entries[name], new) else "differs"
+            if said["checked"][name] == "differs":
+                said["stale"].append(name)
+                print(f"STALE: {name}: run {entries[name]['run']} stored {entries[name]['steps']} {entries[name]['judged']}, and now it is {got} {new and new['judged']}", flush=True)
+                continue
+        if not new or not clean or not all(v.startswith("accepted") for v in got.values()): continue
+        if it["unread"]: print(f"  {name}: no command read the crate of {', '.join(os.path.relpath(p, of.tree) for p in it['unread'])}, so the row isn't stored", flush=True); continue
+        if not it["folders"] and not of.declared(name): print(f"  {name}: nothing says what it reads, so the row isn't stored", flush=True); continue
+        try: said["kept"][name] = new | {"key": of.key(name, folders)}
+        except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
+    result.write()
+    if said["stale"]: raise of.prove.Surprise(f"an earlier run's stored result no longer holds, though its key is the same: {'; '.join(said['stale'])}" + (f"\n{fault}" if fault else ""))
+    if fault: raise fault
+    return planned
+
+
+def script_rows(of, todo, result, recorder):
+    """O3's and Quick's, one at a time."""
+    its, prove, tree = of.its, of.prove, of.tree
+    proof = prove.Proof(tree, its.OUT + "/proved")
+    run, prove.run, failed = prove.run, recorder.wrap(measured(result)), []
+    try:
+        for name in todo:
+            if not recorder.clean(): put_back(tree, recorder.before)
+            recorder.reset()
+            step, = of.steps(name)
+            try:
+                with contextlib.redirect_stdout(Lines(sys.stdout, recorder.lines.append)): its.one_wrong(tree, proof, of.of[name])
+            except prove.Surprise as e: failed.append(name); result.step(step, "shows nothing"); print(f"FAILED: {e}", flush=True)
+            else: result.step(step)
+            recorder.done(name)
+    finally: prove.run = run
+    if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
+
+
+def arm64_rows(of, todo, result, recorder):
+    """prove.py's functions, with their lists cut down to the rows that run."""
+    wrong(of.prove, of.tree, todo, result, recorder)
+
+
+def wrong(prove, tree, todo, result, recorder):
     unseen, done, bad = of_order(prove), set(), []
+    its = [tuple(n.split(" ", 1)) for n in todo if n != COMMENT]
     def see(line):
-        if m := re.fullmatch(r"accepted: control, (.*)", line): done.add(m[1]); result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
+        recorder.lines.append(line)
+        if m := re.fullmatch(r"accepted: control, (.*)", line):
+            if m[1] == "only a comment" and about == "":
+                if COMMENT in todo: result.step("arm64 control accepted: only a comment"); recorder.done(COMMENT)
+                else: recorder.reset()
+                return
+            done.add(m[1]); result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
         elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): done.add(m[1]); result.step(f"arm64 wrong one refused: {about}{m[1]}")
-    about = ""
-    prove.run = measured(result)
+        else: return
+        if row: recorder.done(f"{row} {m[1]}")
+    about = row = ""
+    prove.run = recorder.wrap(measured(result))
     proof = prove.Proof(tree, prove.OUT + "/proved")
-    its = group(prove, job)
     of = lambda kind: {n for k, n in its if k == kind}
     prove.WRONG_WORDS = [w for w in prove.WRONG_WORDS if w[0] in of("word")]
     prove.WRONG_THEOREMS = [w for w in prove.WRONG_THEOREMS if w[0] in of("theorem")]
     system = [w for w in getattr(prove, "WRONG_SYSTEM", ()) if w[0] in of("system")]
     threads = [w for w in getattr(prove, "WRONG_THREADS", ()) if w[1] in of("threads")]
     before = snapshot(tree)
-    def tried(what, call, *lists): one_by_one(prove, what, call, lists, done, bad, lambda: put_back(tree, before))
+    def back(): put_back(tree, before); recorder.reset()
+    def tried(what, call, *lists): recorder.reset(); one_by_one(prove, what, call, lists, done, bad, back)
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
-        if prove.WRONG_WORDS: tried("wrong_words", lambda: prove.wrong_words(tree, proof), "WRONG_WORDS")
+        row = "word"
+        if prove.WRONG_WORDS or COMMENT in todo: tried("wrong_words", lambda: prove.wrong_words(tree, proof), "WRONG_WORDS")
+        row = "theorem"
         if prove.WRONG_THEOREMS: tried("wrong_theorems", lambda: prove.wrong_theorems(tree, proof), "WRONG_THEOREMS")
+        row = "system"
         if system: prove.WRONG_SYSTEM = system; tried("wrong_system", lambda: prove.wrong_system(tree, proof), "WRONG_SYSTEM")
+        row = "threads"
         if threads: prove.WRONG_THREADS = threads; tried("wrong_threads", lambda: prove.wrong_threads(), "WRONG_THREADS")
+        row = ""
+        about = " "  # not wrong_words' any more, so a control with that name is a row's
         for name in SINGLE:
-            if name in of("single"): tried(SINGLE[name], lambda: getattr(prove, name)(tree, proof))
+            if name in of("single"): about = ""; tried(SINGLE[name], lambda: getattr(prove, name)(tree, proof)); recorder.done(f"single {name}")
         for name in of("several"):
             about = SEVERAL[name][0] + ", "
             tried(name, lambda: getattr(prove, name)(tree, proof), *(l for l in SEVERAL[name][1] if hasattr(prove, l)))
+            recorder.done(f"several {name}")
     if bad: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
 
 
-def darwin_base(prove, proof, kept):
-    """What every row of darwin/tests/wrong.py rests on: the compiler, the key of arm64_darwin's contracts, which has all that is below
-    the crate, the files of the two crates whose texts rows change, and the lines that try a row and judge it."""
-    seen = []
-    run, prove.run = prove.run, lambda words, cwd: (seen.append((words, cwd)), (0, ""))[1]
-    try: proof.contracts("arm64_darwin")
-    finally: prove.run = run
-    found = kept.key(*seen[-1])
-    if not found: return None
-    files = {}
-    for crate in (os.path.dirname(os.path.dirname(DARWIN)), ARM64 + "/../macho"):
-        for at, _, names in os.walk(os.path.realpath(crate)):
-            for n in names:
-                p = os.path.join(at, n)
-                if p != os.path.realpath(DARWIN) and "__pycache__" not in p: files[os.path.relpath(p, REPO)] = sum_of(p)
-    with open(DARWIN) as f: text = f.read()
-    checker = hashlib.sha256(text[text.index("\nproof = prove.Proof"):].encode()).hexdigest()
-    return [found[0], sorted(files.items()), checker, sum_of(ARM64 + "/refused.py"), STEP]
-
-
-def darwin_key(base, name):
-    its = darwin_rows()
-    row = [its["alarms"], its["rings"]] if name == "alarms" else [its["controls"].get(name) or its["wrong"][name], name in its["premises"], name in its["controls"]]
-    return hashlib.sha256(json.dumps([base, name, row], default=sorted).encode()).hexdigest()
-
-
-def darwin_wrong(prove, tree, job, result):
-    """Runs darwin/tests/wrong.py, as it is, for the job's rows. A row that an earlier run saw with the same key is taken from it."""
-    proof, kept = prove.Proof(tree, prove.OUT + "/proved"), result.keeps
-    prove.run = measured(result)
+def darwin_run_rows(of, todo, result, recorder):
+    """Runs darwin/tests/wrong.py, as it is, for the rows."""
+    prove = of.prove
+    proof = prove.Proof(of.tree, prove.OUT + "/proved")
+    run, prove.run = prove.run, measured(result)
     proof.logic()
-    base = kept and darwin_base(prove, proof, kept)
-    keys, todo = {}, []
-    for name in group(prove, job):
-        entry = f"darwin row {name}"
-        keys[name] = base and darwin_key(base, name)
-        old = kept and kept.old.get(entry)
-        if old and keys[name] and old["key"] == keys[name] and old.get("step") == STEP:
-            with result.lock: result.has["reused"][entry] = old["run"]
-            kept.note(entry, old)
-            print(f"  {name}: from run {old['run']}", flush=True)
-            result.step(darwin_step(name))
-            continue
-        todo.append(name)
-        if kept:
-            with result.lock:
-                result.has["anew"][entry] = ("there is no earlier run to take from" if not kept.earlier else "the earlier run has no result of it"
-                                             if entry not in kept.all else "the row, a file that it rests on or the checker has changed")
-    if not todo: return
+    prove.run = recorder.wrap(prove.run)
     good, alarm = {}, []
     def see(line):
         for name in todo:
-            if line.startswith((f"ok  {name}: ", f"BAD {name}: ")): good[name] = line.startswith("ok ")
+            if line.startswith((f"ok  {name}: ", f"BAD {name}: ")):
+                good[name] = line.startswith("ok ")
+                recorder.lines.append(line)
+                with contextlib.suppress(OSError):
+                    with open(f"{prove.OUT}/said/{name.replace('/', '-')}.txt") as f: recorder.texts.append(f.read())
+                recorder.done(name)
+                return
+        recorder.lines.append(line)
         if re.fullmatch(r"\d+ errors", line) or line.startswith(("ALARM: ", "BROKEN: ")): alarm.append(line)
-        if "alarms" in todo and line.startswith(("passed: ", "FAILED: ")): good["alarms"] = not alarm
+        if "alarms" in todo and line.startswith(("passed: ", "FAILED: ")):
+            good["alarms"] = not alarm
+            recorder.lines = [l for l in recorder.lines if not l.startswith(("passed: ", "FAILED: "))]  # its counts are of the job's rows
+            with contextlib.suppress(OSError):
+                with open(f"{prove.OUT}/refusals/alarms.txt") as f: recorder.texts.append(f.read())
+            recorder.done("alarms")
     old, sys.argv = sys.argv, [DARWIN, prove.OUT, *todo]
+    recorder.reset()
     try:
         with contextlib.redirect_stdout(Lines(sys.stdout, see)):
-            with open(DARWIN) as f: code = compile(f.read(), DARWIN, "exec")
-            exec(code, {"__file__": DARWIN, "__name__": "__main__"})
+            with open(DARWIN) as f: script = compile(f.read(), DARWIN, "exec")
+            exec(script, {"__file__": DARWIN, "__name__": "__main__"})
     except SystemExit as e:
         if isinstance(e.code, str): raise prove.Surprise(f"wrong.py: {e.code}")
-    finally: sys.argv = old
-    for name in todo:
-        result.step(darwin_step(name), "accepted" if good.get(name) else "shows nothing" if name in good else "not tried")
-        if kept and keys[name] and good.get(name):
-            kept.note(f"darwin row {name}", {"run": result.has["run"], "commit": result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
-                                             "key": keys[name], "exact": "", "said": False, "files": {}, "reads": {}})
+    finally: sys.argv, prove.run = old, run
+    for name in todo: result.step(darwin_step(name), "accepted" if good.get(name) else "shows nothing" if name in good else "not tried")
     if bad := [n for n in todo if not good.get(n)]: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
+
+
+def earlier_rows(kind, folder):
+    """What earlier runs with this very compiler stored of a list's rows, and what each row took. Rows move between the jobs, so
+    all of their results are read. A row that a later run found stale isn't taken."""
+    import tools
+    entries, times, stale = {}, {}, {}
+    try:
+        repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
+        for i in range(GROUPS[kind]):
+            name = f"{kind}-{i + 1}"
+            first = [pin.pin()["run"]] if TOGETHER else []
+            for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo)]):
+                if run == os.environ["RUN"]: continue
+                try:
+                    if TOGETHER and run not in first and not on_main(run, repo): continue
+                    shutil.rmtree(folder, ignore_errors=True)
+                    tools.download(run, f"result-{name}", folder + "/said", repo)
+                    with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+                    if (said["job"], said["run"]) != (name, run): continue
+                    its = said.get("rows", {})
+                    for row, seconds in its.get("seconds", {}).items():
+                        if int(run) >= times.get(row, (0, 0))[0]: times[row] = (int(run), seconds)
+                    for row in its.get("stale", []): stale[row] = max(int(run), stale.get(row, 0))
+                    if said["used"].get("rattle") != own or not said.get("finished"): continue
+                    for row, entry in its.get("kept", {}).items():
+                        if int(run) >= entries.get(row, (0, None))[0]: entries[row] = (int(run), entry)
+                    break
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+                    print(f"  run {run} has no result to read any more: {e}")
+    except (Exception, SystemExit) as e: print(f"::warning::{kind}: earlier runs couldn't be read, so rows run: {e}")
+    shutil.rmtree(folder, ignore_errors=True)
+    entries = {row: entry for row, (run, entry) in entries.items() if run > stale.get(row, 0)}
+    print(f"{kind}: earlier runs have {len(entries)} rows by the same compiler")
+    return {"entries": entries, "times": {row: seconds for row, (_, seconds) in times.items()}}
+
+
+def pooled(want, by_job):
+    """The rows are shared out in the run, so a list's steps have to be somewhere among its jobs, and each in one. Only the
+    control with a changed comment may be in several."""
+    found = []
+    for kind in ROWS:
+        jobs_of = [j for j in want if kind_of(j) == kind]
+        if not jobs_of: continue
+        steps, seen = dict.fromkeys(s for j in jobs_of for s in want[j]), {}
+        for job in jobs_of:
+            for step, got in by_job.get(job, {"steps": {}})["steps"].items():
+                if step not in steps: found.append(f"{step} ({job}): a step that isn't in the list")
+                elif step in seen and not step.endswith("only a comment"): found.append(f"{step}: in both {seen[step]} and {job}")
+                seen[step] = job
+                if step in steps and got != "accepted": found.append(f"{step} ({job}): {got}")
+        found += [f"{step} ({kind}): missing" for step in steps if step not in seen]
+    return found
+
+
+def rows_told(results, now=None):
+    """What the verdict says of the rows, and what is wrong with how they were taken."""
+    said = [r["rows"] for r in results if "rows" in r]
+    taken = list({(r["kind"], n): it for r in said for n, it in r["taken"].items()}.values())  # the control may be in several jobs
+    total, found = len({(r["kind"], n) for r in said for n in [*r["taken"], *r["ran"]]}), []
+    if not total: return "", found
+    for kind in dict.fromkeys(r["kind"] for r in said):
+        its = [r for r in said if r["kind"] == kind]
+        sample = [n for r in its for n in r["sample"]]
+        if any(r["taken"] for r in its) and not sample: found.append(f"{kind}: rows were taken, and none of those that could be ran as the check on that")
+        found += [f"{kind}: {n} was to run as the check, and did not" for r in its for n in r["sample"] if n not in r["ran"] or n in r["taken"]]
+        found += [f"{kind}: the stored result of {n} no longer holds" for r in its for n in r["stale"]]
+    if not taken: return f"0 of {total} wrong variants taken from earlier runs.", found
+    oldest = min(taken, key=lambda it: it["date"])
+    checked = sum(v == "same" for r in said for v in r["checked"].values())
+    return (f"{len(taken)} of {total} wrong variants taken from earlier runs, the oldest last run {int(((now or time.time()) - oldest['date']) // 86400)} days ago, "
+            f"in run {oldest['run']}. {checked} more that could be taken ran again, and said the same."), found
+
+
+# ---------------------------------------------------------------------------------------------------- the library's key
+
+def library_key():
+    """Everything that the job `library` reads: mac-library.sh takes all else out of the tree that it builds in."""
+    import tools
+    lines = [f"seed {os.environ.get('SEED_SHA256', '')}", f"crates {' '.join(library_crates())}", f"step {STEP}",
+             f"code {rows.code(os.path.abspath(__file__), 'GROUPS|SECONDS|LAST_STEP', ('run_library',))}"]
+    for path in tools.library_inputs():
+        at = f"{REPO}/{path}"
+        lines.append(f"link {path} {os.readlink(at)}" if os.path.islink(at) else f"{'program' if os.access(at, os.X_OK) else 'file'} {path} {sum_of(at)}")
+    return rows.key(lines)
+
+
+def earlier_library(key):
+    """The newest result of the job from an earlier run with this key, or None. A fault here means that it runs."""
+    import tools
+    folder = tempfile.mkdtemp()
+    try:
+        repo = os.environ["GITHUB_REPOSITORY"]
+        first = [pin.pin()["run"]] if TOGETHER else []
+        for run in dict.fromkeys([*first, *tools.runs_with("result-library", repo)]):
+            if run == os.environ["RUN"]: continue
+            if TOGETHER and run not in first and not on_main(run, repo): continue
+            shutil.rmtree(folder, ignore_errors=True)
+            tools.download(run, "result-library", folder, repo)
+            with open(folder + "/library.json") as f: said = json.load(f)
+            whole = said.get("whole", {})
+            if (said["job"], said["run"], whole.get("key")) != ("library", run, key) or not said.get("finished"): continue
+            if not -rows.SKEW <= rows.age(whole) <= rows.MAX_AGE or TOGETHER and not counts(whole): continue
+            if set(said["steps"]) != set(library_steps()) or set(said["steps"].values()) != {"accepted"}: continue
+            return said
+    except (Exception, SystemExit) as e: print(f"::warning::library: earlier runs couldn't be read, so it runs: {e} {getattr(e, 'stderr', '') or ''}")
+    finally: shutil.rmtree(folder, ignore_errors=True)
+    return None
 
 
 def model(prove, result):
@@ -1128,16 +1478,15 @@ def run(job, out):
     earlier = os.path.abspath(os.environ["EARLIER"]) if os.environ.get("EARLIER") else ""
     result.keeps = Kept(result, earlier or None) if may_keep(job) and "rattle" in result.has["used"] else None
     if os.path.exists(out + "/used.json"): result.has["used"] |= json.load(open(out + "/used.json"))
-    tree = prove.OUT + "/tree"
+    tree, planned = prove.OUT + "/tree", None
     try:
         if job.startswith(("arm64", "darwin")) and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result); own_checks.run_mac_tables(result, prove)
         elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
-        elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
+        elif job.split("-")[0] in SCRIPTS: planned = run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
-        elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
-        elif job.startswith("darwin-wrong-"): darwin_wrong(prove, tree, job, result)
+        elif job.startswith(("arm64-wrong-", "darwin-wrong-")): planned = run_rows(Rows(job.rsplit("-", 1)[0], prove), job, result)
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
         elif job == "x86-original": own_checks.run_original(result)
@@ -1155,7 +1504,8 @@ def run(job, out):
                 prove.parts.left_out = kept
                 prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)), result.keeps)
                 prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
-        planned = fresh("steps", job).splitlines()
+        if job in ROWS.values(): share(job, prove, result)
+        if planned is None: planned = fresh("steps", job).splitlines()
         if more := [s for s in result.has["steps"] if s not in planned]: raise prove.Surprise(f"not in the plan, so `expected` lacks them: {', '.join(more)}")
         missing = [s for s in planned if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
@@ -1200,7 +1550,9 @@ def on_main(run, repo):
 def earlier(job, folder):
     """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
     A fault here only means that all steps run."""
-    if job.startswith("darwin-wrong-"): return earlier_rows(job, folder)
+    if kinds := [k for k, ground in ROWS.items() if ground == job]:
+        found = {kind: earlier_rows(kind, folder + "-rows") for kind in kinds}
+        with open(folder + "-rows.json", "w") as f: json.dump(found, f)
     import tools
     repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
     def said_by(run):
@@ -1238,36 +1590,6 @@ def earlier(job, folder):
         print(f"::warning::{job}: an earlier run couldn't be read, so every step runs: {e} {getattr(e, 'stderr', '') or ''}")
     shutil.rmtree(folder, ignore_errors=True)
     print(f"{job}: no earlier run with this compiler has steps to take")
-
-
-def earlier_rows(job, folder):
-    """The rows of part `darwin` that the newest finished runs with this very compiler saw. Rows move between the jobs when one is added,
-    so each job reads all of their results. Nothing but the results is read."""
-    import tools
-    kept = {}
-    try:
-        repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
-        for i in range(GROUPS["darwin-wrong"]):
-            name = f"darwin-wrong-{i + 1}"
-            first = [pin.pin()["run"]] if TOGETHER else []
-            for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo)]):
-                if run == os.environ["RUN"]: continue
-                try:
-                    if TOGETHER and run not in first and not on_main(run, repo): continue
-                    shutil.rmtree(folder, ignore_errors=True)
-                    tools.download(run, f"result-{name}", folder + "/said", repo)
-                    with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
-                except (OSError, ValueError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}"); continue
-                if (said["job"], said["run"], said["used"].get("rattle")) != (name, run, own) or not said.get("finished"): continue
-                for entry, it in said.get("kept", {}).items():
-                    if not TOGETHER or counts({"run": run, **it}): kept.setdefault(entry, {"run": run, **it})
-                break
-    except (Exception, SystemExit) as e: print(f"::warning::{job}: earlier runs couldn't be read, so rows run: {e}")
-    shutil.rmtree(folder, ignore_errors=True)
-    if not kept: print(f"{job}: no earlier run with this compiler has rows to take"); return
-    os.makedirs(folder)
-    with open(folder + "/result.json", "w") as f: json.dump({"run": "", "used": {"rattle": own}, "kept": kept}, f)
-    print(f"{job}: earlier runs have {len(kept)} rows by the same compiler")
 
 
 def unpack(archive, out, sum=None):
@@ -1393,6 +1715,8 @@ def broken(results, tools, lists={}):
             found += [f"{r['job']}: {name} read a {n} that no step here made or took" for n, sum in it.get("reads", {}).items()
                       if (n, sum) not in made and lists.get(r["job"].split("-")[0], {}).get(n) != sum]
         found += [f"{r['job']}: {name} was taken, and nothing says from where" for name in r.get("reused", {}) if name not in r.get("kept", {})]
+        its = r.get("rows", {})
+        found += [f"{r['job']}: the row {name} was taken, and doesn't count as proved from nothing" for name in its.get("taken", {}) if not counts(its["kept"].get(name, {"run": ""}))]
     return found
 
 
@@ -1415,16 +1739,18 @@ def faults(want, results, needs, commit, run, tools, may_reuse=False):
             if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
         if r["job"] not in ("hardware", "antt-tests", "library") and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
         if r.get("reused") and not may_reuse: found.append(f"{r['job']}: steps of runs {', '.join(origins([r]))}, and this run may take none")
+        if (r.get("rows", {}).get("taken") or r.get("whole", {}).get("taken")) and not may_reuse: found.append(f"{r['job']}: results of earlier runs, and this run may take none")
     in_part = parts_of(results)
     for job, steps in want.items():
         if job not in by_job: found.append(f"{job}: no result at all")
-        for step in steps:
+        for step in [] if kind_of(job) in ROWS else steps:
             got = by_job.get(job, {"steps": {}})["steps"].get(step, "missing")
             should = in_part.get(step, "accepted")
             if got != should: found.append(f"{step} ({job}): {got}" + (f", and not `{should}`" if got.startswith("accepted") else ""))
     for r in results:
-        found += [f"{step} ({r['job']}): a step that isn't in the list" for step in r["steps"] if step not in want.get(r["job"], [])]
-    return found
+        if kind_of(r["job"]) not in ROWS or r["job"] not in want:
+            found += [f"{step} ({r['job']}): a step that isn't in the list" for step in r["steps"] if step not in want.get(r["job"], [])]
+    return found + pooled(want, by_job)
 
 
 def table(results):
@@ -1448,15 +1774,20 @@ def verdict(parts, folder, needs):
     found += other_scripts([r for r in results if not (from_mac and r["job"] == "hardware")])  # that one ran the pinned commit's
     if TOGETHER: found += broken(results, tools, lists_read(results))
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
-    is_full = set(parts) >= set(PARTS) and not reused
+    of_rows, more = rows_told(results)
+    found += more
+    taken = len({(r["rows"]["kind"], n) for r in results if "rows" in r for n in r["rows"]["taken"]})
+    whole = [r["whole"]["run"] for r in results if r.get("whole", {}).get("taken")]
+    old = ([f"{taken} WRONG VARIANTS TAKEN from earlier runs"] if taken else []) + [f"THE LIBRARY'S PROOFS TAKEN WHOLE from run {run}" for run in whole]
+    is_full = set(parts) >= set(PARTS) and not reused and not old
     lists = [r["left_out"] for r in results if "left_out" in r]
     in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
     full = "ACCEPTED: the full check for ARM64 and macOS" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
-    head = "FAILED" if found else full if is_full else ("ACCEPTED" + (f", {reused} OF {count} STEPS REUSED from runs {', '.join(origins(results))}" if reused else "") + f", BUT THIS IS NO FULL CHECK{' FROM NOTHING' if reused else ''}: "
-        + ("the parts " if reused else "only ") + ' '.join(parts)) + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
+    head = "FAILED" if found else full if is_full else ("ACCEPTED" + (f", {reused} OF {count} STEPS REUSED from runs {', '.join(origins(results))}" if reused else "") + "".join(f", {it}" for it in old)
+        + f", BUT THIS IS NO FULL CHECK{' FROM NOTHING' if reused or old else ''}: " + ("the parts " if reused or old else "only ") + ' '.join(parts)) + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
     if TOGETHER and not found:
         head = (f"ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: {count - reused} of {count} steps ran now, and {reused} are from "
-                f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
+                f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + "".join(f", {it}" for it in old) + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
                 + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
     if from_mac and not found: head += f". The model's test on a Mac didn't run now, and is from run {from_mac}, as nothing that it rests on has changed"
     rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
@@ -1475,7 +1806,7 @@ def verdict(parts, folder, needs):
     # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
     full_check = "yes" if is_full and not found else "no"
     if to := os.environ.get("GITHUB_OUTPUT"):
-        short = "FAILED" if found else f"ACCEPTED, {reused} of {count} steps reused, {'the full check' if is_full else 'no full check from nothing'}"
+        short = "FAILED" if found else f"ACCEPTED, {reused} of {count} steps reused" + (f", {taken} wrong variants taken" if taken else "") + f", {'the full check' if is_full else 'no full check from nothing'}"
         with open(to, "a") as f: f.write(f"said={short}\nfull={full_check}\n")
     said = [f"## {head}", "", f"full: {full_check}. Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +
@@ -1491,6 +1822,8 @@ def verdict(parts, folder, needs):
     said += [*told_library(parts), ""]
     if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
+    if of_rows: said += [of_rows, ""]
+    said += [f"The library's proofs weren't run here: they are taken whole from run {run}, which had the same input." for run in whole] + [""] * bool(whole)
     short, each = reuse(results)
     if reused: said += short
     print("\n".join(said))

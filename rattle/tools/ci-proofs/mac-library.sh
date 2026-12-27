@@ -16,6 +16,8 @@ if [ "${1:-}" = key ] && [ $# = 2 ]; then key "$2"; exit; fi
 seed=$(realpath "$1"); mkdir -p "$2/tree" "$3"; work=$(realpath "$2") out=$(realpath "$3")
 
 git -C "$repo" archive HEAD | tar -x -C "$work/tree"
+# Only what the job's key has is left, so that a result that is taken from an earlier run can't rest on anything else.
+python3 -B "$here/tools.py" prune "$work/tree"
 tree=$work/tree/rattle port=$work/tree/rattle/tools/arm64-port
 python3 "$port/M5-quick/baseline.py" "$work"
 bash "$port/M4.2/gen-crates.sh" "$tree" > "$work/crates"

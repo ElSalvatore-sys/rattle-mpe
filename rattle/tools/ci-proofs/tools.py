@@ -3,6 +3,7 @@
 """tools.py: takes the Linux tools of ci-proofs from an earlier run, if everything that they are made from is the same.
 
     tools.py export FOLDER           copies the files that the build may read, and nothing else, to FOLDER
+    tools.py prune FOLDER            takes out of a copy of the repository what the job `library` isn't keyed on
     tools.py key PART [FILE...]      the key of `tools`, `antt` or `image`, from the files beside this script. FILEs are more inputs
     tools.py fetch NAME FOLDER       unpacks the newest artifact NAME of our own runs of ci-proofs to FOLDER. Exit code 1: there is none
     tools.py keep NAME FOLDER FILE   packs FOLDER, with the sum of each file, for the runs after this one
@@ -28,6 +29,32 @@ def is_read(path, part="tools"):
     return path.startswith(PARTS[part]) and (re.search(READ, path) is not None or not re.search(UNREAD, path))
 
 
+# What the job `library` reads besides the tools' files: the compiler's sources for macOS, which are ARM64's too, what
+# rattle-prove is given, and the scripts of mac-library.sh. No proof of the compiler is among them.
+LIBRARY = ("antt/", "x86-model/", "rattle/antt/", "rattle/bazel/", "rattle/logic/", "rattle/library/", "rattle/bootstrap/",
+           "rattle/tests/rattle-mac/darwin/", "rattle/tools/prove/", "rattle/tools/arm64-port/M4.2/", "rattle/tools/arm64-port/M5-quick/",
+           "rattle/tools/release/", "rattle/tools/ci-proofs/build.sh", "rattle/tools/ci-proofs/mac-library.sh",
+           "rattle/tools/ci-proofs/tools.py", "rattle/compiler/backend/arm64/targets.py", "rattle/compiler/backend/arm64/targets.tsv")
+
+
+def library_inputs():
+    def is_its(path):
+        if path.startswith(LIBRARY) or path.startswith("rattle/compiler/backend/abi/tables/") or is_read(path): return True
+        return path.startswith("rattle/compiler/") and not re.search(r"/tests/|\.(antt|md)$", path)
+    return with_links({p for p in tracked() if is_its(p)})
+
+
+def prune(folder):
+    """Takes out of a fresh copy of the repository all that `library_inputs` doesn't name, so that the job can't read it."""
+    if os.path.exists(f"{folder}/.git"): raise SystemExit(f"{folder} is a checkout, not a copy")
+    kept, gone = set(library_inputs()), 0
+    for at, folders, names in os.walk(folder):
+        for name in names + [f for f in folders if os.path.islink(os.path.join(at, f))]:
+            path = os.path.join(at, name)
+            if os.path.relpath(path, folder) not in kept: os.remove(path); gone += 1
+    print(f"{len(kept)} files are what the library's proofs are made from, and {gone} others are taken out")
+
+
 def tracked():
     """The files here: git's, or in a folder from `export` all that it has."""
     if os.path.exists(ROOT + "/.git"):
@@ -38,9 +65,13 @@ def tracked():
 
 
 def inputs(part):
-    """The files of a part, with those that its links lead to: some sources are links to third_party."""
+    """The files of a part."""
+    return with_links({p for p in tracked() if is_read(p, part)})
+
+
+def with_links(found):
+    """The files, with those that their links lead to: some sources are links to third_party."""
     every = tracked()
-    found = {p for p in every if is_read(p, part)}
     ahead = sorted(found)
     while ahead:
         path = ahead.pop()
@@ -148,6 +179,7 @@ def compare(old, new):
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["export", folder]: export(folder)
+        case ["prune", folder]: prune(folder)
         case ["key", part, *more] if part in PARTS: print(key(part, more))
         case ["fetch", name, folder]: sys.exit(0 if fetch(name, folder) else 1)
         case ["keep", name, folder, archive]: keep(name, folder, archive)
