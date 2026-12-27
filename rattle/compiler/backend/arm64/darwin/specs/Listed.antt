@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What is assumed of `writev`, `readv` and `sendmsg` of libSystem.** Their memory is a list of buffers, which a row's
+-- kinds can't say, so `Behaves` (`Behaves.antt`) leaves their rows out and has this as a field. It is about libSystem and
+-- the kernel, and not proved. **This file is trusted.**
+--
+-- Which bytes a call reads and fills is what Linux's proofs find for the same call (`find_vectored` and `find_message`,
+-- `Rattle.linux.specs.Lemmas.Listed`): the list is `count` pairs of a pointer and a size, and macOS's `struct msghdr`
+-- has its address, list and their lengths where Linux's has.
+--
+-- **What is said.** A thread at the function, with room for it, asks for the transfer that memory says:
+-- - until it answers, macOS may read the list, and for `writev` and `sendmsg` the listed buffers, and for `sendmsg` the
+--   header (56 bytes, of which macOS reads 48) and the address;
+-- - `writev` and `sendmsg` store nothing; `readv` stores only inside the listed buffers, any values, also when it fails,
+--   as the calling thread, ordering nothing. So a buffer that another thread writes during the call is a data race, and
+--   nothing is said of which bytes go out.
+-- - nothing is said of a call that `find` refuses: a list longer than 1024, an empty buffer that starts above 1, a buffer
+--   to fill that overlaps the list (or, for `sendmsg`, control data, or a flag but `MSG_DONTWAIT` and `MSG_NOSIGNAL`).
+-- - it returns as a function with a `long` result does: a count below 2^63, or -1 with a number in `errno`.
+-- **What the model adds**, as for every call: an answer is one that MIR's meaning of the call allows
+-- (`RattleLinux.Vectored`): a count is at most the sum of the listed sizes, as natural numbers (the address of `sendmsg`
+-- isn't counted), `readv` fills each buffer before the next, and a failure's number is below 4095. After a failure
+-- nothing is said of how much has gone out or in. A count may be any part of the sum.
+-- A call that never answers is allowed, which is how a signal that ends the process looks (`SIGPIPE` is ignored from the
+-- start on; `SIGXFSZ` is not).
+--
+-- **Sources**: `writev(2)`, `readv(2)` and `send(2)` of macOS 26.7; XNU `xnu-12377.121.6`: `bsd/kern/sys_generic.c`
+-- (`readv_uio` and `writev_uio`: a count of 0 or above 1024 is EINVAL; `fp_readv` and `fp_writev`: an interrupted call
+-- that has moved bytes succeeds with their number), `bsd/kern/kern_subr.c` (`uio_calculateresid_user`: a sum above
+-- `LONG_MAX` is EINVAL), `bsd/kern/uipc_syscalls.c` (`sendmsg_nocancel`: a list of length 0 or above 1024 is EMSGSIZE,
+-- `msg_flags` isn't read, nothing is copied out). `readv(2)`'s limit of 16 buffers is out of date.
+
+from Arm64.State use Registers
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.ByName use Row, RowReturns, long_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use argument
+from Rattle.linux.specs.Lemmas.Listed use find_message, find_vectored
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Text use codes
+from RattleLinux.Vectored use at_cursor
+from RattleMacos.SystemCalls use sending_flags
+from RattleThreads.Kernel use Kernel, Transfer, finds_transfer
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+pub data Listed : Type 0 where
+  gathering scattering sending : Listed
+
+-- What a program calls it.
+abbrev pub name_of : Listed → String
+name_of gathering = "writev"
+name_of scattering = "readv"
+name_of sending = "sendmsg"
+
+-- What libSystem calls it, with C's underscore in front.
+abbrev pub symbol_of_listed : Listed → Name
+symbol_of_listed it = 95 ∷ codes (name_of it)
+
+abbrev pub find_listed : Listed → (word bytes : ℕ → ℕ) → Option Transfer
+find_listed gathering word = find_vectored (false, at_cursor) word
+find_listed scattering word = find_vectored (true, at_cursor) word
+find_listed sending word = find_message false word
+
+-- `sendmsg`'s flags are its third argument, an `int`.
+abbrev pub may_ask_listed : Listed → (word : ℕ → ℕ) → Bool
+may_ask_listed gathering _ = true
+may_ask_listed scattering _ = true
+may_ask_listed sending word = sending_flags (word 2 % 2 ^ 32)
+
+abbrev pub row_for : Listed → Row
+row_for it = record {
+  name = name_of it; symbol = symbol_of_listed it; answer = long_answer; kinds = [];
+}
+
+-- A thread at one of the three functions, with room for it, asks for what memory says, and comes back as C says.
+pub record BehavesListed (called : String → Bool) {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
+    (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
+  pub serves : (it : Listed) → called (name_of it) ≡ true
+      → (registers : Registers)
+      → registers.pc ≡ address_of (symbol_of_listed it)
+      → may_call (symbol_of_listed it) registers.sp ≡ true
+      → may_ask_listed it (argument registers) ≡ true
+      → kernel.service_at registers ≡ some (finds_transfer (find_listed it (argument registers)))
+  pub resumes : (it : Listed) → called (name_of it) ≡ true
+      → (before after : Registers) (result : ℤ)
+      → before.pc ≡ address_of (symbol_of_listed it)
+      → may_ask_listed it (argument before) ≡ true
+      → kernel.Resumes before result after
+      → RowReturns (row_for it) before result after

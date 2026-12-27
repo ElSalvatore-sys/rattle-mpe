@@ -112,6 +112,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   (`built_run_from_mac_launch` in `compiler/backend/arm64/darwin/lemmas/Bridged.antt`), under premises on the built program and on
   macOS that no program meets yet. In it the config's stack size is what this run's start stored; nothing ties it to the answers
   of `getrlimit` and `sysconf`. Running out of stack is an allowed end, so it doesn't promise that a program has enough.
+  Of `built_threads_from_mac_launch`, the theorem for programs with threads: no program that starts a thread is known to meet
+  `stubs`.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
@@ -337,6 +339,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       functions addresses of their own). Of a linked program only the stubs of a thread's start and end are proved. It doesn't hold where
       `munmap` has a barrier on one side alone, as at a thread's end. Accepted with stored results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
+    - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
+      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
+      start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
     - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
       piece of the store, in turns in which each thread runs after its start (`source_theorem`; `StartsAsAsked` is asked of the same turns). The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
