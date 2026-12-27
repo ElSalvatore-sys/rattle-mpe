@@ -604,6 +604,12 @@ for name, (file, old, new) in solved.items():
     wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
 controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
     tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
+# `may_call` on the threads' stacks (27 December).
+wrong["no thread's stack but the main one"] = ("specs/MacAssumed.antt",
+    "stack_may_call stack name sp || has_library_room (stack_of sp) name sp", "stack_may_call stack name sp", "forks")
+for side in ("below", "above"):
+    wrong[f"a child {side} the main stack gives nothing, whatever the threads' stacks"] = ("lemmas/Clashing.antt",
+        "no_stack _ = range 0 0", "no_stack _ = range 0 (2 ^ 63)", f"audit_thread_{side}")
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]
 # Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
 premises = {*solved, "a first thread's room that nothing promises",

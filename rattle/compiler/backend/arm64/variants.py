@@ -26,7 +26,7 @@ FITS = "../object/src/fits.rt"
 
 CALLS = "order/lemmas/Calls.antt"
 TO_MOVES = ["arm64_order contracts", "arm64_theorems contracts"]
-TO_MOVED = TO_MOVES + ["arm64_darwin contracts"]
+TO_MOVED = TO_MOVES + ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [

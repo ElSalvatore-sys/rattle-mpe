@@ -322,6 +322,13 @@ process starts (`Prepares` in `refinement/threads/src/Start.antt`), where a star
 message is kept. No theorem yet says what such a run has shown: `lemmas/Joining.antt`'s `from_start` says that it
 ended as `overflowed` or hasn't ended, and nothing about its trace.
 
+## The end theorem isn't empty
+
+`mac_program_follows` takes assumptions of `dyld` and macOS. For each built program that has a linked file there is a
+process, a macOS and a first state of which all of them hold at once (`lemmas/ProcessMac.antt`). The macOS there is a
+kernel that is made up to meet them: it says nothing on whether the real macOS is like that. And no lemma builds hello:
+that a program with `built` and `verified` exists is what the build's own checked run says.
+
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
@@ -357,7 +364,8 @@ ended as `overflowed` or hasn't ended, and nothing about its trace.
   start, and macOS gives the process a stack of the limit's size, which the arguments and the environment take from too.
   With a limit of 64 KiB, `main` of a C program had about 59 KiB below it, and writing further down ended it with
   SIGSEGV. A Rattle program that was tried ran at 32 KiB all the same, since what it called used less, but nothing says
-  that it has to.
+  that it has to. A program that `macho_image` writes asks for 16 MiB in `LC_MAIN` (assumption 9), and `hello` ran under
+  `ulimit -s 512` (27 December).
 
 ### A trial: calls by name from one routine
 
@@ -531,7 +539,8 @@ following.
       `errno` back, which a test of it alone has shown and nothing proves.
 
 19. A new thread's stack has room for the functions that `IsDarwin` describes (`new_stack_has_room`). This is asked of every
-    kernel here, and says nothing of a program that starts no thread.
+    kernel here, also for a program that starts no thread: it restricts the kernel's `Forks`, whatever the program does. So
+    `may_call` has to hold on the threads' stacks too (`MacAssumed.threads_may_call`), not on the main stack alone.
 
 **For programs with threads** (`HasThreads` in `Threads.antt`, a premise beside `IsDarwin`)
 
