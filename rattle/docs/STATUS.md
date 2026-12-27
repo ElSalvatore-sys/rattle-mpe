@@ -112,6 +112,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   (`built_run_from_mac_launch` in `compiler/backend/arm64/darwin/lemmas/Bridged.antt`), under premises on the built program and on
   macOS that no program meets yet. In it the config's stack size is what this run's start stored; nothing ties it to the answers
   of `getrlimit` and `sysconf`. Running out of stack is an allowed end, so it doesn't promise that a program has enough.
+  Of `built_threads_from_mac_launch`, the theorem for programs with threads: no program that starts a thread is known to meet
+  `stubs`.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
