@@ -164,19 +164,19 @@ in_one_steps {i = i} {s} {seen} {bytes} rights next may holds =
 abbrev pub granted_at : ℕ
 granted_at = 2 ^ 41
 
+-- A failure's number fits `errno`.
+abbrev pub IsTellable : (result : ℤ) → Type 0
+IsTellable (pos _) = Unit
+IsTellable (negsuc n) = suc n < 2 ^ 31
+
 -- What the walk may choose as a result. A call of `mmap` is granted at one place, or refused; `write` returns
 -- anything; every other call of the start returns 0.
 abbrev pub IsChosen : (may_map : Bool) → Service → (result : ℤ) → Type 0
 IsChosen may_map (maps _) (pos start) = (start ≡ granted_at) × (may_map ≡ true)
 IsChosen _ (maps _) (negsuc _) = Unit
-IsChosen _ (finds_transfer _) _ = Unit
+IsChosen _ (finds_transfer _) result = IsTellable result
 IsChosen _ (transfers _) _ = Unit
 IsChosen _ _ result = result ≡ pos 0
-
--- A failure's number fits `errno`.
-abbrev pub IsTellable : (result : ℤ) → Type 0
-IsTellable (pos _) = Unit
-IsTellable (negsuc n) = suc n < 2 ^ 31
 
 mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (starting_chip moves quiet)}
     (host : Host (processor_of (starting_chip moves quiet) abi)) where
@@ -267,6 +267,30 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
       starts = refl;
     }
 
+    -- A run that goes round for good, advancing the main thread each time.
+    pub forever : {S : Type 0} (state_of : S → Process P) (next : S → S) (taken : S → List Label)
+        → ((s : S) → ProcessSteps host (state_of s) (taken s) (state_of (next s)))
+        → ((s : S) (id : ThreadId) → is_some (state_of s).ended || any (is_advance_of id) (taken s)
+            || may_stay may_hang ((state_of s).tasks id) ≡ true)
+        → ((s : S) (id : ThreadId) → is_some (state_of s).ended || any (is_landing_of id) (taken s)
+            || eqb (length ((state_of s).memory.buffers id)) 0 ≡ true)
+        → (first : S)
+        → FairFrom (state_of first)
+    forever {S} state_of next taken goes threads waiting first = record {
+      run = record {
+        state = λ time. state_of (after time);
+        labels = λ time. taken (after time);
+        steps = λ time. goes (after time);
+        to_threads = λ id time. (time, omega only, threads (after time) id);
+        to_stores = λ id time. (time, omega only, waiting (after time) id);
+      };
+      starts = refl;
+    }
+      where
+        after : ℕ → S
+        after zero = first
+        after (suc time) = next (after time)
+
     -- ## Where the walk is
 
     pub record At (now : Process P) : Type 0 where
@@ -342,6 +366,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
       pub last : Process P
       pub taken : List Label
       pub goes : ProcessSteps host now taken last
+      pub advances : any (is_advance_of 0) taken ≡ true
       pub goes_on : last.ended ≡ none
       pub empty : (id : ThreadId) → last.memory.buffers id ≡ []
       pub here : last.tasks 0 ≡ task
@@ -362,6 +387,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         record {
           last = next;
           taken = [ advancing 0 ];
+          advances = refl;
           goes = then_steps 0 goes_on (by_user is (retires (loads old) registers can may)) stays;
           goes_on = goes_on;
           empty = empty;
@@ -379,6 +405,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         record {
           last = next;
           taken = [ advancing 0 ];
+          advances = refl;
           goes = then_steps 0 goes_on (by_user is (retires (locks old new) registers can may)) stays;
           goes_on = goes_on;
           empty = empty;
@@ -405,6 +432,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         record {
           last = next;
           taken = [ advancing 0, landing 0 ];
+          advances = refl;
           goes = then_steps 0 goes_on (by_user is (retires (stores it) registers can may))
               (then_steps 0 goes_on (flushes it [] waits) stays);
           goes_on = goes_on;
@@ -433,6 +461,9 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
       pub next : Process P
       pub taken : List Label
       pub goes : ProcessSteps host now taken next
+      pub advances : any (is_advance_of 0) taken ≡ true
+      pub executes : (i : Instr) × IsNext host.image registers i
+          × (after.registers ≡ (execute i (record { registers = registers; bytes = now.memory.ram })).registers)
       pub at : At next
       pub here : next.tasks 0 ≡ ready after.registers
       pub mapped : next.mapped ≡ now.mapped
@@ -485,6 +516,8 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
           step = inl (in_one_steps rights next access holds);
           next = done.last;
           taken = other_step ∷ done.taken;
+          advances = done.advances;
+          executes = (i, next, refl);
           goes = then_steps 0 at.goes_on start done.goes;
           at = record {
             goes_on = done.goes_on;
@@ -793,6 +826,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
     pub record Replied (registers : Registers) (x : ℕ → ℕ) (now : Process P) (sent : List (List ℕ))
         : Type 0 where
       pub result : ℤ
+      pub tellable : IsTellable result
       pub later : Process P
       pub taken : List Label
       pub goes : ProcessSteps host now taken later
@@ -831,7 +865,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         subst⁻¹ (λ (it : Service). IsReturning it) (found_same (λ _. 0) service quietly_one)
           (subst (λ (it : Service). IsReturning it) (found_same bytes service quietly_one) returning)
 
-    nothing_waits : (now : Process P) → At now → (id : ThreadId)
+    pub nothing_waits : (now : Process P) → At now → (id : ThreadId)
         → is_some now.ended || eqb (length (now.memory.buffers id)) 0 ≡ true
     nothing_waits now at id =
         ap (λ (buffer : List Store). is_some now.ended || eqb (length buffer) 0) (at.empty id)
@@ -918,6 +952,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
           has_copied λ address never. absurd (false≢true never) in
         record {
           result = result;
+          tellable = answers.tellable now.trace request;
           later = done;
           taken = [ other_step, other_step ];
           goes = then_steps 0 at.goes_on (by_kernel is reply)
@@ -1057,7 +1092,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
                     asking_one.here in
               let back = resumed answers registers (transfers (write_row x))
                     (finds_transfer λ _. some (write_row x)) done.result done.later done.at done.here
-                    served_here tt tt in
+                    served_here tt done.tellable in
               let (after, resumes_to, after_call, steps_back, at_back, ready_back, sees_back,
                   mapped_back) = back in
               let fitted : Keeps host origin.mapped inside (view host origin) = record {
