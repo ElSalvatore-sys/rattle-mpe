@@ -259,9 +259,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the second example's last store needs no load", BOTH, "(cond (eqb pc 8) 0x38400003", "(cond (eqb pc 8) 0x38400001", "needs_it"),
     ("the second example's store isn't STLRB", BOTH, "0x089FFC01", "0x38000001", "a1"),
     # The compiler's forms.
-    ("a jump may lead in between a form's words", FENCED, "(n ≡ suc m) × ((at_step t m).pc ≡ from)", "(n ≡ suc m) × ((at_step t m).pc ≡ (at_step t m).pc)", "before_first"),
+    ("a jump may lead in between a form's words", FENCED, "(n ≡ suc m) × ((at_step t m).pc ≡ from)", "(n ≡ suc m) × ((at_step t m).pc ≡ (at_step t m).pc)", "came_by_call"),
     ("a store that Arm lets a failed CASAL make changes a table's word", TABLES, "word_of executable before (g.location store) ≡ g.value store\n", "g.value store ≡ g.value store\n", "changes_nothing"),
-    ("nothing is asked before the call", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF", "pub has_barrier : word_at at ≡ word_at at", "before_first"),
+    ("nothing is asked before the call", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF", "pub has_barrier : word_at at ≡ word_at at", "barrier_before_call"),
     ("nothing is asked after the call", FENCED, "pub has_other : word_at (at + 8) ≡ 0xD5033BBF", "pub has_other : word_at (at + 8) ≡ word_at (at + 8)", "after_second"),
     ("the program has no barrier after the call", COMPILED, "(cond (eqb pc 28) 0xD5033BBF", "(cond (eqb pc 28) 0xD503201F", "is_called"),
     # What an instruction touches.
@@ -288,7 +288,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the new owner has no barrier before its call", MAPPED, "(cond (eqb pc 32) 0xD5033BBF", "(cond (eqb pc 32) 0xD503201F", "walls_b"),
     ("a refused mapping answers 0", CALLS, "(answer s 0) no_pages\n", "(answer s 0) 0\n", "refused_whole"),
     ("a refused mapping stores zeros at what it answers", CALLS, "(cond (eqb (s.x 0) no_pages) 0 (pages_in", "(cond (eqb (s.x 0) 0) 0 (pages_in", "is_what"),
-    ("the words of a call may have no second step", FENCED, "× (word_at (pc + 2 ^ 64) ≡ suc (word_at pc))", "× (word_at pc ≡ word_at pc)", "is_fenced_after"),
+    ("the words of a call may have no second step", FENCED, "× (word_at ((at_step t n).pc + 2 ^ 64) ≡ suc (word_at (at_step t n).pc))", "× (word_at (at_step t n).pc ≡ word_at (at_step t n).pc)", "is_fenced_after"),
     ("the second example's call never gives the page back", BOTH, "(cond (eqb pc (2 ^ 64 + 44)) 0x100000015 0)", "(cond (eqb pc (2 ^ 64 + 44)) 0x100000014 0)", "b4"),
     ("the second example's table is stored before what the call leaves in the page", BOTH, "in_order = of_event 0 1 2 5 3 4 6 7 8 9 10 11 12 13 14", "in_order = of_event 0 1 2 5 3 4 6 7 12 8 9 10 11 13 14", "is_a_run"),
     ("the rules forbid the late load without the barrier before an unmapping", REUSED, "never_loads_late : IsAllowed (loads_late true) → ⊥", "never_loads_late : IsAllowed (loads_late false) → ⊥", "never_loads_late"),
