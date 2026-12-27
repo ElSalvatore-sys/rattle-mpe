@@ -1490,10 +1490,10 @@ WRONG_MACOS = [
         no_others = λ n. start.is_new.no_others (suc n);
         apart = apart;""")], "Kept"),
     ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
-        ("""        → ThreadsChain first last
+        ("""        → ThreadsChain first last labels steps
     threads_chain_from_dyld fresh steps""", """        → {others : List Label}
         → ProcessSteps (start_host quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first others last
-        → ThreadsChain first last
+        → ThreadsChain first last labels steps
     threads_chain_from_dyld fresh steps other"""),
         ("      follows = follows_at (threads_from_dyld fresh steps);", "      follows = follows_at (threads_from_dyld fresh other);")], "AtMainThreads"),
     ('the joined theorem: only a comment in `Bridged`', 'darwin/lemmas/Bridged.antt', [('-- A word written again where it stands changes nothing.', '-- A word written again where it stands changes nothing at all.')], None),
