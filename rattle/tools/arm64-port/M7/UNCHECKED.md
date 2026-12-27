@@ -78,10 +78,12 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
 - **New:** and before everything that the threads do that the new one starts, and so on (`Descends`). And no thread started itself
   through others (`IsFormed.starts_end`).
 - **Assumed of macOS alone, for every granted call however the thread came to it.** The thread is handed over through locks in
-  libpthread and the kernel, and what a thread did before it releases a lock is ordered before what the one that acquires it does
-  afterwards. Our `DMB ISH` before the call is no part of the reason: the edge is used of runs that may have jumped past it.
-- **Why it's true:** `pthread_create` synchronizes with the new thread's start (POSIX.1-2017 XBD 4.12, C11 7.26.5.1), and C11's
+  the kernel, and what a thread did before it releases a lock is ordered before what the one that acquires it does afterwards.
+  libpthread itself relies on this: it writes the new thread's routine and argument with plain stores, and the new thread reads them
+  with plain loads. Our `DMB ISH` before the call is no part of the reason: the edge is used of runs that may have jumped past it.
+- **Why we believe it (it isn't proved):** `pthread_create` synchronizes with the new thread's start (POSIX.1-2017 XBD 4.12, C11 7.26.5.1), and C11's
   happens-before is transitive (5.1.2.4). A thread is created before it runs.
+- **Not traced:** the acquire on the core that picks up the child, and whether the shipped macOS matches the published source.
 - **Why it had to change:** a thread that started another with no access of its own before (one that jumped past the `DMB ISH` of
   a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
   because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.

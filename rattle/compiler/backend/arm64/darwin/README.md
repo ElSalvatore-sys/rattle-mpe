@@ -568,8 +568,9 @@ following.
     "Memory Synchronization", C11 7.26.5.1 of `thrd_create`, and 5.1.2.4, which makes happens-before transitive. Nothing is claimed of the caller's own
     accesses after the call, of a refused call, or of a thread's end: who waits for that learns of it from a word in memory, and
     only the barriers order that. For programs with races this says more than C11 does. It is still held of macOS, for every
-    granted call however the thread came to it: the thread is handed over through locks in libpthread and the kernel, and what
-    a thread did before it releases a lock is ordered before what the one that acquires it does afterwards. Our own `DMB ISH`
+    granted call however the thread came to it: the thread is handed over through locks in the kernel, and what
+    a thread did before it releases a lock is ordered before what the one that acquires it does afterwards. libpthread itself
+    relies on this: it writes the new thread's routine and argument with plain stores, and the new thread reads them with plain loads. Our own `DMB ISH`
     before the call is no part of the reason, since the edge is also used of runs that may have jumped past it. The rule is `pthread_create_starts` in [`Graph`](../order/specs/Graph.antt).
 
 **For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
