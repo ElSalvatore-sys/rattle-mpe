@@ -370,7 +370,42 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   join reads memory written before that. That the thread is gone isn't said.
 - Nothing is said of what is written or of the exit status (M7.8).
 - No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
-  shown to meet the premises inside the conclusion, and no run is shown with a page unmapped in it.
+  shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
+
+## The guard: the premises inside the theorem about threads can be met (27 December)
+
+The theorem has three times had a premise inside its conclusion that no real run could meet, so it said nothing of those runs.
+The guard is against that.
+
+What it shows:
+
+- **Any schedule of turns is a run of the words** (`arm64/order/lemmas/ByTurns.antt`): a graph, a run, events, formed and
+  allowed.
+- **`guard_turns` (`arm64/darwin/lemmas/AtMainThreads.antt`) meets every premise of the finite part**, at the first state at
+  `main` and of the words that the theorem gives there, for each schedule that meets the conditions below. `there_is_ram`
+  shows a memory as asked. The first thread's stack is shown to be one a thread can begin on.
+- **The conditions aren't empty for the runtime's words.** `Guarded.antt`: `spawn` maps, writes and starts a thread, both
+  take steps, and `unmap_pages` calls `munmap`. `GuardedMapping.antt`: the three steps of the mapping call and a step after
+  its barrier. Without the barrier after the mapping call, or before `pthread_create`, they're refused.
+
+The conditions, left to whoever gives a schedule:
+
+1. `Turns`: each word that a turn is at is known, an ordered access is below the limit, only started threads take turns, and
+   each start gives a new number.
+2. `IsCompiled`: whoever is at a call that touches memory came to it over the call's barrier.
+3. A thread at a place with the word of `pthread_create` came over `DMB ISH` and BL.
+4. Stacks that a thread can begin on for the threads, and a limit above the table.
+
+What it doesn't show:
+
+- **The two schedules are over the runtime's words as data**, not over the words of a built program, and their registers,
+  memory and kernel's answers are chosen. No schedule of a built program with at least one step is shown to meet the
+  conditions: not even one turn of `main`, since nothing says here what `main`'s first word is. The empty schedule says
+  nothing.
+- The stubs' words and addresses in them are chosen, and the BLs are filled in by hand.
+- `guard_turns` takes `HasRoom` from `MayCall` as a premise, as the theorem's own proof does (`Bridged.antt`).
+- Nothing about runs that don't end. Nothing about which runs a real Mac has.
+- `LDAR`, `STLR` and the updates aren't asked to be aligned.
 
 ## The premises of `mac_program_follows` about the process can hold (27 December)
 
