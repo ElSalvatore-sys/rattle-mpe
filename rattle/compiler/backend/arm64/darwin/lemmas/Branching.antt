@@ -1,0 +1,178 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The branches that the linker writes into a loaded routine.** `LinkerFacts.points_to` says of an `adrp` and `add`
+-- what address they make; this says of a `BL` or a `B` that stands in a loaded part of the start which word the loaded
+-- code has there. It asks that the branch reaches (`Reach`), which the linker's theorem gives for every two places of
+-- the code (`has_near_code`).
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, bit_and, bit_or
+from Rattle.arm64_darwin.specs.Lemmas.Imaging use branch_word, call_is, jump_is
+from Rattle.arm64_darwin.specs.Lemmas.Tying use Clear, bytes_of_is, keeps_apart, size_of_words
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, and_word, has_words, no_words, then
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use HasCode
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append, split_text
+from Rattle.assembler.specs.Loaded use Detours, HasText, IsLoaded, Linked, routed, through
+from Rattle.object.specs.Code use
+    Code, fill, little_endian, long_distance, overwrite, relocate, set_bits, word_at as read_at
+from Rattle.object.specs.Lemmas.Relocate use fill-after, fill-append, length-fill
+from Rattle.runtime.specs.Written use bytes_of
+from RattleFunction.Processor use Image
+from RattleLemmas.Digits use read_le
+from native.List use length
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from native.Bool use ltb
+from std.Bool use cond, true
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from Rattle.object.types use
+    Branch26, relocation-Field as Field, relocation-Relocation as Relocation,
+    symbol-Symbol as Symbol
+
+-- The two places are within a branch's reach of each other.
+abbrev pub Reach : (place target : ℕ) → Type 0
+Reach place target = (place ≤ target + 2 ^ 27) × (target < place + 2 ^ 27)
+
+-- The linker fills in the word, which has nothing in its distance yet: a `BL` or a `B`.
+abbrev pub Branches : ℕ → Type 0
+Branches word = (place target : ℕ)
+    → fill Branch26 0 place target (code_bytes [ word ])
+      ≡ code_bytes [ branch_word word place target ]
+
+pub branches_call : Branches 0x94000000
+unfolding code_bytes little_endian overwrite read_le set_bits read_at
+branches_call _ _ = refl
+
+pub branches_jump : Branches 0x14000000
+unfolding code_bytes little_endian overwrite read_le set_bits read_at
+branches_jump _ _ = refl
+
+-- A detour, which the linker takes only where the branch doesn't reach, changes nothing of one that does.
+same_branch : (gap : Option ℕ) (offset place target : ℕ) (bytes : List ℕ) → Reach place target
+    → place < 2 ^ 47 → target < 2 ^ 47
+    → fill (through gap Branch26) offset place target bytes
+      ≡ fill Branch26 offset place target bytes
+same_branch none _ _ _ _ _ _ _ = refl
+same_branch (some gap) offset place target bytes near low low_too =
+    ap (λ (d : ℕ). set_bits offset 0xFC000000 (d / 4 % 2 ^ 26) bytes)
+      (close near low low_too)
+  where
+    close : Reach place target → place < 2 ^ 47 → target < 2 ^ 47
+        → cond (ltb ((long_distance place target + 2 ^ 27) % 2 ^ 64) (2 * 2 ^ 27))
+            (long_distance place target) gap
+          ≡ long_distance place target
+    close near low low_too =
+        let within : ltb ((long_distance place target + 2 ^ 27) % 2 ^ 64) (2 * 2 ^ 27) ≡ true =
+          grind_qf only (near, low, low_too) in
+        rw within refl
+
+-- `relocate` takes the relocations one after another.
+in_turn : (address : Symbol → ℕ) (detours : Detours) (base : ℕ)
+    (before after : List (Relocation Symbol)) (bytes : List ℕ)
+    → relocate address base (map (routed detours base) (before ++ after)) bytes
+      ≡ relocate address base (map (routed detours base) after)
+        (relocate address base (map (routed detours base) before) bytes)
+in_turn _ _ _ [] _ _ = refl
+in_turn address detours base (first ∷ rest) after bytes =
+    in_turn address detours base rest after
+      (fill (through (detours (base + first.offset)) first.field) first.offset (base + first.offset)
+        (address first.target) bytes)
+
+mod _ {image : Image} {linked : Linked} {base : ℕ} {code : Code}
+    (has_code : HasCode image linked) (loaded : IsLoaded linked base code) where
+  -- The word of a branch in a loaded routine, wherever its other relocations are away from it.
+  pub branches_to : (word : ℕ) → word < 2 ^ 32 → Branches word → (front back : List ℕ) (target : Symbol)
+      (before after : List (Relocation Symbol))
+      → code.bytes ≡ bytes_of (front ++ (word ∷ back))
+      → code.relocations
+        ≡ before
+          ++ (record { offset = 4 * length front; field = Branch26; target = target } ∷ after)
+      → Clear (4 * length front) (4 * length front + 4) before
+      → Clear (4 * length front) (4 * length front + 4) after
+      → base + 4 * length front < 2 ^ 47
+      → Reach (base + 4 * length front) (linked.address target)
+      → branch_word word (base + 4 * length front) (linked.address target) < 2 ^ 32
+      → HasWord image (base + 4 * length front)
+        (branch_word word (base + 4 * length front) (linked.address target))
+  branches_to word few filled_word front back target before after is same clear_before clear_after
+        place_low near fit =
+      let first = code_bytes front in
+      let middle = code_bytes [ word ] in
+      let last = code_bytes back in
+      let front_size = size_of_words front in
+      let one_word : length middle ≡ 4 = size_of_words [ word ] in
+      let parts : code.bytes ≡ first ++ middle ++ last =
+        is ∙ bytes_of_is (front ++ (word ∷ back))
+        ∙ ap code_bytes (sym (append_assoc front [ word ] back))
+        ∙ code_bytes-append (front ++ [ word ]) back
+        ∙ ap (λ (more : List ℕ). more ++ last) (code_bytes-append front [ word ]) in
+      let one = keeps_apart linked.address loaded.detours base before first middle last
+            (subst⁻¹ (λ (n : ℕ). Clear n (n + length middle) before) front_size
+              (subst⁻¹ (λ (n : ℕ). Clear (4 * length front) (4 * length front + n) before) one_word
+                clear_before)) in
+      let new_first = one.0 in
+      let new_last = one.1 in
+      let new_size : length new_first ≡ 4 * length front = one.2 ∙ front_size in
+      let place = base + 4 * length front in
+      let goal = linked.address target in
+      let goal_low : goal < 2 ^ 47 =
+        omega only ((linked.has_symbol target).1, linked.in_user_space) in
+      let filled = fill Branch26 0 place goal middle in
+      let filled_is : filled ≡ code_bytes [ branch_word word place goal ] = filled_word place goal in
+      let four : length filled ≡ 4 = ap length filled_is ∙ size_of_words [ branch_word word place goal ] in
+      let there : fill (through (loaded.detours (base + 4 * length front)) Branch26) (4 * length front)
+              place goal (new_first ++ middle ++ new_last)
+            ≡ new_first ++ filled ++ new_last =
+        same_branch (loaded.detours (base + 4 * length front)) (4 * length front) place goal
+          (new_first ++ middle ++ new_last) near place_low goal_low
+        ∙ ap (λ (bytes : List ℕ). fill Branch26 (4 * length front) place goal bytes)
+          (append_assoc new_first middle new_last)
+        ∙ ap (λ (offset : ℕ). fill Branch26 offset place goal (new_first ++ (middle ++ new_last)))
+          {x = 4 * length front} {y = length new_first + 0} (omega only (new_size))
+        ∙ fill-after 0 place goal (middle ++ new_last) Branch26 new_first
+        ∙ ap (λ (bytes : List ℕ). new_first ++ bytes)
+          (fill-append 0 place goal middle Branch26 new_last (omega only one_word))
+        ∙ sym (append_assoc new_first filled new_last) in
+      let kept = keeps_apart linked.address loaded.detours base after new_first filled new_last
+            (subst⁻¹ (λ (n : ℕ). Clear n (n + length filled) after) new_size
+              (subst⁻¹ (λ (n : ℕ). Clear (4 * length front) (4 * length front + n) after) four
+                clear_after)) in
+      let outer = kept.0 in
+      let tail = kept.1 in
+      let outer_size : length outer ≡ 4 * length front = kept.2 ∙ new_size in
+      let whole : relocate linked.address base (map (routed loaded.detours base) code.relocations)
+              code.bytes
+            ≡ outer ++ filled ++ tail =
+        ap (λ (all : List (Relocation Symbol)).
+            relocate linked.address base (map (routed loaded.detours base) all) code.bytes)
+          same
+        ∙ in_turn linked.address loaded.detours base before
+          (record { offset = 4 * length front; field = Branch26; target = target } ∷ after)
+          code.bytes
+        ∙ ap (λ (bytes : List ℕ).
+              relocate linked.address base
+                (map (routed loaded.detours base)
+                  (record { offset = 4 * length front; field = Branch26; target = target } ∷ after))
+                bytes)
+          (ap (λ (bytes : List ℕ).
+              relocate linked.address base (map (routed loaded.detours base) before) bytes)
+            parts
+          ∙ one.3)
+        ∙ ap (λ (bytes : List ℕ).
+              relocate linked.address base (map (routed loaded.detours base) after) bytes)
+          there
+        ∙ kept.3 in
+      let text : HasText linked.text base (outer ++ filled ++ tail) =
+        subst (HasText linked.text base) whole loaded.has_text in
+      let at = (split_text outer filled (split_text (outer ++ filled) tail text).0).1 in
+      let moved : base + length outer ≡ place = omega only outer_size in
+      let found : HasText linked.text place (code_bytes [ branch_word word place goal ]) =
+        subst (λ (bytes : List ℕ). HasText linked.text place bytes) filled_is
+          (subst (λ (where_ : ℕ). HasText linked.text where_ filled) moved at) in
+      let words = has_words image linked [ branch_word word place goal ] place has_code found
+            (and_word fit no_words) in
+      only_word words
+    where
+      only_word : {image : Image} {at first : ℕ} → HasWords image at [ first ] → HasWord image at first
+      only_word (then has _) = has
