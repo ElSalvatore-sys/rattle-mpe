@@ -348,6 +348,18 @@ nothing about the source.
   the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
   and started is the `file` of the statement.
 
+## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
+
+- **Assumed of the run of the words, in both halves (finite and endless): nobody jumps into the middle of the `spawn`
+  routine.** That is `to_call` (a thread at the stub of `pthread_create` came from the BL of `spawn`) and `to_link`
+  (a thread at that BL came from the `DMB ISH` before it). True of the code that is linked, proved of no run.
+- A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
+  call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
+  join reads memory written before that. That the thread is gone isn't said.
+- Nothing is said of what is written or of the exit status (M7.8).
+- No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
+  shown to meet the premises inside the conclusion, and no run is shown with a page unmapped in it.
+
 ## The premises of `mac_program_follows` about the process can hold (27 December)
 
 For each built program that has a linked file there is a process that `dyld` could have left, a macOS and a first state
