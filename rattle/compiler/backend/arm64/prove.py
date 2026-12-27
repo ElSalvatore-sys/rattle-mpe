@@ -631,13 +631,38 @@ def counts(tree, name, said, claim=None):
     print(f"    {it.place}, {it.claim}: {it.reason}", flush=True)
 
 
+def crate_of(file):
+    """The crate that a file of a wrong variant is in, or None."""
+    path = os.path.normpath(file.removeprefix("over/") if file.startswith("over/") else A + file)
+    return max((c for c in CRATES if path.startswith(CRATES[c][0] + "/")), key=lambda c: len(CRATES[c][0]), default=None)
+
+
+def remade(files, target):
+    """The crates that a run up to `target` has to make again after an edit of these files: each from an edited one up. A
+    run that leaves one out reads what was made before the edit."""
+    edited = {crate_of(f) for f in files}
+    found = [c for c in [*below(target), target] if c in edited or edited & set(below(c))]
+    if not found: raise Surprise(f"no crate that a run of {target} reads has {', '.join(files)}")
+    return found
+
+
+def remake(wrong, files, target, name):
+    """Makes again what `remade` says, and gives how `target`'s contracts ended and what was said."""
+    for crate in remade(files, target):
+        rt = any(f.endswith(".rt") and crate_of(f) == crate for f in files)
+        if rt: wrong.interface(crate)
+        code, said = wrong.contracts(crate)
+        if crate == target: return code, said
+        if code: raise Surprise(f"{name}: refused before `{target}`, by {crate}:\n{said[:3000]}")
+        if rt: wrong.theorem(crate)
+
+
 def unproved_bodies(edits, steps):
     """What is wrong with steps that don't prove the functions of a changed .rt file: `contracts` proves none, so a change to a body or a clause
     passes it, and a control would show nothing."""
     for file, *_ in edits:
         if not file.endswith(".rt"): continue
-        path = os.path.normpath(file.removeprefix("over/") if file.startswith("over/") else A + file)
-        crate = next((c for c, its in CRATES.items() if path.startswith(its[0] + "/")), None)
+        crate = crate_of(file)
         if f"{crate} theorem" not in steps: return f"{file} is changed, and `{crate} theorem` isn't among the steps: {', '.join(steps)}"
 
 
@@ -1527,9 +1552,7 @@ def wrong_macos(tree, proof):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at, wrong = changed(tree, file, edits), Proof(tree, keep)
-        code, said = wrong.contracts("arm64_theorems") if file.startswith("theorems/") else (0, "")
-        if code: raise Surprise(f"{name}: refused before `arm64_darwin`:\n{said[:3000]}")
-        code, said = wrong.contracts("arm64_darwin")
+        code, said = remake(wrong, [file], "arm64_darwin", name)
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
@@ -1558,9 +1581,7 @@ def wrong_programs(tree, proof):
             if old not in text: raise Surprise(f"{file} has no: {old}")
             text = text.replace(old, new)
         os.remove(at); open(at, "w").write(text)
-        code, said = wrong.contracts("arm64_theorems") if file == RUNS else (0, "")
-        if code: raise Surprise(f"{name}: refused before `codegen`:\n{said[:3000]}")
-        code, said = wrong.contracts("codegen")
+        code, said = remake(wrong, [file], "codegen", name)
         back(at, file)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")

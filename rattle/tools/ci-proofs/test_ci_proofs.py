@@ -1188,6 +1188,46 @@ except recheck.prove.Surprise: print("stopped")"""
         self.assertEqual(said.splitlines(), ["{'new': '3', 'same': '1'}", "moved: other\t1 -> 2", "{'other': '2'}",
                                              "moved: other\t1 -> 2", "stopped"])
 
+    def test_every_wrong_variant_is_read_by_its_run(self):
+        """A run reads what was made before the edit of every crate that it doesn't make again. So each row's run makes
+        again each crate from an edited one up to the last that it runs, and has an edit in one of them."""
+        ask = """import os, sys; sys.dont_write_bytecode = True; A = os.environ["PYTHONPATH"]; sys.argv = ["prove.py", "/none"]
+import importlib.util, re
+import prove as p
+def bad(name, files, run, target):
+    closure = [*p.below(target), target]
+    edited = {p.crate_of(f) for f in files} & set(closure)
+    need = [c for c in closure if c in edited or edited & set(p.below(c))]
+    if not edited or set(need) - set(run): print(name, "| makes again", run, "| has to", need)
+def derived(name, files, target): bad(name, files, p.remade(files, target), target)
+for name, file, edits, module in p.WRONG_MACOS: derived(name, [file], "arm64_darwin")
+for name, file, edits, module in p.WRONG_PROGRAMS: derived(name, [file], "codegen")
+for name, (steps, edits), claim in p.WRONG_THEOREMS:
+    run = [s.split()[0] for s in steps]
+    bad(name, [f for f, *_ in edits], run, run[-1])
+for name, edits, module in p.WRONG_RACES: bad(name, [f"theorems/lemmas/{module}.antt"], ["arm64_theorems"], "arm64_theorems")
+for name, crate, file, *_ in p.WRONG_ROUTINES: bad(name, [file], [crate], crate)
+for file, goal, *_ in p.WRONG_STEPS: bad(goal, [file], ["runtime"], "runtime")
+words = ["assembler", "arm64_decoding", "arm64_processor", "arm64_theory"]
+for name, *_ in p.WRONG_WORDS: bad(name, [p.ENCODING], words, words[-1])
+for name, *_ in p.WRONG_LIMITS: bad(name, list(p.FORMS), words[:3], words[2])
+for file, rows in ((p.ENCODER, p.WRONG_ENCODER), (p.WRITER, p.WRONG_WRITER)):
+    for name, *_ in rows: bad(name, [file], ["assembler"], "assembler")
+for name, file, *_ in p.WRONG_SYSTEM: bad(name, [f"darwin/lemmas/{file}.antt"], ["arm64_darwin"], "arm64_darwin")
+for name, file, *_ in p.WRONG_CODE:
+    bad(name, [file] + ([p.PROOFS[name][0]] if name in p.PROOFS else []), ["codegen"], "codegen")
+text = open(A + "/darwin/tests/wrong.py").read()
+its = {}
+exec(compile(text[text.index("\\nS, D, M = "):text.index("\\nproof = prove.Proof")], "wrong.py", "exec"), its)
+for name, row in [*its["controls"].items(), *its["wrong"].items()]:
+    image = [f for f in row[0].split() if f.startswith("image/")]
+    files = [f"../macho/{f}" if f.startswith("image/") else f"darwin/{f}" for f in row[0].split()]
+    bad(name, files, (["macho_image"] if image else []) + ["arm64_darwin"], "arm64_darwin")
+"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(said, "", "these rows' runs don't read their edit")
+
     def test_every_end_theorem_is_listed_and_has_a_row(self):
         """`recheck` looks at the listed theorems' statements and no others. So a theorem of a whole program that our
         documents name is in prove.py's THEOREMS and has a row, and so are the Mac's end theorems, what gives their premise
