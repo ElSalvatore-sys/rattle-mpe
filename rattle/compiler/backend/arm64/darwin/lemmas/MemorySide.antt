@@ -178,6 +178,11 @@ from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from RattleTables.Table use IsIn
 from std.Logic use inr
 from std.Bool use false≢true
+from Prim.Native.Nat use max
+from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_at, linked_image, small_locals
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use image_is_linked
+from Rattle.link.specs.Internal.Layout use address_in as layout_address
+from Rattle.link.specs.Internal.Sections use in_pages
 from Rattle.runtime_theory.specs.Lemmas.Start use Entry
 from Rattle.object.types use contents-Contents as Kinds
 from Rattle.runtime_theory.specs.Items use address_of as symbol_address, place_of, settings_range
@@ -497,3 +502,57 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
           let outside = settings_are_not_bounds placed owns in
           let bounds_same : (linked_of placed).address bounds_symbol ≡ address_in image bounds_symbol = refl in
           grind_qf only (outside, bounds_same))
+
+-- ## The runtime's reserve covers the thread locals (`sizes`)
+--
+-- The writer's limit on thread locals leaves them one page of 16 KiB.
+
+-- The thread locals of the linked program, from the file's layout.
+pub locals_are_small : {objects : List Object} {names : List Name} {file : Bytes} {process : Dyld.Process}
+    (linked : IsLinked objects names file) (loaded : Dyld.IsLoaded (file_of file) process)
+    → let image = (is_in_process linked loaded).image in
+      (image.program.base + image.program.offset (Symbol.Marker Markers.LocalsEnd))
+        - (image.program.base + image.program.offset (Symbol.Marker Markers.LocalsStart))
+      ≤ 16384
+unfolding layout_address
+locals_are_small {objects = objects} linked loaded =
+    let small = small_locals linked in
+    let ends = linked_at linked loaded small (Symbol.Marker Markers.LocalsEnd) 0 in
+    let starts = linked_at linked loaded small (Symbol.Marker Markers.LocalsStart) 0 in
+    let pages : layout_address linked.layout (Symbol.Marker Markers.LocalsEnd)
+          ≡ layout_address linked.layout (Symbol.Marker Markers.LocalsStart)
+            + in_pages linked.layout.sizes.page linked.layout.sizes.thread_locals =
+      refl in
+    let one_page : in_pages linked.layout.sizes.page linked.layout.sizes.thread_locals ≡ 16384 =
+      let pieces : linked.layout.sizes.thread_locals / 16384 ≡ 0 = omega only (linked.has_small_locals) in
+      ap (λ (size : ℕ). in_pages size linked.layout.sizes.thread_locals) linked.has_pages
+      ∙ ap (λ (count : ℕ). (count + 1) * 16384) pieces in
+    let same : (is_in_process linked loaded).image ≡ linked_image linked loaded small =
+      image_is_linked linked loaded in
+    let linked_is : (linked_image linked loaded small).program.base
+            + (linked_image linked loaded small).program.offset (Symbol.Marker Markers.LocalsEnd)
+          - ((linked_image linked loaded small).program.base
+            + (linked_image linked loaded small).program.offset (Symbol.Marker Markers.LocalsStart))
+          ≤ 16384 =
+      omega only (ends, starts, pages, one_page) in
+    subst⁻¹
+        (λ (image : Image objects).
+          (image.program.base + image.program.offset (Symbol.Marker Markers.LocalsEnd))
+            - (image.program.base + image.program.offset (Symbol.Marker Markers.LocalsStart))
+          ≤ 16384)
+        same linked_is
+
+-- `overhead` is `Bridged.overhead_for`, and `locals` is `Bridged.linked_locals`.
+pub sizes : (source : Behavior.Source) → source.config.thread_overhead ≡ stack_reserve + 16
+    → (locals : ℕ) → locals ≤ 16384
+    → (locals + 36919 ≤ bytes_for (source.config.thread_overhead + 32791) + bytes_for locals)
+      × (locals + reserved_stack source.program + 16 ≤ 2 ^ 45)
+sizes source counts locals small =
+    let reserved : source.config.thread_overhead ≡ 4128 = counts ∙ refl in
+    let overhead : bytes_for (source.config.thread_overhead + 32791) ≡ 40960 =
+      ap (λ (size : ℕ). bytes_for (size + 32791)) reserved ∙ refl in
+    let within : leb locals (2 ^ 47 - 8192) ≡ true = grind_qf only (small) in
+    let pages : bytes_for locals ≡ (max 1 locals + 4095) / 4096 * 4096 =
+      ap (λ (test : Bool). cond test ((max 1 locals + 4095) / 4096 * 4096) 0) within in
+    let covers : locals ≤ bytes_for locals = grind_qf only (pages) in
+    (omega only (overhead, covers), omega only (small))
