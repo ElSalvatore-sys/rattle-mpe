@@ -1,0 +1,974 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Whatever a run that goes on for ever has done after a finite time, is of a stage of it** (`Staged`). The time is said as
+-- so many steps of each of finitely many threads. The stage has those steps, what their loads read from, the starts of their
+-- threads, and no more than all that rests on. `FinitelyMuch` of `Graph` is what makes that finite, and it is used nowhere
+-- else.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    FinitelyMuch, Graph, In, IsFormed, Kind, Loads, ReadsFrom, Rests, RestsOn, Stores, acquire_load, at_once, endless, fence,
+    initial, load_fence, over, plain_load, plain_store, release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, to_create
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, barrier_of, numbered, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Staged use Stage, pick, pick_no, pick_yes
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, does_load, loads, quiet, remakes, stores, updates
+from native.Bool use eqb
+from native.Decide use ℕ_discrete, dec_le, dec_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Deciding
+
+pub both_test : {P Q : Type 0} → Dec P → Dec Q → Dec (P × Q)
+both_test (no not) _ = no λ it. not it.0
+both_test (yes _) (no not) = no λ it. not it.1
+both_test (yes p) (yes q) = yes (p, q)
+
+pub either_test : {P Q : Type 0} → Dec P → Dec Q → Dec (P ⊎ Q)
+either_test (yes p) _ = yes (inl p)
+either_test (no _) (yes q) = yes (inr q)
+either_test (no one) (no two) = no λ it. elim it [ | inl p ↦ one p | inr q ↦ two q ]
+
+pub all_three_hold : {P Q R : Type 0} → Dec P → Dec Q → Dec R → Dec (P × Q × R)
+all_three_hold (no not) _ _ = no λ it. not it.0
+all_three_hold (yes _) (no not) _ = no λ it. not it.1
+all_three_hold (yes _) (yes _) (no not) = no λ it. not it.2
+all_three_hold (yes p) (yes q) (yes w) = yes (p, q, w)
+
+pub all_four_hold : {P Q R S : Type 0} → Dec P → Dec Q → Dec R → Dec S → Dec (P × Q × R × S)
+all_four_hold (no not) _ _ _ = no λ it. not it.0
+all_four_hold (yes _) (no not) _ _ = no λ it. not it.1
+all_four_hold (yes _) (yes _) (no not) _ = no λ it. not it.2
+all_four_hold (yes _) (yes _) (yes _) (no not) = no λ it. not it.3
+all_four_hold (yes p) (yes q) (yes w) (yes z) = yes (p, q, w, z)
+
+pub not_test : {P : Type 0} → Dec P → Dec (P → ⊥)
+not_test (yes p) = no λ not. not p
+not_test (no not) = yes not
+
+pub limit_of : {limit : ℕ} → (d : Does) → (a : ℕ) → in_all limit d a ≡ true → a < limit
+limit_of quiet _ it = absurd (grind only it)
+limit_of (loads _ _ _) _ it = grind_qf only it
+limit_of (stores _ _ _) _ it = grind_qf only it
+limit_of (updates _ _) _ it = grind_qf only it
+limit_of (remakes _ _) _ it = grind_qf only it
+
+-- ## Finite searches
+
+abbrev pub larger : ℕ → ℕ → ℕ
+larger a b = pick (dec_le a b) b a
+
+pub larger_of : (a b : ℕ) → (a ≤ larger a b) × (b ≤ larger a b) × ((larger a b ≡ a) ⊎ (larger a b ≡ b))
+larger_of a b =
+    elim (dec_le a b) [
+      | yes it ↦
+          let is = pick_yes (dec_le a b) b a it in
+          (omega only (it, is), omega only is, inr is)
+      | no not ↦
+          let is = pick_no (dec_le a b) b a not in
+          (omega only is, omega only (not, is), inl is)
+    ]
+
+abbrev pub most : (n : ℕ) (f : ℕ → ℕ) → ℕ
+most zero _ = 0
+most (suc n) f = larger (most n f) (f n)
+
+pub le_most : (n : ℕ) (f : ℕ → ℕ) (x : ℕ) → x < n → f x ≤ most n f
+le_most zero _ x low = absurd (omega only low)
+le_most (suc n) f x low =
+    let both = larger_of (most n f) (f n) in
+    elim (ℕ_discrete x n) [
+      | yes same ↦ let at = ap f same in omega only (at, both.1)
+      | no other ↦ let under = le_most n f x (omega only (low, other)) in omega only (under, both.0)
+    ]
+
+pub most_is : (n : ℕ) (f : ℕ → ℕ) → 0 < most n f → (x : ℕ) × (x < n) × (most n f ≡ f x)
+most_is zero _ low = absurd (omega only low)
+most_is (suc n) f low =
+    elim (larger_of (most n f) (f n)).2 [
+      | inl before ↦
+          let it = most_is n f (omega only (low, before)) in
+          (it.0, omega only it.1, before ∙ it.2)
+      | inr new ↦ (n, omega, new)
+    ]
+
+pub any_below : (n : ℕ) {P : ℕ → Type 0} → ((x : ℕ) → Dec (P x)) → Dec ((x : ℕ) × (x < n) × P x)
+any_below zero _ = no λ it. omega only it.1
+any_below (suc n) {P = P} test =
+    elim (test n) [
+      | yes it ↦ yes (n, omega, it)
+      | no not ↦
+          elim (any_below n test) [
+            | yes it ↦ yes (it.0, omega only it.1, it.2)
+            | no none_under ↦
+                no λ it. elim (ℕ_discrete it.0 n) [
+                  | yes same ↦ not (subst P same it.2)
+                  | no other ↦ none_under (it.0, omega only (it.1, other), it.2)
+                ]
+          ]
+    ]
+
+abbrev pub count : {P : ℕ → Type 0} → ((x : ℕ) → Dec (P x)) → ℕ → ℕ
+count _ zero = 0
+count test (suc n) = count test n + pick (test n) 1 0
+
+pub one_or_none : {P : Type 0} (d : Dec P) → pick d 1 0 ≤ 1
+unfolding pick
+one_or_none (yes _) = omega
+one_or_none (no _) = omega
+
+pub count_le : {P : ℕ → Type 0} (test : (x : ℕ) → Dec (P x)) (n : ℕ) → count test n ≤ n
+count_le _ zero = omega
+count_le test (suc n) =
+    let under = count_le test n in
+    let last = one_or_none (test n) in
+    omega only (under, last)
+
+pub more_or_as_many : {P Q : Type 0} (p : Dec P) (q : Dec Q) → (P → Q) → pick p 1 0 ≤ pick q 1 0
+unfolding pick
+more_or_as_many (yes _) (yes _) _ = omega
+more_or_as_many (yes it) (no not) up = absurd (not (up it))
+more_or_as_many (no _) (yes _) _ = omega
+more_or_as_many (no _) (no _) _ = omega
+
+pub count_mono : {P Q : ℕ → Type 0} (p : (x : ℕ) → Dec (P x)) (q : (x : ℕ) → Dec (Q x)) → ((x : ℕ) → P x → Q x)
+    → (n : ℕ) → count p n ≤ count q n
+count_mono _ _ _ zero = omega
+count_mono p q up (suc n) =
+    let under = count_mono p q up n in
+    let last = more_or_as_many (p n) (q n) (up n) in
+    omega only (under, last)
+
+pub count_new : {P Q : ℕ → Type 0} (p : (x : ℕ) → Dec (P x)) (q : (x : ℕ) → Dec (Q x)) → ((x : ℕ) → P x → Q x)
+    → (n x : ℕ) → x < n → Q x → (P x → ⊥) → suc (count p n) ≤ count q n
+count_new _ _ _ zero _ low _ _ = absurd (omega only low)
+count_new {P = P} {Q = Q} p q up (suc n) x low holds not =
+    elim (ℕ_discrete x n) [
+      | yes same ↦
+          let under = count_mono p q up n in
+          let one = pick_no {A = ℕ} (p n) 1 0 (λ it. not (subst⁻¹ P same it)) in
+          let two = pick_yes {A = ℕ} (q n) 1 0 (subst Q same holds) in
+          omega only (under, one, two)
+      | no other ↦
+          let under = count_new p q up n x (omega only (low, other)) holds not in
+          let last = more_or_as_many (p n) (q n) (up n) in
+          omega only (under, last)
+    ]
+
+-- ## What an event is
+
+pub what_it_is : (kind : Kind)
+    → (kind ≡ initial)
+      ⊎ ((kind ≡ plain_store) ⊎ (kind ≡ release_store) ⊎ (kind ≡ swap_store))
+      ⊎ ((kind ≡ plain_load) ⊎ (kind ≡ acquire_load) ⊎ (kind ≡ swap_load))
+      ⊎ ((kind ≡ fence) ⊎ (kind ≡ load_fence))
+what_it_is initial = inl refl
+what_it_is plain_store = inr (inl (inl refl))
+what_it_is release_store = inr (inl (inr (inl refl)))
+what_it_is swap_store = inr (inl (inr (inr refl)))
+what_it_is plain_load = inr (inr (inl (inl refl)))
+what_it_is acquire_load = inr (inr (inl (inr (inl refl))))
+what_it_is swap_load = inr (inr (inl (inr (inr refl))))
+what_it_is fence = inr (inr (inr (inl refl)))
+what_it_is load_fence = inr (inr (inr (inr refl)))
+
+-- ## The stage
+
+-- A granted call is made at a word that stands for `pthread_create`.
+pub spawns_at_call : (word_at : (address : ℕ) → ℕ) (s : Registers) (k : ℕ) → spawns_at word_at s ≡ some k
+    → word_at s.pc ≡ to_create
+spawns_at_call word_at s k it = go (eqb (word_at s.pc) to_create) refl
+  where
+    go : (a : Bool) → eqb (word_at s.pc) to_create ≡ a → word_at s.pc ≡ to_create
+    go true is = grind only is
+    go false is =
+        let none_there : spawns_at word_at s ≡ none = rw is refl in
+        absurd (grind only (sym none_there ∙ it))
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (ram : (address : ℕ) → ℕ)
+    (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at)) (formed : IsFormed g)
+    (finitely : FinitelyMuch g)
+    -- A thread comes to a place that stands for the call over `DMB ISH` and BL (`FromRun` asks the same of a run that ends).
+    (barrier_at : (place : ℕ) → ℕ)
+    (is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place))
+    (to_call : (place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run place (barrier_at place + 4))
+    (to_link : (place : ℕ) → word_at place ≡ to_create
+        → ComesFrom {word_at = word_at} r is_run (barrier_at place + 4) (barrier_at place)) where
+  pub is_in : (x : ℕ) → In x g.size
+  is_in x = subst⁻¹ (In x) is_endless tt
+
+  -- No event with a number from this on comes before `y`.
+  abbrev bnd : ℕ → ℕ
+  bnd y = (finitely is_endless y).0
+
+  is_under : (x y : ℕ) → RestsOn g x y → x < bnd y
+  is_under x y chain = (finitely is_endless y).1 x chain
+
+  no_first : (x : ℕ) → ¬ (g.kind x ≡ initial) → ¬ (g.thread x ≡ 0)
+  no_first x other first_thread = other ((formed.initial_apart x (is_in x)).1 first_thread)
+
+  -- ### The events of one step
+
+  abbrev At : (x t n : ℕ) → Type 0
+  At x t n = (g.thread x ≡ suc t) × (g.slot x ≡ n)
+
+  abbrev Under : (t n bound : ℕ) → Type 0
+  Under t n bound = (x : ℕ) → ¬ (g.kind x ≡ initial) → At x t n → x < bound
+
+  fences_under : (t n : ℕ) → r.ran t n → (bound : ℕ)
+      × ((x : ℕ) → (g.kind x ≡ fence) ⊎ (g.kind x ≡ load_fence) → At x t n → x < bound)
+  fences_under t n ran = go ((arm64 word_at).orders (r.before t n)) refl
+    where
+      Found : Type 0
+      Found = (bound : ℕ) × ((x : ℕ) → (g.kind x ≡ fence) ⊎ (g.kind x ≡ load_fence) → At x t n → x < bound)
+
+      go : (o : Option Kind) → (arm64 word_at).orders (r.before t n) ≡ o → Found
+      go none is =
+          (0, λ x kind at.
+            let found = has.fenced_by x (is_in x) kind in
+            let t2 = found.0 in
+            let n2 = found.1 in
+            let thread = found.3 in
+            let slot = found.4 in
+            let orders = found.5 in
+            let same_t : t2 ≡ t = omega only (thread, at.0) in
+            let same_n : n2 ≡ n = omega only (slot, at.1) in
+            let here : (arm64 word_at).orders (r.before t n) ≡ some (g.kind x) =
+              subst (λ u. (arm64 word_at).orders (r.before u n) ≡ some (g.kind x)) same_t
+                (subst (λ m. (arm64 word_at).orders (r.before t2 m) ≡ some (g.kind x)) same_n orders) in
+            absurd (grind only (sym is ∙ here)))
+      go (some k) is =
+          let found = has.fences_it t n k ran is in
+          let f = found.0 in
+          let thread = found.3 in
+          let slot = found.4 in
+          (bnd f, λ x _ at. is_under x f (at_once (inl (at.0 ∙ sym thread, omega only (at.1, slot)))))
+
+  step_under : (t n : ℕ) → r.ran t n → (bound : ℕ) × Under t n bound
+  step_under t n ran =
+      let loads = most parts.limit (λ a. suc (r.load t n a)) in
+      let stores = most parts.limit (λ a. suc (r.store t n a)) in
+      let fences = fences_under t n ran in
+      (loads + stores + fences.0, λ x other at.
+        elim (what_it_is (g.kind x)) [
+          | inl first ↦ absurd (other first)
+          | inr more ↦
+              elim more [
+                | inl kind ↦
+                    let is_store : Stores g x =
+                      (is_in x, elim kind [ | inl it ↦ inr (inl it) | inr it ↦ inr (inr it) ]) in
+                    let found = has.belongs x is_store other in
+                    let t2 = found.0 in
+                    let n2 = found.1 in
+                    let ran2 = found.2 in
+                    let stores_too = found.3 in
+                    let touched = found.4 in
+                    let same = found.5 in
+                    let a : ℕ = g.location x in
+                    let (_, _, there, _) = has.stores_it t2 n2 a ran2 stores_too touched in
+                    let thread : g.thread x ≡ suc t2 = subst (λ y. g.thread y ≡ suc t2) same there.0 in
+                    let slot : g.slot x ≡ n2 = subst (λ y. g.slot y ≡ n2) same there.1 in
+                    let same_t : t2 ≡ t = omega only (thread, at.0) in
+                    let same_n : n2 ≡ n = omega only (slot, at.1) in
+                    let low : a < parts.limit = limit_of (does_here (arm64 word_at) start parts g r t2 n2) a touched in
+                    let under = le_most parts.limit (λ a. suc (r.store t n a)) a low in
+                    let here : r.store t n a ≡ x =
+                      subst (λ u. r.store u n a ≡ x) same_t (subst (λ m. r.store t2 m a ≡ x) same_n same) in
+                    omega only (under, here)
+                | inr rest ↦
+                    elim rest [
+                      | inl kind ↦
+                          let is_load : Loads g x = (is_in x, kind) in
+                          let found = has.loads_belong x is_load in
+                          let t2 = found.0 in
+                          let n2 = found.1 in
+                          let a = found.2 in
+                          let ran2 = found.3 in
+                          let does = found.4 in
+                          let touched = found.5 in
+                          let same = found.6 in
+                          let (_, _, there) = has.loads_it t2 n2 a ran2 does touched in
+                          let thread : g.thread x ≡ suc t2 = subst (λ y. g.thread y ≡ suc t2) same there.0 in
+                          let slot : g.slot x ≡ n2 = subst (λ y. g.slot y ≡ n2) same there.1 in
+                          let same_t : t2 ≡ t = omega only (thread, at.0) in
+                          let same_n : n2 ≡ n = omega only (slot, at.1) in
+                          let low : a < parts.limit = limit_of (does_here (arm64 word_at) start parts g r t2 n2) a touched in
+                          let under = le_most parts.limit (λ a. suc (r.load t n a)) a low in
+                          let here : r.load t n a ≡ x =
+                            subst (λ u. r.load u n a ≡ x) same_t (subst (λ m. r.load t2 m a ≡ x) same_n same) in
+                          omega only (under, here)
+                      | inr kind ↦
+                          let under = fences.1 x kind at in
+                          omega only under
+                    ]
+              ]
+        ])
+
+  -- ### The first so many steps of a thread
+
+  abbrev Ran : (u steps : ℕ) → Type 0
+  Ran u steps = (t : ℕ) → u ≡ suc t → (n : ℕ) → n < steps → r.ran t n
+
+  abbrev Below : (u steps bound : ℕ) → Type 0
+  Below u steps bound = (x : ℕ) → ¬ (g.kind x ≡ initial) → g.thread x ≡ u → g.slot x < steps → x < bound
+
+  segment_under : (u steps : ℕ) → Ran u steps → (bound : ℕ) × Below u steps bound
+  segment_under u zero _ = (0, λ _ _ _ low. absurd (omega only low))
+  segment_under u (suc m) ran =
+      let before = segment_under u m (λ t is n low. ran t is n (omega only low)) in
+      go u refl before
+    where
+      go : (v : ℕ) → u ≡ v → (before : (bound : ℕ) × Below u m bound) → (bound : ℕ) × Below u (suc m) bound
+      go zero is before =
+          (before.0, λ x other thread _. absurd (no_first x other (thread ∙ is)))
+      go (suc t) is before =
+          let last = step_under t m (ran t is m omega) in
+          (before.0 + last.0, λ x other thread low.
+            elim (ℕ_discrete (g.slot x) m) [
+              | yes same ↦ let under = last.1 x other (thread ∙ is, same) in omega only under
+              | no not ↦ let under = before.1 x other thread (omega only (low, not)) in omega only under
+            ])
+
+  -- ### What the time has
+
+  mod _ (done : (thread : ℕ) → ℕ) (threads : ℕ) (no_more : (u : ℕ) → threads ≤ u → done u ≡ 0)
+      (taken : (t n : ℕ) → n < done (suc t) → r.ran t n) where
+    -- The steps of `v`, and, if it has any, those of the thread that started it up to the start.
+    abbrev pub InPart : (v x : ℕ) → Type 0
+    InPart v x =
+        ((g.thread x ≡ v) × (g.slot x < done v))
+        ⊎ ((0 < done v) × (g.thread x ≡ g.started_by v) × (g.slot x < g.started_at v))
+
+    starter_ran : (v : ℕ) → Ran (g.started_by v) (g.started_at v)
+    starter_ran v u is n low =
+        let started : 0 < g.started_at v = omega only low in
+        let found = has.started_from v started in
+        let t = found.0 in
+        let m = found.1 in
+        let k = found.2 in
+        let ran = found.3 in
+        let spawns = found.4 in
+        let number = found.5 in
+        let old = has.starts_it t m k ran spawns in
+        let by : g.started_by v ≡ suc t = ap g.started_by number ∙ old.0 in
+        let at : g.started_at v ≡ suc m = ap g.started_at number ∙ old.1 in
+        let same : u ≡ t = omega only (is, by) in
+        subst⁻¹ (λ w. r.ran w n) same (is_run.from_the_start t m n ran (omega only (low, at)))
+
+    part_under : (v : ℕ) → (bound : ℕ) × ((x : ℕ) → ¬ (g.kind x ≡ initial) → InPart v x → x < bound)
+    part_under v =
+        let own = segment_under v (done v) (λ t is n low. taken t n (subst (λ u. n < done u) is low)) in
+        go (dec_lt 0 (done v)) own
+      where
+        Found : Type 0
+        Found = (bound : ℕ) × ((x : ℕ) → ¬ (g.kind x ≡ initial) → InPart v x → x < bound)
+
+        go : Dec (0 < done v) → (own : (bound : ℕ) × Below v (done v) bound) → Found
+        go (no none_done) own =
+            (own.0, λ x other it. elim it [
+              | inl here ↦ own.1 x other here.0 here.1
+              | inr there ↦ absurd (none_done there.0)
+            ])
+        go (yes _) own =
+            let its = segment_under (g.started_by v) (g.started_at v) (starter_ran v) in
+            (own.0 + its.0, λ x other it. elim it [
+              | inl here ↦ let under = own.1 x other here.0 here.1 in omega only under
+              | inr there ↦ let under = its.1 x other there.1 there.2 in omega only under
+            ])
+
+    pub parts_under : (limit : ℕ) → (bound : ℕ)
+        × ((v : ℕ) → v < limit → (x : ℕ) → ¬ (g.kind x ≡ initial) → InPart v x → x < bound)
+    parts_under zero = (0, λ _ low. absurd (omega only low))
+    parts_under (suc m) =
+        let before = parts_under m in
+        let last = part_under m in
+        (before.0 + last.0, λ v low x other it.
+          elim (ℕ_discrete v m) [
+            | yes same ↦ let under = last.1 x other (subst (λ w. InPart w x) same it) in omega only under
+            | no not ↦ let under = before.1 v (omega only (low, not)) x other it in omega only under
+          ])
+
+    abbrev pub Target : ℕ → Type 0
+    Target x = (¬ (g.kind x ≡ initial)) × ((v : ℕ) × (v < threads) × InPart v x)
+
+    abbrev first_bound : ℕ
+    first_bound = (parts_under threads).0
+
+    target_first : (x : ℕ) → Target x → x < first_bound
+    target_first x it = (parts_under threads).1 it.1.0 it.1.1 x it.0 it.1.2
+
+    -- All that a target rests on is below this.
+    abbrev all_bound : ℕ
+    all_bound = first_bound + most first_bound bnd
+
+    target_low : (x : ℕ) → Target x → x < all_bound
+    target_low x it = let under = target_first x it in omega only under
+
+    under_target : (x y : ℕ) → Target y → RestsOn g x y → x < all_bound
+    under_target x y it chain =
+        let under = is_under x y chain in
+        let among = le_most first_bound bnd y (target_first y it) in
+        omega only (under, among)
+
+    pub part_test : (v x : ℕ) → Dec (InPart v x)
+    part_test v x =
+        either_test
+          (both_test (ℕ_discrete (g.thread x) v) (dec_lt (g.slot x) (done v)))
+          (all_three_hold (dec_lt 0 (done v)) (ℕ_discrete (g.thread x) (g.started_by v)) (dec_lt (g.slot x) (g.started_at v)))
+
+    pub target_test : (x : ℕ) → Dec (Target x)
+    target_test x =
+        both_test (not_test (is (g.kind x) initial)) (any_below threads (λ v. part_test v x))
+
+    pub stores_test : (x : ℕ) → Dec (Stores g x)
+    stores_test x =
+        both_test (yes (is_in x))
+          (either_test (is (g.kind x) initial) (either_test (is (g.kind x) plain_store)
+            (either_test (is (g.kind x) release_store) (is (g.kind x) swap_store))))
+
+    pub loads_test : (x : ℕ) → Dec (Loads g x)
+    loads_test x =
+        both_test (yes (is_in x))
+          (either_test (is (g.kind x) plain_load) (either_test (is (g.kind x) acquire_load) (is (g.kind x) swap_load)))
+
+    pub rests_test : (x y : ℕ) → Dec (Rests g x y)
+    rests_test x y =
+        either_test
+          (both_test (ℕ_discrete (g.thread x) (g.thread y)) (dec_le (g.slot x) (g.slot y)))
+          (either_test
+            (all_four_hold (stores_test x) (loads_test y) (ℕ_discrete (g.source y) x)
+              (ℕ_discrete (g.location x) (g.location y)))
+            (both_test (ℕ_discrete (g.thread x) (g.started_by (g.thread y))) (dec_lt (g.slot x) (g.started_at (g.thread y)))))
+
+    -- ### All that the targets rest on
+
+    abbrev pub Reach : (rounds x : ℕ) → Type 0
+    Reach zero x = Target x
+    Reach (suc k) x = Reach k x ⊎ ((x < all_bound) × ((z : ℕ) × (z < all_bound) × (Reach k z × Rests g x z)))
+
+    pub reach_test : (k x : ℕ) → Dec (Reach k x)
+    reach_test zero x = target_test x
+    reach_test (suc k) x =
+        either_test (reach_test k x)
+          (both_test (dec_lt x all_bound)
+            (any_below all_bound (λ z. both_test (reach_test k z) (rests_test x z))))
+
+    reach_low : (k x : ℕ) → Reach k x → x < all_bound
+    reach_low zero x it = target_low x it
+    reach_low (suc k) x it = elim it [ | inl before ↦ reach_low k x before | inr new ↦ new.0 ]
+
+    reach_why : (k x : ℕ) → Reach k x → Target x ⊎ ((y : ℕ) × Target y × RestsOn g x y)
+    reach_why zero x it = inl it
+    reach_why (suc k) x it =
+        elim it [
+          | inl before ↦ reach_why k x before
+          | inr new ↦
+              let z = new.1.0 in
+              let step = new.1.2.1 in
+              elim (reach_why k z new.1.2.0) [
+                | inl target ↦ inr (z, target, at_once step)
+                | inr more ↦ inr (more.0, more.1, over step more.2)
+              ]
+        ]
+
+    abbrev Closed : (k : ℕ) → Type 0
+    Closed k = (x z : ℕ) → x < all_bound → z < all_bound → Reach k z → Rests g x z → Reach k x
+
+    pub closed_or_big : (k : ℕ) → ((j : ℕ) × Closed j) ⊎ (k ≤ count (reach_test k) all_bound)
+    closed_or_big zero = inr omega
+    closed_or_big (suc k) =
+        elim (closed_or_big k) [
+          | inl found ↦ inl found
+          | inr big ↦
+              elim (any_below all_bound (λ x. both_test (reach_test (suc k) x) (not_test (reach_test k x)))) [
+                | yes new ↦
+                    let more = count_new (reach_test k) (reach_test (suc k)) (λ _ it. inl it) all_bound new.0 new.1 new.2.0 new.2.1 in
+                    inr (omega only (big, more))
+                | no none_new ↦
+                    inl (k, λ x z low low_z reached step.
+                      elim (reach_test k x) [
+                        | yes it ↦ it
+                        | no not ↦ absurd (none_new (x, low, (inr (low, (z, low_z, (reached, step))), not)))
+                      ])
+              ]
+        ]
+
+    pub closed : (j : ℕ) × Closed j
+    closed =
+        elim (closed_or_big (suc all_bound)) [
+          | inl found ↦ found
+          | inr big ↦
+              let most_there = count_le (reach_test (suc all_bound)) all_bound in
+              absurd (omega only (big, most_there))
+        ]
+
+    abbrev pub Had : ℕ → Type 0
+    Had x = Reach closed.0 x
+
+    had_low : (x : ℕ) → Had x → x < all_bound
+    had_low x it = reach_low closed.0 x it
+
+    stays : (j : ℕ) (x : ℕ) → Target x → Reach j x
+    stays zero x it = it
+    stays (suc j) x it = inl (stays j x it)
+
+    had_target : (x : ℕ) → Target x → Had x
+    had_target x it = stays closed.0 x it
+
+    -- What rests under something that is had, is had.
+    had_under : (x z : ℕ) → Had z → Rests g x z → Had x
+    had_under x z had step =
+        let low : x < all_bound =
+          elim (reach_why closed.0 z had) [
+            | inl target ↦ under_target x z target (at_once step)
+            | inr more ↦ under_target x more.0 more.1 (over step more.2)
+          ] in
+        closed.1 x z low (had_low z had) had step
+
+    -- ### How far each thread is
+
+    abbrev had_test : (x : ℕ) → Dec (Had x)
+    had_test x = reach_test closed.0 x
+
+    -- Past its own steps, the start of a thread that has steps; past what is had of it; and the start of a thread of which
+    -- something is had.
+    abbrev by_start : (u v : ℕ) → ℕ
+    by_start u v = pick (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0
+
+    abbrev by_event : (u x : ℕ) → ℕ
+    by_event u x = pick (both_test (had_test x) (ℕ_discrete (g.thread x) u)) (suc (g.slot x)) 0
+
+    abbrev by_child : (u x : ℕ) → ℕ
+    by_child u x = pick (both_test (had_test x) (ℕ_discrete (g.started_by (g.thread x)) u)) (g.started_at (g.thread x)) 0
+
+    abbrev pub far_of : (u : ℕ) → ℕ
+    far_of u =
+        larger (done u) (larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))))
+
+    far_has : (u : ℕ) → (done u ≤ far_of u) × (most threads (by_start u) ≤ far_of u) × (most all_bound (by_event u) ≤ far_of u)
+        × (most all_bound (by_child u) ≤ far_of u)
+    far_has u =
+        let inner = larger_of (most all_bound (by_event u)) (most all_bound (by_child u)) in
+        let middle = larger_of (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))) in
+        let outer = larger_of (done u)
+          (larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u)))) in
+        (outer.0, omega only (outer.1, middle.0), omega only (outer.1, middle.1, inner.0), omega only (outer.1, middle.1, inner.1))
+
+    low_thread : (v : ℕ) → 0 < done v → v < threads
+    low_thread v some_done =
+        elim (dec_lt v threads) [
+          | yes it ↦ it
+          | no not ↦ let none_done = no_more v (omega only not) in absurd (omega only (some_done, none_done))
+        ]
+
+    -- Before what the stage says a thread has done, there is only what is had.
+    had_all : (x : ℕ) → ¬ (g.kind x ≡ initial) → g.slot x < far_of (g.thread x) → Had x
+    had_all x other low =
+        let u : ℕ = g.thread x in
+        let outer = (larger_of (done u)
+          (larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))))).2 in
+        elim outer [
+          | inl is ↦
+              let here : g.slot x < done u = omega only (low, is) in
+              let at : u < threads = low_thread u (omega only here) in
+              had_target x (other, (u, at, inl (refl, here)))
+          | inr is ↦
+              let low2 : g.slot x
+                  < larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))) =
+                omega only (low, is) in
+              elim (larger_of (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u)))).2 [
+                | inl one ↦
+                    let under : g.slot x < most threads (by_start u) = omega only (low2, one) in
+                    let found = most_is threads (by_start u) (omega only under) in
+                    let v = found.0 in
+                    let test = both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u) in
+                    elim (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) [
+                      | yes it ↦
+                          let value : by_start u v ≡ g.started_at v =
+                            pick_yes (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0 it in
+                          had_target x (other, (v, found.1,
+                            inr (it.0, sym it.1, omega only (under, found.2, value))))
+                      | no not ↦
+                          let value : by_start u v ≡ 0 =
+                            pick_no (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0 not in
+                          absurd (omega only (under, found.2, value))
+                    ]
+                | inr one ↦
+                    let low3 : g.slot x < larger (most all_bound (by_event u)) (most all_bound (by_child u)) =
+                      omega only (low2, one) in
+                    elim (larger_of (most all_bound (by_event u)) (most all_bound (by_child u))).2 [
+                      | inl two ↦
+                          let under : g.slot x < most all_bound (by_event u) = omega only (low3, two) in
+                          let found = most_is all_bound (by_event u) (omega only under) in
+                          let y = found.0 in
+                          elim (both_test (had_test y) (ℕ_discrete (g.thread y) u)) [
+                            | yes it ↦
+                                let value : by_event u y ≡ suc (g.slot y) =
+                                  pick_yes (both_test (had_test y) (ℕ_discrete (g.thread y) u)) (suc (g.slot y)) 0 it in
+                                had_under x y it.0 (inl (sym it.1, omega only (under, found.2, value)))
+                            | no not ↦
+                                let value : by_event u y ≡ 0 =
+                                  pick_no (both_test (had_test y) (ℕ_discrete (g.thread y) u)) (suc (g.slot y)) 0 not in
+                                absurd (omega only (under, found.2, value))
+                          ]
+                      | inr two ↦
+                          let under : g.slot x < most all_bound (by_child u) = omega only (low3, two) in
+                          let found = most_is all_bound (by_child u) (omega only under) in
+                          let y = found.0 in
+                          elim (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u)) [
+                            | yes it ↦
+                                let value : by_child u y ≡ g.started_at (g.thread y) =
+                                  pick_yes (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u))
+                                    (g.started_at (g.thread y)) 0 it in
+                                had_under x y it.0 (inr (inr (sym it.1, omega only (under, found.2, value))))
+                            | no not ↦
+                                let value : by_child u y ≡ 0 =
+                                  pick_no (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u))
+                                    (g.started_at (g.thread y)) 0 not in
+                                absurd (omega only (under, found.2, value))
+                          ]
+                    ]
+              ]
+        ]
+
+    -- A thread that starts another has had its `DMB ISH` before the call.
+    fence_before : (v : ℕ) → 0 < g.started_at v
+        → (f : ℕ) × (¬ (g.kind f ≡ initial)) × (g.thread f ≡ g.started_by v) × (g.slot f < g.started_at v)
+    fence_before v started =
+        let found = has.started_from v started in
+        let t = found.0 in
+        let n = found.1 in
+        let k = found.2 in
+        let ran = found.3 in
+        let spawns = found.4 in
+        let number = found.5 in
+        let old = has.starts_it t n k ran spawns in
+        let by : g.started_by v ≡ suc t = ap g.started_by number ∙ old.0 in
+        let at : g.started_at v ≡ suc n = ap g.started_at number ∙ old.1 in
+        let place : ℕ = (r.before t n).pc in
+        let word : word_at place ≡ to_create = spawns_at_call word_at (r.before t n) k spawns in
+        let back = to_call place word t n ran refl in
+        let m = back.0 in
+        let ran_m = is_run.from_the_start t n m ran (omega only back.1) in
+        let further = to_link place word t m ran_m back.2 in
+        let l = further.0 in
+        let ran_l = is_run.from_the_start t n l ran (omega only (back.1, further.1)) in
+        let orders : (arm64 word_at).orders (r.before t l) ≡ some fence =
+          ap barrier_of (ap word_at further.2 ∙ (is_form place word).has_barrier) in
+        let there = has.fences_it t l fence ran_l orders in
+        let f = there.0 in
+        let kind = there.2 in
+        let thread = there.3 in
+        let slot = there.4 in
+        (f, (λ first. grind only (first, kind)), thread ∙ sym by, omega only (slot, back.1, further.1, at))
+
+    -- What is had of a thread that was started puts its start in the stage.
+    abbrev HasSome : (u : ℕ) → Type 0
+    HasSome u = (y : ℕ) × Had y × (g.thread y ≡ u)
+
+    some_had : (u : ℕ) → 0 < g.started_at u → 0 < done u → HasSome (g.started_by u)
+    some_had u started some_done =
+        let before = fence_before u started in
+        let f = before.0 in
+        (f, had_target f (before.1, (u, low_thread u some_done, inr (some_done, before.2, before.3))), before.2)
+
+    present : (u : ℕ) → 0 < far_of u → (0 < done u) ⊎ HasSome u
+    present u some_far =
+        elim (dec_lt 0 (done u)) [
+          | yes it ↦ inl it
+          | no none_done ↦
+              inr (elim (larger_of (done u)
+                  (larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))))).2 [
+                | inl is ↦ absurd (omega only (some_far, is, none_done))
+                | inr is ↦
+                    elim (larger_of (most threads (by_start u))
+                        (larger (most all_bound (by_event u)) (most all_bound (by_child u)))).2 [
+                      | inl one ↦
+                          let under : 0 < most threads (by_start u) = omega only (some_far, is, one) in
+                          let found = most_is threads (by_start u) under in
+                          let v = found.0 in
+                          elim (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) [
+                            | yes it ↦
+                                let value : by_start u v ≡ g.started_at v =
+                                  pick_yes (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0 it in
+                                let got = some_had v (omega only (under, found.2, value)) it.0 in
+                                (got.0, got.1, got.2 ∙ it.1)
+                            | no not ↦
+                                let value : by_start u v ≡ 0 =
+                                  pick_no (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0 not in
+                                absurd (omega only (under, found.2, value))
+                          ]
+                      | inr one ↦
+                          elim (larger_of (most all_bound (by_event u)) (most all_bound (by_child u))).2 [
+                            | inl two ↦
+                                let under : 0 < most all_bound (by_event u) = omega only (some_far, is, one, two) in
+                                let found = most_is all_bound (by_event u) under in
+                                let y = found.0 in
+                                elim (both_test (had_test y) (ℕ_discrete (g.thread y) u)) [
+                                  | yes it ↦ (y, it.0, it.1)
+                                  | no not ↦
+                                      let value : by_event u y ≡ 0 =
+                                        pick_no (both_test (had_test y) (ℕ_discrete (g.thread y) u)) (suc (g.slot y)) 0 not in
+                                      absurd (omega only (under, found.2, value))
+                                ]
+                            | inr two ↦
+                                let under : 0 < most all_bound (by_child u) = omega only (some_far, is, one, two) in
+                                let found = most_is all_bound (by_child u) under in
+                                let y = found.0 in
+                                elim (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u)) [
+                                  | yes it ↦
+                                      let value : by_child u y ≡ g.started_at (g.thread y) =
+                                        pick_yes (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u))
+                                          (g.started_at (g.thread y)) 0 it in
+                                      let before = fence_before (g.thread y) (omega only (under, found.2, value)) in
+                                      let f = before.0 in
+                                      (f, had_under f y it.0 (inr (inr (before.2, before.3))), before.2 ∙ it.1)
+                                  | no not ↦
+                                      let value : by_child u y ≡ 0 =
+                                        pick_no (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u))
+                                          (g.started_at (g.thread y)) 0 not in
+                                      absurd (omega only (under, found.2, value))
+                                ]
+                          ]
+                    ]
+              ])
+        ]
+
+    start_in : (u : ℕ) → 0 < g.started_at u → 0 < far_of u → g.started_at u ≤ far_of (g.started_by u)
+    start_in u started some_far =
+        elim (present u some_far) [
+          | inl some_done ↦
+              let at = low_thread u some_done in
+              let value : by_start (g.started_by u) u ≡ g.started_at u =
+                pick_yes (both_test (dec_lt 0 (done u)) (ℕ_discrete (g.started_by u) (g.started_by u))) (g.started_at u) 0
+                  (some_done, refl) in
+              let under = le_most threads (by_start (g.started_by u)) u at in
+              omega only (value, under, (far_has (g.started_by u)).1)
+          | inr found ↦
+              let y = found.0 in
+              let is = found.2 in
+              let value : by_child (g.started_by u) y ≡ g.started_at (g.thread y) =
+                pick_yes (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) (g.started_by u)))
+                  (g.started_at (g.thread y)) 0 (found.1, ap g.started_by is) in
+              let under = le_most all_bound (by_child (g.started_by u)) y (had_low y found.1) in
+              let at : g.started_at (g.thread y) ≡ g.started_at u = ap g.started_at is in
+              omega only (value, at, under, (far_has (g.started_by u)).3)
+        ]
+
+    pub stage : Stage g
+    stage = record {
+      steps = far_of;
+      bound = all_bound;
+      within = λ x other low. had_low x (had_all x other low);
+      sources = λ l loads low done_there.
+          let other : ¬ (g.kind l ≡ initial) =
+            λ first. elim loads.1 [
+              | inl it ↦ grind only (first, it)
+              | inr more ↦ elim more [ | inl it ↦ grind only (first, it) | inr it ↦ grind only (first, it) ]
+            ] in
+          let had = had_all l other done_there in
+          let from = formed.has_source l loads in
+          let had_source = had_under (g.source l) l had (inr (inl from)) in
+          let source_low = had_low (g.source l) had_source in
+          (source_low, λ _.
+            let value : by_event (g.thread (g.source l)) (g.source l) ≡ suc (g.slot (g.source l)) =
+              pick_yes (both_test (had_test (g.source l)) (ℕ_discrete (g.thread (g.source l)) (g.thread (g.source l))))
+                (suc (g.slot (g.source l))) 0 (had_source, refl) in
+            let under = le_most all_bound (by_event (g.thread (g.source l))) (g.source l) source_low in
+            omega only (value, under, (far_has (g.thread (g.source l))).2));
+      starts = start_in;
+    }
+
+    -- **The stage has the time's steps.**
+    pub has_done : (u : ℕ) → done u ≤ stage.steps u
+    unfolding stage pick
+    has_done u = (far_has u).0
+
+    -- An event that isn't a first value is at a step that was taken.
+    event_ran : (x t : ℕ) → ¬ (g.kind x ≡ initial) → g.thread x ≡ suc t → r.ran t (g.slot x)
+    event_ran x t other thread =
+        elim (what_it_is (g.kind x)) [
+          | inl first ↦ absurd (other first)
+          | inr more ↦
+              elim more [
+                | inl kind ↦
+                    let is_store : Stores g x = (is_in x, elim kind [ | inl it ↦ inr (inl it) | inr it ↦ inr (inr it) ]) in
+                    let found = has.belongs x is_store other in
+                    let t2 = found.0 in
+                    let n2 = found.1 in
+                    let ran2 = found.2 in
+                    let stores_too = found.3 in
+                    let touched = found.4 in
+                    let same = found.5 in
+                    let a : ℕ = g.location x in
+                    let (_, _, there, _) = has.stores_it t2 n2 a ran2 stores_too touched in
+                    let its_thread : g.thread x ≡ suc t2 = subst (λ y. g.thread y ≡ suc t2) same there.0 in
+                    let slot : g.slot x ≡ n2 = subst (λ y. g.slot y ≡ n2) same there.1 in
+                    let same_t : t2 ≡ t = omega only (its_thread, thread) in
+                    subst⁻¹ (r.ran t) slot (subst (λ u. r.ran u n2) same_t ran2)
+                | inr rest ↦
+                    elim rest [
+                      | inl kind ↦
+                          let is_load : Loads g x = (is_in x, kind) in
+                          let found = has.loads_belong x is_load in
+                          let t2 = found.0 in
+                          let n2 = found.1 in
+                          let a = found.2 in
+                          let ran2 = found.3 in
+                          let does = found.4 in
+                          let touched = found.5 in
+                          let same = found.6 in
+                          let (_, _, there) = has.loads_it t2 n2 a ran2 does touched in
+                          let its_thread : g.thread x ≡ suc t2 = subst (λ y. g.thread y ≡ suc t2) same there.0 in
+                          let slot : g.slot x ≡ n2 = subst (λ y. g.slot y ≡ n2) same there.1 in
+                          let same_t : t2 ≡ t = omega only (its_thread, thread) in
+                          subst⁻¹ (r.ran t) slot (subst (λ u. r.ran u n2) same_t ran2)
+                      | inr kind ↦
+                          let found = has.fenced_by x (is_in x) kind in
+                          let t2 = found.0 in
+                          let n2 = found.1 in
+                          let ran2 = found.2 in
+                          let its_thread = found.3 in
+                          let slot = found.4 in
+                          let same_t : t2 ≡ t = omega only (its_thread, thread) in
+                          subst⁻¹ (r.ran t) slot (subst (λ u. r.ran u n2) same_t ran2)
+                    ]
+              ]
+        ]
+
+    -- **Each step that the stage has was taken.**
+    pub all_taken : (t n : ℕ) → n < stage.steps (suc t) → r.ran t n
+    unfolding stage pick
+    all_taken t n low =
+        let u : ℕ = suc t in
+        let outer = (larger_of (done u)
+          (larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))))).2 in
+        elim outer [
+          | inl is ↦ taken t n (omega only (low, is))
+          | inr is ↦
+              let low2 : n < larger (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u))) =
+                omega only (low, is) in
+              elim (larger_of (most threads (by_start u)) (larger (most all_bound (by_event u)) (most all_bound (by_child u)))).2 [
+                | inl one ↦
+                    let under : n < most threads (by_start u) = omega only (low2, one) in
+                    let found = most_is threads (by_start u) (omega only under) in
+                    let v = found.0 in
+                    elim (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) [
+                      | yes it ↦
+                          let value : by_start u v ≡ g.started_at v =
+                            pick_yes (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0 it in
+                          starter_ran v t it.1 n (omega only (under, found.2, value))
+                      | no not ↦
+                          let value : by_start u v ≡ 0 =
+                            pick_no (both_test (dec_lt 0 (done v)) (ℕ_discrete (g.started_by v) u)) (g.started_at v) 0 not in
+                          absurd (omega only (under, found.2, value))
+                    ]
+                | inr one ↦
+                    let low3 : n < larger (most all_bound (by_event u)) (most all_bound (by_child u)) = omega only (low2, one) in
+                    elim (larger_of (most all_bound (by_event u)) (most all_bound (by_child u))).2 [
+                      | inl two ↦
+                          let under : n < most all_bound (by_event u) = omega only (low3, two) in
+                          let found = most_is all_bound (by_event u) (omega only under) in
+                          let y = found.0 in
+                          elim (both_test (had_test y) (ℕ_discrete (g.thread y) u)) [
+                            | yes it ↦
+                                let value : by_event u y ≡ suc (g.slot y) =
+                                  pick_yes (both_test (had_test y) (ℕ_discrete (g.thread y) u)) (suc (g.slot y)) 0 it in
+                                let other : ¬ (g.kind y ≡ initial) =
+                                  λ first. omega only ((formed.initial_apart y (is_in y)).0 first, it.1) in
+                                is_run.from_the_start t (g.slot y) n (event_ran y t other it.1)
+                                  (omega only (under, found.2, value))
+                            | no not ↦
+                                let value : by_event u y ≡ 0 =
+                                  pick_no (both_test (had_test y) (ℕ_discrete (g.thread y) u)) (suc (g.slot y)) 0 not in
+                                absurd (omega only (under, found.2, value))
+                          ]
+                      | inr two ↦
+                          let under : n < most all_bound (by_child u) = omega only (low3, two) in
+                          let found = most_is all_bound (by_child u) (omega only under) in
+                          let y = found.0 in
+                          elim (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u)) [
+                            | yes it ↦
+                                let value : by_child u y ≡ g.started_at (g.thread y) =
+                                  pick_yes (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u))
+                                    (g.started_at (g.thread y)) 0 it in
+                                starter_ran (g.thread y) t it.1 n (omega only (under, found.2, value))
+                            | no not ↦
+                                let value : by_child u y ≡ 0 =
+                                  pick_no (both_test (had_test y) (ℕ_discrete (g.started_by (g.thread y)) u))
+                                    (g.started_at (g.thread y)) 0 not in
+                                absurd (omega only (under, found.2, value))
+                          ]
+                    ]
+              ]
+        ]
+
+  mod _ (done : (thread : ℕ) → ℕ) (threads : ℕ) (no_more : (u : ℕ) → threads ≤ u → done u ≡ 0)
+      (taken : (t n : ℕ) → n < done (suc t) → r.ran t n) where
+    -- No thread from here on has a step in the stage.
+    abbrev pub last_thread : ℕ
+    last_thread = threads + most (all_bound done threads no_more taken) (λ x. suc (g.thread x))
+
+    pub none_after : (u : ℕ) → last_thread ≤ u → (stage done threads no_more taken).steps u ≡ 0
+    unfolding stage pick
+    none_after u high =
+        elim (dec_lt 0 (far_of done threads no_more taken u)) [
+          | no none_there ↦ omega only none_there
+          | yes some_far ↦
+              absurd (elim (present done threads no_more taken u some_far) [
+                | inl some_done ↦
+                    let at = low_thread done threads no_more taken u some_done in omega only (at, high)
+                | inr found ↦
+                    let y = found.0 in
+                    let under = le_most (all_bound done threads no_more taken) (λ x. suc (g.thread x)) y
+                      (had_low done threads no_more taken y found.1) in
+                    let is = found.2 in
+                    omega only (under, is, high)
+              ])
+        ]
+
+  -- **All that the run has done after a finite time is of a stage.** The time is `done u` steps of each thread `u`, where thread
+  -- `u` of the graph is thread `u - 1` of the run, and no thread from `threads` on has taken any. No thread from `later` on has a
+  -- step in the stage, so that the stage's own steps are such a time, and a later stage can be asked to hold this one.
+  pub time_in_stage : (done : (thread : ℕ) → ℕ) (threads : ℕ) → ((u : ℕ) → threads ≤ u → done u ≡ 0)
+      → ((t n : ℕ) → n < done (suc t) → r.ran t n)
+      → (stage : Stage g) × ((u : ℕ) → done u ≤ stage.steps u) × ((t n : ℕ) → n < stage.steps (suc t) → r.ran t n)
+        × ((later : ℕ) × ((u : ℕ) → later ≤ u → stage.steps u ≡ 0))
+  time_in_stage done threads no_more taken =
+      (stage done threads no_more taken, has_done done threads no_more taken, all_taken done threads no_more taken,
+        (last_thread done threads no_more taken, none_after done threads no_more taken))
+
+  -- **The stages grow**: after any stage there is one with its steps, and with any further time's.
+  pub next_stage : (before : Stage g) → ((t n : ℕ) → n < before.steps (suc t) → r.ran t n)
+      → (threads : ℕ) → ((u : ℕ) → threads ≤ u → before.steps u ≡ 0)
+      → (done : (thread : ℕ) → ℕ) (more : ℕ) → ((u : ℕ) → more ≤ u → done u ≡ 0)
+      → ((t n : ℕ) → n < done (suc t) → r.ran t n)
+      → (stage : Stage g) × ((u : ℕ) → before.steps u ≤ stage.steps u) × ((u : ℕ) → done u ≤ stage.steps u)
+        × ((t n : ℕ) → n < stage.steps (suc t) → r.ran t n)
+        × ((later : ℕ) × ((u : ℕ) → later ≤ u → stage.steps u ≡ 0))
+  next_stage before before_taken threads before_none done more done_none done_taken =
+      let both : (thread : ℕ) → ℕ = λ u. larger (before.steps u) (done u) in
+      let none_both : (u : ℕ) → threads + more ≤ u → both u ≡ 0 = λ u high.
+        let one = before_none u (omega only high) in
+        let two = done_none u (omega only high) in
+        let is = (larger_of (before.steps u) (done u)).2 in
+        elim is [ | inl it ↦ it ∙ one | inr it ↦ it ∙ two ] in
+      let taken_both : (t n : ℕ) → n < both (suc t) → r.ran t n = λ t n low.
+        elim (larger_of (before.steps (suc t)) (done (suc t))).2 [
+          | inl it ↦ before_taken t n (omega only (low, it))
+          | inr it ↦ done_taken t n (omega only (low, it))
+        ] in
+      let found = time_in_stage both (threads + more) none_both taken_both in
+      let stage = found.0 in
+      (stage,
+        λ u. let one = (larger_of (before.steps u) (done u)).0 in let two = found.1 u in omega only (one, two),
+        λ u. let one = (larger_of (before.steps u) (done u)).1 in let two = found.1 u in omega only (one, two),
+        found.2, found.3)

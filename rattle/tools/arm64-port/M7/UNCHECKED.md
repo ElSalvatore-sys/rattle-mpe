@@ -174,8 +174,10 @@ is to meet each. That the runtime's `report` is the 37 words that are proved (`N
 that the link fills in, is shown (`report_agrees`, `report_code` and `has_report` of `NamedWords.antt`), as for a call by
 name (`words_agree`, `by_name_code`, `has_named`); that the built file has them there is the link's theorem.
 The premise that no run asks for another call or starts a thread (`keeps`) is met for a program that the build says
-"macOS calls covered by the theorem: yes" of (`check_covered`, `NamedCovered.antt`). The check is of every function of every crate of
-the program, also those that `main` can't reach, so a program that links `std` gets "no". A program may ask for pages (`map_pages`, `unmap_pages`, `remap_pages`),
+"macOS calls covered by the theorem: yes" of (`check_covered`, `NamedCovered.antt`). The check is of every function of the program's MIR, those
+of `std` included, also functions that `main` can't reach. A program on `std` that starts no thread and makes no
+uncovered call gets "yes". That says only that the calls are covered, not that the theorem applies to the built file:
+its other premises aren't met yet. A program may ask for pages (`map_pages`, `unmap_pages`, `remap_pages`),
 and may wait and wake: the runtime's five routines for these are served (`NamedPages.antt`), and `NamedLinkedPages.antt`
 shows that a linked program's words and calls are as they ask.
 
@@ -252,5 +254,7 @@ calls is macOS's in it.
 - It is from 16384 to 2^40. It isn't said to be a multiple of the page: the start doesn't round, and nothing is assumed of macOS
   for that.
 - Running out of stack is an allowed end of the source, so the theorems don't promise that a program has enough stack.
+- `built_threads_from_mac_launch`: no program that starts a thread is known to meet `stubs`. Its layouts are built with
+  `spawns = false`, and the proof of the Mac's `spawn` stub asks for the three words that a new thread is then handed.
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
   aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.

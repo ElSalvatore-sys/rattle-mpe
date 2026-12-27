@@ -1,0 +1,679 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `FinitelyMuch` of `Graph` asks of a run that goes on for ever, on two such runs that the model allows. One thread that
+-- waits for a word in a loop meets it. Two threads that each load from ever later stores of the other don't.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Before, FinitelyMuch, Graph, IsAllowed, IsFormed, Kind, Loads, Misses, Ob, Overwrites, ReadsFrom, Rests, RestsOn,
+    Stores, after_acquire, after_fence, after_load_fence, after_swap, at_once, before_fence, before_load_fence, before_release,
+    depended, endless, in_one, in_the_call, initial, missed, over, overwritten, plain_load, plain_store, pthread_create_starts,
+    acquire_load, fence, load_fence, release_store, swap_load, swap_store,
+    release_acquire, same_place, seen, swaps, then_ob
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## One thread that waits in a loop
+
+-- Event 0 is what the word has first. Every other is the loop's LDR, turn after turn, which gives that value each time.
+abbrev pub spin_kind : ℕ → Kind
+spin_kind zero = initial
+spin_kind (suc _) = plain_load
+
+abbrev pub spin_thread : ℕ → ℕ
+spin_thread zero = 0
+spin_thread (suc _) = 1
+
+abbrev pub spins : Graph
+spins = record {
+  size = endless;
+  kind = spin_kind;
+  thread = spin_thread;
+  slot = λ x. x;
+  location = λ _. 64;
+  source = λ _. 0;
+  version = λ _. 0;
+  value = λ _. 0;
+  depends = λ _ _. false;
+  is_one = λ _ _. false;
+  by_system = λ _. false;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+spin_stores : (x : ℕ) → Stores spins x → x ≡ 0
+spin_stores zero _ = refl
+spin_stores (suc _) (_, inl wrong) = absurd (grind only wrong)
+spin_stores (suc _) (_, inr (inl wrong)) = absurd (grind only wrong)
+spin_stores (suc _) (_, inr (inr (inl wrong))) = absurd (grind only wrong)
+spin_stores (suc _) (_, inr (inr (inr wrong))) = absurd (grind only wrong)
+
+spin_loads : (x : ℕ) → Loads spins x → 0 < x
+spin_loads zero (_, inl wrong) = absurd (grind only wrong)
+spin_loads zero (_, inr (inl wrong)) = absurd (grind only wrong)
+spin_loads zero (_, inr (inr wrong)) = absurd (grind only wrong)
+spin_loads (suc _) _ = omega
+
+spin_kinds : (x : ℕ) → (spin_kind x ≡ initial) ⊎ (spin_kind x ≡ plain_load)
+spin_kinds zero = inl refl
+spin_kinds (suc _) = inr refl
+
+-- All that comes before something in `Ob` has a lower number.
+spin_rises : {x y : ℕ} → Ob spins x y → x < y
+spin_rises (seen {w} {r} from _) =
+    let first = spin_stores w from.0 in
+    let later = spin_loads r from.1 in
+    omega only (first, later)
+spin_rises (missed miss _) = absurd (omega only miss.1.3)
+spin_rises (overwritten newer _) = absurd (omega only newer.3)
+spin_rises (in_one _ _ is) = absurd (grind only is)
+spin_rises (same_place {x} {w} _ before stores _ _ _) =
+    let first = spin_stores w stores in
+    absurd (omega only (first, before.1))
+spin_rises (swaps {r} pair) =
+    absurd (elim (spin_kinds r) [ | inl is ↦ grind only (is, pair.2) | inr is ↦ grind only (is, pair.2) ])
+spin_rises (before_release {w = w} _ _ release) =
+    absurd (elim release.1 [
+      | inl it ↦ elim (spin_kinds w) [ | inl is ↦ grind only (is, it) | inr is ↦ grind only (is, it) ]
+      | inr it ↦ elim (spin_kinds w) [ | inl is ↦ grind only (is, it.0) | inr is ↦ grind only (is, it.0) ]
+    ])
+spin_rises (after_acquire {r} acquire _ _) =
+    absurd (elim acquire.1 [
+      | inl it ↦ elim (spin_kinds r) [ | inl is ↦ grind only (is, it) | inr is ↦ grind only (is, it) ]
+      | inr it ↦ elim (spin_kinds r) [ | inl is ↦ grind only (is, it.0) | inr is ↦ grind only (is, it.0) ]
+    ])
+spin_rises (release_acquire {w} _ release _ _) =
+    absurd (elim (spin_kinds w) [ | inl is ↦ grind only (is, release) | inr is ↦ grind only (is, release) ])
+spin_rises (after_swap {r} pair _ _ _) =
+    absurd (elim (spin_kinds r) [ | inl is ↦ grind only (is, pair.2) | inr is ↦ grind only (is, pair.2) ])
+spin_rises (before_fence {f = f} _ _ fences) =
+    absurd (elim (spin_kinds f) [ | inl is ↦ grind only (is, fences.1) | inr is ↦ grind only (is, fences.1) ])
+spin_rises (after_fence {f} fences _ _) =
+    absurd (elim (spin_kinds f) [ | inl is ↦ grind only (is, fences.1) | inr is ↦ grind only (is, fences.1) ])
+spin_rises (before_load_fence {f = f} _ _ fences) =
+    absurd (elim (spin_kinds f) [ | inl is ↦ grind only (is, fences.1) | inr is ↦ grind only (is, fences.1) ])
+spin_rises (after_load_fence {f} fences _ _) =
+    absurd (elim (spin_kinds f) [ | inl is ↦ grind only (is, fences.1) | inr is ↦ grind only (is, fences.1) ])
+spin_rises (depended _ _ _ is) = absurd (grind only is)
+spin_rises (then_ob first second) =
+    let one = spin_rises first in
+    let two = spin_rises second in
+    omega only (one, two)
+spin_rises (pthread_create_starts _ _ before _) = absurd (omega only before)
+spin_rises (in_the_call one_call) = absurd (grind only one_call.2)
+
+pub spins_formed : IsFormed spins
+spins_formed = record {
+  initial_apart = λ x _. apart x;
+  initial_first = λ x y _ _ newer. absurd (omega only newer.3);
+  has_source = λ r loads.
+      let later = spin_loads r loads in
+      ((tt, inl refl), loads, refl, refl);
+  are_distinct = λ v w a b _ _. spin_stores v a ∙ sym (spin_stores w b);
+  are_paired = λ r w a b thread _ _.
+      let first = spin_stores w b in
+      let later = spin_loads r a in
+      absurd (other r w later first thread);
+  has_load = λ w _ swap. absurd (elim (spin_kinds w) [ | inl is ↦ grind only (is, swap) | inr is ↦ grind only (is, swap) ]);
+  stores_once = λ v w a b _ _ _ _. spin_stores v a ∙ sym (spin_stores w b);
+  one_access = λ y z _ _ is. absurd (grind only is);
+}
+  where
+    apart : (x : ℕ) → (spin_kind x ≡ initial → spin_thread x ≡ 0) × (spin_thread x ≡ 0 → spin_kind x ≡ initial)
+    apart zero = (λ _. refl, λ _. refl)
+    apart (suc _) = (λ wrong. absurd (grind only wrong), λ wrong. absurd (omega only wrong))
+
+    other : (r w : ℕ) → 0 < r → w ≡ 0 → spin_thread r ≡ spin_thread w → ⊥
+    other zero _ low _ _ = absurd (omega only low)
+    other (suc _) zero _ _ same = omega only same
+    other (suc _) (suc _) _ wrong _ = omega only wrong
+
+pub spins_allowed : IsAllowed spins
+spins_allowed = record {
+  external = λ x round.
+      let up = spin_rises round in
+      omega only up;
+  not_later = λ r w from _ low.
+      let first = spin_stores w from.0 in
+      let later = spin_loads r from.1 in
+      omega only (first, later, low);
+  not_missed = λ _ _ _ miss. omega only miss.1.3;
+  not_reversed = λ _ _ _ newer. omega only newer.3;
+  atomic = λ r _ _ pair _ _ _.
+      elim (spin_kinds r) [ | inl is ↦ grind only (is, pair.2) | inr is ↦ grind only (is, pair.2) ];
+}
+
+spin_step : {x y : ℕ} → Rests spins x y → x ≤ y
+spin_step (inl same) = same.1
+spin_step (inr (inl from)) =
+    let first = spin_stores _ from.0 in
+    omega only first
+spin_step (inr (inr started)) = absurd (omega only started.1)
+
+spin_below : {x y : ℕ} → RestsOn spins x y → x ≤ y
+spin_below (at_once step) = spin_step step
+spin_below (over step rest) =
+    let one = spin_step step in
+    let two = spin_below rest in
+    omega only (one, two)
+
+pub spins_finitely : FinitelyMuch spins
+spins_finitely _ y = (suc y, λ x chain. let low = spin_below chain in omega only low)
+
+-- ## Two threads that each load from ever later stores of the other
+
+-- Each thread loads the other's word and then stores to its own, turn after turn. The store that a load reads from is the other
+-- thread's of the next turn. Nothing depends on anything, so Arm allows it: each load may come after that store in `Ob`.
+pub data Spot : Type 0 where
+  has_a has_b : Spot  -- what the two words have first
+  loads_in : (who : Bool) → (turn : ℕ) → Spot
+  stores_in : (who : Bool) → (turn : ℕ) → Spot
+
+abbrev pub flip : Bool → Bool
+flip false = true
+flip true = false
+
+abbrev pub word_of : Bool → ℕ
+word_of false = 64
+word_of true = 128
+
+abbrev pub first_of : Bool → ℕ
+first_of false = 0
+first_of true = 2
+
+abbrev pub number : Spot → ℕ
+number has_a = 0
+number has_b = 1
+number (loads_in who k) = 4 * k + first_of who + 2
+number (stores_in who k) = 4 * k + first_of who + 3
+
+abbrev pub next_turn : Spot → Spot
+next_turn has_a = has_a
+next_turn has_b = has_b
+next_turn (loads_in who k) = loads_in who (suc k)
+next_turn (stores_in who k) = stores_in who (suc k)
+
+abbrev pub turn_spot : ℕ → Spot
+turn_spot zero = loads_in false 0
+turn_spot (suc zero) = stores_in false 0
+turn_spot (suc (suc zero)) = loads_in true 0
+turn_spot (suc (suc (suc zero))) = stores_in true 0
+turn_spot (suc (suc (suc (suc n)))) = next_turn (turn_spot n)
+
+abbrev pub spot : ℕ → Spot
+spot zero = has_a
+spot (suc zero) = has_b
+spot (suc (suc n)) = turn_spot n
+
+abbrev pub spot_kind : Spot → Kind
+spot_kind has_a = initial
+spot_kind has_b = initial
+spot_kind (loads_in _ _) = plain_load
+spot_kind (stores_in _ _) = plain_store
+
+abbrev pub spot_thread : Spot → ℕ
+spot_thread has_a = 0
+spot_thread has_b = 0
+spot_thread (loads_in false _) = 1
+spot_thread (loads_in true _) = 2
+spot_thread (stores_in false _) = 1
+spot_thread (stores_in true _) = 2
+
+abbrev pub spot_slot : Spot → ℕ
+spot_slot has_a = 0
+spot_slot has_b = 1
+spot_slot (loads_in _ k) = 2 * k
+spot_slot (stores_in _ k) = 2 * k + 1
+
+abbrev pub spot_location : Spot → ℕ
+spot_location has_a = 64
+spot_location has_b = 128
+spot_location (loads_in who _) = word_of (flip who)
+spot_location (stores_in who _) = word_of who
+
+abbrev pub spot_source : Spot → ℕ
+spot_source has_a = 0
+spot_source has_b = 0
+spot_source (loads_in who k) = number (stores_in (flip who) (suc k))
+spot_source (stores_in _ _) = 0
+
+abbrev pub spot_version : Spot → ℕ
+spot_version has_a = 0
+spot_version has_b = 0
+spot_version (loads_in _ _) = 0
+spot_version (stores_in _ k) = suc k
+
+abbrev pub crossing : Graph
+crossing = record {
+  size = endless;
+  kind = λ x. spot_kind (spot x);
+  thread = λ x. spot_thread (spot x);
+  slot = λ x. spot_slot (spot x);
+  location = λ x. spot_location (spot x);
+  source = λ x. spot_source (spot x);
+  version = λ x. spot_version (spot x);
+  value = λ x. spot_version (spot x);
+  depends = λ _ _. false;
+  is_one = λ _ _. false;
+  by_system = λ _. false;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+-- The numbers and the spots are the same things.
+next_number : (s : Spot) → (1 < number s) → number (next_turn s) ≡ number s + 4
+next_number has_a low = absurd (omega only low)
+next_number has_b low = absurd (omega only low)
+next_number (loads_in who k) _ = omega
+next_number (stores_in who k) _ = omega
+
+turn_number : (n : ℕ) → number (turn_spot n) ≡ n + 2
+turn_number zero = refl
+turn_number (suc zero) = refl
+turn_number (suc (suc zero)) = refl
+turn_number (suc (suc (suc zero))) = refl
+turn_number (suc (suc (suc (suc n)))) =
+    let before = turn_number n in
+    next_number (turn_spot n) (omega only before) ∙ omega only before
+
+number_spot : (x : ℕ) → number (spot x) ≡ x
+number_spot zero = refl
+number_spot (suc zero) = refl
+number_spot (suc (suc n)) = turn_number n ∙ omega
+
+loads_at : (who : Bool) (k : ℕ) → spot (suc (suc (4 * k + first_of who))) ≡ loads_in who k
+loads_at false zero = refl
+loads_at true zero = refl
+loads_at who (suc k) =
+    let four : 4 * suc k + first_of who ≡ suc (suc (suc (suc (4 * k + first_of who)))) = omega in
+    ap turn_spot four ∙ ap next_turn (loads_at who k)
+
+stores_at : (who : Bool) (k : ℕ) → spot (suc (suc (4 * k + first_of who + 1))) ≡ stores_in who k
+stores_at false zero = refl
+stores_at true zero = refl
+stores_at who (suc k) =
+    let four : 4 * suc k + first_of who + 1 ≡ suc (suc (suc (suc (4 * k + first_of who + 1)))) = omega in
+    ap turn_spot four ∙ ap next_turn (stores_at who k)
+
+spot_number : (s : Spot) → spot (number s) ≡ s
+spot_number has_a = refl
+spot_number has_b = refl
+spot_number (loads_in who k) =
+    let at : number (loads_in who k) ≡ suc (suc (4 * k + first_of who)) = omega in
+    ap spot at ∙ loads_at who k
+spot_number (stores_in who k) =
+    let at : number (stores_in who k) ≡ suc (suc (4 * k + first_of who + 1)) = omega in
+    ap spot at ∙ stores_at who k
+
+-- A load comes between the store that it reads from and the next.
+abbrev pub rank : Spot → ℕ
+rank has_a = 0
+rank has_b = 0
+rank (loads_in _ k) = 2 * k + 5
+rank (stores_in _ k) = 2 * k + 2
+
+abbrev IsStoreSpot : Spot → Type 0
+IsStoreSpot s = (spot_kind s ≡ initial) ⊎ (spot_kind s ≡ plain_store)
+
+kinds : (s : Spot) → (spot_kind s ≡ initial) ⊎ (spot_kind s ≡ plain_load) ⊎ (spot_kind s ≡ plain_store)
+kinds has_a = inl refl
+kinds has_b = inl refl
+kinds (loads_in _ _) = inr (inl refl)
+kinds (stores_in _ _) = inr (inr refl)
+
+not_a_load : (kind : Kind) → (kind ≡ initial) ⊎ (kind ≡ plain_store)
+    → (kind ≡ plain_load) ⊎ (kind ≡ acquire_load) ⊎ (kind ≡ swap_load) → ⊥
+not_a_load _ (inl one) (inl two) = grind only (one, two)
+not_a_load _ (inl one) (inr (inl two)) = grind only (one, two)
+not_a_load _ (inl one) (inr (inr two)) = grind only (one, two)
+not_a_load _ (inr one) (inl two) = grind only (one, two)
+not_a_load _ (inr one) (inr (inl two)) = grind only (one, two)
+not_a_load _ (inr one) (inr (inr two)) = grind only (one, two)
+
+stores_spot : (x : ℕ) → Stores crossing x → IsStoreSpot (spot x)
+stores_spot x (_, inl is) = inl is
+stores_spot x (_, inr (inl is)) = inr is
+stores_spot x (_, inr (inr (inl wrong))) =
+    absurd (elim (kinds (spot x)) [ | inl it ↦ grind only (it, wrong) | inr it ↦ elim it [ | inl it ↦ grind only (it, wrong) | inr it ↦ grind only (it, wrong) ] ])
+stores_spot x (_, inr (inr (inr wrong))) =
+    absurd (elim (kinds (spot x)) [ | inl it ↦ grind only (it, wrong) | inr it ↦ elim it [ | inl it ↦ grind only (it, wrong) | inr it ↦ grind only (it, wrong) ] ])
+
+-- What a load is at.
+abbrev pub ALoad : ℕ → Type 0
+ALoad x = (who : Bool) × (k : ℕ) × (spot x ≡ loads_in who k)
+
+a_load : (x : ℕ) → Loads crossing x → ALoad x
+a_load x loads = go (spot x) refl
+  where
+    wrong : (s : Spot) → spot x ≡ s → (spot_kind s ≡ initial) ⊎ (spot_kind s ≡ plain_store) → ⊥
+    wrong s is store = not_a_load (spot_kind s) store (subst (λ t. (spot_kind t ≡ plain_load) ⊎ (spot_kind t ≡ acquire_load) ⊎ (spot_kind t ≡ swap_load)) is loads.1)
+
+    go : (s : Spot) → spot x ≡ s → ALoad x
+    go (loads_in who k) is = (who, k, is)
+    go has_a is = absurd (wrong has_a is (inl refl))
+    go has_b is = absurd (wrong has_b is (inl refl))
+    go (stores_in who k) is = absurd (wrong (stores_in who k) is (inr refl))
+
+-- What a store is at.
+abbrev pub StoreSpot : Spot → Type 0
+StoreSpot s = (s ≡ has_a) ⊎ (s ≡ has_b) ⊎ ((u : Bool) × (j : ℕ) × (s ≡ stores_in u j))
+
+a_store : (x : ℕ) → Stores crossing x → StoreSpot (spot x)
+a_store x stores = go (spot x) refl
+  where
+    go : (s : Spot) → spot x ≡ s → StoreSpot (spot x)
+    go has_a is = inl is
+    go has_b is = inr (inl is)
+    go (stores_in who k) is = inr (inr (who, k, is))
+    go (loads_in who k) is =
+        absurd (not_a_load plain_load
+          (subst (λ t. (spot_kind t ≡ initial) ⊎ (spot_kind t ≡ plain_store)) is (stores_spot x stores)) (inl refl))
+
+-- Equal spots are one event.
+same_spot : (x y : ℕ) → spot x ≡ spot y → x ≡ y
+same_spot x y is = sym (number_spot x) ∙ ap number is ∙ number_spot y
+
+no_swap : (s : Spot) → spot_kind s ≡ swap_load → ⊥
+no_swap s is = elim (kinds s) [ | inl it ↦ grind only (it, is) | inr it ↦ elim it [ | inl it ↦ grind only (it, is) | inr it ↦ grind only (it, is) ] ]
+
+no_swap_store : (s : Spot) → spot_kind s ≡ swap_store → ⊥
+no_swap_store s is = elim (kinds s) [ | inl it ↦ grind only (it, is) | inr it ↦ elim it [ | inl it ↦ grind only (it, is) | inr it ↦ grind only (it, is) ] ]
+
+no_release : (s : Spot) → spot_kind s ≡ release_store → ⊥
+no_release s is = elim (kinds s) [ | inl it ↦ grind only (it, is) | inr it ↦ elim it [ | inl it ↦ grind only (it, is) | inr it ↦ grind only (it, is) ] ]
+
+no_acquire : (s : Spot) → spot_kind s ≡ acquire_load → ⊥
+no_acquire s is = elim (kinds s) [ | inl it ↦ grind only (it, is) | inr it ↦ elim it [ | inl it ↦ grind only (it, is) | inr it ↦ grind only (it, is) ] ]
+
+no_fence : (s : Spot) → spot_kind s ≡ fence → ⊥
+no_fence s is = elim (kinds s) [ | inl it ↦ grind only (it, is) | inr it ↦ elim it [ | inl it ↦ grind only (it, is) | inr it ↦ grind only (it, is) ] ]
+
+no_load_fence : (s : Spot) → spot_kind s ≡ load_fence → ⊥
+no_load_fence s is = elim (kinds s) [ | inl it ↦ grind only (it, is) | inr it ↦ elim it [ | inl it ↦ grind only (it, is) | inr it ↦ grind only (it, is) ] ]
+
+-- A store that a load misses comes after the load.
+later_store : (s : Spot) (who : Bool) (k : ℕ) → StoreSpot s
+    → word_of (flip who) ≡ spot_location s → suc (suc k) < spot_version s → 2 * k + 5 < rank s
+later_store s who k (inl is) _ version = absurd (omega only (ap spot_version is, version))
+later_store s who k (inr (inl is)) _ version = absurd (omega only (ap spot_version is, version))
+later_store s who k (inr (inr (u, j, is))) _ version =
+    let v : spot_version s ≡ suc j = ap spot_version is in
+    let r : rank s ≡ 2 * j + 2 = ap rank is in
+    omega only (v, r, version)
+
+-- Of two stores to a word, the one with the higher version has the higher rank.
+older : (s t : Spot) → (s ≡ has_a) ⊎ (s ≡ has_b) ⊎ ((u : Bool) × (j : ℕ) × (s ≡ stores_in u j))
+    → (t ≡ has_a) ⊎ (t ≡ has_b) ⊎ ((u : Bool) × (j : ℕ) × (t ≡ stores_in u j))
+    → spot_location s ≡ spot_location t → spot_version s < spot_version t → rank s < rank t
+older s t first second _ version =
+    let low : (spot_version s ≡ 0) × (rank s ≡ 0) ⊎ (rank s ≡ 2 * spot_version s) = elim first [
+      | inl is ↦ inl (ap spot_version is, ap rank is)
+      | inr more ↦ elim more [
+          | inl is ↦ inl (ap spot_version is, ap rank is)
+          | inr it ↦ inr (ap rank it.2 ∙ omega only (ap spot_version it.2))
+        ]
+    ] in
+    let high : (spot_version t ≡ 0) ⊎ (rank t ≡ 2 * spot_version t) = elim second [
+      | inl is ↦ inl (ap spot_version is)
+      | inr more ↦ elim more [
+          | inl is ↦ inl (ap spot_version is)
+          | inr it ↦ inr (ap rank it.2 ∙ omega only (ap spot_version it.2))
+        ]
+    ] in
+    elim high [
+      | inl none ↦ absurd (omega only (none, version))
+      | inr is ↦ elim low [ | inl zero_one ↦ omega only (zero_one.1, is, version) | inr there ↦ omega only (there, is, version) ]
+    ]
+
+store_runs : (u : Bool) (j : ℕ) → 0 < spot_thread (stores_in u j)
+store_runs false _ = omega
+store_runs true _ = omega
+
+load_runs : (u : Bool) (j : ℕ) → 0 < spot_thread (loads_in u j)
+load_runs false _ = omega
+load_runs true _ = omega
+
+other_word : (who : Bool) (k j : ℕ) (u : Bool) → spot_thread (stores_in u j) ≡ spot_thread (loads_in who k)
+    → word_of (flip who) ≡ word_of u → ⊥
+other_word false _ _ false _ wrong = absurd (omega only wrong)
+other_word true _ _ true _ wrong = absurd (omega only wrong)
+other_word false _ _ true wrong _ = absurd (omega only wrong)
+other_word true _ _ false wrong _ = absurd (omega only wrong)
+
+-- What a thread stores after it has made an access at the same place comes after it.
+in_order : (s t : Spot) → StoreSpot t → spot_thread s ≡ spot_thread t → spot_slot s < spot_slot t
+    → spot_location s ≡ spot_location t → rank s < rank t
+in_order has_a _ (inl a) _ slot _ = absurd (omega only (ap spot_slot a, slot))
+in_order has_a _ (inr (inl a)) _ _ place = absurd (omega only (ap spot_location a, place))
+in_order has_a _ (inr (inr c)) _ _ _ =
+    let high : rank _ ≡ 2 * c.1 + 2 = ap rank c.2 in
+    omega only high
+in_order has_b _ (inl a) _ slot _ = absurd (omega only (ap spot_slot a, slot))
+in_order has_b _ (inr (inl a)) _ slot _ = absurd (omega only (ap spot_slot a, slot))
+in_order has_b _ (inr (inr c)) _ _ _ =
+    let high : rank _ ≡ 2 * c.1 + 2 = ap rank c.2 in
+    omega only high
+in_order (loads_in u j) _ (inl a) thread _ _ = absurd (omega only (load_runs u j, ap spot_thread a, thread))
+in_order (loads_in u j) _ (inr (inl a)) thread _ _ = absurd (omega only (load_runs u j, ap spot_thread a, thread))
+in_order (loads_in u j) t (inr (inr c)) thread _ place =
+    absurd (other_word u j c.1 c.0 (sym (ap spot_thread c.2) ∙ sym thread) (place ∙ ap spot_location c.2))
+in_order (stores_in u j) _ (inl a) thread _ _ = absurd (omega only (store_runs u j, ap spot_thread a, thread))
+in_order (stores_in u j) _ (inr (inl a)) thread _ _ = absurd (omega only (store_runs u j, ap spot_thread a, thread))
+in_order (stores_in u j) t (inr (inr c)) _ slot _ =
+    let at : spot_slot t ≡ 2 * c.1 + 1 = ap spot_slot c.2 in
+    let high : rank t ≡ 2 * c.1 + 2 = ap rank c.2 in
+    omega only (at, high, slot)
+
+-- All that comes before something in `Ob` has a lower rank.
+crossing_rises : {x y : ℕ} → Ob crossing x y → rank (spot x) < rank (spot y)
+crossing_rises (seen {w} {r} from _) =
+    let (who, k, at_r) = a_load r from.1 in
+    let at_w : spot w ≡ stores_in (flip who) (suc k) =
+      ap spot (sym from.2 ∙ ap spot_source at_r) ∙ spot_number (stores_in (flip who) (suc k)) in
+    rw (at_w, at_r) omega
+crossing_rises (missed {r} {w} miss _) =
+    let (who, k, at_r) = a_load r miss.0.1 in
+    let at_source : spot (spot_source (spot r)) ≡ stores_in (flip who) (suc k) =
+      ap (λ s. spot (spot_source s)) at_r ∙ spot_number (stores_in (flip who) (suc k)) in
+    let newer = miss.1 in
+    let place : word_of (flip who) ≡ spot_location (spot w) = ap spot_location (sym at_source) ∙ newer.2 in
+    let version : suc (suc k) < spot_version (spot w) =
+      subst (λ s. spot_version s < spot_version (spot w)) at_source newer.3 in
+    let low = later_store (spot w) who k (a_store w newer.1) place version in
+    subst⁻¹ (λ s. rank s < rank (spot w)) at_r low
+crossing_rises (overwritten {v} {w} newer _) =
+    older (spot v) (spot w) (a_store v newer.0) (a_store w newer.1) newer.2 newer.3
+crossing_rises (in_one _ _ is) = absurd (grind only is)
+crossing_rises (same_place {x} {w} accesses before stores location _ _) =
+    in_order (spot x) (spot w) (a_store w stores) before.0 before.1 location
+crossing_rises (swaps {r} pair) = absurd (no_swap (spot r) pair.2)
+crossing_rises (before_release {w = w} _ _ release) =
+    absurd (elim release.1 [ | inl it ↦ no_release (spot w) it | inr it ↦ no_swap_store (spot w) it.0 ])
+crossing_rises (after_acquire {r} acquire _ _) =
+    absurd (elim acquire.1 [ | inl it ↦ no_acquire (spot r) it | inr it ↦ no_swap (spot r) it.0 ])
+crossing_rises (release_acquire {w} _ release _ _) = absurd (no_release (spot w) release)
+crossing_rises (after_swap {r} pair _ _ _) = absurd (no_swap (spot r) pair.2)
+crossing_rises (before_fence {f = f} _ _ fences) = absurd (no_fence (spot f) fences.1)
+crossing_rises (after_fence {f} fences _ _) = absurd (no_fence (spot f) fences.1)
+crossing_rises (before_load_fence {f = f} _ _ fences) = absurd (no_load_fence (spot f) fences.1)
+crossing_rises (after_load_fence {f} fences _ _) = absurd (no_load_fence (spot f) fences.1)
+crossing_rises (depended _ _ _ is) = absurd (grind only is)
+crossing_rises (then_ob first second) =
+    let one = crossing_rises first in
+    let two = crossing_rises second in
+    omega only (one, two)
+crossing_rises (pthread_create_starts _ _ before _) = absurd (omega only before)
+crossing_rises (in_the_call one_call) = absurd (grind only one_call.2)
+
+same_word : (u v : Bool) → word_of u ≡ word_of v → u ≡ v
+same_word false false _ = refl
+same_word true true _ = refl
+same_word false true wrong = absurd (omega only wrong)
+same_word true false wrong = absurd (omega only wrong)
+
+same_writer : (u v : Bool) (j i : ℕ) → spot_thread (stores_in u j) ≡ spot_thread (stores_in v i) → u ≡ v
+same_writer false false _ _ _ = refl
+same_writer true true _ _ _ = refl
+same_writer false true _ _ wrong = absurd (omega only wrong)
+same_writer true false _ _ wrong = absurd (omega only wrong)
+
+stores_alike : {u v : Bool} {j i : ℕ} → u ≡ v → j ≡ i → stores_in u j ≡ stores_in v i
+stores_alike {u = u} {j = j} {i = i} who turn = ap (λ w. stores_in w j) who ∙ ap (stores_in _) turn
+
+-- A store is fixed by its word and version.
+distinct : (s t : Spot) → StoreSpot s → StoreSpot t → spot_location s ≡ spot_location t → spot_version s ≡ spot_version t → s ≡ t
+distinct _ _ (inl a) (inl b) _ _ = a ∙ sym b
+distinct _ _ (inl a) (inr (inl b)) place _ = absurd (omega only (ap spot_location a, ap spot_location b, place))
+distinct _ _ (inl a) (inr (inr c)) _ version = absurd (omega only (ap spot_version a, ap spot_version c.2, version))
+distinct _ _ (inr (inl a)) (inl b) place _ = absurd (omega only (ap spot_location a, ap spot_location b, place))
+distinct _ _ (inr (inl a)) (inr (inl b)) _ _ = a ∙ sym b
+distinct _ _ (inr (inl a)) (inr (inr c)) _ version = absurd (omega only (ap spot_version a, ap spot_version c.2, version))
+distinct _ _ (inr (inr c)) (inl b) _ version = absurd (omega only (ap spot_version b, ap spot_version c.2, version))
+distinct _ _ (inr (inr c)) (inr (inl b)) _ version = absurd (omega only (ap spot_version b, ap spot_version c.2, version))
+distinct _ _ (inr (inr c)) (inr (inr d)) place version =
+    let who = same_word c.0 d.0 (sym (ap spot_location c.2) ∙ place ∙ ap spot_location d.2) in
+    let turn : c.1 ≡ d.1 = omega only (ap spot_version c.2, ap spot_version d.2, version) in
+    c.2 ∙ stores_alike who turn ∙ sym d.2
+
+no_pair : (who : Bool) (k : ℕ) (s : Spot) → StoreSpot s
+    → spot_thread (loads_in who k) ≡ spot_thread s → spot_slot (loads_in who k) ≡ spot_slot s → ⊥
+no_pair who k s (inl a) thread _ = absurd (omega only (load_runs who k, ap spot_thread a, thread))
+no_pair who k s (inr (inl a)) thread _ = absurd (omega only (load_runs who k, ap spot_thread a, thread))
+no_pair who k s (inr (inr c)) _ slot =
+    let odd : spot_slot s ≡ 2 * c.1 + 1 = ap spot_slot c.2 in
+    absurd (omega only (odd, slot))
+
+once : (s t : Spot) → StoreSpot s → StoreSpot t → spot_thread s ≡ spot_thread t → spot_slot s ≡ spot_slot t → s ≡ t
+once _ _ (inl a) (inl b) _ _ = a ∙ sym b
+once _ _ (inl a) (inr (inl b)) _ slot = absurd (omega only (ap spot_slot a, ap spot_slot b, slot))
+once _ _ (inl a) (inr (inr c)) thread _ = absurd (omega only (ap spot_thread a, ap spot_thread c.2, store_runs c.0 c.1, thread))
+once _ _ (inr (inl a)) (inl b) _ slot = absurd (omega only (ap spot_slot a, ap spot_slot b, slot))
+once _ _ (inr (inl a)) (inr (inl b)) _ _ = a ∙ sym b
+once _ _ (inr (inl a)) (inr (inr c)) thread _ = absurd (omega only (ap spot_thread a, ap spot_thread c.2, store_runs c.0 c.1, thread))
+once _ _ (inr (inr c)) (inl b) thread _ = absurd (omega only (ap spot_thread b, ap spot_thread c.2, store_runs c.0 c.1, thread))
+once _ _ (inr (inr c)) (inr (inl b)) thread _ = absurd (omega only (ap spot_thread b, ap spot_thread c.2, store_runs c.0 c.1, thread))
+once _ _ (inr (inr c)) (inr (inr d)) thread slot =
+    let who = same_writer c.0 d.0 c.1 d.1 (sym (ap spot_thread c.2) ∙ thread ∙ ap spot_thread d.2) in
+    let turn : c.1 ≡ d.1 = omega only (ap spot_slot c.2, ap spot_slot d.2, slot) in
+    c.2 ∙ stores_alike who turn ∙ sym d.2
+
+pub crossing_formed : IsFormed crossing
+crossing_formed = record {
+  initial_apart = λ x _. apart (spot x);
+  initial_first = λ x y _ is newer. absurd (nothing_older (spot x) (spot y) is newer.3);
+  has_source = λ r loads.
+      let (who, k, at_r) = a_load r loads in
+      let at_w : spot (spot_source (spot r)) ≡ stores_in (flip who) (suc k) =
+        ap (λ s. spot (spot_source s)) at_r ∙ spot_number (stores_in (flip who) (suc k)) in
+      ((tt, inr (inl (ap spot_kind at_w))), loads, refl, ap spot_location at_w ∙ sym (ap spot_location at_r));
+  are_distinct = λ v w a b place version.
+      same_spot v w (distinct (spot v) (spot w) (a_store v a) (a_store w b) place version);
+  are_paired = λ r w a b thread slot _.
+      let (who, k, at_r) = a_load r a in
+      absurd (no_pair who k (spot w) (a_store w b) (ap spot_thread (sym at_r) ∙ thread) (ap spot_slot (sym at_r) ∙ slot));
+  has_load = λ w _ swap. absurd (no_swap_store (spot w) swap);
+  stores_once = λ v w a b _ thread slot _.
+      same_spot v w (once (spot v) (spot w) (a_store v a) (a_store w b) thread slot);
+  one_access = λ y z _ _ is. absurd (grind only is);
+}
+  where
+    apart : (s : Spot) → (spot_kind s ≡ initial → spot_thread s ≡ 0) × (spot_thread s ≡ 0 → spot_kind s ≡ initial)
+    apart has_a = (λ _. refl, λ _. refl)
+    apart has_b = (λ _. refl, λ _. refl)
+    apart (loads_in false _) = (λ wrong. absurd (grind only wrong), λ wrong. absurd (omega only wrong))
+    apart (loads_in true _) = (λ wrong. absurd (grind only wrong), λ wrong. absurd (omega only wrong))
+    apart (stores_in false _) = (λ wrong. absurd (grind only wrong), λ wrong. absurd (omega only wrong))
+    apart (stores_in true _) = (λ wrong. absurd (grind only wrong), λ wrong. absurd (omega only wrong))
+
+    nothing_older : (s t : Spot) → spot_kind s ≡ initial → spot_version t < spot_version s → ⊥
+    nothing_older has_a _ _ less = omega only less
+    nothing_older has_b _ _ less = omega only less
+    nothing_older (loads_in _ _) _ wrong _ = grind only wrong
+    nothing_older (stores_in _ _) _ wrong _ = grind only wrong
+
+other_thread : (who : Bool) (k j : ℕ) → spot_thread (loads_in who k) ≡ spot_thread (stores_in (flip who) j) → ⊥
+other_thread false _ _ wrong = absurd (omega only wrong)
+other_thread true _ _ wrong = absurd (omega only wrong)
+
+-- A thread doesn't store to the word that it loads.
+not_own : (who : Bool) (k : ℕ) (s : Spot) → StoreSpot s → spot_thread s ≡ spot_thread (loads_in who k)
+    → word_of (flip who) ≡ spot_location s → ⊥
+not_own who k s (inl a) thread _ = absurd (omega only (load_runs who k, ap spot_thread a, thread))
+not_own who k s (inr (inl a)) thread _ = absurd (omega only (load_runs who k, ap spot_thread a, thread))
+not_own who k s (inr (inr c)) thread place =
+    other_word who k c.1 c.0 (sym (ap spot_thread c.2) ∙ thread) (place ∙ ap spot_location c.2)
+
+-- A thread's own stores to a word come in its order.
+in_turn : (s t : Spot) → StoreSpot s → StoreSpot t → spot_thread s ≡ spot_thread t → spot_slot s < spot_slot t
+    → spot_location s ≡ spot_location t → spot_version t < spot_version s → ⊥
+in_turn _ _ (inl a) (inl b) _ _ _ newer = absurd (omega only (ap spot_version a, newer))
+in_turn _ _ (inl a) (inr (inl b)) _ _ _ newer = absurd (omega only (ap spot_version a, newer))
+in_turn _ _ (inr (inl a)) (inl b) _ _ _ newer = absurd (omega only (ap spot_version a, newer))
+in_turn _ _ (inr (inl a)) (inr (inl b)) _ _ _ newer = absurd (omega only (ap spot_version a, newer))
+in_turn _ _ (inl a) (inr (inr c)) thread _ _ _ =
+    absurd (omega only (ap spot_thread a, ap spot_thread c.2, store_runs c.0 c.1, thread))
+in_turn _ _ (inr (inl a)) (inr (inr c)) thread _ _ _ =
+    absurd (omega only (ap spot_thread a, ap spot_thread c.2, store_runs c.0 c.1, thread))
+in_turn _ _ (inr (inr c)) (inl b) thread _ _ _ =
+    absurd (omega only (ap spot_thread b, ap spot_thread c.2, store_runs c.0 c.1, thread))
+in_turn _ _ (inr (inr c)) (inr (inl b)) thread _ _ _ =
+    absurd (omega only (ap spot_thread b, ap spot_thread c.2, store_runs c.0 c.1, thread))
+in_turn _ _ (inr (inr c)) (inr (inr d)) _ slot _ newer =
+    absurd (omega only (ap spot_slot c.2, ap spot_slot d.2, ap spot_version c.2, ap spot_version d.2, slot, newer))
+
+pub crossing_allowed : IsAllowed crossing
+crossing_allowed = record {
+  external = λ x round.
+      let up = crossing_rises round in
+      omega only up;
+  not_later = λ r w from thread _.
+      let (who, k, at_r) = a_load r from.1 in
+      let at_w : spot w ≡ stores_in (flip who) (suc k) =
+        ap spot (sym from.2 ∙ ap spot_source at_r) ∙ spot_number (stores_in (flip who) (suc k)) in
+      other_thread who k (suc k) (ap spot_thread (sym at_r) ∙ thread ∙ ap spot_thread at_w);
+  not_missed = λ w r earlier miss.
+      let (who, k, at_r) = a_load r miss.0.1 in
+      let at_source : spot (spot_source (spot r)) ≡ stores_in (flip who) (suc k) =
+        ap (λ s. spot (spot_source s)) at_r ∙ spot_number (stores_in (flip who) (suc k)) in
+      let place : word_of (flip who) ≡ spot_location (spot w) = ap spot_location (sym at_source) ∙ miss.1.2 in
+      not_own who k (spot w) (a_store w miss.1.1) (earlier.0 ∙ ap spot_thread at_r) place;
+  not_reversed = λ v w earlier newer.
+      in_turn (spot v) (spot w) (a_store v newer.1) (a_store w newer.0) earlier.0 earlier.1 (sym newer.2) newer.3;
+  atomic = λ r _ _ pair _ _ _. no_swap (spot r) pair.2;
+}
+
+-- So the model allows this run, and it doesn't meet `FinitelyMuch`: the load of turn `k` rests on a load of turn `k + 1`.
+abbrev pub who_at : ℕ → Bool
+who_at zero = false
+who_at (suc k) = flip (who_at k)
+
+same_thread : (who : Bool) (k j : ℕ) → spot_thread (loads_in who k) ≡ spot_thread (stores_in who j)
+same_thread false _ _ = refl
+same_thread true _ _ = refl
+
+climbs : (k : ℕ) → RestsOn crossing (number (loads_in (who_at k) k)) (number (loads_in false 0))
+climbs zero = at_once (inl (refl, omega))
+climbs (suc k) =
+    let who = who_at (suc k) in
+    let a = number (loads_in who (suc k)) in
+    let z = number (stores_in who (suc k)) in
+    let b = number (loads_in (who_at k) k) in
+    let at_a : spot a ≡ loads_in who (suc k) = spot_number (loads_in who (suc k)) in
+    let at_z : spot z ≡ stores_in who (suc k) = spot_number (stores_in who (suc k)) in
+    let at_b : spot b ≡ loads_in (who_at k) k = spot_number (loads_in (who_at k) k) in
+    let first : Rests crossing a z =
+      inl (ap spot_thread at_a ∙ same_thread who (suc k) (suc k) ∙ sym (ap spot_thread at_z),
+        rw (at_a, at_z) omega) in
+    let source : spot_source (spot b) ≡ z = ap spot_source at_b in
+    let stores : Stores crossing z = (tt, inr (inl (ap spot_kind at_z))) in
+    let loads : Loads crossing b = (tt, inl (ap spot_kind at_b)) in
+    let place : spot_location (spot z) ≡ spot_location (spot b) = ap spot_location at_z ∙ sym (ap spot_location at_b) in
+    let second : Rests crossing z b = inr (inl (stores, loads, source, place)) in
+    over first (over second (climbs k))
+
+pub crossing_never_finitely : FinitelyMuch crossing → ⊥
+crossing_never_finitely finitely =
+    let (bound, below) = finitely refl (number (loads_in false 0)) in
+    let low = below (number (loads_in (who_at bound) bound)) (climbs bound) in
+    omega only low

@@ -713,9 +713,10 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
           freed = freed_on_darwin;
           freed_is_inside = freed_is_inside;
           handed = cond spawns 3 0;
-          guard = cond spawns 16384 0;
-          guard_is_pages =
-              elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];
+          -- Every program's regions have the guard, whether it starts a thread or not: the theorem about calls by name
+          -- asks it of a program that asks for memory (`HasAsks`).
+          guard = 16384;
+          guard_is_pages = refl;
         }
 
         -- What the start maps, the copy too.
@@ -738,11 +739,9 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
             record it {
               host = with_pages the_host (cache_at place) (image_at place) (pages_at place);
               region_size = λ asked.
-                  cond spawns
-                    (mapped_size (asked_or (space_at place).stack_size asked)
-                        (locals_size (linked_of (there_at place)))
-                      - 16384)
-                    (it.region_size asked);
+                  mapped_size (asked_or (space_at place).stack_size asked)
+                      (locals_size (linked_of (there_at place)))
+                    - 16384;
             }
 
         -- Where the items are, at every place.
@@ -1156,17 +1155,9 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
         -- ## What `NamedBuilt` asks of the build
 
         -- `spawn` isn't linked: `T` is of one thread.
-        mod _ (no_spawn : spawns ≡ false)
-            (readable_is_low : (address : ℕ) → readable address ≡ true
+        mod _ (readable_is_low : (address : ℕ) → readable address ≡ true
               → (4096 ≤ address) × (address + 4096 < 2 ^ 47))
-            (writable_is_read : (address : ℕ) → writable address ≡ true → readable address ≡ true)
-            (covers : (locals_size (linked_of (there_at base)) + reserved_stack source.program + 16
-                + 4095) / 4096 * 4096 ≤ source.config.thread_overhead)
-            (sizes_fit : (source.config.stack_size ≤ 2 ^ 46)
-              × (locals_size (linked_of (there_at base)) + reserved_stack source.program + 16
-                ≤ 2 ^ 45))
-            -- A place's size for a thread's stack is at most what the configuration says.
-            (most_fits : most ≤ source.config.stack_size) where
+            (writable_is_read : (address : ℕ) → writable address ≡ true → readable address ≡ true) where
           is_laid : (place : Place) → IsLaidOut (build_at place)
           unfolding fits_at in_an_item
           is_laid place =
@@ -1206,33 +1197,90 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                     (written_is_loaded place address had.0, had.1, had.2);
               }
 
-          pub built_at : (library_is_past : (name : Name)
+          -- `built` for `layouts_within`: the places are those whose thread stack size is at most `cap`, which the sizes of the
+          -- source that runs there cover.
+          pub built_within : (library_is_past : (name : Name)
                 → (address_of name < image.program.base + image.program.offset (Marker PointersEnd))
                   ⊎ (end_of_program + 4096 ≤ address_of name))
-              → (place : Place)
+              → (stack overhead cap : ℕ)
+              → locals_size (linked_of (there_at base)) + 36919 ≤ overhead
+              → (stack ≤ 2 ^ 46)
+                × (locals_size (linked_of (there_at base)) + reserved_stack source.program + 16
+                  ≤ 2 ^ 45)
+              → cap ≤ stack
+              → (place : Within cap)
               → IsBuilt {quiet = quiet_of} {interface = interface_of (linking_of base)} the_host
-                  (declaring source choices.tables.copies) (layouts_at library_is_past) place
+                  (declaring (sized library_is_past stack overhead) choices.tables.copies)
+                  (layouts_within library_is_past stack overhead cap) place
           unfolding fits_at in_an_item
-          built_at library_is_past place = record {
-            implements = λ region _. (compiled_at place).implements (space_at place)
-                (is_space_at place) region;
-            is_laid_out = is_laid place;
-            region_fits = λ asked.
-                rw no_spawn
-                  (Hosted.region_is_allowed source.config (space_at place).stack_size
-                    (locals_size (linked_of (there_at place)) + reserved_stack source.program + 16)
-                    asked covers
-                    (subst⁻¹ (λ (n : ℕ). n ≤ source.config.stack_size)
-                        (Placed.holds_size can (image_of_place place choices.tables.copies)
-                          (given_at arguments variables place.floor)
-                          (noted_at arguments variables place.floor) (main_end place)
-                          place.threads (size_ok place) (fits_at place choices.tables.copies)
-                          has_tables choices.tables.copies)
-                        (omega only (place.is_covered, most_fits)),
-                      sizes_fit.0, sizes_fit.1));
-            is_x86 = (compiled_at place).is_for_x86;
-            same_calls = λ _. rw fits.has_calls;
-          }
+          built_within library_is_past stack overhead cap covers sizes_fit cap_fits place =
+              let at = place.at in
+              let laid = is_laid at in
+              record {
+                implements = λ region _. (compiled_at at).implements (space_at at) (is_space_at at)
+                    region;
+                is_laid_out = record {
+                  has_locals = laid.has_locals;
+                  has_align = laid.has_align;
+                  locals_fit = laid.locals_fit;
+                  locals_are_apart = laid.locals_are_apart;
+                  is_in_user_space = laid.is_in_user_space;
+                  writable_is_loaded = laid.writable_is_loaded;
+                  image_is_loaded = laid.image_is_loaded;
+                  cache_is_loaded = laid.cache_is_loaded;
+                  slots_are_loaded = laid.slots_are_loaded;
+                };
+                region_fits = λ asked.
+                    let ((is_whole, has_room), is_covered, is_huge) =
+                      Hosted.macos_region_is_allowed (sized library_is_past stack overhead).config
+                        (space_at at).stack_size (locals_size (linked_of (there_at at))) asked covers
+                        (subst⁻¹ (λ (n : ℕ). n ≤ stack)
+                            (Placed.holds_size can (image_of_place at choices.tables.copies)
+                              (given_at arguments variables at.floor)
+                              (noted_at arguments variables at.floor) (main_end at) at.threads
+                              (size_ok at) (fits_at at choices.tables.copies) has_tables
+                              choices.tables.copies)
+                            (omega only (place.within, cap_fits)),
+                          sizes_fit.0, omega only sizes_fit.1) in
+                    ((is_whole, omega only has_room), is_covered, is_huge);
+                is_x86 = (compiled_at at).is_for_x86;
+                same_calls = λ _. rw fits.has_calls;
+              }
+
+          -- What a thread takes besides its stack: the guard, the locals, and the reserve, in pages of 16 KiB.
+          mod _ (covers : locals_size (linked_of (there_at base)) + 36919 ≤ source.config.thread_overhead)
+              (sizes_fit : (source.config.stack_size ≤ 2 ^ 46)
+                × (locals_size (linked_of (there_at base)) + reserved_stack source.program + 16
+                  ≤ 2 ^ 45))
+              -- A place's size for a thread's stack is at most what the configuration says.
+              (most_fits : most ≤ source.config.stack_size) where
+            pub built_at : (library_is_past : (name : Name)
+                  → (address_of name < image.program.base + image.program.offset (Marker PointersEnd))
+                    ⊎ (end_of_program + 4096 ≤ address_of name))
+                → (place : Place)
+                → IsBuilt {quiet = quiet_of} {interface = interface_of (linking_of base)} the_host
+                    (declaring source choices.tables.copies) (layouts_at library_is_past) place
+            unfolding fits_at in_an_item
+            built_at library_is_past place = record {
+              implements = λ region _. (compiled_at place).implements (space_at place)
+                  (is_space_at place) region;
+              is_laid_out = is_laid place;
+              region_fits = λ asked.
+                  let ((is_whole, has_room), is_covered, is_huge) =
+                    Hosted.macos_region_is_allowed source.config (space_at place).stack_size
+                      (locals_size (linked_of (there_at place))) asked covers
+                      (subst⁻¹ (λ (n : ℕ). n ≤ source.config.stack_size)
+                          (Placed.holds_size can (image_of_place place choices.tables.copies)
+                            (given_at arguments variables place.floor)
+                            (noted_at arguments variables place.floor) (main_end place)
+                            place.threads (size_ok place) (fits_at place choices.tables.copies)
+                            has_tables choices.tables.copies)
+                          (omega only (place.is_covered, most_fits)),
+                        sizes_fit.0, omega only sizes_fit.1) in
+                  ((is_whole, omega only has_room), is_covered, is_huge);
+              is_x86 = (compiled_at place).is_for_x86;
+              same_calls = λ _. rw fits.has_calls;
+            }
 
         -- ## What the start has to leave
         --
@@ -1783,7 +1831,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               (main : FunctionId)
               (has_main : source.main ≡ call (record { id = main; generic_args = [] }) [] status)
               (main_at : ℕ)
-              (finds_main : (image_at place).entry (routine_of (call_of main)) ≡ some main_at)
+              (by_thunk : Bool)
+              (finds_main : (image_at place).entry (routine_of (call_of main (cond by_thunk 1 0))) ≡ some main_at)
               -- The process at `main`'s first instruction: the stack's end 16 bytes below the copy, the limit 4128
               -- above the stack's bottom, and the word that `main` returns to.
               (sp back : ℕ) (back_is_low : back < 2 ^ 47)
@@ -1870,7 +1919,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                     (λ i. (top i, limit i))
                     state in
                 let begins =
-                  main_begins_ending quiet_of (linking_of place) (build_at place) region main main_at
+                  main_begins_ending quiet_of (linking_of place) (build_at place) region main by_thunk main_at
                     floor' size' sp back back cpu.bytes finds_main refl
                     (omega only (first_local_is_low, places)) fits.is_for_x86
                     (omega only (places)) (omega only (places)) (omega only (places)) back_is_low
@@ -1927,7 +1976,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                     state in
                 let there_within : Within cap = record { at = place; within = within; } in
                 let begins =
-                  main_begins_ending quiet_of (linking_of place) resized region main main_at
+                  main_begins_ending quiet_of (linking_of place) resized region main by_thunk main_at
                     floor' size' sp back back cpu.bytes finds_main refl
                     (omega only (first_local_is_low, places)) fits.is_for_x86
                     (omega only (places)) (omega only (places)) (omega only (places)) back_is_low

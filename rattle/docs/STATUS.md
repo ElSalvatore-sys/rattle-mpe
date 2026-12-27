@@ -3,6 +3,10 @@
 What works, what is proved and what is left, in detail. [The README](../../README.md#status) has the short version.
 A box is ticked only when all of it is done.
 
+**A limit for users, on the Mac and on Linux:** a program that uses a thread local needs a proof by hand of each
+function that names it. No automatic proof covers that use (`a use of a thread local`), as in the original, whose own
+example proves it by hand ([tests/programs/local](../tests/programs/local/proofs/Visit.antt)).
+
 Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
@@ -108,6 +112,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   (`built_run_from_mac_launch` in `compiler/backend/arm64/darwin/lemmas/Bridged.antt`), under premises on the built program and on
   macOS that no program meets yet. In it the config's stack size is what this run's start stored; nothing ties it to the answers
   of `getrlimit` and `sysconf`. Running out of stack is an allowed end, so it doesn't promise that a program has enough.
+  Of `built_threads_from_mac_launch`, the theorem for programs with threads: no program that starts a thread is known to meet
+  `stubs`.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
@@ -333,6 +339,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       functions addresses of their own). Of a linked program only the stubs of a thread's start and end are proved. It doesn't hold where
       `munmap` has a barrier on one side alone, as at a thread's end. Accepted with stored results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
+    - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
+      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
+      start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
     - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
       piece of the store, in turns in which each thread runs after its start (`source_theorem`; `StartsAsAsked` is asked of the same turns). The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
@@ -477,8 +486,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     one thread. A panic with a message of `core`'s is covered, and a failed one is told as `EIO` whatever macOS
     answered.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
-    of every function of every crate of the program, also those that `main` can't reach, so **every program that links
-    `std` gets "no" today, `println` included**.
+    of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
+    no uncovered call gets "yes" (`println!` does), one that starts a thread gets "no: starting a thread", one that writes
+    a file "no: the call `writev`", and one that calls `pread` "no: the call `pread`". **"Yes" says that the calls are
+    covered, not that a theorem about the whole program applies to the file that was built**: the premises about the
+    build and the link aren't met yet.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
