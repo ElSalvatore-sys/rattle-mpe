@@ -71,24 +71,28 @@ The specializer's build side is `specialized`, which is in part, below. The othe
 
 ## The calls that threads make (`CallsReach`)
 
-`arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
-from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, wait, wake and yield, and the mapping call,
-with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
+`arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all nine words that stand for a call of libSystem
+from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `write$NOCANCEL` (the report of a panic),
+the three of wait, wake and yield, and the mapping call, with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives ten functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives eleven functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
-  M1, all ten names; macOS 26.7.1 on the M1, with its Python 3.9). **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
+  M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9). **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
   about.
+- **Assumed of macOS: the kernel is asked for nothing at the first instruction of `OSAtomicAdd32`** (`IsNowhere.shows_nothing`
+  with `adds_zero`, `arm64/darwin/specs/MacAssumed.antt`; `MacQuiet`, which only the theorem about threads takes). On macOS
+  26.7.2 the function is `LDADDL`, `ADD`, `RET`: no `SVC`. That is what this macOS does and no promise; `guarded_alone.py`
+  reads its instructions up to the `RET`, so that an update that puts an `SVC` or a branch there is seen.
 - `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
   `MacLayouts`; `computes_none` only for a program with no C of its own.
 - `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
   `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, and `CallPlaces.linked_calls_reach`
-  applies it to all eight, which the theorem about threads takes for a built program's words (`words_given.to_system`).
+  applies it to all nine, which the theorem about threads takes for a built program's words (`words_given.to_system`).
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
@@ -447,9 +451,22 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   is that each run goes through them: no theorem and no check of the image shows that no direct branch, indirect branch
   or return leads in between. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has` for the
   guard's schedules, and the theorem doesn't use it to get `has`.
-- A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
-  call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
+- A thread is followed to the step before its first call of libSystem that has no stand-in. The others go on. A failed
+  call doesn't end that: the routine's two calls that read `errno`, `__error` and `OSAtomicAdd32`, have stand-ins
+  (`silent_gave`), so a run goes on past it. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
   join reads memory written before that. That the thread is gone isn't said.
+- **The stand-in for `OSAtomicAdd32` stores nothing.** The runtime adds nothing, so what macOS stores is the value that
+  was there, into the thread's own `errno`. In the model the error is a register of the thread and no byte of memory, and
+  the cell behind it is libSystem's: no allocation of the program, and no other thread's `errno`. So the store that is left
+  out changes no value that a load of the program could read. Of the answer only the low half is taken (`gets_number`):
+  the function returns an `int`.
+- **The report of a panic has a word** (`to_report`): a thread goes on past `write$NOCANCEL` to descriptor 2, with the
+  bytes of the message on the trace and, after a failed call, EIO there while the registers hold -1. What the word rests
+  on is what `write`'s word rests on: that the count or -1 comes back and no other memory changes, and that the count is
+  at most the size asked, which is assumed of the answer in the word. That libSystem's `write$NOCANCEL` is such a call is
+  seen on macOS 26.7.2 and no promise; its row is Linux's `report` (`IsReporting`, `specs/Reporting.antt`). That the
+  descriptor is 2 comes from the safety of the source under the stricter kernel (`Strict.right_for`), as the room does.
+  The end theorem about threads takes no premise for it that it didn't take before.
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
