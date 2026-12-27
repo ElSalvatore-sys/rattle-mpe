@@ -321,8 +321,7 @@ wrong |= {
     "a wake that is a wait": (TX, "at_function wake_symbol 0x1000001", "at_function wait_symbol 0x1000001", "wakes_one_there"),
     # The build of a linked program that spawns.
     "a build with two words for the thread": (HO, "cond spawns 3 0", "cond spawns 2 0", "has_spawn"),
-    "a build with a guard of 32 KiB": (HO, "cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0",
-        "cond spawns 32768 0;\n            guard_is_pages = elim spawns as (λ b. cond b 32768 0", "has_spawn"),
+    "a build with a guard of 32 KiB": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 16384 0)", "            guard = cond spawns 32768 0;\n            guard_is_pages = elim spawns as (λ b. cond b 32768 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 32768 0)", "has_spawn"),
 }
 # `map_pages`: the rule for its request, and the routine's words.
 MP, CH = "lemmas/Mapping.antt", "specs/Chip.antt"
@@ -337,7 +336,7 @@ wrong |= {
     "a start read before the call": (MP, "0x2A0003E8, 0xD2800000,\n    0xB5000048, 0xF85F8260,", "0x2A0003E8, 0xF85F8260,\n    0xB5000048, 0xD2800000,", "reads_answer"),
     # Threads in a program's theorem.
     "a check that lets threads through without their routines": (QU, "  asks = uses.threads;", "  asks = true;", "serves"),
-    "a host that closes no page below a thread": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];", "            guard = cond spawns 0 0;\n            guard_is_pages = elim spawns as (λ b. cond b 0 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];", "has_spawn"),
+    "a host that closes no page below a thread": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 16384 0)", "            guard = cond spawns 0 0;\n            guard_is_pages = elim spawns as (λ b. cond b 0 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 0 0;\n            below_fits = elim spawns as (λ b. cond b 0 0 ≤ cond b 0 0)", "has_spawn"),
     "a new thread that is handed two words": (HO, "            handed = cond spawns 3 0;", "            handed = cond spawns 2 0;", "has_spawn"),
     # The table's place 10 is what `map_pages` calls for the mapping. That it's this function is said by itself here.
     "the two mapping functions in each other's places": (CO, ("mapping_symbol, task_symbol ]", "to_map = at 10 omega;"),
