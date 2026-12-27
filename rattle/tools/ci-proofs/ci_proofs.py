@@ -1360,32 +1360,45 @@ def earlier_rows(kind, folder):
     """What earlier runs with this very compiler stored of a list's rows, and what each row took. Rows move between the jobs, so
     all of their results are read. A row that a later run found stale isn't taken."""
     import tools
-    entries, times, stale = {}, {}, {}
+    entries, times, stale, unread = {}, {}, {}, {}
+    def read(run, name):
+        """A result of the job `name` of an earlier run, or None. Its times and what it found stale are noted."""
+        try:
+            if TOGETHER and run != pin.pin()["run"] and not on_main(run, repo): return None
+            shutil.rmtree(folder, ignore_errors=True)
+            tools.download(run, f"result-{name}", folder + "/said", repo)
+            with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+            if (said["job"], said["run"]) != (name, run): return None
+            its = said.get("rows", {})
+            for row, seconds in its.get("seconds", {}).items():
+                if int(run) >= times.get(row, (0, 0))[0]: times[row] = (int(run), seconds)
+            for row in its.get("stale", []): stale[row] = max(int(run), stale.get(row, 0))
+            return said
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+            print(f"  run {run} has no result to read any more: {e}")
     try:
         repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
         for i in range(GROUPS[kind]):
             name = f"{kind}-{i + 1}"
             first = [pin.pin()["run"]] if TOGETHER else []
             own_run = [pin.pin()["daily"]["run"]] if DAILY else []  # the run that a daily checker is from, as in `earlier`
-            for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo), *own_run]):
-                if run == os.environ["RUN"]: continue
+            runs = [run for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo), *own_run]) if run != os.environ["RUN"]]
+            for at, run in enumerate(runs):
                 try:
-                    if TOGETHER and run not in first and not on_main(run, repo): continue
-                    shutil.rmtree(folder, ignore_errors=True)
-                    tools.download(run, f"result-{name}", folder + "/said", repo)
-                    with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
-                    if (said["job"], said["run"]) != (name, run): continue
-                    its = said.get("rows", {})
-                    for row, seconds in its.get("seconds", {}).items():
-                        if int(run) >= times.get(row, (0, 0))[0]: times[row] = (int(run), seconds)
-                    for row in its.get("stale", []): stale[row] = max(int(run), stale.get(row, 0))
                     # What a run found stale counts above whatever its tests say, as that only makes rows run.
-                    if said["used"].get("rattle") != own or not said.get("finished") or not tested(run, repo): continue
-                    for row, entry in its.get("kept", {}).items():
+                    if not (said := read(run, name)) or said["used"].get("rattle") != own or not said.get("finished") or not tested(run, repo): continue
+                    for row, entry in said.get("rows", {}).get("kept", {}).items():
                         if int(run) >= entries.get(row, (0, None))[0]: entries[row] = (int(run), entry)
+                    unread[name] = runs[at + 1:]
                     break
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
                     print(f"  run {run} has no result to read any more: {e}")
+        # A job's newest good run may be newer than the one that another job's entry is from, and a run between the two may have
+        # found that row stale: rows move between the jobs. So what is newer than the oldest entry is read for that too.
+        oldest = min((run for run, _ in entries.values()), default=0)
+        for name, runs in unread.items():
+            for run in runs:
+                if int(run) > oldest: read(run, name)
     except (Exception, SystemExit) as e: print(f"::warning::{kind}: earlier runs couldn't be read, so rows run: {e}")
     shutil.rmtree(folder, ignore_errors=True)
     entries = {row: entry for row, (run, entry) in entries.items() if run > stale.get(row, 0)}

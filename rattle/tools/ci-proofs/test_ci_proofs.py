@@ -1688,6 +1688,21 @@ class Rows(unittest.TestCase):
         self.assertEqual(found["entries"], {"a": {"x": 7}})
         self.assertEqual(found["times"]["a"], 9)
 
+    def test_a_row_stale_in_one_job_is_not_taken_from_an_older_run_of_another(self):
+        def result(job, run, finished, kept, stale=()):
+            return {"job": job, "run": run, "finished": finished, "used": {"rattle": "R"}, "rows": {"kept": kept, "stale": list(stale)}}
+        said = {("o3-wrong-1", "11"): result("o3-wrong-1", "11", True, {}),
+                ("o3-wrong-1", "10"): result("o3-wrong-1", "10", False, {}, stale=["b"]),
+                ("o3-wrong-2", "11"): result("o3-wrong-2", "11", False, {}),
+                ("o3-wrong-2", "9"): result("o3-wrong-2", "9", True, {"b": {"x": 9}, "c": {"x": 9}})}
+        def download(run, name, folder, repo): job = name.removeprefix("result-"); os.makedirs(folder, exist_ok=True); put(f"{folder}/{job}.json", json.dumps(said[job, run]))
+        runs = lambda name, repo: [run for job, run in said if "result-" + job == name]
+        with tempfile.TemporaryDirectory() as at, unittest.mock.patch.multiple(tools, runs_with=runs, download=download, gh=lambda *_: '{"jobs": []}'), \
+                unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "RATTLE": at + "/rattle", "RUN": "12"}), \
+                unittest.mock.patch.multiple(ci_proofs, GROUPS={"o3-wrong": 2}, sum_of=lambda _: "R"), contextlib.redirect_stdout(io.StringIO()):
+            found = ci_proofs.earlier_rows("o3-wrong", at + "/folder")
+        self.assertEqual(found["entries"], {"c": {"x": 9}})
+
     def test_the_library_is_taken_whole(self):
         key = "k" * 64
         steps = {s: "accepted" for s in ci_proofs.library_steps()}
