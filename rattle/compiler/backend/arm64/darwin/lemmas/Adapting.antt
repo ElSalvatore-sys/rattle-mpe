@@ -91,15 +91,18 @@ answering =
     ▹ Is (Alu Add Rsp (Imm (pos 360)))
     ▹ Is Ret
 
-abbrev pub calling_out : (call_c stub : Symbol) → Fragment
-calling_out call_c stub =
+abbrev pub calling_into : (call_c stub : Symbol) (rest : Fragment) → Fragment
+calling_into call_c stub rest =
     RefersToSymbol (LoadAddress Rax) stub
     ▹ Is (Store Bits64 (at_rsp 72) Rax)
     ▹ Is (Mov Rax (Imm (pos 0)))
     ▹ Is (Store Bits64 (at_rsp 80) Rax)
     ▹ Is (Mov R10 (Reg Rsp))
     ▹ RefersToSymbol Call call_c
-    ▹ answering
+    ▹ rest
+
+abbrev pub calling_out : (call_c stub : Symbol) → Fragment
+calling_out call_c stub = calling_into call_c stub answering
 
 -- 112 bytes below the frame are for what `_call_c` saves and its return address.
 abbrev pub adapter : (call_c stub : Symbol) → Fragment
@@ -407,14 +410,19 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         → address < first.register Rsp + 8
         → runner.setting.image.bytes address ≡ none)
       (sees_image : ImageIsRead runner.setting.image (may_read w)) where
-    pub run_call_c : {from to : ℕ} {now : Core}
-        → function.bits ≡ 32
-        → load 8 (first.register Rsp) first.bytes < 2 ^ 47
-        → calling_out call_c stub at from to
+    -- As far as C's answer, whatever is done with it then.
+    pub run_into : {rest : Fragment} {from to : ℕ} {now : Core}
+        → calling_into call_c stub rest at from to
         → InFrame low first now
-        → ((pc : ℕ) (last : Core) → IsDone low function first pc last → From goal w pc last)
+        → ((next : ℕ) (after : Core)
+            → rest at next to
+            → (answered : IsAnswered low function first after)
+            → ((number : ℕ) → number < 8
+                → answered.given number % 2 ^ 64
+                    ≡ load 8 (first.register Rsp - frame_size + 8 * number) now.bytes)
+            → From goal w next after)
         → From goal w from now
-    run_call_c {now = now} is_word can_return code frame then =
+    run_into {now = now} code frame then =
         let R = now.register Rsp in
         let there = at.image.address stub in
         let is_stub_low = symbol_is_low at.image stub in
@@ -497,7 +505,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                               ∙ load-stored 8 (R - 8) back with_both
                               ∙ omega only back_is_low) in
                             same_address is_back (
-                              run_answer is_word can_return code.rest.rest.rest.rest.rest.rest
+                              then _ _ code.rest.rest.rest.rest.rest.rest
                                 (record {
                                   frame = record {
                                     has_rsp =
@@ -529,7 +537,20 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                                         (sym frame.has_rsp)
                                       ∙ called.is_answer;
                                 })
-                                then)))))))
+                                λ number small.
+                                  let at = first.register Rsp - frame_size + 8 * number in
+                                  called.is_given number small
+                                  ∙ ap (λ a. load 8 (a + 8 * number) s.bytes) frame.has_rsp
+                                  ∙ load_unchanged 8 at pushed
+                                      (inr (omega only (small, frame.has_rsp, frame.has_room)))
+                                  ∙ load_unchanged 8 at
+                                      (stored_writes 8 (wrap (R + 80)) 0 with_callee)
+                                      (inl (omega only (small, in_80, frame.has_rsp,
+                                        frame.has_room)))
+                                  ∙ load_unchanged 8 at
+                                      (stored_writes 8 (wrap (R + 72)) there now.bytes)
+                                      (inl (omega only (small, in_72, frame.has_rsp,
+                                        frame.has_room))))))))))
       where
         is_below_top : (inside_frame : InFrame low first now) (address : ℕ)
             → ((now.register R15 - reserve ≤ address) × (address < now.register R15 - reserve + 8))
@@ -546,3 +567,15 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             → (low ≤ address) × (address < first.register Rsp + 8)
         in_stack held address ours =
             let inside = is_below_top held address ours in (inside.0, omega only inside.1)
+
+    pub run_call_c : {from to : ℕ} {now : Core}
+        → function.bits ≡ 32
+        → load 8 (first.register Rsp) first.bytes < 2 ^ 47
+        → calling_out call_c stub at from to
+        → InFrame low first now
+        → ((pc : ℕ) (last : Core) → IsDone low function first pc last → From goal w pc last)
+        → From goal w from now
+    run_call_c is_word can_return code frame then =
+        run_into code frame λ _ _ answering_code answered _.
+          run_answer is_word can_return answering_code answered then
+
