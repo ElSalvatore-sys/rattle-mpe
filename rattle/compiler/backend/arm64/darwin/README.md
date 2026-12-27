@@ -76,6 +76,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
+The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
+whose calls go to stubs that are items of their own. So `has_spawn` and what rests on it (`SpawnLinked.antt`) speak of
+no program that is built today.
+
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
 ## The start code of the first two programs
@@ -132,6 +136,10 @@ allows that for any call, so no proof about MIR excludes it. The theorem is also
 which is what `Reaches` means: it isn't yet one run of the processor from the entry point to the end.
 
 ## Any program that calls no more than `read`, `write` and `exit_group`, with or without threads
+
+**This and the programs that are proved whole here are made by hand in the proofs, with an earlier runtime.** Their start code
+and routines aren't the ones that the compiler writes today (`runtime/src/macos_arm64.rt`), and no program that it builds is
+one of them. Where "any program" is said below, it means any with that start and those routines.
 
 `program_follows` (`lemmas/Correct.antt`) isn't about one program. It takes any source and objects with `Suits`, any file
 that `write` makes of them, any process that loads it and any kernel with `IsDarwin`. If MIR allows no fault (`IsSafe`),
@@ -207,8 +215,8 @@ for a large block: every other program is to look in `Sourced.antt`.
   for them on Linux too. Two things are asked in the second case: that the loaded program's statics don't clash
   (as the original's theorem asks), and that the stack is above the program. macOS puts it there, but where it didn't,
   the process would give up before `main`, and for a program with inputs we haven't proved what MIR says of that.
-- No tables are built at the start (`no_holes`), and the start code has no guard page: the compiled code compares with a
-  limit before it uses its stack.
+- The tables that statics point into are built by the start before `main`, on `main`'s own stack, and the pointers are
+  filled in then. The start code has no guard page: the compiled code compares with a limit before it uses its stack.
 
 `Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
 table in a loop that calls `add`, and returns 42. It makes no system call.
@@ -256,7 +264,7 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   and results that change from call to call.
 - **Each routine goes back by `RET X16`**, with the address that it takes from the program's own stack, and so does
   `_call_c`. The jumps to libSystem's functions, and between a routine and its stub, stay `BR`.
-- **The adapter's and `_call_c`'s words are written out in these files.** `_call_c` has 45 words here. The one that the
+- **The adapter's and `_call_c`'s words are written out in these files.** `_call_c` has 45 words here, with a reserve of 4112 bytes where the one written today has 4128. The one that the
   opt-in compiler with the proved encoder links has 58, with a loop for arguments on the stack that moves SP. The check of
   the linked words refuses it (`copying_is_not_covered`), so no theorem here is about a program that calls C as that
   compiler links it. The compiler that ships by default has another call sequence, and nothing here is about that.
@@ -309,9 +317,9 @@ bytes, and gives back its result. `Routed.antt` finds the words in a linked prog
 theorem above.
 
 - **What isn't covered**: every other system call, and C but for what `AskingWhole.antt` lists. A program
-  with one of those is refused by the check, and still goes through the runtime's C code.
-- The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
-  don't replace it yet.
+  with one of those is refused by the check, although the compiler builds it.
+- The compiler doesn't write these routines. It makes these calls through the runtime in Rattle
+  (`runtime/src/macos_arm64.rt`), with routines of its own.
 - **`read` is two routines behind one test** (`asking_words` in `Routed.antt`, 190 words). With room it calls `read`. With none it
   calls `pread` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
   are 0. See "A read with no room" below.
@@ -615,6 +623,11 @@ of this shape about the kernel as Linux numbers it (`as_told`) would be false of
 theorem about a built program meets all of them yet. `core`, which every program links whole, calls `report` in its
 panics, which `lemmas/NamedReport.antt` proves for the 37 words of the runtime's routine. `tests/witness` is the program
 that is to meet them all; `tests/witness/run.sh` builds it with no verdict and runs it.
+
+`named_program_follows_at_main` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
+is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
+is defined, the theorem says nothing about a Mac for a program whose calls can fail.
 
 ## Checking
 

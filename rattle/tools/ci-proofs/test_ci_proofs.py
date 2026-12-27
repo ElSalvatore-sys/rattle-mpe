@@ -1036,9 +1036,9 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 r = subprocess.run([sys.executable, "-B", "-c", ask, at + "/list.md"], cwd=ci_proofs.HERE, capture_output=True, text=True)
                 return r.returncode, r.stdout.strip() or r.stderr.strip()
             self.assertEqual(its(text), (0, str(len(ci_proofs.said_unchecked()))))
-            self.assertTrue(its(text.replace("`apply`", "it"))[1].startswith("apply has code and rests on a file of ours"))
-            self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
-            self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
+            self.assertTrue(its(text.replace("`specialized`", "it"))[1].startswith("specialized has code and rests on a file of ours"))
+            self.assertTrue(its(text.replace("`specialized`", "`specialized`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
+            self.assertEqual(its(text.replace("`specialized`", "`specialized`, `beside`"))[1], "beside is in UNCHECKED.md twice")
 
     def test_the_list_of_what_the_original_checks(self):
         import original
@@ -1164,15 +1164,93 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertEqual(preflight.faults, [f"{script}:6: there is no rattle/compiler/runtime", f"{script}:7: there is no rattle/compiler/runtime/encode.rt", f"{script}:12: there is no rattle/logic/gone.antt"])
 
     def test_recheck_lists_every_theorem(self):
-        """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""
+        """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems, or has
+        the theorem of a crate whose terms that run doesn't read."""
         ask = """import os, sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none", *sys.argv[1:]]
-import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck.LIST) if not l.startswith("#")]), sep=", ")"""
+import recheck
+names = [l.split("\\t")[0] for l in open(recheck.LIST) if not l.startswith("#")]
+print(*recheck.left_out(names), *recheck.strays(names, {**recheck.THEOREMS, **recheck.SHARED}), sep=", ")"""
         env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
         for of in ("", "performs", "quick"):  # a generator gets its list when someone has read its statements
             if of and not os.path.exists(f"{ci_proofs.ARM64}/{of}/statements.tsv"): continue
             words = [sys.executable, "-B", "-c", ask, *(["--of", of] if of else [])]
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
-            self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these")
+            self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these, or has these to take out")
+
+    def test_recheck_writes_no_moved_statement_unasked(self):
+        """A new row gets its hash, and a row with another hash is printed and stops the writing."""
+        ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
+import recheck
+found = {"new": ("3", "none"), "same": ("1", "none"), "other": ("2", "none")}
+print(recheck.rewritten({"new": "", "same": "1"}, found, False))
+print(recheck.rewritten({"other": "1"}, found, True))
+try: recheck.rewritten({"other": "1"}, found, False)
+except recheck.prove.Surprise: print("stopped")"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(said.splitlines(), ["{'new': '3', 'same': '1'}", "moved: other\t1 -> 2", "{'other': '2'}",
+                                             "moved: other\t1 -> 2", "stopped"])
+
+    def test_every_wrong_variant_is_read_by_its_run(self):
+        """A run reads what was made before the edit of every crate that it doesn't make again. So each row's run makes
+        again each crate from an edited one up to the last that it runs, and has an edit in one of them."""
+        ask = """import os, sys; sys.dont_write_bytecode = True; A = os.environ["PYTHONPATH"]; sys.argv = ["prove.py", "/none"]
+import importlib.util, re
+import prove as p
+def bad(name, files, run, target):
+    closure = [*p.below(target), target]
+    edited = {p.crate_of(f) for f in files} & set(closure)
+    need = [c for c in closure if c in edited or edited & set(p.below(c))]
+    if not edited or set(need) - set(run): print(name, "| makes again", run, "| has to", need)
+def derived(name, files, target): bad(name, files, p.remade(files, target), target)
+for name, file, edits, module in p.WRONG_MACOS: derived(name, [file], "arm64_darwin")
+for name, file, edits, module in p.WRONG_PROGRAMS: derived(name, [file], "codegen")
+for name, (steps, edits), claim in p.WRONG_THEOREMS:
+    run = [s.split()[0] for s in steps]
+    bad(name, [f for f, *_ in edits], run, run[-1])
+for name, edits, module in p.WRONG_RACES: bad(name, [f"theorems/lemmas/{module}.antt"], ["arm64_theorems"], "arm64_theorems")
+for name, crate, file, *_ in p.WRONG_ROUTINES: bad(name, [file], [crate], crate)
+for file, goal, *_ in p.WRONG_STEPS: bad(goal, [file], ["runtime"], "runtime")
+words = ["assembler", "arm64_decoding", "arm64_processor", "arm64_theory"]
+for name, *_ in p.WRONG_WORDS: bad(name, [p.ENCODING], words, words[-1])
+for name, *_ in p.WRONG_LIMITS: bad(name, list(p.FORMS), words[:3], words[2])
+for file, rows in ((p.ENCODER, p.WRONG_ENCODER), (p.WRITER, p.WRONG_WRITER)):
+    for name, *_ in rows: bad(name, [file], ["assembler"], "assembler")
+for name, file, *_ in p.WRONG_SYSTEM: bad(name, [f"darwin/lemmas/{file}.antt"], ["arm64_darwin"], "arm64_darwin")
+for name, file, *_ in p.WRONG_CODE:
+    bad(name, [file] + ([p.PROOFS[name][0]] if name in p.PROOFS else []), ["codegen"], "codegen")
+text = open(A + "/darwin/tests/wrong.py").read()
+its = {}
+exec(compile(text[text.index("\\nS, D, M = "):text.index("\\nproof = prove.Proof")], "wrong.py", "exec"), its)
+for name, row in [*its["controls"].items(), *its["wrong"].items()]:
+    image = [f for f in row[0].split() if f.startswith("image/")]
+    files = [f"../macho/{f}" if f.startswith("image/") else f"darwin/{f}" for f in row[0].split()]
+    bad(name, files, (["macho_image"] if image else []) + ["arm64_darwin"], "arm64_darwin")
+"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(said, "", "these rows' runs don't read their edit")
+
+    def test_every_end_theorem_is_listed_and_has_a_row(self):
+        """`recheck` looks at the listed theorems' statements and no others. So a theorem of a whole program that our
+        documents name is in prove.py's THEOREMS and has a row, and so are the Mac's end theorems, what gives their premise
+        about calls and what shows that their premises hold together."""
+        named = {"mac_program_follows", "mac_fair_program_follows", "theorem_applies", "covered_keeps",
+                 "mac_threads_follow", "spawn_from_run", "guard_turns", "threads_theorem_applies",
+                 "words_are", "fair_theorem_applies"}
+        for at in ("README.md", "rattle/docs/STATUS.md", "rattle/tools/arm64-port/M7/UNCHECKED.md"):
+            with open(f"{ci_proofs.REPO}/{at}") as f:
+                for quoted in re.findall(r"`([^`\n]*)`", f.read()):
+                    named |= set(re.findall(r"\b\w+(?:_follows?|_implements)(?:_at_main)?\b", quoted))
+        ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
+import recheck
+listed = {n for all in recheck.THEOREMS.values() for n in all}
+rows = {row.rsplit(".", 1)[-1] for row in recheck.rows_of("")}
+print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in rows))"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], input=" ".join(named), env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        self.assertEqual(said, "", "not in THEOREMS, or without a row in statements.tsv")
 
     def test_every_crate_that_ships_with_a_theorem_is_in_a_part(self):
         """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""

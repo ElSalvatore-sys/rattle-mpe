@@ -3,10 +3,11 @@
 -- **What `mac_program_follows` needs of the linked program's layout** (`MacFollows.antt`): its settings and input
 -- bounds, and its code. Each lemma has the type that `MacFollows` asks, with what that module has in scope as arguments.
 
+from Rattle.runtime_theory.specs.Items use image_of
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Called use Called, suiting
-from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, detach_symbol, self_symbol
 use Rattle.arm64_darwin.specs.Dyld
 use Rattle.arm64_darwin.specs.Lemmas.MacLayouts
 from Rattle.arm64_darwin.specs.Lemmas.LinkedBuilt use linked_built
@@ -183,7 +184,7 @@ from native.List use length-map
 from RattleLemmas.Text use codes
 from Rattle.arm64_darwin.specs.Lemmas.NamedMade use from_any, stubs_are_in
 from Rattle.arm64_darwin.specs.Lemmas.NamedPages use HasPageRoutines
-from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName, has_spawn_calls
 from Rattle.arm64_darwin.specs.Lemmas.NamedLinkedPages use
     map_is_linked, remap_is_linked, unmap_is_linked, wait_is_linked, wake_is_linked
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong
@@ -207,10 +208,12 @@ from Rattle.link.specs.Internal.Sections use in_pages
 from Rattle.runtime_theory.specs.Lemmas.Start use Entry
 from Rattle.object.types use contents-Contents as Kinds
 from Rattle.runtime_theory.specs.Items use address_of as symbol_address, place_of, settings_range
+from Rattle.arm64_darwin.specs.Lemmas.SpawnLinked use HasSpawnCalls
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    address_of as item_address, image_of,
     Owns, bounds_range, constants_are_not_code, image_end, is_in_item, is_outside_cache, is_outside_locals,
     is_per_thread, item_is_inside, owns_bounds, owns_settings, same_owner, settings_are_not_bounds, settings_are_not_code, stack_is_above,
-    which_item
+    item_is_not_constant, which_item
 from Rattle.arm64_loading.specs.Started use CanStart
 from Rattle.link.specs.Lemmas.Program use joined_is_complete
 
@@ -233,7 +236,7 @@ at_index x (_ ∷ rest) (suc i) inside same = inr (at_index x rest i (omega only
 -- The runtime's object of the build is among what is linked.
 pub runtime_is_listed : (limits : CompilationConfig) (config : RuntimeConfig) (crates : List Crate) (main_id : ℕ)
     (objects written : List Object) (rest : List (RefValue Text))
-    (built : IsMacProgramOf limits config crates main_id objects true)
+    {covered : Bool} (built : IsMacProgramOf limits config crates main_id objects covered)
     → definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)
     → (it : Definition) → IsIn it built.has_code.has_runtime.start.definitions → IsIn it (definitions_of written)
 runtime_is_listed _ _ _ _ objects written rest built written_is it found =
@@ -251,7 +254,7 @@ runtime_is_listed _ _ _ _ objects written rest built written_is it found =
 
 pub can_start : (limits : CompilationConfig) (config : RuntimeConfig) (crates : List Crate) (main_id : ℕ)
     (objects written : List Object) (rest : List (RefValue Text)) (file : Bytes)
-    → IsMacProgramOf limits config crates main_id objects true
+    → {covered : Bool} → IsMacProgramOf limits config crates main_id objects covered
     → config.table_space ≡ 2 ^ 28
     → definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)
     → IsLinked written (table_names (runtime_names ++ rest)) file
@@ -295,6 +298,20 @@ code_is_plain (Kinds.Cache _ _) never = absurd (false≢true never)
 not_in_both : (address : ℕ) (text other : Range) → in_range text address && in_range other address ≡ false
     → in_range other address ≡ true → in_range text address ≡ false
 not_in_both _ _ _ apart inside = grind_qf only (apart, inside)
+
+-- The page after the program, where `dyld` put libSystem's addresses, is no variable: nothing may write it.
+pub constants_are_not_written : (mapped : Mapped) (address : ℕ) → in_range mapped.constants address ≡ true
+    → may_be_written mapped address ≡ false
+constants_are_not_written mapped address inside =
+    let writable : Contents → Bool = λ it. (rights_of it).may_write in
+    let no_item : in_an_item mapped writable address ≡ false =
+      by_test (in_an_item mapped writable address)
+        (λ found.
+          let owns = (which_item mapped writable address found).1 in
+          absurd (false≢true (sym (item_is_not_constant mapped owns) ∙ inside)))
+        λ no. no in
+    grind_qf only (no_item, inside, mapped.constants_are_apart, mapped.program.has_cache.is_in_range,
+      mapped.program.has_bounds.has_locals)
 
 mod _ (mapped : Mapped) (address : ℕ) where
 
@@ -538,8 +555,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
       (text_small : there.program.has_text.end - there.program.has_text.start ≤ 134217728)
       (end_is_low : address_in image (Marker LocalsEnd) ≤ 2 ^ 46)
       (has_names : (name : List ℕ) → IsStartName name → HasName names name)
-      (quiet : Quiet) (main : Symbol) (start : Code) (stack_size tables reserve : ℕ)
-      (is_start : IsStart [] [] main stack_size tables reserve start)
+      (quiet : Quiet) (main : Symbol) (start : Code) {start_ids : List ℕ} {start_holes : List Hole} (stack_size tables reserve : ℕ)
+      (is_start : IsStart start_ids start_holes main stack_size tables reserve start)
       (loaded_start : IsLoaded (linked_of there) (address_in image (Symbol.Runtime Runtimes.Start)) start)
       (overflow : Definition) (overflow_listed : InList (definitions_of there.objects) overflow)
       (overflow_named : symbol_of overflow ≡ Symbol.Runtime Runtimes.Overflow)
@@ -611,8 +628,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
   mod _ (names : List (RefValue Text)) (definitions : List Definition)
       (is_linked : definitions_of there.objects ≡ definitions ++ stubs_from 0 names)
       (has_names : (name : List ℕ) → IsStartName name → HasName names name)
-      (quiet : Quiet) (main : Symbol) (start : Code) (stack_size tables reserve : ℕ)
-      (is_start : IsStart [] [] main stack_size tables reserve start)
+      (quiet : Quiet) (main : Symbol) (start : Code) {start_ids : List ℕ} {start_holes : List Hole} (stack_size tables reserve : ℕ)
+      (is_start : IsStart start_ids start_holes main stack_size tables reserve start)
       (loaded_start : IsLoaded (linked_of there) (address_in image (Symbol.Runtime Runtimes.Start)) start)
       (ram : (address : ℕ) → ℕ) (ram_is : image.ram ≡ ram) where
 
@@ -765,6 +782,56 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
           let bounds_same : (linked_of placed).address bounds_symbol ≡ address_in image bounds_symbol = refl in
           grind_qf only (outside, bounds_same))
 
+  -- The bytes of the image before `main` are code and the page after the program, and no place lets them be written.
+  pub start_not_written : (place : MacLayouts.Place can image arguments variables most) (address n : ℕ)
+      (inside : in_range (text_range (MacLayouts.there_at can image arguments variables most has_tables source
+              choices address_of may_call called place)) address
+          || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address
+          ≡ true)
+      (found : (image_of (MacLayouts.there_at can image arguments variables most has_tables source choices
+              address_of may_call called place)
+            (MacLayouts.space_at can image arguments variables most has_tables source choices address_of
+              may_call called place) (λ _. none)).bytes address ≡ some n)
+      → may_be_written (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) address ≡ false
+  start_not_written place address n inside found =
+      let there = MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+            may_call called place in
+      by_test (in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
+        (λ on_page.
+          let same : image_end there ≡ MacLayouts.end_of_program can image arguments variables most = refl in
+          let no_item : in_an_item there (λ it. (rights_of it).may_write) address ≡ false =
+            elim (in_an_item there (λ it. (rights_of it).may_write) address) as (λ test.
+                in_an_item there (λ it. (rights_of it).may_write) address ≡ test
+                → in_an_item there (λ it. (rights_of it).may_write) address ≡ false) [
+              | false ↦ λ is. is
+              | true ↦ λ is.
+                  let (it, owns, _) = which_item there (λ it. (rights_of it).may_write) address is in
+                  let past : MacLayouts.end_of_program can image arguments variables most ≤ address =
+                    grind_qf only (on_page) in
+                  absurd (omega only (owns.is_inside, (item_is_inside there owns.is_item).1, same, past))
+            ] refl in
+          grind_qf only (no_item, on_page, same, there.program.has_cache.is_in_range,
+            there.program.has_bounds.has_locals, stack_is_above there, there.constants_are_apart))
+        (λ off_page.
+          let in_text : in_range (text_range there) address ≡ true = grind_qf only (inside, off_page) in
+          let fixed : in_an_item there is_fixed address ≡ true =
+            elim (in_an_item there is_fixed address) as (λ one. in_an_item there is_fixed address ≡ one
+                → in_an_item there is_fixed address ≡ true) [
+              | true ↦ λ is. is
+              | false ↦ λ is.
+                  let not_constant : in_range there.constants address ≡ false =
+                    grind_qf only (constants_are_not_code there address, in_text) in
+                  let not_settings : in_range (settings_range there) address ≡ false =
+                    grind_qf only (settings_are_not_code there address, in_text) in
+                  let nothing : (image_of there
+                        (MacLayouts.space_at can image arguments variables most has_tables source choices
+                          address_of may_call called place) (λ _. none)).bytes address ≡ none =
+                    rw (is, not_constant, not_settings) refl in
+                  absurd (false≢true (ap is_some (sym nothing) ∙ ap is_some found))
+            ] refl in
+          (code_holds there address in_text fixed).1)
+
 -- ## The runtime's reserve covers the thread locals (`sizes`)
 --
 -- The writer's limit on thread locals leaves them one page of 16 KiB.
@@ -862,7 +929,7 @@ table_is_bound names {process = process} linked loaded j other inside _ =
 
 mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate} {main_id : ℕ}
     {objects written : List Object} (rest : List (RefValue Text))
-    (built : IsMacProgramOf limits config crates main_id objects true)
+    {covered : Bool} (built : IsMacProgramOf limits config crates main_id objects covered)
     (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
     (can : CanStart written) (image : Image written)
     (arguments variables : List (List ℕ)) (most : ℕ) (has_tables : can.tables ≡ 2 ^ 28)
@@ -886,6 +953,41 @@ mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate
     (bound : (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest) → j < 512
       → load 8 (address_in image (Marker LocalsEnd) + 8 * j) image.ram
         ≡ address_of (95 ∷ (get_or (runtime_names ++ rest) j other).now)) where
+
+  -- What `CallPlaces.linked_calls_reach` asks of the linked file, at a place.
+  pub end_is : (place : MacLayouts.Place can image arguments variables most)
+      → image_end (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+            called place) ≡ address_in image (Marker LocalsEnd)
+  end_is place =
+      ap (λ (n : ℕ). image.program.base + n)
+        (symbol_stays can.can_link image.program.offset
+          (place.floor + list_bytes arguments variables - image.program.base)
+          (place.floor - image.program.base) (Symbol.Marker LocalsEnd) refl)
+
+  pub room_at : (place : MacLayouts.Place can image arguments variables most)
+      → image_end (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+            called place) + 8192 ≤ 2 ^ 47
+  room_at place =
+      let it = place.is_stack in
+      rw (end_is place) (omega only (it.is_above, it.has_room, it.is_low))
+
+  pub bound_at : (place : MacLayouts.Place can image arguments variables most)
+      → (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest) → j < 512
+      → load 8 (image_end (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+              may_call called place) + 8 * j)
+          (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call called
+              place).ram
+        ≡ address_of (95 ∷ (get_or (runtime_names ++ rest) j other).now)
+  bound_at place j other inside few =
+      let table = address_in image (Marker LocalsEnd) in
+      let mapped_at = MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+            may_call called place in
+      ap (λ (at : ℕ). load 8 (at + 8 * j) mapped_at.ram) (end_is place)
+      ∙ load_cong 8 (table + 8 * j) (table + 8 * j) image.ram mapped_at.ram
+          (λ i small. ap (◌% 256)
+            (given_keeps can image arguments variables most place.floor (table + 8 * j + i)
+              (omega only (small, few, place.is_stack.is_above, place.is_stack.has_room))))
+      ∙ bound j other inside few
 
   pub page_routines : (place : MacLayouts.Place can image arguments variables most)
       → HasPageRoutines
@@ -961,3 +1063,72 @@ mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate
             wake_is_linked mapped_at space symbols_at near address_of is_address names stubbed (λ _ is. is) bound_at room
               main its_wake (in_program its_wake in_wake.index in_wake.is_index (in_wake.is_at its_wake)) is_wake.has_symbol is_wake.is_code refl (has 9 "__ulock_wake" omega refl);
       }
+
+  -- What the eight calls of the routine `spawn` lead to (`SpawnLayouts.SpawnCallsAt`).
+  pub spawn_calls : (place : MacLayouts.Place can image arguments variables most)
+      → (has : Routed.HasRoutine (definitions_of written) (Runtime Spawn) spawn_code)
+      → (ram : ℕ → ℕ)
+      → Holds ram (image_of
+            (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call called
+                place)
+            (MacLayouts.space_at can image arguments variables most has_tables source choices address_of may_call called
+                place)
+            (MacLayouts.symbol_at can image arguments variables most has_tables source choices address_of may_call
+                called fits code statics ids fills foreign has_addresses place)).bytes
+      → HasSpawnCalls
+          (image_of
+            (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call called
+                place)
+            (MacLayouts.space_at can image arguments variables most has_tables source choices address_of may_call called
+                place)
+            (MacLayouts.symbol_at can image arguments variables most has_tables source choices address_of may_call
+                called fits code statics ids fills foreign has_addresses place))
+          ram
+          (item_address
+            (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call called
+                place) (Runtime Spawn))
+          address_of (address_of self_symbol) (address_of detach_symbol)
+  spawn_calls place has =
+      let names = runtime_names ++ rest in
+      let sixteen : 16 ≤ length names = omega in
+      let has_name : (slot : ℕ) (name : String) → slot < 16
+            → (get_or names slot (record { now = codes name })).now ≡ codes name → HasName names (codes name) =
+        λ slot name few is_it. record {
+          slot = slot;
+          other = record { now = codes name };
+          is_inside = omega only (few, sixteen);
+          is_few = omega only (few);
+          is_it = is_it;
+        } in
+      let mapped_at = MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+            may_call called place in
+      let symbols_at = MacLayouts.symbol_at can image arguments variables most has_tables source choices address_of
+            may_call called fits code statics ids fills foreign has_addresses place in
+      let space = MacLayouts.space_at can image arguments variables most has_tables source choices address_of
+            may_call called place in
+      let near = (MacLayouts.given_image can image arguments variables most place choices.tables.copies).are_near in
+      let end_same : image_end mapped_at ≡ address_in image (Marker LocalsEnd) =
+        ap (λ (n : ℕ). image.program.base + n)
+          (symbol_stays can.can_link image.program.offset
+            (place.floor + list_bytes arguments variables - image.program.base)
+            (place.floor - image.program.base) (Symbol.Marker LocalsEnd) refl) in
+      let bound_at : (j : ℕ) (other : RefValue Text) → j < length names → j < 512
+            → load 8 (image_end mapped_at + 8 * j) mapped_at.ram ≡ address_of (95 ∷ (get_or names j other).now) =
+        λ j other inside few.
+          let table = address_in image (Marker LocalsEnd) in
+          ap (λ (at : ℕ). load 8 (at + 8 * j) mapped_at.ram) end_same
+          ∙ load_cong 8 (table + 8 * j) (table + 8 * j) image.ram mapped_at.ram
+              (λ i small. ap (◌% 256)
+                (given_keeps can image arguments variables most place.floor (table + 8 * j + i)
+                  (omega only (small, few, place.is_stack.is_above, place.is_stack.has_room))))
+          ∙ bound j other inside few in
+      let room : image_end mapped_at + 8192 ≤ 2 ^ 47 =
+        let it = place.is_stack in
+        rw end_same (omega only (it.is_above, it.has_room, it.is_low)) in
+      let stubbed =
+        stubs_are_in (definitions_of objects) (definitions_of written) names written_is in
+      has_spawn_calls mapped_at space symbols_at near address_of is_address names stubbed (λ _ is. is) bound_at room
+        has (has_name 10 "mmap" omega refl) (has_name 11 "mprotect" omega refl)
+        (has_name 12 "pthread_create" omega refl) (has_name 6 "munmap" omega refl)
+        (has_name 13 "pthread_self" omega refl) (has_name 14 "pthread_detach" omega refl)
+        (has_name 15 "pthread_exit" omega refl)

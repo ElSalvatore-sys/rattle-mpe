@@ -7,7 +7,7 @@
 
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌, ◌*◌, ◌<◌, ◌-◌
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌+◌, ◌^◌, ◌≤◌, ◌*◌, ◌<◌, ◌-◌
 use Rattle.arm64_darwin.specs.Lemmas.EndlessRun
 from Rattle.arm64_order.specs.Lemmas.Calls use to_create
 from Rattle.arm64_order.specs.Graph use FinitelyMuch
@@ -20,20 +20,27 @@ from Rattle.arm64_theorems.specs.Lemmas.Tabled use entry
 from Rattle.arm64_theorems.specs.Lemmas.Landed use IsGone
 from Rattle.arm64_theorems.specs.Lemmas.Safe use begun_at_first
 from Rattle.arm64_theorems.specs.Lemmas.Looser use runs_there_stays
-from Rattle.arm64_darwin.specs.Starts use StartsAreReady
+from Rattle.arm64_darwin.specs.Starts use IsReadyToBegin, StartsAreReady
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Composed use AtMainNow, Real, FromDyld, IsFresh, StartPremises, main_process, stack_at_main, start_host, start_runs, landed_at, extra, may_start, ran_main, still_starting, gave_up_starting
 from Rattle.arm64_darwin.specs.Lemmas.Kept use IsPreparedWith, IsLinkedBut, own_build, threads_start_from_main
 from Rattle.arm64_darwin.specs.Lemmas.Landed use HasLanded, IsPlainProgram
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps
 from Rattle.arm64_darwin.specs.Lemmas.Promise use keeps_of_sp
-from Rattle.arm64_darwin.specs.Lemmas.Replying use HasMoveRows
+from Rattle.arm64_darwin.specs.Lemmas.Replying use mac_rows
+from RattleMacos.SystemCalls use macos_calls
 from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
 from Rattle.arm64_darwin.specs.Lemmas.Sourced use InSource, source_theorem_from, its_bound, the_parts, wider_limit, its_words
 from Rattle.arm64_darwin.specs.Lemmas.Starting use AtMap, AtStart, BeginsThere, HasStartForm
 from Rattle.arm64_darwin.specs.System use MayCall
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, up_to
+from Rattle.arm64_order.specs.Lemmas.Blocks use block_start
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Turns, all_started as all_were_started, allowed as turns_allowed, conf, events, first_born, formed as turns_formed,
+    from_run, graph, is_run as turns_is_run, its_stack, parts as turns_parts, run as turns_run, threads_start
 from Rattle.arm64_order.specs.Lemmas.ByWords use HasWordsDependencies, known_by_counts
+from Rattle.arm64_order.specs.Lemmas.Calls use to_create
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall, IsCompiled
 from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call, macos, table_at, table_size
 from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
 from Rattle.arm64_order.specs.Lemmas.Machine use There
@@ -53,6 +60,7 @@ from Rattle.assembler.specs.Loaded use IsLoaded, Linked
 from Rattle.object.specs.Code use Code
 from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.runtime.specs.Made use IsStart
+from Rattle.runtime.specs.Routines use Hole
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Processor use plain
 from RattleInstances.Behavior use IsSafe, Source
@@ -61,11 +69,13 @@ from RattleThreads.Runs use ProcessSteps, stays
 from RattleThreads.Start use Layouts
 from RattleThreads.Stubs use Stubs
 from X86.Std.List use ◌∈◌
-from std.Bool use false, true
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
 from std.List use List, []
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
-from std.Path use subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from Prim.Native.String use String
 use Rattle.arm64_darwin.specs.Lemmas.TwoSteps
 use Rattle.arm64_order.specs.Lemmas.Cleared
 use Rattle.arm64_theorems.specs.Lemmas.Forking
@@ -73,8 +83,24 @@ use Rattle.arm64_darwin.specs.Dyld
 use Rattle.arm64_darwin.specs.Lemmas.Landed
 use RattleMacos.Calls as Table
 
+-- The bytes of a process below 2^47, and 1 everywhere above: so a table (from 2^65) that has no page free.
+abbrev pub table_above : ((address : ℕ) → ℕ) → (address : ℕ) → ℕ
+table_above ram a = cond (ltb a (2 ^ 47)) (ram a) 1
+
+pub table_above_keeps : (ram : (address : ℕ) → ℕ) (a : ℕ) → (ram a ≡ table_above ram a) ⊎ (2 ^ 47 ≤ a)
+table_above_keeps ram a = go (ltb a (2 ^ 47)) refl
+  where
+    go : (low : Bool) → ltb a (2 ^ 47) ≡ low → (ram a ≡ table_above ram a) ⊎ (2 ^ 47 ≤ a)
+    go true is = inl (grind only (is))
+    go false is = inr (grind_qf only is)
+
+pub table_above_has_no_free : (ram : (address : ℕ) → ℕ) (a : ℕ) → table_above ram (entry a) ≡ 0 → ⊥
+table_above_has_no_free ram a free =
+    let high : ltb (entry a) (2 ^ 47) ≡ false = grind_qf only in
+    grind only (high, free)
+
 mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code : Code)
-    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start_code)
+    {ids : List ℕ} {holes : List Hole} (stack tables reserve : ℕ) (is_start : IsStart ids holes main stack tables reserve start_code)
     (loaded_start : IsLoaded linked base start_code)
     (interface : Interface)
     (host : Host (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
@@ -102,6 +128,8 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
           → IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp) looser layouts
               (stack_at_main quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
               (record { registers = booted.registers; bytes = now.memory.ram }))
+      -- The host's table of calls is macOS's, so it has the rows of `read` and `write` that the words need.
+      (mac_calls : (name : String) → host.system_calls name ≡ macos_calls name)
       where
     abbrev keeps : Keeps (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
         (λ registers. MayCall quiet it.may_call registers.sp) looser
@@ -235,22 +263,23 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
           (runs_there_stays host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet))
           (begun_at_first (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) to_system start (the_parts it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started) (wider_limit it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started) ram start_is same_ram landed.has_bytes free_is_gone landed.is_running (λ _ i. []))
 
-    abbrev pub ThreadsFollow : (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
+    -- What `ThreadsFollow` says once the words and the way their calls reach libSystem are chosen.
+    abbrev pub ThreadsAfter : (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
         → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
-        → booted.at_main.page ≤ source.config.stack_size → Type 1
-    ThreadsFollow now booted fits =
-      (word_at : (address : ℕ) → ℕ) →
-      (is_image : (address word : ℕ) → HasWord host.image address word
-        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) →
-      (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
-        → decode (word_at address) ≡ some i → ⊥) →
-      (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
-        → host.kernel.service_at s ≡ none) →
-      (calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface)
-        (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at) →
-      (to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface)
-        (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at
-        (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) →
+        → booted.at_main.page ≤ source.config.stack_size →
+        (word_at : (address : ℕ) → ℕ) →
+        (is_image : (address word : ℕ) → HasWord host.image address word
+          → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) →
+        (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+          → decode (word_at address) ≡ some i → ⊥) →
+        (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+          → host.kernel.service_at s ≡ none) →
+        (calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface)
+          (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at) →
+        (to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface)
+          (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at
+          (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) → Type 1
+    ThreadsAfter now booted fits word_at is_image none_outside asks calls to_system =
       (start : (thread : ℕ) → Registers) →
       (parts : Parts) →
       (is_wide : table_at macos + table_size macos ≤ parts.limit) →
@@ -269,7 +298,6 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
         (has) formed size is_size) →
       (all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0)
         → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t)) →
-      (rows : HasMoveRows word_at host.system_calls) →
       (starts_ready : StartsAreReady quiet it.may_call start) →
       -- **The run of the words is one from this `main`.** The next three say which run is meant, so whoever takes one chooses
       -- it to meet them: the first thread's registers are `main`'s, the memory is the process's there (but for addresses
@@ -278,20 +306,39 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
       (start_is : start 0 ≡ (threads_at_main booted fits).registers) →
       (same_ram : (a : ℕ) → ((main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a ≡ ram a) ⊎ (IsGone looser (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a ⊎ (2 ^ 47 ≤ a))) →
       (free_is_gone : (a : ℕ) → a < 2 ^ 47 → ram (entry a) ≡ 0 → IsGone looser (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a) →
-      InSource it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started rows starts_ready (begun_here booted fits word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started start_is same_ram free_is_gone)
+      InSource it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started (mac_rows word_at host.system_calls mac_calls) starts_ready (begun_here booted fits word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started start_is same_ram free_is_gone)
+
+    abbrev pub ThreadsFollow : (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
+        → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        → booted.at_main.page ≤ source.config.stack_size → Type 1
+    ThreadsFollow now booted fits =
+      (word_at : (address : ℕ) → ℕ) →
+      (is_image : (address word : ℕ) → HasWord host.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) →
+      (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥) →
+      (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → host.kernel.service_at s ≡ none) →
+      (calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface)
+        (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at) →
+      (to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface)
+        (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at
+        (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) →
+      ThreadsAfter now booted fits word_at is_image none_outside asks calls to_system
 
     -- **And of an endless run of the words from there** (`EndlessRun.antt`): each finite part of what it has done is allowed
     -- by the source. The premises that say which run is meant are those of `ThreadsFollow`.
-    abbrev pub EndlessFollows : (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
+    -- What `EndlessFollows` says once the words and the way their calls reach libSystem are chosen.
+    abbrev pub EndlessAfter : (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
         → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
-        → booted.at_main.page ≤ source.config.stack_size → Type 1
-    EndlessFollows now booted fits =
-      (word_at : (address : ℕ) → ℕ) →
-      (is_image : (address word : ℕ) → HasWord host.image address word → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) →
-      (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false → decode (word_at address) ≡ some i → ⊥) →
-      (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i → host.kernel.service_at s ≡ none) →
-      (calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at) →
-      (to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) →
+        → booted.at_main.page ≤ source.config.stack_size →
+        (word_at : (address : ℕ) → ℕ) →
+        (is_image : (address word : ℕ) → HasWord host.image address word → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) →
+        (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false → decode (word_at address) ≡ some i → ⊥) →
+        (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i → host.kernel.service_at s ≡ none) →
+        (calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at) →
+        (to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) → Type 1
+    EndlessAfter now booted fits word_at is_image none_outside asks calls to_system =
       (start : (thread : ℕ) → Registers) →
       (parts : Parts) →
       (is_wide : table_at macos + table_size macos ≤ parts.limit) →
@@ -311,26 +358,146 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
       (to_call : (place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run place (barrier_at place + 4)) →
       (to_link : (place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run (barrier_at place + 4) (barrier_at place)) →
       (all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0) → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t)) →
-      (rows : HasMoveRows word_at host.system_calls) →
       (starts_ready : StartsAreReady quiet it.may_call start) →
       (start_is : start 0 ≡ (threads_at_main booted fits).registers) →
       (same_ram : (a : ℕ) → ((main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a ≡ ram a) ⊎ (IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a ⊎ (2 ^ 47 ≤ a))) →
       (free_is_gone : (a : ℕ) → a < 2 ^ 47 → ram (entry a) ≡ 0 → IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a) →
-      EndlessRun.EndlessConclusion it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started rows starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. [])
+      EndlessRun.EndlessConclusion it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started (mac_rows word_at host.system_calls mac_calls) starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. [])
+
+    abbrev pub EndlessFollows : (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
+        → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        → booted.at_main.page ≤ source.config.stack_size → Type 1
+    EndlessFollows now booted fits =
+      (word_at : (address : ℕ) → ℕ) →
+      (is_image : (address word : ℕ) → HasWord host.image address word → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) →
+      (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false → decode (word_at address) ≡ some i → ⊥) →
+      (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i → host.kernel.service_at s ≡ none) →
+      (calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at) →
+      (to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) →
+      EndlessAfter now booted fits word_at is_image none_outside asks calls to_system
+
+    -- **Both, of words that are given**: what the theorem at `main` says once the words and the way their calls reach
+    -- libSystem are had. The first six fields are the premises of `ThreadsFollow`.
+    pub record Worded (now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
+        (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        (fits : booted.at_main.page ≤ source.config.stack_size) : Type 1 where
+      pub word_at : (address : ℕ) → ℕ
+      pub is_image : (address word : ℕ) → HasWord host.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)
+      pub none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none
+        → is_for_call (word_at address) ≡ false → decode (word_at address) ≡ some i → ⊥
+      pub asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → host.kernel.service_at s ≡ none
+      pub calls : HasPageCalls (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at
+      pub to_system : CallsReach (silent_steps quiet) (abi_for (darwin_chip quiet) interface) (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) word_at
+        (AtStart it.process.address_of it.may_call host.image quiet) (AtMap it.process.address_of it.may_call host.image quiet)
+        (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+      pub follows : ThreadsAfter now booted fits word_at is_image none_outside asks calls to_system
+      pub endless : EndlessAfter now booted fits word_at is_image none_outside asks calls to_system
+
+    -- ## The guard: a schedule meets every premise inside what's said at `main`
+    --
+    -- `Worded` asks of a run of the built words: a graph, a run, events, a graph that is formed and allowed, and so on. Every one of
+    -- them is met by each schedule of turns (`order/lemmas/ByTurns.antt`) of those words from this `main` that meets these:
+    -- (a) `Turns`, (b) `IsCompiled`, (c, d) what `from_run` asks of control at `pthread_create`, (e) stacks a thread can begin on,
+    -- (f) a memory that is the process's where the process has bytes, with a table that calls no page free that is in use.
+    pub guard_turns : {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+        → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        → (fits : booted.at_main.page ≤ source.config.stack_size) → (worded : Worded now booted fits)
+        → (who : (turn : ℕ) → ℕ) (total : ℕ) (ready : (thread : ℕ) → Registers) (ram : (address : ℕ) → ℕ) (limit : ℕ)
+          (is_wide : table_at macos + table_size macos ≤ limit)
+          (thread_room : (sp : ℕ) → MayCall quiet it.may_call sp → Rattle.arm64_darwin.specs.Threads.HasRoom it.may_call sp)
+          (ready_ok : (k : ℕ) → IsReadyToBegin quiet it.may_call (ready k))
+          (turns : Turns worded.word_at who total (threads_at_main booted fits).registers ready ram limit)
+          (compiled : IsCompiled {word_at = worded.word_at}
+              (turns_run worded.word_at who total (threads_at_main booted fits).registers ready ram limit turns)
+              (turns_is_run worded.word_at who total (threads_at_main booted fits).registers ready ram limit turns))
+          (barrier_at : (place : ℕ) → ℕ)
+          (is_form : (place : ℕ) → worded.word_at place ≡ to_create → IsBarredCall worded.word_at (barrier_at place))
+          (to_call : (place : ℕ) → worded.word_at place ≡ to_create
+              → ComesFrom {word_at = worded.word_at}
+                  (turns_run worded.word_at who total (threads_at_main booted fits).registers ready ram limit turns)
+                  (turns_is_run worded.word_at who total (threads_at_main booted fits).registers ready ram limit turns)
+                  place (barrier_at place + 4))
+          (to_link : (place : ℕ) → worded.word_at place ≡ to_create
+              → ComesFrom {word_at = worded.word_at}
+                  (turns_run worded.word_at who total (threads_at_main booted fits).registers ready ram limit turns)
+                  (turns_is_run worded.word_at who total (threads_at_main booted fits).registers ready ram limit turns)
+                  (barrier_at place + 4) (barrier_at place))
+          (same_ram : (a : ℕ) → ((main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a ≡ ram a) ⊎ (IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a ⊎ (2 ^ 47 ≤ a)))
+          (free_is_gone : (a : ℕ) → a < 2 ^ 47 → ram (entry a) ≡ 0 → IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a)
+        → Unit {0}
+    guard_turns booted fits worded who total ready ram limit is_wide thread_room ready_ok turns compiled barrier_at is_form to_call to_link same_ram free_is_gone =
+        let word_at = worded.word_at in
+        let main_ = (threads_at_main booted fits).registers in
+        -- The first thread stands where `dyld` left SP, which is aligned and a place to call every function from.
+        let one = (threads_at_main booted fits).is_ready in
+        let two = booted.is_ready in
+        let same : main_ ≡ booted.registers = grind only (one, two) in
+        let at_sp : main_.sp ≡ it.process.registers.sp = ap (λ (s : Registers). s.sp) same ∙ booted.at_main.state.has_sp in
+        let may : MayCall quiet it.may_call main_.sp =
+          subst⁻¹ (λ sp. MayCall quiet it.may_call sp) at_sp it.may in
+        let main_ready : IsReadyToBegin quiet it.may_call main_ = record {
+            is_aligned = subst⁻¹ (λ sp. sp % 16 ≡ 0) at_sp it.loaded.has_stack.1;
+            has_room = thread_room main_.sp may;
+            may_call_there = may;
+          } in
+        let start = threads_start word_at who total main_ ready ram limit turns in
+        let start_is : start 0 ≡ main_ = first_born word_at who total main_ ready ram limit turns total (omega) in
+        let starts_ready : StartsAreReady quiet it.may_call start = λ k.
+          elim (its_stack word_at who total main_ ready ram limit turns k) [
+            | inl (_, is) ↦ subst⁻¹ (λ (s : Registers). IsReadyToBegin quiet it.may_call s) is main_ready
+            | inr is ↦ record {
+                is_aligned = subst⁻¹ (λ sp. sp % 16 ≡ 0) is (ready_ok k).is_aligned;
+                has_room = subst⁻¹ (λ sp. Rattle.arm64_darwin.specs.Threads.HasRoom it.may_call sp) is (ready_ok k).has_room;
+                may_call_there = subst⁻¹ (λ sp. MayCall quiet it.may_call sp) is (ready_ok k).may_call_there;
+              }
+          ] in
+        let answer = worded.follows start
+            (turns_parts word_at who total main_ ready ram limit turns) is_wide
+            (graph word_at who total main_ ready ram limit)
+            (turns_run word_at who total main_ ready ram limit turns)
+            (turns_is_run word_at who total main_ ready ram limit turns) ram
+            (events word_at who total main_ ready ram limit turns compiled)
+            (λ t. (conf word_at who total main_ ready ram limit total).count t) (λ _ _ it_. it_) (λ _ _ it_. it_)
+            (λ _ _ _. refl)
+            (turns_formed word_at who total main_ ready ram limit turns)
+            (turns_allowed word_at who total main_ ready ram limit turns)
+            (block_start (suc (limit + limit)) (suc total)) refl
+            (from_run word_at who total main_ ready ram limit turns compiled barrier_at is_form to_call to_link)
+            (all_were_started word_at who total main_ ready ram limit turns)
+            starts_ready start_is same_ram free_is_gone in
+        tt
+
+    -- (f) is met: the process's bytes below 2^47, and above it a table that has no page free.
+    pub there_is_ram : {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+        → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        → (ram : (address : ℕ) → ℕ)
+          × ((a : ℕ) → ((main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a ≡ ram a) ⊎ ((IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a) ⊎ (2 ^ 47 ≤ a)))
+          × ((a : ℕ) → a < 2 ^ 47 → ram (entry a) ≡ 0 → (IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a))
+    there_is_ram booted =
+        let ram : (address : ℕ) → ℕ =
+          table_above (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram in
+        (ram,
+          λ a. elim (table_above_keeps (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a) [
+            | inl same ↦ inl same
+            | inr high ↦ inr (inr high)
+          ],
+          λ a _ free. absurd (table_above_has_no_free (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a free))
 
     pub endless_follows : {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
         → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
         → (fits : booted.at_main.page ≤ source.config.stack_size) → EndlessFollows now booted fits
     endless_follows booted fits =
-        λ word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started rows starts_ready start_is same_ram free_is_gone.
-          EndlessRun.endless_theorem it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started rows starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. [])
+        λ word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started starts_ready start_is same_ram free_is_gone.
+          EndlessRun.endless_theorem it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started (mac_rows word_at host.system_calls mac_calls) starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. [])
 
     pub threads_follow : {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
         → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
         → (fits : booted.at_main.page ≤ source.config.stack_size) → ThreadsFollow now booted fits
     threads_follow {now = now} booted fits =
-        λ word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started rows starts_ready start_is same_ram free_is_gone.
-          source_theorem_from it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started rows starts_ready (begun_here booted fits word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started start_is same_ram free_is_gone)
+        λ word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started starts_ready start_is same_ram free_is_gone.
+          source_theorem_from it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started (mac_rows word_at host.system_calls mac_calls) starts_ready (begun_here booted fits word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started start_is same_ram free_is_gone)
 
     -- **The whole chain.** Every run from the process's first instruction: where one gets to `main`, the theorem about threads can
     -- be started there, and `threads_follow` says of the run of the words what it says at any `main`. That theorem speaks of a

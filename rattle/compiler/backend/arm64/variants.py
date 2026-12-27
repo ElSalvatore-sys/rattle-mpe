@@ -30,6 +30,9 @@ TO_MOVED = TO_MOVES + ["codegen contracts", "mir_library contracts", "lanes cont
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [
+    # The graph of a schedule (`order/lemmas/ByTurns.antt`): each load reads from a store, so no value that was never written.
+    ("a schedule's graph in which a load reads from itself", "has_source", ["arm64_order contracts"], [
+        ("order/lemmas/ByTurns.antt", "source = λ x. (conf (turn_of x)).last (location_of x (role x));", "source = λ x. x;")]),
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
     ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
@@ -975,18 +978,15 @@ mod _ (source"""),
 MAC_FOLLOWS = "darwin/lemmas/MacFollows.antt"
 MAC_ASSUMED = "darwin/specs/MacAssumed.antt"
 ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
-ITEMS_LEMMA = "../codegen/lemmas/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
 IMAGE_WRITER = "../macho/image/src/lib.rt"
 TO_END = ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 END_ALONE = ["arm64_darwin contracts"]
 END_REFUSED = [
-    # A build whose start runs recipes although no static needs one: `items` needs that it runs none.
-    ("a Mac build that may run recipes with no static to fill in", "complete", TO_END, [
-        (ITEMS_WORDS, "pub no_fills : holes ≡ [] → ids ≡ []", "pub no_fills : holes ≡ [] → ids ≡ ids"),
-        (ITEMS_LEMMA, """      no_fills = λ empty.
-          none (no_holders (subst (λ (all : List Hole). AreHolders all holders) empty are_holders));""",
-         "      no_fills = λ _. refl;")]),
+    # That a build with no static to fill in runs no recipe (`no_fills`) was asked by `items` until the end theorem took
+    # programs with tables and holes. `mac_objects` still ensures it of a build, and no theorem above asks it, so a row
+    # that weakens it shows nothing. What the start runs is guarded below: "a start that doesn't run a recipe" (`start`)
+    # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
@@ -997,8 +997,9 @@ END_REFUSED = [
         (MAC_ASSUMED, "pub stack_is_above_first_page : 4096 ≤ process.stack.start",
          "pub stack_is_above_first_page : 0 ≤ process.stack.start")]),
     ("a file that leaves out the page of dyld's table", "image_is_there", END_ALONE, [
-        (MAC_FOLLOWS, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
-         "|| false)")]),
+        (MAC_FOLLOWS, "\n              source choices address_of may_call called base) address\n              "
+         "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
+         "\n              source choices address_of may_call called base) address\n              || false)")]),
     ("a link that leaves out the first stub", "items", END_ALONE, [
         (MAC_FOLLOWS, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
@@ -1006,6 +1007,13 @@ END_REFUSED = [
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.
 END_REFUSED += [
+    # The guard of the theorem about threads (`darwin/lemmas/Guarded.antt`, `GuardedMapping.antt`): its schedules ask for the barriers.
+    ("no barrier after the mapping call, in the guard's schedule of `map_pages`", "mapping_is_called", END_ALONE, [
+        ("darwin/lemmas/GuardedMapping.antt", "linked_map = put (put map_words 12 (bl_to 48 65552)) 23 (bl_to 92 65536)",
+         "linked_map = put (put (put map_words 12 (bl_to 48 65552)) 23 (bl_to 92 65536)) 24 0xD503201F")]),
+    ("no barrier before `pthread_create`, in the guard's schedule of `spawn`", "create_is_barred", END_ALONE, [
+        ("darwin/lemmas/Guarded.antt", "linked_spawn =\n    put (", "linked_spawn =\n    put (put ("),
+        ("darwin/lemmas/Guarded.antt", "69 (bl_to 276 65568)", "69 (bl_to 276 65568)) 68 0xD503201F")]),
     # A thread's stack lies outside the main one, so no thread has room on both.
     ("a call of libSystem that needs room on the main stack and on the thread's", "assumed_holds", END_ALONE, [
         (MAC_ASSUMED, "from std.Bool use Bool, false, true, ◌||◌", "from std.Bool use Bool, false, true, ◌&&◌, ◌||◌"),
@@ -1019,7 +1027,30 @@ END_REFUSED += [
     ("a first state that already has every page mapped", "is_fresh", END_ALONE, [
         ("darwin/lemmas/ProcessExists.antt", "mapped = λ _. false;", "mapped = λ _. true;")]),
 ]
+# The tables that statics point into are built by the start, and the pointers are filled in then. A recipe that isn't
+# run, or a pointer filled in from the wrong place, is refused where the words are said; and a start that builds the
+# tables above `main`'s stack, as it did before, is refused by the theorem about the program.
+FILLS = "../runtime/src/fills.rt"
+# The words of the start are the runtime's, and each crate between it and the theorem holds a copy of them.
+START_TO_END = [f"{crate} contracts" for crate in (
+    "runtime", "hosted", "runtime_theory", "x64_linking", "arm64_loading", "arm64_witness", "arm64_theorems", "codegen",
+    "mir_library", "lanes", "mac_objects", "arm64_darwin")]
+END_REFUSED += [
+    ("a start that doesn't run a recipe", "start", RUNTIME, [
+        (FILLS, "    asm.refer(Call, Symbol::Runtime(Runtime::Table(START)));\n", "")]),
+    ("a pointer in a static filled in from the wrong table", "fill", RUNTIME, [
+        (FILLS, "asm.emit(Mov(Rcx, Mem(at(Rsi, slot))));", "asm.emit(Mov(Rcx, Mem(at(Rsi, offset))));")]),
+    ("a start that builds the tables above main's stack", "recording", START_TO_END, [
+        ("../runtime/specs/Begin.antt", "finish (put (sub_imm 4 4 16) (fill_in_pointers fresh))",
+         "finish (fill_in_pointers fresh)"),
+        ("../runtime/specs/Begin.antt", "put (sub_imm 4 4 8) made", "put (sub_imm 4 4 24) made")]),
+]
 END_CONTROLS = [
+    ("control, only a comment on what the start fills in", RUNTIME, [
+        (FILLS, "/// The tables to make before `main`.", "/// The tables that are made before `main`.")]),
+    ("control, only a comment on where main's stack ends", START_TO_END, [
+        ("../runtime/specs/Begin.antt", "-- Our own writer's file leaves the pointers in statics to the start.",
+         "-- Our writer's file leaves the pointers in statics to the start.")]),
     ("control, only a comment in the words of what a Mac build holds", TO_END, [
         (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
     ("control, only a comment on the check of the table space", ["mac_objects contracts", "mac_objects theorem"], [

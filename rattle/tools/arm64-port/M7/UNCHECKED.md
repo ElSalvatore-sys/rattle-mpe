@@ -6,25 +6,52 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 `ci_proofs.py unchecked` fails if such a crate isn't named here, or if one that is named has got its check.
 
+## Premises that the checked theorems take
+
+The theorems of the compiler's crates that are checked here, `mac_objects`' among them, take premises about hidden fields of the
+compiler's own library types: the reader of a type's private fields, and proofs that it agrees with what the type owns. They are
+about the compiler, not about the program that it compiles. Each is proved in the theorem of the crate that owns the type, and
+nobody has put these parts together on ARM64 yet: the original's verdict for the compiler does, and none is made for ARM64.
+It is M7.8's work.
+
+## Threads and Quick's and O3's code: no step of its own is missing
+
+Read from the statements, not run. A pass's `Refinement` (`codegen/optimizing/run/specs/Run.antt`) is one sequential run, with
+memory equal at calls. It is a middle step, not what is claimed of a function.
+
+- The refinement is applied under the rights that MIR has so far. `held_at`
+  (`codegen/common/interface/specs/Lowered.antt`) makes an address writable where `is_writable memory touched` holds, readable
+  where `may_read` does, and otherwise unmapped, and `explains` in `codegen/common/refinement/lemmas/Following.antt` holds for
+  any rights that include these.
+- `touched` is what MIR has accessed since it last synchronized: at a call, an atomic, a fence, a thread local or a cast from an
+  integer to a pointer. `is_writable` is the thread's own memory, or bytes that MIR has written since then, and `is_readable`
+  adds those that it has accessed, read-only blocks and the image (`refinement/function/src/Operations.antt`).
+- So the code may add a load only of a byte that MIR has accessed, and add and undo a store only where MIR has written. Another
+  thread that conflicted would race, and a verified program has no race (`refinement/function/src/Simulation.antt`).
+- The result for a function is `Simulation`, which is what `Implements` asks, for O3 and for Quick
+  (`codegen/quick/stages/specs/Stages.antt`, `RunsDirectly`). The original's `ThreadsAreCorrect`
+  (`refinement/threads/src/Theorem.antt`) takes `Implements` of each function and a safe source.
+- On ARM64 the chain is `arm64_implements` and `follows` (`compiler/backend/arm64/theorems`), then
+  `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
+
+What is missing for a Mac program is the same for all three generators: its objects are stated with macOS's table of calls and
+`arm64_implements` takes Linux's (M7.5, M7.8), and M7.4's open items.
+
 ## Passes on MIR. These come first, as they change every program
 
 | Crate | What isn't known |
 | --- | --- |
-| `mir_optimizer` | that the optimizer's own functions meet their contracts: what it inlines and specializes for O3 |
-| `rewrite` | that one run of the MIR optimizer gives what its record says |
-| `apply` | that the optimizer's functions are put in place of the crates' own only if they fit |
-| `inlined` | that an executable of the inlined program is one of the program as written |
-| `recurred` | the same after the pass on recursion |
-| `pruning`, `pruned` | that dropping what `main` can't reach is done as specified, and leaves an executable of the same program |
 | `specialized` | that an executable of the specialized program is one of the program as written |
-| `plain_atomics`, `one_thread` | that making atomics plain is only done where no thread is ever started, and leaves an executable of the same program |
+
+The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build rests on. `inlined`, `recurred`, `pruned`,
+`one_thread` and `rewrite_theory` are checked in part: their theorems that join a pass to an x86-64 executable are left out
+(`compiler/backend/arm64/quick/left_out.tsv`). What the passes keep for a Mac program is said by `mac_objects`' theorem.
 
 ## The build
 
 | Crate | What isn't known |
 | --- | --- |
 | `backend` | that the stages put together, from a program's MIR to its executable, give an executable of that program. Its statement is about an x86-64 process on Linux |
-| `rewrite_theory` | the step from the optimizer's runs to that executable |
 | `specializing` | that Quick's build of a proved program (specialize, compile, link) meets its contract |
 | `beside`, `assembled` | what a program with code from outside MIR, such as an `asm fn`, does |
 | `objects` | only that its functions meet their contracts. It serves builds with no verdict, and the original says that no theorem covers the code it writes |
@@ -47,7 +74,8 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 `arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
 from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, wait, wake and yield, and the mapping call,
-with their arguments and the room below SP (`Strict.antt`). No program meets all of its premises yet:
+with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
+the build:
 
 - **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives ten functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
@@ -60,8 +88,8 @@ with their arguments and the room below SP (`Strict.antt`). No program meets all
 - `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
   `MacLayouts`; `computes_none` only for a program with no C of its own.
 - `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
-  `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, but **nothing applies it yet to
-  `write`, `read`, wait, wake, yield or the mapping call.** No concrete host with those words is put together.
+  `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, and `CallPlaces.linked_calls_reach`
+  applies it to all eight, which the theorem about threads takes for a built program's words (`words_given.to_system`).
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
@@ -150,13 +178,13 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | --- | --- | --- |
 | the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
 | the premises `source`, `layouts` | our compiler and linker | |
-| the premises `built`, `overflows`, `panics`, `rows`, `exit`, `reports`, `has`, `imports` (the linked program; `linked_but` and `stubs` are had from them) | our compiler and linker | no program is known to meet them |
+| the premises `built`, `overflows`, `panics`, `exit`, `reports`, `has`, `imports` (the linked program; `linked_but` and `stubs` are had from them) | our compiler and linker | no program is known to meet them |
 | the premise `safe` | the user's proof | |
 | the premise `prepared` (at the run's own `main`, given `fits`) | our compiler and linker | proved for `MacLayouts`' layouts: `built_threads_from_dyld` and `built_run_from_dyld` (`Bridged.antt`) take premises on the built program instead, which no program meets yet |
 | the premise `fits` | the reader, of the run's own `main` | NOT met |
 | the premises `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
 | the premise `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
-| the premise `rows` of the run | our compiler | not applied |
+| `rows` of the run of threads | the Mac host's table (`mac_rows`) | shown. Until 27 December it asked for Linux's row of `write`, false of the Mac host, so the theorem about a built program with threads said nothing of any run |
 | the premises `start`, `parts`, `is_wide`, `ram`, `size` and the run `g`, `r`, `is_run`, `has`, `formed`, `allowed` | the run itself, under Arm's model | the theorem is of every one |
 | the premises `start_is`, `same_ram`, `free_is_gone` | whoever takes a run: which run of the words is meant (from `main`'s registers and the process's memory) | met by choosing the run |
 | the premises `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
@@ -166,12 +194,30 @@ so it's no premise. Accepted with the proof store, not from nothing.
 
 ## What the Mac's cli does between the objects and the writer (27 December)
 
-`write_mach_image` (`cli/src/steps.rt`, `#[unconfined]`) hands `macho_image::write` the program's objects and then one object
-with the stubs of `runtime::stubs::linked`, and passes the same names to the table. The theorem about a Mac program takes this as a
-premise (`written_is`): `linked` has a contract for the stubs and their names, but nothing says that the cli passes exactly these.
-It is trusted until `write_mach_image` has a contract (for M7.5's box).
+`image::image` (`cli/src/image.rt`) takes the program's objects, puts beside them one object with the stubs of
+`runtime::stubs::linked`, and has `macho_image::write` make the file. Its contract gives what the theorem about a Mac program
+takes as premises: the writer got the objects that `image` was given and these stubs (`written_is`), the file is linked from
+them (`linked_file`), and its values are bytes. The file in the contract is the value that is handed to
+`disk::write_executable`, with no conversion after it. This is checked on the x86-64 build: no script checks `cli` for
+aarch64-macos (`image.rt` has no `cfg`).
 
-The covered line also says "no" for a static with a pointer that has to be filled in at the start, for a static with the number of the
+Still trusted, read and not proved:
+
+- **The objects reach `image` as `mac_objects` gave them.** `proved::write_mach_program`, `steps::write_mach_program` and
+  `write_mach_image` are `#[unconfined]` and have no contract: an object that one of them dropped or added would not be
+  refused.
+- **What is written is that file.** `write_mach_image` hands it to `disk::write_executable` for the named file, which writes
+  a partial file and renames it. That the bytes reach the disk, and that the file that is started is still that one, is
+  trusted.
+- **The line "covered by the theorem: yes".** `note_written` prints it after that write has succeeded, from the `covered`
+  that `mac_objects` set for the same crates, `main`, limits and settings (an `-O3` build gets "no"). `mac_objects` has a
+  contract for the value; that this value and this file go with the line, and that its reader has the same file, is trusted.
+
+The original does as much on Linux: `link_inputs` is `#[unconfined]` and hands the bytes of `codegen::link_program` to
+`disk::write_executable`, and [the threat model](../../../docs/THREAT_MODEL.md) trusts the code that writes the executable
+("The driver").
+
+The covered line also says "no" for a static with the number of the
 input's and for a space for tables other than the default: the theorem of the start is of those programs only.
 
 ## The start of a Mac program
@@ -206,7 +252,14 @@ Proved, for the routines that call by name: `report` (`NamedReport.antt`), where
 answers as `IsReportServed` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
-(`program_follows`) is about a start and routines that the compiler doesn't build.
+(`program_follows`) is about a start and routines that the compiler doesn't build. So are the theorems of the programs that
+are linked with them in `arm64/darwin/lemmas` (`*Whole.antt`) and those of `arm64/theorems` that rest on `Tabled.antt`: they
+speak of programs made by hand, with an earlier runtime, and no program that the compiler builds today is one of them.
+
+`named_program_follows_at_main` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
+is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
+is defined, the theorem says nothing about a Mac for a program whose calls can fail.
 
 Left out too:
 
@@ -248,18 +301,15 @@ No script checks these, so they stay in the tables above. On 25 December 2026 th
 names what an x86-64 executable is.
 
 - `driver`, `prover`, `link_versions`: whole.
-- `rewrite`, `apply`, `folded`, `pruning`, `plain_atomics`, `mir_optimizer`: whole.
-- In part, with these modules left out: `inlined` (`Lemmas.Hosts`, `Lemmas.Theorem`), `recurred` (`Lemmas.Theorem`),
-  `one_thread` (`Lemmas.Chain`), `pruned` (`Hollowing`, `Vacating`, `Lemmas.Crates`, `Lemmas.Hollowed`, `Lemmas.Theorem`,
-  `Lemmas.Vacated`), `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`: `Copies`, `Holding`,
-  `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
-  composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
+- In part, with these modules left out: `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`:
+  `Copies`, `Holding`, `Reaching`, `Specializing`, `Theorem`). What is left out is what composes the pass with the theorem about
+  an x86-64 executable, so no chain from it to an ARM64 program follows from this.
 
 ## Programs outside the start's theorem
 
-The start's theorem (`Joining.antt`, `Composed.antt`) is stated with `IsStart [] []`: no table is made by the start. A
-program with a static that holds `&dyn Trait` is outside it (its start makes one table), and so are the statements built
-on it, `NamedBuilt.antt` among them. This is to be widened before M7.5's and M7.8's boxes are ticked. Disassembled
+An earlier form of the start's theorem (`Joining.antt`) is stated with `IsStart [] []`: no table is made by the start.
+`mac_program_follows` goes through `Composed.antt` and `Bridged.antt`, which take the ids and holes of the build, so a
+program with a static that holds `&dyn Trait` is inside it (the build says "yes"). Disassembled
 starts with no table: `println!` and a file write (built with proofs), a local `&dyn` and `thread::spawn` with `join`
 (built without proofs).
 
@@ -299,7 +349,7 @@ calls is macOS's in it.
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
   aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.
 
-## libSystem's stack (`mac_program_follows`, 27 December; unfinished)
+## libSystem's stack (`mac_program_follows`, 27 December)
 
 Assumed of Apple's code, through the choice `may_call := threads_may_call process.stack stack_of`: each function of libSystem
 that the runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack
@@ -346,9 +396,76 @@ nothing about the source.
   every failure of `report`.
 - **Anything about a Mac's page or data layout.** The source is verified for `x86_64`: 64-bit pointers, little endian, and
   pages of 4096 bytes where a Mac has 16384 (see "What a macOS verdict says that isn't macOS").
-- **That the file on disk is the program of the statement.** Trusted: that the command line tool hands the linker exactly
-  the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
-  and started is the `file` of the statement.
+- **That the file on disk is the program of the statement.** The contract of `image::image` covers from the objects that it is given to
+  the exact bytes that are handed to `disk::write_executable` (`written_is`, see "What the Mac's cli does"). Trusted: the thin
+  unconfined driver code that passes the build's objects on to it, writes the file and prints the line, as the original's
+  `link_inputs` is on Linux (`docs/THREAT_MODEL.md`, "The driver"), and that what is on disk and started is that file.
+
+## Assumed of macOS's kernel: the mapping call's address comes after its mapping (27 December)
+
+`in_the_call` (`order/specs/Graph.antt`) orders, besides two neighbouring steps of one call, the mapping call's update of the table and
+its write of the address two steps later. It is from reading XNU's source (`main` on 2026-12-27; the shipping kernel may differ), not
+Apple's promise: `_kernelrpc_mach_vm_map_trap` (`osfmk/ipc/mach_kernelrpc.c`) copies the address out only after
+`mach_vm_map_external` succeeded; `vm_map_enter` (`osfmk/vm/vm_map.c`) inserts the entry between `vm_map_lock` and `vm_map_unlock`;
+the exclusive lock (`osfmk/kern/lock_rw.c`) is taken with acquire and given back with release; `vm_fault_internal`
+(`osfmk/vm/vm_fault.c`) takes it as a reader before it looks the address up. The release alone doesn't order the `copyout` after the
+insertion. But a CPU that has read the address and uses the page faults and takes the lock after the mapper's acquire, so after its
+unlock: the address can't be used before the mapping is seen. **That rests on a newly mapped page having no old translation on any
+CPU.** Not read: arm64's expansion of those memory orders, and the fast paths before `vm_fault`.
+
+## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
+
+- **Assumed of the run of the words, in both halves (finite and endless): nobody jumps into the middle of the `spawn`
+  routine.** That is `to_call` (a thread at the stub of `pthread_create` came from the BL of `spawn`) and `to_link`
+  (a thread at that BL came from the `DMB ISH` before it). True of the code that is linked, proved of no run.
+- A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
+  call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
+  join reads memory written before that. That the thread is gone isn't said.
+- Among the calls without a stand-in are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may
+  hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
+- Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
+  does what `std`'s `join` says.
+- The memory model is our own rendering of Arm's rules, and is trusted.
+- `words_are`, beside the theorem in `MacFollows.antt`, says that the words that it speaks of (`word_at`) are the built
+  program's.
+- Nothing is said of what is written or of the exit status (M7.8).
+- No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
+  shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
+
+## The guard: the premises inside the theorem about threads can be met (27 December)
+
+The theorem has three times had a premise inside its conclusion that no real run could meet, so it said nothing of those runs.
+The guard is against that.
+
+What it shows:
+
+- **Any schedule of turns is a run of the words** (`arm64/order/lemmas/ByTurns.antt`): a graph, a run, events, formed and
+  allowed.
+- **`guard_turns` (`arm64/darwin/lemmas/AtMainThreads.antt`) meets every premise of the finite part**, at the first state at
+  `main` and of the words that the theorem gives there, for each schedule that meets the conditions below. `there_is_ram`
+  shows a memory as asked. The first thread's stack is shown to be one a thread can begin on.
+- **The conditions aren't empty for the runtime's words.** `Guarded.antt`: `spawn` maps, writes and starts a thread, both
+  take steps, and `unmap_pages` calls `munmap`. `GuardedMapping.antt`: the three steps of the mapping call and a step after
+  its barrier. Without the barrier after the mapping call, or before `pthread_create`, they're refused.
+
+The conditions, left to whoever gives a schedule:
+
+1. `Turns`: each word that a turn is at is known, an ordered access is below the limit, only started threads take turns, and
+   each start gives a new number.
+2. `IsCompiled`: whoever is at a call that touches memory came to it over the call's barrier.
+3. A thread at a place with the word of `pthread_create` came over `DMB ISH` and BL.
+4. Stacks that a thread can begin on for the threads, and a limit above the table.
+
+What it doesn't show:
+
+- **The two schedules are over the runtime's words as data**, not over the words of a built program, and their registers,
+  memory and kernel's answers are chosen. No schedule of a built program with at least one step is shown to meet the
+  conditions: not even one turn of `main`, since nothing says here what `main`'s first word is. The empty schedule says
+  nothing.
+- The stubs' words and addresses in them are chosen, and the BLs are filled in by hand.
+- `guard_turns` takes `HasRoom` from `MayCall` as a premise, as the theorem's own proof does (`Bridged.antt`).
+- **It covers finite runs only:** the premises of the endless part have no guard. Nothing about which runs a real Mac has.
+- `LDAR`, `STLR` and the updates aren't asked to be aligned.
 
 ## The premises of `mac_program_follows` about the process can hold (27 December)
 

@@ -31,8 +31,8 @@ functions of `runtime` and of the tables also write what their specifications as
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
 its MIR says, in an image of less than 2 GiB. That is the file of the linker for Linux, and it says nothing about the process.
 
-**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that `--compact`, or O3 without
-`--proved-quick`, writes what its MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). Those two use the
+**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that `--compact` or
+`--quick-arm64` writes what its MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). The two options use the
 older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
@@ -167,15 +167,17 @@ modules of the other crates in `THEOREMS` are checked. Of the crates that only p
 | `linux` and `runtime_theory`: the modules in the first table | What that table says | **Yes, for the whole program** |
 | `x64_linking`: the 2 modules above | The other 27, `arm64_loading` and `arm64_theorems`, about each function of a program that `codegen` links | **Yes, for the whole program** |
 | `codegen`: `AnyClaim` | Nothing | **Yes, for the whole program** |
-| `folded`: `Crates`, `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | Nothing. That the pass folds only what it may is proved | **Yes, for the whole program** |
+| `folded`: `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | `Crates`, about the program's crates. That the pass folds only what it may is proved | **Yes, for the whole program** |
+| `inlined`: `Hosts`, `Theorem`. `recurred`: `Theorem`. `one_thread`: `Chain`. `pruned`: `Crates`, `Hollowed`, `Theorem`, `Vacated`, `Hollowing`, `Vacating`. `rewrite_theory`: `Declaring`, `Joining`. All join a pass to a process of x86's Linux | For a Mac's `-O3` build, `rewrite_theory`'s `Joined` and `Passed` and `optimizing_mir`, which `mac_objects`' theorem uses | No. Quick's own build of a program doesn't run these passes |
 
 So each function that Quick compiles has a proof down to its words. Three crates then make a program of them: `specializing`, which also
 picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are
 about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
 the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
 
-The theorems of `flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat` also have premises about hidden fields of library types. A
-program's verdict supplies such premises. There is none for the compiler on ARM64, so here they are assumed.
+The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
+compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them
+together. There is none for the compiler on ARM64, so here they are assumed.
 
 ### What O3 leaves out
 
@@ -456,7 +458,8 @@ compiler's:
 - **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
-  exit. `darwin/` has one for its own small programs only.
+  exit. `darwin/` has one for its own small programs only. A Mac's `-O3` build folds too: there folding is one of the passes of
+  which `mac_objects` says that the program that they made may stand in for the verified one.
 - **`with_hosted_macos_runtime` in `codegen`.** It adds the runtime to a Mac program that calls C and has no contract.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs

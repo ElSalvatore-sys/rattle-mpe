@@ -15,14 +15,17 @@ ghost { from std.List use map };
 
 use crate::ids::Ids;
 use crate::{bodies, config, notes};
-use backend::{Built, Config, Program, Retry};
+use backend::{Built, Config, Program, Retry, Scope};
 use chosen::Chosen;
 use cli::arguments::{Arguments, Level};
 use cli::{disk, messages, mir_file, steps};
-use codegen::{BuildError, NoBackend};
-use object::Rope;
+use codegen::{BuildError, NoBackend, Unit};
+use o3_worker::Worker;
+use mir_library::Bodies;
+use object::{Object, Rope};
 use pool::Pool;
 use prover::Verdict;
+use rewrite::Rewrite;
 use runtime::RuntimeConfig;
 use std::fs::File;
 use std::io;
@@ -102,11 +105,14 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
     disk::write(arguments.output, &file)
 }
 
-/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source, with `mac_objects`: the objects that it
-/// hands to the writer hold the verified crates. There is no pass on the MIR. The baseline generator writes the code, or
-/// with -O3 each function gets O3's, Quick's or the baseline's, in that order. With no `--native-object` the writer is
-/// `macho_image`, which proves what the file holds; no theorem says yet that the process does as the MIR says, so that
-/// is trusted.
+/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source. With --baseline, `mac_objects`: the baseline
+/// generator writes the code. With -O3, `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's,
+/// Quick's or the baseline's code, in that order. The theorems of both say what the objects that they return hold. `image`'s
+/// contract covers from the objects that it is given to the bytes handed to `disk::write_executable`; the unconfined driver
+/// code that passes these objects on to it, writes the file and prints the line is trusted. A failure is tried again with
+/// less, as `Config::give_up` says, like a build for Linux. With no `--native-object` the writer is `macho_image`, which
+/// proves what the file holds. That the process does as the MIR says is a theorem only where the build's line says "yes";
+/// elsewhere it is trusted.
 #[never_panics]
 #[unconfined]
 pub fn write_mach_program(
@@ -119,39 +125,106 @@ pub fn write_mach_program(
     if !verdict.assembly().is_empty() {
         return Err(String::from("error: an `asm fn` is x86-64 code, so a program for aarch64-macos can't have one"));
     }
-    // The generators take no hints here. Reading the files refuses those that were built with other limits, as the
-    // verdict for Linux does.
-    bodies::read_all(&arguments.bodies, verdict.limits())?;
+    // Reading the files refuses those that were built with other limits, as the verdict for Linux does.
+    let hints = bodies::read_all(&arguments.bodies, verdict.limits())?;
     let mut covered = Ok(());
     let objects = if let Level::O3 = arguments.level() {
-        let workers = config::workers(arguments, config::of_whole_build(arguments), pool)?;
-        let mut backends = Chosen::several(workers);
-        let objects = mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut backends, &mut covered, pool);
-        if arguments.wants_notes() {
-            let (o3, quick, baseline) = counts_of(&backends);
-            note_generators(o3, quick, baseline);
-        }
-        objects
+        optimized_objects(arguments, verdict, &hints, &mut covered, sizes, pool)?
     } else {
         let mut none: Vec<NoBackend> = Vec::new();
         mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut none, &mut covered, pool)
     };
-    if objects.is_ok() {
-        note_covered(&covered);
+    // The theorem about a program's run wants the verdict and the objects of one program. With -O3 the objects are of the
+    // passes' MIR, so it takes no such build, whatever `covered` says of that MIR.
+    if let Level::O3 = arguments.level() {
+        covered = Err(b"the theorem about a program's run doesn't cover -O3 builds yet".to_vec());
     }
     ids.with_own()?;
-    steps::write_mach_program(arguments, worded(arguments, objects)?, true, pool)
+    steps::write_mach_program(arguments, worded(arguments, objects)?, true, Some(&covered), pool)
 }
 
-/// Only prints the answer, which `mac_objects` says the meaning of.
+/// The objects of an -O3 build, after as many tries as it takes. The notes are of the last try.
 #[never_panics]
 #[unconfined]
-fn note_covered(covered: &Result<(), Vec<u8>>) {
-    let line = match covered {
-        Ok(()) => String::from("macOS calls covered by the theorem: yes"),
-        Err(first) => format!("macOS calls covered by the theorem: no: {}", String::from_utf8_lossy(first)),
+fn optimized_objects(
+    arguments: &Arguments<'_>,
+    verdict: &Verdict,
+    hints: &[Bodies],
+    covered: &mut Result<(), Vec<u8>>,
+    sizes: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Result<Vec<Object>, BuildError>, String> {
+    let mut config = config::of_whole_build(arguments).for_mac_objects();
+    let workers = config::workers(arguments, config, pool)?;
+    let profile = Worker::profile_of(&workers);
+    let mut backends = Chosen::several(workers);
+    let mut retries = Vec::new();
+    let fails = test_only_failed_tries();
+    let (outcome, before) = loop {
+        let before = counts_of(&backends);
+        let Some(optimizer) = config.optimizer_mut() else {
+            return Err(String::from("error: -O3 has no MIR optimizer"));
+        };
+        let outcome = if retries.len() < fails {
+            // For a test: this try counts as failed without being made. Any error will do here, and the notes show this one.
+            Err(BuildError::NoNamedCalls)
+        } else {
+            mac_optimized::optimized_mac_objects(
+                verdict.crates(),
+                hints,
+                verdict.main(),
+                verdict.limits(),
+                sizes,
+                matches!(optimizer.scope, Scope::WholeProgram),
+                optimizer.rewrites,
+                &mut optimizer.removes_atomics,
+                &profile,
+                &mut backends,
+                covered,
+                pool,
+            )
+        };
+        match outcome {
+            Ok(it) => break (Ok(it), before),
+            Err(error) => match config.give_up(&error) {
+                Some(without) => retries.push(Retry { without, error }),
+                None => break (Err(error), before),
+            },
+        }
     };
-    let _ = disk::note(&line);
+    if arguments.refuses_fallback {
+        check_optimized(&retries)?;
+    }
+    notes::of_retries(&retries)?;
+    if arguments.wants_notes() {
+        let (after, earlier) = (counts_of(&backends), before);
+        note_generators(
+            after.0.saturating_sub(earlier.0),
+            after.1.saturating_sub(earlier.1),
+            after.2.saturating_sub(earlier.2),
+        );
+        if let Ok(it) = &outcome {
+            note_passes(rewritten_in(&it.runs), functions_in(verdict.crates()), functions_in(&it.units));
+        }
+    }
+    Ok(outcome.map(|it| it.objects))
+}
+
+/// Only for tests (tests/rattle-mac/prove.sh, case `o3`): no small program makes a try of a Mac's -O3 build fail. With
+/// RATTLE_TEST_ONLY_FAILED_TRIES=1, 2 or 3 in the environment, that many of the first tries count as failed, so that the
+/// build is made again with fewer optimizations. It only takes optimizations away: the objects that a later try
+/// returns come from the same checked function, with the same contract. A note says so in each such build.
+#[never_panics]
+#[unconfined]
+fn test_only_failed_tries() -> usize {
+    let tries = match std::env::var("RATTLE_TEST_ONLY_FAILED_TRIES").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        Ok("3") => 3,
+        _ => return 0,
+    };
+    let _ = disk::note("test: RATTLE_TEST_ONLY_FAILED_TRIES is set, so the first tries count as failed");
+    tries
 }
 
 #[never_panics]
@@ -164,6 +237,31 @@ fn counts_of(backends: &[Chosen]) -> (usize, usize, usize) {
         baseline = baseline.saturating_add(c);
     }
     (o3, quick, baseline)
+}
+
+#[never_panics]
+fn rewritten_in(runs: &[Rewrite]) -> usize {
+    let mut all = 0usize;
+    for run in runs {
+        all = all.saturating_add(run.changed().len());
+    }
+    all
+}
+
+#[never_panics]
+fn functions_in(units: &[Unit]) -> usize {
+    let mut all = 0usize;
+    for unit in units {
+        all = all.saturating_add(unit.functions().len());
+    }
+    all
+}
+
+/// What the passes over MIR did.
+#[never_panics]
+#[unconfined]
+fn note_passes(rewritten: usize, before: usize, after: usize) {
+    let _ = disk::note(&format!("passes: the optimizer rewrote {rewritten} functions; {before} functions before, {after} after"));
 }
 
 /// Only prints the counts. It takes them as values and returns nothing, so neither the objects nor the verdict depend on

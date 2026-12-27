@@ -232,7 +232,7 @@ if [ "$quick" = 1 ] || [ "$native_o3" = 1 ]; then
   exit 0
 fi
 
-if [ $check = 1 ] || [ "$n_rust" -gt 0 ] || grep -rlqs 'extern "Rust"' $(q 'print(" ".join(__import__("os").path.dirname(r["root"]) for r in p["rattle"] if not r["library"]))'); then
+if [ $check = 1 ] || [ "$n_rust" -gt 0 ] || grep -rlqs -D skip 'extern "Rust"' $(q 'print(" ".join(__import__("os").path.dirname(r["root"]) for r in p["rattle"] if not r["library"]))'); then
   # The oldest macOS that a rustc's standard library is built for: rustup's says 11.0, Homebrew's the system it's on.
   rust_oldest() {
     otool -l "$("$1" --print sysroot)"/lib/rustlib/aarch64-apple-darwin/lib/libcore-*.rlib 2>/dev/null |
@@ -267,7 +267,7 @@ fi
 # The driver gets the Rattle crates only, as `NAME=FOLDER,DEPENDENCY...` with the library's left out; Rust and C
 # crates are never proved. It compiles the Rattle crates itself. selfbuild's store is not used under --prove.
 rust_importers=$(for r in $(q 'print(" ".join(r["root"] for r in p["rattle"] if not r["library"]))'); do
-  grep -rlqs 'extern "Rust"' "$(dirname "$r")" && echo "$r"; done)
+  grep -rlqs -D skip 'extern "Rust"' "$(dirname "$r")" && echo "$r"; done)
 proved_objects=
 if [ $prove = 1 ]; then
   fail_prove() { echo "error: --prove: $*" >&2; exit 5; }
@@ -531,7 +531,7 @@ shimmed=()
 mkdir -p "$work/rust"
 for name in $(q 'print(" ".join(r["name"] for r in p["rattle"] if not r["library"]))'); do
   root=$(q "print(next(r for r in p['rattle'] if r['name'] == '$name')['root'])")
-  grep -rlqs 'extern "Rust"' "$(dirname "$root")" || continue
+  grep -rlqs -D skip 'extern "Rust"' "$(dirname "$root")" || continue
   opts=(); while IFS= read -r line; do opts+=("$line"); done < <(deps_options "$name")
   "$RATTLE_BIN" shims --library-crates $LIBS --crate-name "$name" --target aarch64-macos ${opts[@]+"${opts[@]}"} \
     --output "$work/rust/$name.shims.rs" "$root" > "$work/rust/$name.shims.log" 2>&1 ||
@@ -765,6 +765,18 @@ while read -r half symbol from; do
   halves+=("$mac/${half%.c}.o")
   say "C half: $half, asked for by $symbol in $from"
 done <<< "$halves_need"
+# A linked half's calls go to a definition of the program's, if it has one of that name. The link refuses the names that
+# the runtime calls from its own code; these are the ones that only the C halves call, as the objects say. A program may
+# have an allocator of its own, as C allows.
+if [ ${#halves[@]} != 0 ]; then
+  nm -gUj "$linked" > "$work/halves-defined.txt" && nm -uj "${halves[@]}" > "$work/halves-called.txt" ||
+    die "nm could not read the objects"
+  taken=$(grep -Fx -f "$work/halves-defined.txt" "$work/halves-called.txt" | grep -vx -e _malloc -e _free | head -1)
+  if [ -n "$taken" ]; then
+    echo "error: the program defines \`${taken#_}\`, a function of libSystem that the Mac runtime calls; give it another name" >&2
+    exit 1
+  fi
+fi
 if [ $self_link = 0 ]; then
   ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")

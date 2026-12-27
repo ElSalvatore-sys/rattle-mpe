@@ -120,7 +120,7 @@ THEOREMS = {
     "mir_library": ["its functions meet their contracts"],
     "lanes": ["its functions meet their contracts"],
     "mac_objects": ["its functions meet their contracts"],
-    "arm64_darwin": ["prepared_at_main", "built_run_from_dyld", "built_threads_from_dyld", "safe_at_any_size", "followed_at", "built_run_from_mac_launch", "built_threads_from_mac_launch", "endless_follows", "at_least_a_page", "size_in_range", "ran_is_launched", "keeps_at_any_size", "built_at_size", "linked_built", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "has_stubs_allowing", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_named_vectored", "does_named_send", "does_named_receive", "endless_theorem", "built_fair_run_from_mac_launch", "some_behavior", "darwin_extends", "assumed_extends", "behaves_extends", "unbounded_assumes_false"],
+    "arm64_darwin": ["prepared_at_main", "built_run_from_dyld", "built_threads_from_dyld", "safe_at_any_size", "followed_at", "built_run_from_mac_launch", "built_threads_from_mac_launch", "endless_follows", "mac_threads_follow", "words_are", "spawn_from_run", "guard_turns", "at_least_a_page", "size_in_range", "ran_is_launched", "keeps_at_any_size", "built_at_size", "linked_built", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "has_stubs_allowing", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_named_vectored", "does_named_send", "does_named_receive", "endless_theorem", "built_fair_run_from_mac_launch", "mac_program_follows", "mac_fair_program_follows", "theorem_applies", "fair_theorem_applies", "threads_theorem_applies", "covered_keeps", "some_behavior", "darwin_extends", "assumed_extends", "behaves_extends", "unbounded_assumes_false"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -631,13 +631,38 @@ def counts(tree, name, said, claim=None):
     print(f"    {it.place}, {it.claim}: {it.reason}", flush=True)
 
 
+def crate_of(file):
+    """The crate that a file of a wrong variant is in, or None."""
+    path = os.path.normpath(file.removeprefix("over/") if file.startswith("over/") else A + file)
+    return max((c for c in CRATES if path.startswith(CRATES[c][0] + "/")), key=lambda c: len(CRATES[c][0]), default=None)
+
+
+def remade(files, target):
+    """The crates that a run up to `target` has to make again after an edit of these files: each from an edited one up. A
+    run that leaves one out reads what was made before the edit."""
+    edited = {crate_of(f) for f in files}
+    found = [c for c in [*below(target), target] if c in edited or edited & set(below(c))]
+    if not found: raise Surprise(f"no crate that a run of {target} reads has {', '.join(files)}")
+    return found
+
+
+def remake(wrong, files, target, name):
+    """Makes again what `remade` says, and gives how `target`'s contracts ended and what was said."""
+    for crate in remade(files, target):
+        rt = any(f.endswith(".rt") and crate_of(f) == crate for f in files)
+        if rt: wrong.interface(crate)
+        code, said = wrong.contracts(crate)
+        if crate == target: return code, said
+        if code: raise Surprise(f"{name}: refused before `{target}`, by {crate}:\n{said[:3000]}")
+        if rt: wrong.theorem(crate)
+
+
 def unproved_bodies(edits, steps):
     """What is wrong with steps that don't prove the functions of a changed .rt file: `contracts` proves none, so a change to a body or a clause
     passes it, and a control would show nothing."""
     for file, *_ in edits:
         if not file.endswith(".rt"): continue
-        path = os.path.normpath(file.removeprefix("over/") if file.startswith("over/") else A + file)
-        crate = next((c for c, its in CRATES.items() if path.startswith(its[0] + "/")), None)
+        crate = crate_of(file)
         if f"{crate} theorem" not in steps: return f"{file} is changed, and `{crate} theorem` isn't among the steps: {', '.join(steps)}"
 
 
@@ -1390,8 +1415,10 @@ WRONG_CODE = [
 
 # What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
 WRONG_MACOS = [
-    ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x10000282, 0xD5033BBF, 0,", "0x10000282, 0xD503201F, 0,")], "ThreadBarriers"),
-    ("no barrier at the new thread's start", "darwin/lemmas/Child.antt", [("child_words = [ 0xD5033BBF,", "child_words = [ 0xD503201F,")], "ThreadBarriers"),
+    ("Linux's row for `write` is asked of the Mac's host", "darwin/lemmas/Replying.antt", [('→ system_calls "write" ≡ some mac_write)', '→ system_calls "write" ≡ some (call_of write_row))')], "Replying"),
+    ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x100002A2, 0xD5033BBF, 0,", "0x100002A2, 0xD503201F, 0,")], "ThreadBarriers"),
+    ("no barrier before the `munmap` of a start that failed", "darwin/lemmas/Spawning.antt", [("0xA97E0660, 0xD5033BBF, 0,", "0xA97E0660, 0xD503201F, 0,")], "ThreadBarriers"),
+    ("no barrier at the new thread's start", "darwin/lemmas/Child.antt", [("child_words = [\n    0xD5033BBF,", "child_words = [\n    0xD503201F,")], "ThreadBarriers"),
     ("only a comment in `Chosen`", "darwin/lemmas/Chosen.antt", [("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("an import may change X19", "theorems/lemmas/InProcess.antt", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "Answers"),
     ("the looser kernel may give an answer of another form", "darwin/lemmas/Loosest.antt", [
@@ -1527,9 +1554,7 @@ def wrong_macos(tree, proof):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at, wrong = changed(tree, file, edits), Proof(tree, keep)
-        code, said = wrong.contracts("arm64_theorems") if file.startswith("theorems/") else (0, "")
-        if code: raise Surprise(f"{name}: refused before `arm64_darwin`:\n{said[:3000]}")
-        code, said = wrong.contracts("arm64_darwin")
+        code, said = remake(wrong, [file], "arm64_darwin", name)
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
@@ -1558,9 +1583,7 @@ def wrong_programs(tree, proof):
             if old not in text: raise Surprise(f"{file} has no: {old}")
             text = text.replace(old, new)
         os.remove(at); open(at, "w").write(text)
-        code, said = wrong.contracts("arm64_theorems") if file == RUNS else (0, "")
-        if code: raise Surprise(f"{name}: refused before `codegen`:\n{said[:3000]}")
-        code, said = wrong.contracts("codegen")
+        code, said = remake(wrong, [file], "codegen", name)
         back(at, file)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")

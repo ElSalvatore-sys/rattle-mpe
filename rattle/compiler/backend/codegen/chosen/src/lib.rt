@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Which generator compiles a function, for a build that optimizes: O3, then Quick for what O3 declines, then the baseline for
-//! what Quick declines too. The contract of `ProvedBackend` is all that's said of the code, whoever made it.
+//! what Quick declines too. A function that O3 declines for want of words is offered to it once more with the vectorizer
+//! off. The contract of `ProvedBackend` is all that's said of the code, whoever made it.
 
 #![targets("x86_64-linux", "aarch64-macos")]
 #![total(derives)]
@@ -31,6 +32,8 @@ pub struct Chosen {
     worker: Worker,
     quick: Quick,
     last: By,
+    /// Why O3 declined the last function with the vectorizer on, if it then compiled it with the vectorizer off.
+    without_words: Option<Cause>,
     from_o3: usize,
     from_quick: usize,
     from_baseline: usize,
@@ -42,6 +45,7 @@ impl Chosen {
             worker,
             quick: Quick::new(),
             last: By::O3,
+            without_words: None,
             from_o3: 0,
             from_quick: 0,
             from_baseline: 0,
@@ -74,7 +78,11 @@ impl Chosen {
 
     /// What the function that O3 has just compiled lost in `simplify`, and why.
     pub fn unsimplified(&self) -> Option<(Loss, Cause)> {
-        self.worker.unsimplified()
+        if let Some(cause) = self.without_words {
+            Some((Loss::PartlySimplified, cause))
+        } else {
+            self.worker.unsimplified()
+        }
     }
 
     pub fn into_worker(self) -> Worker {
@@ -91,7 +99,20 @@ impl ProvedBackend for Chosen {
         layouts: &'a Layouts<'a>,
         signatures: &'a Signatures<'a>,
     ) -> Option<Compiled> {
-        match self.worker.compile(id, function, layouts, signatures) {
+        let mut without_words = None;
+        let mut outcome = self.worker.compile(id, function, layouts, signatures);
+        if let Err(declined) = outcome {
+            let cause = self.worker.cause_of(declined);
+            if self.worker.lacks_words(declined) {
+                let scalar = self.worker.compile_without_vectors(id, function, layouts, signatures);
+                if scalar.is_ok() {
+                    without_words = Some(cause);
+                    outcome = scalar;
+                }
+            }
+        }
+        self.without_words = without_words;
+        match outcome {
             Ok(compiled) => {
                 self.from_o3 = self.from_o3.saturating_add(1);
                 self.last = By::O3;
