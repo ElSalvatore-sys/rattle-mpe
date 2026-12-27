@@ -95,7 +95,7 @@ threads that the baseline builds, with [limits](rattle/docs/STATUS.md).
   - [x] **M7.3** Registers and calls between compiled functions; calls to and from C are M7.6
   - [ ] **M7.4** Memory and threads
   - [ ] **M7.5** Linking
-  - [ ] **M7.6** macOS and C
+  - [ ] **M7.6** macOS and C, linking in C included
   - [ ] **M7.7** Quick and O3 optimizations
   - [ ] **M7.8** The whole chain, in one theorem
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac

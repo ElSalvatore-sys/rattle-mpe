@@ -502,10 +502,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     data words among the code, relocations that Apple's `ld` fills in, the ELF linker and relinking, routines written by hand, and C.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
-    Open: `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract. Such a
-    program is linked with C objects, by our other writer or Apple's `ld`, which have no theorem. The original's theorem about a
-    program with foreign code is about its MIR alone and trusts the linker
-    ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
+    Programs that link in C: M7.6 (moved there 27 December 2026).
     **What `macho_image` writes.** `write` ensures [`IsLinked`](../compiler/backend/macho/image/specs/Image.antt) of every file that it
     returns: `link`'s layout with 16 KiB pages, its relocations filled in, every branch reaching its target, and the file byte for
     byte. It has no count of pointers, and no size limit but 128 MiB of code, 4 KiB of thread locals and 4 GiB of file. An earlier
@@ -519,12 +516,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     theorem's: `are_bytes`, that the file's values are bytes, which `image::image` ensures of the file it makes, and `is_small`,
     that the file ends below 2^46 - 2^32 - 4096, which every process that the theorem takes gives
     (`ProcessExists.is_asked`).
-    Open too: **no theorem of a whole program covers every program that the Mac compiler accepts.** Outside `mac_program_follows`:
+    **The theorem's scope: no theorem of a whole program covers every program that the Mac compiler accepts.** Outside `mac_program_follows`:
     - programs that start threads (M7.4, M7.8);
     - programs with a static with the number of the input's or another space for tables than the default;
     - programs with more than 128 MiB of code, which our other writer takes with a note that no theorem covers the file (the
       original has no such bound), and verified programs with more than 4 KiB of thread locals, which are refused;
-    - programs with C (above), and Quick's and O3's builds (M7.7).
+    - programs that link in C (M7.6), and Quick's and O3's builds (M7.7).
 
     The contract of the command line tool's `image` covers from the objects that it is given to the exact bytes that are
     handed to `disk::write_executable` (the premise `written_is` and the linked file); it is checked on the x86-64 build.
@@ -578,6 +575,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
+    Moved here from M7.5:
+    - [ ] **Programs that link in C.** `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract. Such a
+      program is linked with C objects, by our other writer or Apple's `ld`, which have no theorem. The original's theorem about a
+      program with foreign code is about its MIR alone and trusts the linker
+      ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
     Moved here from M7.4:
     - [ ] System calls other than those that have words. The theorem of threads follows each thread only up to its next call of
       libSystem, sleep, the clock and files among them.
