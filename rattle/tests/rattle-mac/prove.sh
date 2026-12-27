@@ -15,6 +15,8 @@
 #   o3   one crate without std, built with -O3 and without: both exit with the same status, and the verdict's notes
 #        count at least one function from each of O3, Quick and the baseline generator, and say that the passes over
 #        MIR rewrote functions and left fewer of them. The program has a function that takes more words than O3 passes in a call.
+#        Then tries are made to fail (RATTLE_TEST_ONLY_FAILED_TRIES): the program that is made with fewer optimizations
+#        has its verdict and the same exit status, and `--no-fallback`, or no try left, gives no program.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
 #        `Hello, world!`; with RATTLE_SHIM_LOG=2, neither makes a call through the runtime's shim.
 #   c    the same crates and a C file that they don't call (prove-c.crates): the driver stops before the link
@@ -34,7 +36,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
-[ $# -ge 1 ] || { sed -n '5,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 work=$1; shift
 # Without CASEs, `locals` is left out and said to be open.
 open=0; [ $# -gt 0 ] || open=1
@@ -160,6 +162,33 @@ END
     read -r rewritten before after < <(echo "$line" | sed -nE 's/.* rewrote ([0-9]+) functions; ([0-9]+) functions before, ([0-9]+) after.*/\1 \2 \3/p')
     [ "${rewritten:-0}" -gt 0 ] && [ "${after:-0}" -gt 0 ] && [ "$after" -lt "${before:-0}" ]
     check o3/passes $? "$line"
+    # A build whose first tries fail is made again with fewer optimizations. No small program makes a try fail, so
+    # RATTLE_TEST_ONLY_FAILED_TRIES does (compiler/cli/rattle/src/proved.rt). The program still has its verdict and
+    # runs as before. With `--no-fallback`, and when no try is left, there is no program.
+    for tries in 1 2 3 no-fallback; do
+      number=$tries more=
+      [ $tries != no-fallback ] || number=1 more=--no-fallback
+      # shellcheck disable=SC2086
+      RATTLE_TEST_ONLY_FAILED_TRIES=$number "$driver" -O3 $more --notes --rattle "$RATTLE_BIN" --work "$d/work-O3" \
+        ${RATTLE_PROVE_ARGS:-} --output "$d/app-failed-$tries" app="$d/app.rt",core > "$d/failed-$tries.log" 2>&1
+      st=$?
+      log=$d/failed-$tries.log
+      case $tries in
+        1 | 2)
+          [ $st = 0 ] && grep -q 'the verdict holds' "$log" && [ "$(run "$d/app-failed-$tries")" = "$b" ] &&
+            grep -q 'a try failed, so atomic operations stay atomic' "$log"
+          check o3/failed-$tries $? "the driver with $tries failed tries ($log)"
+          ;;
+        *)
+          [ $st != 0 ] && [ ! -e "$d/app-failed-$tries" ]
+          check o3/failed-$tries $? "exit $st, and no program ($log)"
+          ;;
+      esac
+    done
+    grep -q 'passes: the optimizer rewrote 0 functions' "$d/failed-2.log"
+    check o3/failed-2-passes $? "$(grep -o 'passes: .*' "$d/failed-2.log")"
+    grep -qF -- '`--no-fallback` allows no other' "$d/failed-no-fallback.log"
+    check o3/failed-says $? "the refusal names --no-fallback ($d/failed-no-fallback.log)"
     ;;
   std)
     d=$work/std
