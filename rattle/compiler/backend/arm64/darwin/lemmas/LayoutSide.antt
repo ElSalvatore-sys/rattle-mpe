@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A main stack above the program, and where `dyld`'s own stack is** (`mac_program_follows`'s `base` and
+-- `readable_is_low`). Both use what `dyld` is assumed to do: its stack is above the first page, and the program is in
+-- the lower half of the lower half.
+
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.arm64_darwin.specs.Dyld use user_end
+use Rattle.arm64_darwin.specs.Dyld
+from Rattle.arm64_darwin.specs.Lemmas.MacLayouts use Place, copy_of
+from native.Bool use ltb
+from Rattle.arm64_darwin.specs.Lemmas.Stacking use copy_room
+from Rattle.arm64_darwin.specs.Writing use file_of
+from Rattle.arm64_loading.specs.Image use Image, address_in
+from Rattle.arm64_loading.specs.Started use CanStart
+from Rattle.base.specs.Text use Bytes
+from Rattle.object.specs.Object use Object
+from Rattle.object.types use symbol-Marker as Markers, symbol-Symbol as Symbol, LocalsEnd
+from Rattle.runtime_theory.specs.Lemmas.Copying use copy_bytes, list_bytes, text_bytes
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Options use all
+from RattleLinuxInputs.Inputs use input_bytes, is_string, terminated, Inputs, linux_loader
+from native.List use length, length-append
+from std.Bool use Bool, true, false, false≢true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ## `dyld`'s stack is in the lower half, above the first page
+
+pub readable_is_low : {file : Bytes} {process : Dyld.Process}
+    → Dyld.IsLoaded (file_of file) process
+    → 4096 ≤ process.stack.start
+    → (address : ℕ) → in_range process.stack address ≡ true
+    → (4096 ≤ address) × (address + 4096 < 2 ^ 47)
+readable_is_low {process = process} loaded above address inside =
+    let (_, _, _, _, _, under, _) = loaded.has_stack in
+    let below : address < end_of process.stack = grind_qf only (inside) in
+    let from : process.stack.start ≤ address = grind_qf only (inside) in
+    (omega only (above, from), grind_qf only (below, under))
+
+-- ## The launch's strings are short
+
+both_true : (first second : Bool) → (first && second) ≡ true → (first ≡ true) × (second ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false never = absurd (false≢true never)
+both_true false _ never = absurd (false≢true never)
+
+terminated_length : (texts : List (List ℕ)) → length (terminated texts) ≡ text_bytes texts
+terminated_length [] = refl
+terminated_length (text ∷ rest) =
+    length-append text (0 ∷ terminated rest)
+    ∙ ap (λ (n : ℕ). length text + suc n) (terminated_length rest)
+    ∙ omega
+
+count_in_bytes : (texts : List (List ℕ)) → length texts ≤ text_bytes texts
+count_in_bytes [] = omega
+count_in_bytes (_ ∷ rest) = omega only (count_in_bytes rest)
+
+copy_is_small : (arguments variables : List (List ℕ))
+    → text_bytes arguments + text_bytes variables < 2 ^ 31
+    → copy_of arguments variables ≤ 2 ^ 40
+copy_is_small arguments variables short =
+    let few = count_in_bytes arguments in
+    let few_variables = count_in_bytes variables in
+    let bytes : copy_bytes arguments variables ≤ 2 ^ 36 = omega only (few, few_variables, short) in
+    omega only (bytes)
+
+-- ## A main stack above the program
+
+pub base_place : {objects : List Object} (can : CanStart objects) (image : Image objects) (most : ℕ) (inputs : Inputs)
+    → linux_loader.may_give inputs ≡ true
+    → address_in image (Symbol.Marker Markers.LocalsEnd) + 4096 ≤ 2 ^ 46
+    → Place can image inputs.arguments inputs.environment most
+base_place can image most inputs given low =
+    let (_, fits) = both_true (all is_string (inputs.arguments ++ inputs.environment))
+          (ltb (length (input_bytes inputs)) (2 ^ 31)) given in
+    let counted : length (input_bytes inputs) ≡ text_bytes inputs.arguments + text_bytes inputs.environment =
+      length-append (terminated inputs.arguments) (terminated inputs.environment)
+      ∙ ap (λ (n : ℕ). n + length (terminated inputs.environment)) (terminated_length inputs.arguments)
+      ∙ ap (λ (n : ℕ). text_bytes inputs.arguments + n) (terminated_length inputs.environment) in
+    let short : text_bytes inputs.arguments + text_bytes inputs.environment < 2 ^ 31 =
+      rw (← counted) (grind_qf only (fits)) in
+    let copied = copy_is_small inputs.arguments inputs.environment short in
+    record {
+      floor = 2 ^ 46 + 2 ^ 45;
+      size = 16384;
+      is_stack = record {
+        is_whole = omega;
+        is_low = omega;
+        has_room = (omega, omega);
+        is_above = omega only (low);
+        is_below = omega only (copied);
+      };
+      threads = 0;
+      is_small = omega;
+      is_covered = omega;
+    }

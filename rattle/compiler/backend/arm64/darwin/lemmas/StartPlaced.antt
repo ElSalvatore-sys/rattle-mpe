@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The linker's facts about the start of a linked program** (`Joining.IsLinked`): `StartLinking.start_is_linked` in a
+-- program whose items are `mapped`'s, with the stubs that `NamedLinked` reaches libSystem by, and the runtime's trap.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Branching use Reach
+from Rattle.arm64_darwin.specs.Lemmas.Imaging use branch_word, call_is
+from Rattle.arm64_darwin.specs.Lemmas.Joining use IsLinked
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName, reaches_stub_in, routine_at, shows_word, stub_is_code
+from Rattle.arm64_darwin.specs.Lemmas.NamedMade use overflow_traps
+from Rattle.arm64_darwin.specs.Lemmas.StartLinking use
+    IsStartTarget, start_is_linked, to_exit, to_getrlimit, to_mmap, to_mprotect, to_signal, to_sysconf, to_trap, to_write
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use break_word
+from Rattle.arm64_loading.specs.Image use BranchesAreNear
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use HasCode
+from Rattle.assembler.specs.Loaded use IsLoaded
+from Rattle.assembler.specs.Machine use load
+from RattleThreads.Buffers use Holds
+from Rattle.base.specs.Text use Text
+from Rattle.object.specs.Code use Code
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use symbol-Runtime as Runtimes, symbol-Symbol as Symbol, contents-Contents as Kinds
+from Rattle.runtime.specs.Inputs use bounds_symbol
+from Rattle.runtime.specs.Made use IsStart
+from Rattle.runtime.specs.Stubs use stub_for
+from Rattle.runtime.specs.Written use code_in, foreign
+use Rattle.runtime.specs.Darwin as parts
+from Rattle.runtime_theory.specs.Items use image_of, linked_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, address_of, image_end, items
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use image_has_code
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleOwnership.References use RefValue
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range, Range, range
+from native.List use get_or, length
+from std.Bool use true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (is_near : BranchesAreNear mapped.program.offset (items mapped))
+    (library : Name → ℕ) (is_address : (name : Name) → library name < 2 ^ 64)
+    (cnames : List (RefValue Text))
+    (has_stubs : (j : ℕ) (other : RefValue Text) → j < length cnames
+      → IsIn (items mapped) (stub_for j (get_or cnames j other).now))
+    (is_constant : (a : ℕ) → in_range (range (image_end mapped) 4096) a ≡ true
+      → in_range mapped.constants a ≡ true)
+    (bound : (j : ℕ) (other : RefValue Text) → j < length cnames → j < 512
+      → load 8 (image_end mapped + 8 * j) mapped.ram ≡ library (95 ∷ (get_or cnames j other).now))
+    (has_room : image_end mapped + 8192 ≤ 2 ^ 47)
+    -- The image that the start runs on: the program's code, and the page after it.
+    (shown : Image) (codes : shown.code ≡ (image_of mapped space symbol_for).code)
+    (same : (address : ℕ)
+      → (in_range (image_of mapped space symbol_for).code address || in_range (range (image_end mapped) 4096) address) ≡ true
+      → shown.bytes address ≡ (image_of mapped space symbol_for).bytes address)
+    (ram : ℕ → ℕ) (holds : Holds ram shown.bytes)
+    (quiet : Quiet) (main : Symbol) (base : ℕ) (start : Code) (stack tables reserve : ℕ)
+    (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded (linked_of mapped) base start)
+    -- What the linker gives of the whole program.
+    (near : (a b : ℕ) → in_range (image_of mapped space symbol_for).code a ≡ true
+      → in_range (image_of mapped space symbol_for).code b ≡ true → Reach a b)
+    (code_below : (a : ℕ) → in_range (image_of mapped space symbol_for).code a ≡ true → a < image_end mapped)
+    (has_names : (name : List ℕ) → IsStartTarget (foreign name) → HasName cnames name)
+    (overflow : Definition) (overflow_listed : IsIn (items mapped) overflow)
+    (overflow_named : symbol_of overflow ≡ Symbol.Runtime Runtimes.Overflow)
+    (overflow_is : overflow.contents ≡ Kinds.Code (code_in parts.overflow main))
+    (end_is_low : (linked_of mapped).end ≤ 2 ^ 46)
+    (is_small : (linked_of mapped).end < (linked_of mapped).start + 2 ^ 31) where
+  shown_has_code : HasCode shown (linked_of mapped)
+  shown_has_code address n found =
+      let full = image_has_code mapped space symbol_for address n found in
+      (same address (grind_qf only (full.1)) ∙ full.0, ap (λ (code : Range). in_range code address) codes ∙ full.1)
+
+  trap_placed : (linked_of mapped).address (Symbol.Runtime Runtimes.Overflow) % 4 ≡ 0
+  trap_placed =
+      let placed = routine_at mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound has_room {symbol = Symbol.Runtime Runtimes.Overflow}
+            {code = code_in parts.overflow main} overflow 8 overflow_listed overflow_named overflow_is refl
+            (λ id never. cc only never) in
+      omega only (placed.is_aligned)
+
+  trap_word : HasWord shown ((linked_of mapped).address (Symbol.Runtime Runtimes.Overflow)) break_word
+  trap_word =
+      shows_word mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound has_room shown codes same
+        (overflow_traps mapped space symbol_for main overflow overflow_listed overflow_named overflow_is)
+
+  stub_in_code : (name : List ℕ) → IsStartTarget (foreign name)
+      → in_range (image_of mapped space symbol_for).code ((linked_of mapped).address (foreign name)) ≡ true
+  stub_in_code name called =
+      stub_is_code mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound has_room
+        name (has_names name called)
+
+  trap_in_code : in_range (image_of mapped space symbol_for).code
+        ((linked_of mapped).address (Symbol.Runtime Runtimes.Overflow)) ≡ true
+  trap_in_code =
+      let trap = (linked_of mapped).address (Symbol.Runtime Runtimes.Overflow) in
+      let whole : trap + 0 ≡ trap = omega only in
+      ap (λ (a : ℕ). in_range (image_of mapped space symbol_for).code a) (sym whole)
+      ∙ sym (ap (λ (code : Range). in_range code (trap + 0)) codes)
+      ∙ trap_word.is_code 0 (omega only)
+
+  target_is_code : (target : Symbol) → IsStartTarget target
+      → in_range (image_of mapped space symbol_for).code ((linked_of mapped).address target) ≡ true
+  target_is_code _ to_signal = stub_in_code _ to_signal
+  target_is_code _ to_getrlimit = stub_in_code _ to_getrlimit
+  target_is_code _ to_sysconf = stub_in_code _ to_sysconf
+  target_is_code _ to_mmap = stub_in_code _ to_mmap
+  target_is_code _ to_mprotect = stub_in_code _ to_mprotect
+  target_is_code _ to_write = stub_in_code _ to_write
+  target_is_code _ to_exit = stub_in_code _ to_exit
+  target_is_code _ to_trap = trap_in_code
+
+  pub placed_is_linked : IsLinked quiet main (linked_of mapped) base start stack tables reserve is_start loaded_start
+      shown ram library
+  placed_is_linked =
+      start_is_linked quiet main (linked_of mapped) base start stack tables reserve is_start loaded_start shown
+        shown_has_code ram library
+        (λ place in_code target called.
+          let full = image_of mapped space symbol_for in
+          let here : in_range full.code place ≡ true =
+            sym (ap (λ (code : Range). in_range code place) codes) ∙ in_code in
+          near place ((linked_of mapped).address target) here (target_is_code target called))
+        (λ place in_code name called aligned word.
+          let full = image_of mapped space symbol_for in
+          let here : in_range full.code place ≡ true =
+            sym (ap (λ (code : Range). in_range code place) codes) ∙ in_code in
+          let has = has_names name called in
+          let low : place < image_end mapped = code_below place here in
+          let target = (linked_of mapped).address (foreign name) in
+          let fits : branch_word 0x94000000 place target < 2 ^ 32 = rw (call_is place target) (omega only) in
+          let cut : branch_word 0x94000000 place target ≡ branch_word 0x94000000 place target % 2 ^ 32 =
+            omega only (fits) in
+          reaches_stub_in mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+            has_room shown codes same place name has aligned low
+            (near place (address_of mapped (foreign name)) here
+              (stub_is_code mapped space symbol_for is_near library is_address cnames has_stubs is_constant bound
+                has_room name has))
+            (subst (HasWord shown place) cut word) ram holds)
+        trap_placed is_small (omega only (end_is_low))
+        (omega only ((linked_of mapped).has_symbol (Symbol.Runtime Runtimes.Settings), end_is_low))
+        (omega only ((linked_of mapped).has_symbol bounds_symbol, end_is_low))
+        (omega only ((linked_of mapped).has_symbol main, end_is_low))
+        trap_word
