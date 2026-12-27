@@ -1,0 +1,173 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Where a linked program calls macOS.** `Chosen.chosen` takes nine predicates that say where. A program that the compiler and the linker built
+-- has a stub for every function that the runtime may call (`runtime::stubs::linked`), at a slot that the name alone gives, so the place of a call
+-- is the first word of its stub. It is the stub and not the branch to it: every stand-in returns to X30, which the branch to the stub sets.
+--
+-- The eight stand-ins stand at eight different stubs: a stub holds its slot's number in its sixth word. The ninth predicate, `gave_at` of
+-- `Silent.antt`, is at libSystem's own addresses of the four quiet functions, where the stubs jump, and those are outside the image.
+
+from Rattle.arm64_darwin.specs.Chip use Quiet, Silent
+from Rattle.arm64_darwin.specs.Lemmas.Chosen use chosen, quiet_word
+use Rattle.arm64_darwin.specs.Lemmas.NamedLinked as Linked
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName
+from Rattle.arm64_darwin.specs.Lemmas.Near use long_words
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use both_fit, all_fit, fits_a_word
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    call_of_others, is_for_call, is_for_pages, is_silent, silent_base, silent_word, to_clear, to_close, to_create, to_give, to_map, to_map_start, to_map_zeros, to_read,
+    to_spoil, to_take, to_tell, to_write
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.runtime.specs.Stubs use runtime_names, stub_code, stub_for
+from Rattle.runtime.specs.Written use foreign
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, address_of, image_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.base.specs.Text use Text
+from Rattle.object.types use contents-Contents as Kinds, symbol-Symbol as Symbol
+from Rattle.object.specs.Object use symbol_of
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use is_some
+from RattleLemmas.Text use codes
+from RattleLists.Cases use both_true, by_test as by_bool
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, ltb
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, get_or as option_or, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What `Chosen.chosen` asks of the image's own word, as it asks it.
+abbrev has_code : (image : Image) (address : ℕ) → Bool
+has_code image a =
+    is_some (image.bytes a) && in_range image.code a && in_range image.code (a + 1) && in_range image.code (a + 2) && in_range image.code (a + 3)
+
+abbrev word_there : (image : Image) (address : ℕ) → ℕ
+word_there image a =
+    option_or (image.bytes a) 0 + 256 * (option_or (image.bytes (a + 1)) 0 + 256 * (option_or (image.bytes (a + 2)) 0
+      + 256 * option_or (image.bytes (a + 3)) 0))
+
+abbrev is_barrier : (image : Image) (address : ℕ) → Bool
+is_barrier image a = has_code image a && eqb (word_there image a) 0xD50339BF
+
+-- ## The words that stand in for a call
+
+-- The eight words that a call starts with.
+abbrev pub starts_a_call : (word : ℕ) → Bool
+starts_a_call word =
+    eqb word to_spoil || eqb word to_take || eqb word call_of_others || eqb word to_create || eqb word to_close || eqb word to_map
+      || eqb word to_write || eqb word to_read
+
+-- A word of 32 bits is none of them, and none of the later steps.
+pub word_is_no_call : (word : ℕ) → word < 2 ^ 32 → is_for_call word ≡ false
+word_is_no_call word small = grind only (is_for_call, is_for_pages, is_silent, small)
+
+word_starts_none : (word : ℕ) → word < 2 ^ 32 → starts_a_call word ≡ false
+word_starts_none word small = grind only (starts_a_call, small)
+
+quiet_starts_none : (gave : ℕ) → starts_a_call (silent_word (gave % 256)) ≡ false
+quiet_starts_none gave = grind only (starts_a_call, silent_word, silent_base)
+
+of_quiet : (gave : Option ℕ) → starts_a_call (quiet_word gave) ≡ false
+of_quiet none = refl
+of_quiet (some gave) = quiet_starts_none gave
+
+-- The later steps of a call start none.
+second_starts_none : (first : ℕ)
+    → starts_a_call (cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear (cond (eqb first to_create) to_tell
+        (cond (eqb first to_map) to_map_zeros 0)))) ≡ false
+second_starts_none first = by_bool (eqb first to_spoil)
+    (λ one. rw one refl)
+    (λ no_one. by_bool (eqb first to_take)
+      (λ two. rw (no_one, two) refl)
+      (λ no_two. by_bool (eqb first to_create)
+        (λ three. rw (no_one, no_two, three) refl)
+        (λ no_three. by_bool (eqb first to_map)
+          (λ four. rw (no_one, no_two, no_three, four) refl)
+          (λ no_four. rw (no_one, no_two, no_three, no_four) refl))))
+
+third_starts_none : (first : ℕ) → starts_a_call (cond (eqb first to_map) to_map_start 0) ≡ false
+third_starts_none first = by_bool (eqb first to_map) (λ one. rw one refl) (λ no_one. rw no_one refl)
+
+mod _ (image : Image) (is_unmap is_map is_other is_create is_close is_mapping is_write is_read : (address : ℕ) → Bool)
+    (gave_at : (address : ℕ) → Option ℕ) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
+  abbrev pub word_at : (address : ℕ) → ℕ
+  word_at = chosen image is_unmap is_map is_other is_create is_close is_mapping is_write is_read gave_at is_low
+
+  abbrev first_of : (address : ℕ) → ℕ
+  first_of a =
+      cond (is_barrier image a) 0xD50339BF (
+        cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (is_create a) to_create (cond (is_close a) to_close (cond (is_mapping a) to_map
+          (cond (is_write a) to_write (cond (is_read a) to_read (cond (has_code image a) (word_there image a % 2 ^ 32) (quiet_word (gave_at a)))))))))))
+
+  -- What stands at an address: one of the eight stand-ins, and then its predicate holds there, or none of them.
+  pub data Standing (a : ℕ) : Type 0 where
+    unmaps : is_unmap a ≡ true → word_at a ≡ to_spoil → Standing a
+    maps : is_map a ≡ true → word_at a ≡ to_take → Standing a
+    others : is_other a ≡ true → word_at a ≡ call_of_others → Standing a
+    creates : is_create a ≡ true → word_at a ≡ to_create → Standing a
+    closes : is_close a ≡ true → word_at a ≡ to_close → Standing a
+    mapping : is_mapping a ≡ true → word_at a ≡ to_map → Standing a
+    writes : is_write a ≡ true → word_at a ≡ to_write → Standing a
+    reads : is_read a ≡ true → word_at a ≡ to_read → Standing a
+    none_of : starts_a_call (word_at a) ≡ false → Standing a
+
+  pub standing : (a : ℕ) → Standing a
+  standing a = by_bool (ltb a (2 ^ 64))
+      (λ low. by_bool (is_barrier image a)
+        (λ is.
+          let word : word_at a ≡ 0xD50339BF = rw (low, is) refl in
+          Standing.none_of (subst⁻¹ (λ w. starts_a_call w ≡ false) word (word_starts_none 0xD50339BF omega)))
+        (λ no_barrier. by_bool (is_unmap a)
+          (λ is. Standing.unmaps is (rw (low, no_barrier, is) refl))
+          (λ no_unmap. by_bool (is_map a)
+            (λ is. Standing.maps is (rw (low, no_barrier, no_unmap, is) refl))
+            (λ no_map. by_bool (is_other a)
+              (λ is. Standing.others is (rw (low, no_barrier, no_unmap, no_map, is) refl))
+              (λ no_other. by_bool (is_create a)
+                (λ is. Standing.creates is (rw (low, no_barrier, no_unmap, no_map, no_other, is) refl))
+                (λ no_create. by_bool (is_close a)
+                  (λ is. Standing.closes is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, is) refl))
+                  (λ no_close. by_bool (is_mapping a)
+                    (λ is. Standing.mapping is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, is) refl))
+                    (λ no_mapping. by_bool (is_write a)
+                      (λ is. Standing.writes is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, is) refl))
+                      (λ no_write. by_bool (is_read a)
+                        (λ is. Standing.reads is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, no_write, is) refl))
+                        (λ no_read. by_bool (has_code image a)
+                          (λ has.
+                            let word : word_at a ≡ word_there image a % 2 ^ 32 = rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, no_write, no_read, has) refl in
+                            Standing.none_of (subst⁻¹ (λ w. starts_a_call w ≡ false) word (word_starts_none (word_there image a % 2 ^ 32) omega)))
+                          (λ hasnt.
+                            let word : word_at a ≡ quiet_word (gave_at a) = rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, no_write, no_read, hasnt) refl in
+                            Standing.none_of (subst⁻¹ (λ w. starts_a_call w ≡ false) word (of_quiet (gave_at a))))))))))))))
+      (λ not_low. by_bool (ltb a (2 ^ 65))
+        (λ middle. Standing.none_of (rw (not_low, middle) (second_starts_none (first_of (a - 2 ^ 64)))))
+        (λ far. Standing.none_of (rw (not_low, far) (third_starts_none (first_of (a - 2 ^ 65))))))
+
+  -- The predicate of each stand-in.
+  abbrev pub wanted : (word address : ℕ) → Bool
+  wanted w a =
+      cond (eqb w to_spoil) (is_unmap a) (cond (eqb w to_take) (is_map a) (cond (eqb w call_of_others) (is_other a)
+        (cond (eqb w to_create) (is_create a) (cond (eqb w to_close) (is_close a) (cond (eqb w to_map) (is_mapping a)
+          (cond (eqb w to_write) (is_write a) (is_read a)))))))
+
+  -- Where the word of a call is, its predicate holds.
+  pub only_there : (a w : ℕ) → word_at a ≡ w → starts_a_call w ≡ true → wanted w a ≡ true
+  only_there a w is one = elim (standing a) [
+    | unmaps held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | maps held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | others held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | creates held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | closes held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | mapping held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | writes held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | reads held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | none_of never ↦ absurd (cc only (sym never ∙ ap starts_a_call is ∙ one))
+  ]
