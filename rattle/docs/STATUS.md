@@ -497,8 +497,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       original has no such bound), and verified programs with more than 4 KiB of thread locals, which are refused;
     - programs with C (above), and Quick's and O3's builds (M7.7).
 
-    Not proved: that the command line tool hands `macho_image` just the program's objects and the stubs of libSystem (the premise
-    `written_is`; `write_mach_image` has no contract).
+    The command line tool's `image` has a contract for the step to `macho_image` (the premise `written_is` and the linked file),
+    about the very value that is written; it is checked on the x86-64 build. Not proved: that the objects which the build
+    proved reach it unchanged, and that its file is what gets written (`write_mach_image` and its callers have no contract, as
+    in the original's Linux path; [what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.

@@ -193,10 +193,28 @@ so it's no premise. Accepted with the proof store, not from nothing.
 
 ## What the Mac's cli does between the objects and the writer (27 December)
 
-`write_mach_image` (`cli/src/steps.rt`, `#[unconfined]`) hands `macho_image::write` the program's objects and then one object
-with the stubs of `runtime::stubs::linked`, and passes the same names to the table. The theorem about a Mac program takes this as a
-premise (`written_is`): `linked` has a contract for the stubs and their names, but nothing says that the cli passes exactly these.
-It is trusted until `write_mach_image` has a contract (for M7.5's box).
+`image::image` (`cli/src/image.rt`) takes the program's objects, puts beside them one object with the stubs of
+`runtime::stubs::linked`, and has `macho_image::write` make the file. Its contract gives what the theorem about a Mac program
+takes as premises: the writer got the objects that `image` was given and these stubs (`written_is`), the file is linked from
+them (`linked_file`), and its values are bytes. The file in the contract is the value that is handed to
+`disk::write_executable`, with no conversion after it. This is checked on the x86-64 build: no script checks `cli` for
+aarch64-macos (`image.rt` has no `cfg`).
+
+Still trusted, read and not proved:
+
+- **The objects reach `image` as `mac_objects` gave them.** `proved::write_mach_program`, `steps::write_mach_program` and
+  `write_mach_image` are `#[unconfined]` and have no contract: an object that one of them dropped or added would not be
+  refused.
+- **What is written is that file.** `write_mach_image` hands it to `disk::write_executable` for the named file, which writes
+  a partial file and renames it. That the bytes reach the disk, and that the file that is started is still that one, is
+  trusted.
+- **The line "covered by the theorem: yes".** `note_written` prints it after that write has succeeded, from the `covered`
+  that `mac_objects` set for the same crates, `main`, limits and settings (an `-O3` build gets "no"). `mac_objects` has a
+  contract for the value; that this value and this file go with the line, and that its reader has the same file, is trusted.
+
+The original does as much on Linux: `link_inputs` is `#[unconfined]` and hands the bytes of `codegen::link_program` to
+`disk::write_executable`, and [the threat model](../../../docs/THREAT_MODEL.md) trusts the code that writes the executable
+("The driver").
 
 The covered line also says "no" for a static with the number of the
 input's and for a space for tables other than the default: the theorem of the start is of those programs only.
