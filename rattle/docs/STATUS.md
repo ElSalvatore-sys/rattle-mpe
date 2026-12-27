@@ -339,6 +339,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       functions addresses of their own). Of a linked program only the stubs of a thread's start and end are proved. It doesn't hold where
       `munmap` has a barrier on one side alone, as at a thread's end. Accepted with stored results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
+    - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
+      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
+      start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
     - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
       piece of the store, in turns in which each thread runs after its start (`source_theorem`; `StartsAsAsked` is asked of the same turns). The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
