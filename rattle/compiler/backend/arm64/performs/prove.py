@@ -160,6 +160,7 @@ PACKING, PACKING_CODE = A + "performs/specs/Forms/Packing.antt", A + "performs/s
 LANES, LANE_LEMMAS = A + "performs/specs/Forms/Lanes.antt", A + "performs/lemmas/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 TRUNCATING, TRUNCATING_CODE = A + "performs/specs/Forms/Truncating.antt", A + "performs/src/truncating.rt"
+TRUNCATING_LEMMAS = A + "performs/lemmas/Truncating.antt"
 SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
@@ -1687,7 +1688,10 @@ WRONG = [
     ("the encoder keeps what FCVTZS gave for a float too large", TRUNCATING_CODE,
         "registers(0x9A802000, dst.n, 16, dst.n)", "registers(0x9A802000, dst.n, dst.n, dst.n)", "arm64_performs theorem"),
     ("the limit of a double to an integer is 2^32", TRUNCATING, [
-        (TRUNCATING, "0xD2E87C10", "0xD2E83E10"), (TRUNCATING_CODE, "0xD2E87C10", "0xD2E83E10")], None, "arm64_performs contracts"),
+        (TRUNCATING, "0xD2E87C10", "0xD2E83E10"), (TRUNCATING_CODE, "0xD2E87C10", "0xD2E83E10"),
+        # The lemma is given what the new word does load, so that the refusal is about the instruction and not about two words.
+        (TRUNCATING_LEMMAS, "is_limit_at : (f : Float)", "is_new_limit : decode (limit_opcode Float.F64) ≡ some (movz 16 16880 3)\nunfolding decode decode_more\nis_new_limit = refl\n\nis_limit_at : (f : Float)"),
+        (TRUNCATING_LEMMAS, "is_limit_at Float.F64 = is_limit Double", "is_limit_at Float.F64 = is_new_limit")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
     ("code that may write X18 to X29 is handed out all the same", PASS, "if !leaving::are_low(lines, &ends, &bytes) {", "if !leaving::are_low(lines, &ends, &bytes) && bytes.is_empty() {", "o3_emit theorem"),
     ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),
