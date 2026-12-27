@@ -96,7 +96,8 @@ threads that the baseline builds, with [limits](rattle/docs/STATUS.md).
   - [ ] **M7.4** Memory and threads
   - [x] **M7.5** Linking: the file that the compiler writes itself, and how macOS loads it ([what the tick covers](rattle/docs/STATUS.md)); linking in C is M7.6
   - [ ] **M7.6** macOS and C, linking in C included
-  - [ ] **M7.7** Quick and O3 optimizations
+  - [ ] **M7.7** Quick and O3 optimizations. `-O3`'s theorem of a whole program on one thread is proved ([what it says and
+    assumes](rattle/docs/STATUS.md)); Quick's own theorem of that kind and threads are open
   - [ ] **M7.8** The whole chain, in one theorem
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac
   - [ ] `rattle/tests`: run by hand on a Mac, with some failures and some left out ([counts](rattle/tools/arm64-port/upstream-tests/COUNTS.md)). The compiler has changed since
