@@ -554,7 +554,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **Instruction selection.** Each function that Quick or O3 compiles has its generator's theorem, as in M7.2.
     **Fallback.** Each function gets O3's, Quick's or the baseline's code, in that order. A build that fails is made again with
     fewer optimizations, as for Linux. The statement about the objects holds for whichever try succeeded; which one that was is
-    only printed, and no test in CI makes a try fail.
+    only printed. No small program is known to make a try fail, so a test does it with `RATTLE_TEST_ONLY_FAILED_TRIES=1`, `2`
+    or `3`, which counts that many of the first tries as failed and says so in a note. It only takes optimizations away.
+    The case `o3` of [`prove.sh`](../tests/rattle-mac/prove.sh) checks that the program that is then made has its verdict and
+    runs as before, and that `--no-fallback`, or no try left, gives no program; CI's `arm64-darwin` runs it.
     Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027) on `8fcff14c9`, by the
     full check. What came after it was accepted with a store of earlier results.
     **Premises that nobody has met on ARM64.** The theorems of the compiler's crates, `mac_objects`' own among them, have
