@@ -34,8 +34,9 @@ memory equal at calls. It is a middle step, not what is claimed of a function.
 - On ARM64 the chain is `arm64_implements` and `follows` (`compiler/backend/arm64/theorems`), then
   `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
 
-What is missing for a Mac program is the same for all three generators: its objects are stated with macOS's table of calls and
-`arm64_implements` takes Linux's (M7.5, M7.8), and M7.4's open items.
+For a whole Mac program on one thread the way is there for the baseline's build and for `-O3`'s
+(`mac_program_follows`, `mac_optimized_program_follows`). What is missing is Quick's own build of a program (`specialized`,
+below), and for threads in O3's and Quick's code M7.4's open items.
 
 ## Passes on MIR. These come first, as they change every program
 
@@ -208,7 +209,7 @@ Still trusted, read and not proved:
   a partial file and renames it. That the bytes reach the disk, and that the file that is started is still that one, is
   trusted.
 - **The line "covered by the theorem: yes".** `note_written` prints it after that write has succeeded, from the `covered`
-  that `mac_objects` set for the same crates, `main`, limits and settings (an `-O3` build gets "no"). `mac_objects` has a
+  that `mac_objects` set for the same crates, `main`, limits and settings (an `-O3` build's comes from the same check, of the passes' MIR). `mac_objects` has a
   contract for the value; that this value and this file go with the line, and that its reader has the same file, is trusted.
 
 The original does as much on Linux: `link_inputs` is `#[unconfined]` and hands the bytes of `codegen::link_program` to
@@ -477,3 +478,10 @@ macOS there is a kernel that is made up to meet the assumptions, so this says no
 that. And no lemma builds hello: that a program with `built` and `verified` exists is what the build's own checked run
 says, not a theorem.
 
+## The theorem of an `-O3` build (`mac_optimized_program_follows`, 27 December)
+
+The build says "macOS calls covered by the theorem: yes (mac_optimized_program_follows)" where the check of the calls, of
+the statics and of the table space passes for the MIR that the passes made, and `macho_image` wrote the file. That the
+command line hands the writer these objects and the stubs of libSystem is trusted, as for a plain build. The theorem says
+that a run of the source which explains what was seen exists, not which run. It is accepted from nothing on our Mac (`82d1a0668`); no
+lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
