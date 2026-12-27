@@ -13,7 +13,7 @@ from Arm64.Decode use Instr
 from Arm64.Execute use Access, reads, updates, writes, access_of, execute, next_pc, set_bytes, set_registers
 from Arm64.State use Registers, with_pc
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleDenotation.Platform use Exchange, SystemCall, replied, requested
+from RattleDenotation.Platform use Event, Exchange, SystemCall, SystemRequest, replied, requested
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Early use
     IsReturning, Judged, Keeps, MayStart, Served, Waits, arrives, asks, cpu_in, drains, gives_up, is_heard, moves, runs_one,
@@ -166,11 +166,17 @@ granted_at = 2 ^ 41
 
 -- What the walk may choose as a result. A call of `mmap` is granted at one place, or refused; `write` returns
 -- anything; every other call of the start returns 0.
-abbrev pub IsChosen : Service → (result : ℤ) → Type 0
-IsChosen (maps _) (pos start) = start ≡ granted_at
-IsChosen (maps _) (negsuc _) = Unit
-IsChosen (finds_transfer _) _ = Unit
-IsChosen _ result = result ≡ pos 0
+abbrev pub IsChosen : (may_map : Bool) → Service → (result : ℤ) → Type 0
+IsChosen may_map (maps _) (pos start) = (start ≡ granted_at) × (may_map ≡ true)
+IsChosen _ (maps _) (negsuc _) = Unit
+IsChosen _ (finds_transfer _) _ = Unit
+IsChosen _ (transfers _) _ = Unit
+IsChosen _ _ result = result ≡ pos 0
+
+-- A failure's number fits `errno`.
+abbrev pub IsTellable : (result : ℤ) → Type 0
+IsTellable (pos _) = Unit
+IsTellable (negsuc n) = suc n < 2 ^ 31
 
 mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (starting_chip moves quiet)}
     (host : Host (processor_of (starting_chip moves quiet) abi)) where
@@ -178,10 +184,13 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
   P = processor_of (starting_chip moves quiet) abi
 
   pub record Answers : Type 1 where
+    -- Whether a call of `mmap` from these registers may be answered with memory.
+    pub may_map : Registers → Bool
     pub resumes : (registers : Registers) (service : Service)
         → host.kernel.service_at registers ≡ some service
+        → IsReturning (found_in (λ _. 0) service)
         → (result : ℤ)
-        → IsChosen service result
+        → IsChosen (may_map registers) service result
         → (after : Registers) × host.kernel.Resumes registers result after
     -- `getrlimit` is read for the memory's size, which the kernel writes of its own accord.
     pub reads_only : (registers : Registers) (size : _) (place : ℕ)
@@ -189,6 +198,8 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         → size ≡ memory_size
     pub write : SystemCall
     pub has_write : host.system_calls "write" ≡ some write
+    pub tellable : (earlier : List Event) (request : SystemRequest)
+        → IsTellable (write.can_answer earlier request).0
     pub has_room : (address : ℕ) → granted_at ≤ address → address < 2 ^ 45 → host.is_loaded address ≡ false
 
   -- ## Runs
@@ -505,9 +516,10 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
     }
 
     -- The call has come to an answer.
-    pub record Answered (registers : Registers) (service : Service) (now : Process P) : Type 0 where
+    pub record Answered (may_map : Bool) (registers : Registers) (service : Service) (now : Process P)
+        : Type 0 where
       pub result : ℤ
-      pub chosen : IsChosen service result
+      pub chosen : IsChosen may_map service result
       pub later : Process P
       pub taken : List Label
       pub goes : ProcessSteps host now taken later
@@ -516,7 +528,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
       pub here : InCall registers service (answered result) later
 
     -- A call that takes two steps of the kernel's, the second from the phase that the first leaves.
-    two_steps : (registers : Registers) (service : Service) (now : Process P) → At now
+    two_steps : {may_map : Bool} (registers : Registers) (service : Service) (now : Process P) → At now
         → InCall registers service entered now
         → (middle : Phase) (first : Process P) (result : ℤ) (second : Process P)
         → KernelStep host now 0 registers service entered middle first
@@ -524,8 +536,8 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
             (answered result) second
         → At (stepped_to registers service middle first)
         → At (stepped_to registers service (answered result) second)
-        → IsChosen service result
-        → Answered registers service now
+        → IsChosen may_map service result
+        → Answered may_map registers service now
     two_steps registers service now at is middle first result second one two between after chosen =
         let half = stepped_to registers service middle first in
         let done = stepped_to registers service (answered result) second in
@@ -570,9 +582,9 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
     in_grant size address small inside = grind_qf only (small, inside)
 
     -- `mmap`, refused.
-    refused : (registers : Registers) (size : ℕ) (now : Process P) → At now
+    refused : {may_map : Bool} (registers : Registers) (size : ℕ) (now : Process P) → At now
         → InCall registers (maps size) entered now
-        → Answered registers (maps size) now
+        → Answered may_map registers (maps size) now
     refused registers size now at is =
         let next : Process P = record now {
           ledger = record (charged now.ledger (maps size)) {
@@ -595,18 +607,21 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         }
 
     -- `mmap`, granted if nothing is mapped yet and it asks for less than 2^40 bytes.
-    maps_answer : Answers → (registers : Registers) (size : ℕ) (now : Process P) → At now
+    maps_answer : (answers : Answers) → (registers : Registers) (size : ℕ) (now : Process P) → At now
         → InCall registers (maps size) entered now
-        → Answered registers (maps size) now
+        → Answered (answers.may_map registers) registers (maps size) now
     maps_answer answers registers size now at is =
         by_test at.may_grant
           (λ free_yet. by_test (ltb size (2 ^ 40))
-            (λ small. granted free_yet (grind_qf only (small)))
+            (λ small. by_test (answers.may_map registers)
+              (λ allowed. granted free_yet (grind_qf only (small)) allowed)
+              (λ _. refused registers size now at is))
             (λ _. refused registers size now at is))
           (λ _. refused registers size now at is)
       where
-        granted : at.may_grant ≡ true → size < 2 ^ 40 → Answered registers (maps size) now
-        granted free_yet small =
+        granted : at.may_grant ≡ true → size < 2 ^ 40 → answers.may_map registers ≡ true
+            → Answered (answers.may_map registers) registers (maps size) now
+        granted free_yet small allowed =
             let pages : (address : ℕ) → Bool = in_range (whole_pages (range granted_at size)) in
             let first : Process P = record now { ledger = charged now.ledger (maps size); } in
             let half = stepped_to registers (maps size) working first in
@@ -647,11 +662,11 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
                 may_grant = false;
                 clean = λ never. absurd (false≢true never);
               })
-              refl
+              (refl, allowed)
 
-    closes_answer : (registers : Registers) (part : Range) (now : Process P) → At now
+    closes_answer : {may_map : Bool} (registers : Registers) (part : Range) (now : Process P) → At now
         → InCall registers (closes part) entered now
-        → Answered registers (closes part) now
+        → Answered may_map registers (closes part) now
     closes_answer registers part now at is =
         let first : Process P = record now {
           mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;
@@ -669,10 +684,10 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
             (in_kernel registers (closes part) (answered (pos 0))))
           refl
 
-    size_answer : Answers → (registers : Registers) (size : _) (place : ℕ) (now : Process P) → At now
+    size_answer : {may_map : Bool} → Answers → (registers : Registers) (size : _) (place : ℕ) (now : Process P) → At now
         → host.kernel.service_at registers ≡ some (reads_size size place)
         → InCall registers (reads_size size place) entered now
-        → Answered registers (reads_size size place) now
+        → Answered may_map registers (reads_size size place) now
     size_answer answers registers size place now at served_here is =
         let wanted = seen_by now.memory 0 in
         let answer : (bytes : ℕ → ℕ) → IsAnswer host size place bytes =
@@ -685,9 +700,9 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
           (moved half between (in_kernel registers (reads_size size place) (answered (pos 0))))
           refl
 
-    sets_answer : (registers : Registers) (settings : Range) (now : Process P) → At now
+    sets_answer : {may_map : Bool} (registers : Registers) (settings : Range) (now : Process P) → At now
         → InCall registers (sets_up settings) entered now
-        → Answered registers (sets_up settings) now
+        → Answered may_map registers (sets_up settings) now
     sets_answer registers settings now at is =
         let first : Process P = record now { is_set_up = true; } in
         let half = stepped_to registers (sets_up settings) working first in
@@ -698,9 +713,9 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
           (moved half between (in_kernel registers (sets_up settings) (answered (pos 0))))
           refl
 
-    yields_answer : (registers : Registers) (now : Process P) → At now
+    yields_answer : {may_map : Bool} (registers : Registers) (now : Process P) → At now
         → InCall registers yields entered now
-        → Answered registers yields now
+        → Answered may_map registers yields now
     yields_answer registers now at is =
         let done = stepped_to registers yields (answered (pos 0)) now in
         record {
@@ -715,12 +730,12 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
         }
 
     -- Each service that comes back and shows nothing.
-    pub answer_of : Answers → (registers : Registers) (service : Service) (now : Process P) → At now
+    pub answer_of : (answers : Answers) → (registers : Registers) (service : Service) (now : Process P) → At now
         → IsReturning service
         → is_heard service ≡ false
         → host.kernel.service_at registers ≡ some service
         → InCall registers service entered now
-        → Answered registers service now
+        → Answered (answers.may_map registers) registers service now
     answer_of answers registers (maps size) now at _ _ _ is = maps_answer answers registers size now at is
     answer_of _ registers (closes part) now at _ _ _ is = closes_answer registers part now at is
     answer_of answers registers (reads_size size place) now at _ _ here is =
@@ -742,17 +757,18 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
 
     -- ## The walk
 
-    pub resumed : Answers → (registers : Registers) (held service : Service) (result : ℤ) (now : Process P)
+    pub resumed : (answers : Answers) (registers : Registers) (held service : Service) (result : ℤ) (now : Process P)
         → At now
         → InCall registers held (answered result) now
         → host.kernel.service_at registers ≡ some service
-        → IsChosen service result
+        → IsReturning (found_in (λ _. 0) service)
+        → IsChosen (answers.may_map registers) service result
         → (after : Registers) × host.kernel.Resumes registers result after
           × (next : Process P) × (ProcessSteps host now [ other_step ] next) × At next
           × (next.tasks 0 ≡ ready after) × (view host next ≡ view host now)
           × (next.mapped ≡ now.mapped)
-    resumed answers registers held service result now at is served_here chosen =
-        let (after, resumes_to) = answers.resumes registers service served_here result chosen in
+    resumed answers registers held service result now at is served_here returning chosen =
+        let (after, resumes_to) = answers.resumes registers service served_here returning result chosen in
         let next : Process P = record now { tasks = assigned now.tasks 0 (ready after); } in
         (after, resumes_to, next,
           then_steps 0 at.goes_on (by_user is (resumes resumes_to)) stays,
@@ -807,6 +823,13 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
     found_same _ yields _ = refl
     found_same _ (transfers _) quietly_one = absurd (false≢true (sym quietly_one))
     found_same _ (finds_transfer _) quietly_one = absurd (false≢true (sym quietly_one))
+
+    returns_anywhere : (service : Service) → is_heard service ≡ false → (bytes : ℕ → ℕ)
+        → IsReturning (found_in bytes service)
+        → IsReturning (found_in (λ _. 0) service)
+    returns_anywhere service quietly_one bytes returning =
+        subst⁻¹ (λ (it : Service). IsReturning it) (found_same (λ _. 0) service quietly_one)
+          (subst (λ (it : Service). IsReturning it) (found_same bytes service quietly_one) returning)
 
     nothing_waits : (now : Process P) → At now → (id : ThreadId)
         → is_some now.ended || eqb (length (now.memory.buffers id)) 0 ≡ true
@@ -977,7 +1000,8 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
                 (subst (λ (it : Service). IsReturning it) same_found returning) quietly_one
                 served_here refl in
           let back = resumed answers registers service service done.result done.later done.at done.here
-                served_here done.chosen in
+                served_here (returns_anywhere service quietly_one (view host origin) returning)
+                done.chosen in
           let (after, resumes_to, after_call, steps_back, at_back, ready_back, sees_back,
                 mapped_back) = back in
           -- The kernel's way from the judgment's process: the thread's stores are all in memory.
@@ -1033,7 +1057,7 @@ mod _ {moves : (address from to : ℕ) → Bool} {quiet : Quiet} {abi : Abi (sta
                     asking_one.here in
               let back = resumed answers registers (transfers (write_row x))
                     (finds_transfer λ _. some (write_row x)) done.result done.later done.at done.here
-                    served_here tt in
+                    served_here tt tt in
               let (after, resumes_to, after_call, steps_back, at_back, ready_back, sees_back,
                   mapped_back) = back in
               let fitted : Keeps host origin.mapped inside (view host origin) = record {
