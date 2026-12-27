@@ -4,7 +4,7 @@
 
 Each of them imports another prove.py, which reads sys.argv too. quick/prove.py once lost --wrong that way: it tried no
 wrong variant, and ended with 0."""
-import importlib.util, os, sys, tempfile
+import collections, importlib.util, os, sys, tempfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -25,9 +25,12 @@ def runs(which, words):
             def logic(self, *_): pass
 
         def check(_, crate, *__): crates.append(crate)
-        tried.lay_out, tried.Proof, tried.wrong = lambda *_: None, Proof, lambda *_: wrong.append(True)
-        if hasattr(tried, "performs"): tried.performs.check = check
-        else: tried.check = check
+        tried.lay_out = tried.lay_out_all = lambda *_: None
+        tried.Proof, tried.wrong = Proof, lambda *_: wrong.append(True)
+        # What is left out is read from a tree that was laid out, and there is none.
+        tried.left_out = lambda *_: collections.defaultdict(lambda: (0, {}))
+        # quick/prove.py calls performs' check by a name of its own.
+        tried.check = check
         tried.main()
         return crates, bool(wrong)
 
