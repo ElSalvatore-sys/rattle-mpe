@@ -264,8 +264,12 @@ def own_checks(work):
     command = [found, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                "--user-data-dir=" + os.path.join(work, "chrome"), "--virtual-time-budget=20000", "--dump-dom",
                "file://" + page]
-    code, out, said = sh(for_browser(command), 180)
-    dom = out.decode(errors="replace")
+    # Chrome's virtual clock can run out while the module is still being compiled: then the page says `running`.
+    for _ in range(3):
+        code, out, said = sh(for_browser(command), 180)
+        dom = out.decode(errors="replace")
+        if '<p id="status">running</p>' not in dom:
+            break
     if ('<pre id="out">%s</pre>' % PAGE_OUTPUT) not in dom or '<p id="status">ended with status 0</p>' not in dom:
         faults.append("the page in the browser gave status %r: %s %s" % (code, dom[:600], said[-600:]))
     else:

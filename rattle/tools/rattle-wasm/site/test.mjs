@@ -179,8 +179,7 @@ async function firefox() {
       'user_pref("app.update.disabledForTesting", true);', 'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
       ''].join('\n'));
     child = spawn(program, ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'],
-      // A newer Firefox starts on a page of its own, which it lets no one steer without this.
-      { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
+      { stdio: ['ignore', 'ignore', 'pipe'] });
     const url = await new Promise((done) => {
       createInterface({ input: child.stderr }).on('line', (line) => {
         const found = line.match(/WebDriver BiDi listening on (ws:\S+)/);
@@ -194,7 +193,8 @@ async function firefox() {
       if (method === 'network.beforeRequestSent') urls.push(params.request.url);
     });
     await ws.send('session.subscribe', { events: ['log.entryAdded', 'network.beforeRequestSent'] });
-    context = (await ws.send('browsingContext.getTree', {})).contexts[0].context;
+    // A tab of our own: a newer Firefox starts on a page of its own, which can't be steered.
+    context = (await ws.send('browsingContext.create', { type: 'tab' })).context;
     return session.capabilities.browserVersion;
   }
   const version = await launch(false);
