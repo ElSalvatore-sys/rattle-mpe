@@ -108,6 +108,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   image of less than 2 GiB, programs with real calls and the default table space included. It is about the file of the linker for Linux. For a
   Mac, `mac_objects` says that the objects of a verified program hold its code and statics, by the baseline. No theorem yet goes
   from those objects to the file and the process. **It isn't a proved program yet** either way: what the runtime's routines do isn't proved (M7.6).
+  For a linked program as a whole, a theorem now goes from `dyld`'s first instruction to the source
+  (`built_run_from_mac_launch` in `compiler/backend/arm64/darwin/lemmas/Bridged.antt`), under premises on the built program and on
+  macOS that no program meets yet. In it the config's stack size is what this run's start stored; nothing ties it to the answers
+  of `getrlimit` and `sysconf`. Running out of stack is an allowed end, so it doesn't promise that a program has enough.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.

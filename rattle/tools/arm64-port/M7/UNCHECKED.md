@@ -116,7 +116,7 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 | `is_start` (the start's words) | the runtime crate, of what its Rust makes | not applied to a program |
 | the premises `loaded_start`, `linking`, `pointers`, `image_is_there`, settings and bounds writable, `enters`, `code_is_fixed` | our linker | met by the instance only |
 | the premises `loaded`, `counts`, `counts_writable`, `writable_is_read`, `sizes_fit` | the loading of the file | met by the instance only |
-| the premise `prepared` | our compiler and linker | NOT met, to be proved |
+| the premise `prepared` | our compiler and linker | proved for `MacLayouts`' layouts (`Bridged.built_run_from_dyld`), whose premises no program meets yet |
 | the premises `built`, `routines`, `traps`, `keeps`, `room`, `of_macos`, `safe` | as `NamedProgram.antt`'s table | as there |
 | `page_routines` (the words of the five routines of pages, waiting and waking, and their calls of libSystem) | `IsMacRuntime.map`, `.unmap`, `.remap`, `.wait`, `.wake` and the link (`NamedLinkedPages.antt`) | proved of a linked program; not yet put into `NamedMade.antt` |
 | `has_threads` | macOS | assumed |
@@ -136,11 +136,11 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 `source_theorem` says of the threads from that very `main`. What it takes of where the threads start is made from the start,
 so it's no premise. Accepted with the proof store, not from nothing.
 
-- **Until the change below is in, neither it nor `every_run_from_dyld` says anything about a real program.** `prepared`
-  is asked of every state that is `AtMainNow`, not only of one that a run gets to. Such a state holds any page size up to
-  2^40 in the settings, so with layouts that carry a thread stack size (`MacLayouts.antt`) the premise asks for a
-  configured stack of 2^40 bytes, which no program has. Found by reading on 26 December; not shown in AnTT. The bridge's
-  `page <= stack_size` (`Bridged.antt`) is asked the same way and fails with it. It is to be asked only of the run's own `main`.
+- **It says nothing of a run whose `main` has a page above `source.config.stack_size`** (the thread stack size that the
+  start has written), and the reader has to show that the run's page isn't above it (`fits`). The same holds of
+  `every_run_from_dyld`. Until 2026-12-26 `prepared` and `page <= stack_size` were asked of every state that is
+  `AtMainNow`; such a state may hold any page up to 2^40, so no program with a smaller stack could meet them. Found by
+  reading, not shown in AnTT. The end form, which isn't in yet, takes the config from the run's own answers.
 - **No program meets its premises**, so it isn't shown to speak of any.
 - It speaks of runs of the words that take turns, not of every run of a Mac, as `source_theorem` does.
 
@@ -149,7 +149,8 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
 | `source`, `layouts`, `linked_but`, `stubs` | our compiler and linker | NOT met for a program that starts a thread |
 | `safe` | the user's proof | |
-| `prepared` | our compiler and linker | NOT met, to be proved |
+| `prepared` (at the run's own `main`, given `fits`) | our compiler and linker | proved for `MacLayouts`' layouts: `built_threads_from_dyld` and `built_run_from_dyld` (`Bridged.antt`) take premises on the built program instead, which no program meets yet |
+| `fits` | the reader, of the run's own `main` | NOT met |
 | `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
 | `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
 | `rows` | our compiler | not applied |
@@ -246,3 +247,12 @@ calls is macOS's in it.
 | Target | the fix is an `aarch64_macos` target through the backend's proofs, which rewrite the target to `x86_64` in many places (237 by roscopeco's count). Not done |
 | Loader | nothing `linux_loader` says is false of macOS's data, but the claim it makes about the start is proved for Linux's start. On a Mac a reader has to trust the start, which this verdict doesn't cover: a `macos_loader` of its own isn't written |
 | Executable | the theorem is about MIR. The executable comes from the runtime and, per function, from the baseline generator or, with `-O3`, from O3, Quick or the baseline |
+
+## The end form: the config comes from the run (`Bridged.built_run_from_mac_launch`, `built_threads_from_mac_launch`)
+
+- The config's stack size is what this run's start stored. Nothing ties it to the answers of `getrlimit` and `sysconf`.
+- It is from 16384 to 2^40. It isn't said to be a multiple of the page: the start doesn't round, and nothing is assumed of macOS
+  for that.
+- Running out of stack is an allowed end of the source, so the theorems don't promise that a program has enough stack.
+- `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
+  aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.

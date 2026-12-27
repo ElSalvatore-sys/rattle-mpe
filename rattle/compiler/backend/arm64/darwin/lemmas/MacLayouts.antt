@@ -415,6 +415,11 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
     pub is_small : threads ≤ 2 ^ 40
     pub is_covered : threads ≤ most
 
+  -- A place whose size for a thread's stack is at most `cap`.
+  pub record Within (cap : ℕ) : Type 0 where
+    pub at : Place
+    pub within : at.threads ≤ cap
+
   abbrev pub size_ok : (place : Place) → place.threads ≤ 2 ^ 46
   size_ok place = omega only place.is_small
 
@@ -1074,6 +1079,33 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
             has_source = λ _. refl;
             has_host = λ _. refl;
             has_same_code = same_code;
+          }
+
+          -- The program as it was verified, with other sizes for a thread's stack. Nothing else of the config changes, so the
+          -- inputs, which MIR's first memory comes from, stay.
+          abbrev pub sized : (stack overhead : ℕ) → Behavior.Source
+          sized stack overhead = record source {
+            config = record source.config { stack_size = stack; thread_overhead = overhead; };
+          }
+
+          abbrev pub build_within : (stack overhead : ℕ) (place : Place)
+              → Build (with_cache (processor_at base) (cache_at place))
+          build_within stack overhead place = record (build_at place) {
+            source = sized stack overhead;
+          }
+
+          -- `layouts_at` for those sizes, at the places whose thread stack size is at most `cap`.
+          abbrev pub layouts_within : (stack overhead cap : ℕ)
+              → Layouts the_host (declaring (sized stack overhead) choices.tables.copies)
+          layouts_within stack overhead cap = record {
+            Place = Within cap;
+            pages = λ it. pages_at it.at;
+            cache = λ it. cache_at it.at;
+            build = λ it. build_within stack overhead it.at;
+            main_region = λ it. main_region (linked_of (there_at it.at)) (space_at it.at);
+            has_source = λ _. refl;
+            has_host = λ _. refl;
+            has_same_code = λ it. same_code it.at;
           }
 
         -- The bytes of the file are the same ones at every place.
@@ -1758,7 +1790,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                 (stored 8 (place.floor - 24) back cpu.bytes) cpu)
               -- macOS, and what follows `main`.
               (macos : Kernel (processor_at place))
-              (is_told : (build_at place).host.kernel ≡ as_told macos)
+              (is_told : (build_at place).host.kernel.service_at ≡ macos.service_at)
               (is_darwin : IsDarwin (abi_of (darwin_chip quiet_of) (linking_of place)) macos
                 (build_at place).host.image address_of may_call)
               (Good : Registers → Type 0)
@@ -1845,4 +1877,61 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                 (place, refl, own_statics.placement, first_memory.0, first_memory.1,
                   (cache.empty, no_updates, loaded,
                     subst⁻¹ (λ main. BeginsWith Good (build_at place) region known main cpu)
+                      has_main begins))
+
+            -- The same for `layouts_within`.
+            pub prepared_within : (stack overhead cap : ℕ) (within : place.threads ≤ cap)
+                → IsPreparedWith Good the_host (layouts_within library_is_past stack overhead cap) (pages_at place) cpu
+            unfolding region first_memory
+            prepared_within stack overhead cap within =
+                let resized = build_within library_is_past stack overhead place in
+                let loaded_there : IsLoaded resized region first_memory.0 cache.empty cpu.bytes = record {
+                  has_bytes = loaded.has_bytes;
+                  has_image = loaded.has_image;
+                  has_cache = loaded.has_cache;
+                  has_statics = loaded.has_statics;
+                  statics_agree = loaded.statics_agree;
+                  statics_are_loaded = loaded.statics_are_loaded;
+                  is_region = record {
+                    has_stack = loaded.is_region.has_stack;
+                    has_room = loaded.is_region.has_room;
+                    has_locals = loaded.is_region.has_locals;
+                    has_first_local = loaded.is_region.has_first_local;
+                    are_apart = loaded.is_region.are_apart;
+                  };
+                  main_has_region = loaded.main_has_region;
+                  slots_are_empty = loaded.slots_are_empty;
+                  main_locals_are_zero = loaded.main_locals_are_zero;
+                } in
+                let floor' = place.floor - 16 in
+                let size' = place.size - 32 in
+                let top : floor' - 8 ≡ place.floor - 24 = omega only (places) in
+                let limit : floor' - size' + 4112 ≡ place.floor - place.size + 4128 =
+                  omega only (places) in
+                let first_local_is_low =
+                  the_image.program.has_bounds.last (Marker FirstLocal) refl in
+                let known : Knowledge resized = record {
+                  memory = first_memory.0;
+                  tables = cache.empty;
+                } in
+                let entry : Knows main_at sp
+                      [ (4, floor' - 8), (14, 0), (15, floor' - size' + 4112) ]
+                      (stored 8 (floor' - 8) back cpu.bytes) cpu =
+                  subst⁻¹
+                    (λ (at : ℕ × ℕ).
+                      Knows main_at sp [ (4, at.0), (14, 0), (15, at.1) ]
+                        (stored 8 at.0 back cpu.bytes) cpu)
+                    (λ i. (top i, limit i))
+                    state in
+                let there_within : Within cap = record { at = place; within = within; } in
+                let begins =
+                  main_begins_ending quiet_of (linking_of place) resized region main main_at
+                    floor' size' sp back back cpu.bytes finds_main refl
+                    (omega only (first_local_is_low, places)) fits.is_for_x86
+                    (omega only (places)) (omega only (places)) (omega only (places)) back_is_low
+                    address_of may_call macos is_told is_darwin Good gives_call finishes known cpu
+                    refl (λ _ _ _ _. Runs.arrives entry) in
+                (there_within, refl, own_statics.placement, first_memory.0, first_memory.1,
+                  (cache.empty, no_updates, loaded_there,
+                    subst⁻¹ (λ main. BeginsWith Good resized region known main cpu)
                       has_main begins))

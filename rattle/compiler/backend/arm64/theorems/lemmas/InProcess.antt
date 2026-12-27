@@ -11,6 +11,7 @@ from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Dropped use Starts
+from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
     page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently, to_close, closes as closing_op,
@@ -550,12 +551,33 @@ pub record ReachesStart (more : More) (abi : Abi (wider more)) (host : Host (pro
   pub reached : ReachesSystem more abi host Asks now t s starts_thread
   pub passes : PassesArguments s reached.asker
 
+-- The registers `child`, with the routine that X2 of `s` names as PC and the argument in X3 as X0.
+abbrev pub as_asked : (s child : Registers) → Registers
+as_asked s child = record child { pc = s.x 2 % 2 ^ 64; x = λ n. cond (eqb n 0) (s.x 3 % 2 ^ 64) (child.x n); }
+
+-- A call that asks for what `child` begins with (`asks_to_start`) asks for `child` itself.
+pub as_asked_same : (s child : Registers) → asks_to_start s child ≡ true → as_asked s child ≡ child
+as_asked_same s child asked =
+    let pc_is : s.x 2 % 2 ^ 64 ≡ child.pc = sym (grind only asked) in
+    let first_is : s.x 3 % 2 ^ 64 ≡ child.x 0 = sym (grind only asked) in
+    let registers : (λ n. cond (eqb n 0) (s.x 3 % 2 ^ 64) (child.x n)) ≡ child.x = fun_ext (λ n. at_register n (eqb n 0) refl) in
+    ap (λ p. record child { pc = p; x = λ n. cond (eqb n 0) (s.x 3 % 2 ^ 64) (child.x n); }) pc_is
+    ∙ ap (λ x. record child { x = x; }) registers
+  where
+    at_register : (n : ℕ) (b : Bool) → eqb n 0 ≡ b → cond (eqb n 0) (s.x 3 % 2 ^ 64) (child.x n) ≡ child.x n
+    at_register n true is =
+        let none_ : n ≡ 0 = grind only is in
+        let first_is : s.x 3 % 2 ^ 64 ≡ child.x 0 = sym (grind only asked) in
+        rw is (first_is ∙ ap child.x (sym none_))
+    at_register n false is = rw is refl
+
 -- **What the system may do at this call.** One answer decides both: the thread is started exactly when the `int` in the answer is 0, with the
--- registers that `start` has for the number in the answer, and the caller goes on with a result of the same kind.
+-- routine and the argument that the call asks for and else the registers that `start` has for the number in the answer (`as_asked`), and the
+-- caller goes on with a result of the same kind.
 pub record MayStart (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (start : (thread : ℕ) → Registers)
     (s asker : Registers) : Type 0 where
   pub writer : Registers
-  pub forks : answer s 0 % 2 ^ 32 ≡ 0 → host.kernel.Forks asker (start (answer s 71))
+  pub forks : answer s 0 % 2 ^ 32 ≡ 0 → host.kernel.Forks asker (as_asked s (start (answer s 71)))
   pub resumes : (result : ℤ) → IsStartAnswer result (answer s 0) → host.kernel.Resumes asker result writer
   pub writes : WritesID more abi host s writer
 
@@ -1486,7 +1508,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub writer : Registers
     pub walked : Walked now t (ready writer) next
     pub writes : WritesID more abi host s writer
-    pub born : answer s 0 % 2 ^ 32 ≡ 0 → Born now next (answer s 71)
+    pub born : answer s 0 % 2 ^ 32 ≡ 0 → asks_to_start s (child_of (answer s 71)) ≡ true → Born now next (answer s 71)
 
   fork : (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256) → (t : ThreadId) (s : Registers) → IsCreate s → now.tasks t ≡ ready s → Fits s
       → Forked now t s
@@ -1499,7 +1521,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       elim (ℕ_discrete (answer s 0 % 2 ^ 32) 0) [
         | yes is_granted ↦
             let (next, started) =
-              forks host asked.next asked.moved.is_landed t asked.moved.here asked.asks_it unborn_there (child_of (answer s 71)) (may.forks is_granted)
+              forks host asked.next asked.moved.is_landed t asked.moved.here asked.asks_it unborn_there (as_asked s (child_of (answer s 71))) (may.forks is_granted)
                 (may.resumes (pos 1) is_granted) in
             record {
               next = next;
@@ -1517,10 +1539,11 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 ram = λ a _. started.ram a;
                 bytes = λ low a. subst (λ b. b < 256) (sym (started.ram a)) (low a);
               });
-              born = λ _.
+              born = λ _ fitting.
                   let counted = more_threads asked.moved.goes in
                   let one_more = started.counted in
-                  (asked.next.task_count, counted, (omega only one_more, started.born_there));
+                  (asked.next.task_count, counted,
+                    (omega only one_more, started.born_there ∙ ap (λ (r : Registers). ready r) (as_asked_same s (child_of (answer s 71)) fitting)));
             }
         | no refused_it ↦
             let (next, refused) =
@@ -1530,7 +1553,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               writer = may.writer;
               writes = may.writes;
               walked = walked_twice first (walked_of (by_moved refused));
-              born = λ is_granted. absurd (refused_it is_granted);
+              born = λ is_granted _. absurd (refused_it is_granted);
             }
       ]
 
@@ -3094,6 +3117,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub is_call : IsCreate (at t n h)
     pub answers : answer (at t n h) 0 % 2 ^ 32 ≡ 0
     pub number : answer (at t n h) 71 ≡ k
+    pub asked : asks_to_start (at t n h) (child_of k) ≡ true
 
   -- No other turn is one: by the word of its step.
   no_grant : (t j : ℕ) (h : History) (n : ℕ) → parts.first t n ≤ j → j < parts.first t (suc n)
@@ -3725,7 +3749,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               let at_it : at t g.n given ≡ s = ap (λ m. at t m given) here ∙ same in
               let granted_it : answer s 0 % 2 ^ 32 ≡ 0 = sym (ap (λ (r : Registers). answer r 0 % 2 ^ 32) at_it) ∙ g.answers in
               let number_is : answer s 71 ≡ k = sym (ap (λ (r : Registers). answer r 71) at_it) ∙ g.number in
-              subst (λ k. Born now done.next k) number_is (done.born granted_it)
+              let fitting : asks_to_start s (child_of k) ≡ true = ap (λ (r : Registers). asks_to_start r (child_of k)) (sym at_it) ∙ g.asked in
+              subst (λ k. Born now done.next k) number_is
+                  (done.born granted_it (ap (λ j. asks_to_start s (child_of j)) number_is ∙ fitting))
 
           telling_then : IsTelling (done.next.tasks t) (creating (at t n given)) nothing_owed
           telling_then = record {
