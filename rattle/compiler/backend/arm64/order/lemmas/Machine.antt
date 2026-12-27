@@ -7,7 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use Graph, Fences, acquire_load, fence, load_fence, plain_store, release_store, swap_load, swap_store
 from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, Parted, Walled
 from Rattle.arm64_order.specs.Lemmas.OfRun use
-    HasEvents, IsRun, Kept, Run, SameCall, table_and_page, does_here, gave, got, in_all, in_the_step, is_update, load_kind, may_store, state_is, store_kind
+    HasEvents, IsRun, Kept, Run, SameCall, table_and_page, is_first_of_three, is_second_of_three, is_third_of_three, does_here, gave, got, in_all, in_the_step, is_update, load_kind, may_store, state_is, store_kind
 from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, Steps, at_slot, both_true, code, covered, does_load, does_order, found_value, is_acquire_load, loads, not_both, own, puts,
     is_remake, quiet, remakes, stores, touches, updates, written
@@ -139,6 +139,55 @@ two_kinds (remakes _ _) (loads _ _ _) wrong = grind only wrong
 two_kinds (remakes _ _) (updates _ _) wrong = grind only wrong
 two_kinds (remakes _ _) (remakes _ _) wrong = grind only wrong
 two_kinds (remakes _ _) (stores true _ _) wrong = grind only wrong
+
+-- A step that loads nothing and orders nothing, and another that orders nothing.
+abbrev pub NothingToOrder : Does → Does → Type 0
+NothingToOrder d e = (does_load d ≡ false) × (does_order d ≡ false) × (does_order e ≡ false)
+
+nothing_to_order : (d e : Does) → NothingToOrder d e
+    → (does_load d ≡ true) ⊎ ((does_order d ≡ true) ⊎ (does_order e ≡ true)) → ⊥
+nothing_to_order d e it (inl needs) = grind only (it.0, needs)
+nothing_to_order d e it (inr (inl needs)) = grind only (it.1, needs)
+nothing_to_order d e it (inr (inr needs)) = grind only (it.2, needs)
+
+second_of_three : (d e : Does) → is_second_of_three d ≡ true → is_third_of_three e ≡ true → NothingToOrder d e
+second_of_three quiet (stores false _ _) _ _ = (refl, refl, refl)
+second_of_three (stores false _ _) (stores false _ _) _ _ = (refl, refl, refl)
+second_of_three (stores true _ _) _ wrong _ = grind only wrong
+second_of_three (loads _ _ _) _ wrong _ = grind only wrong
+second_of_three (updates _ _) _ wrong _ = grind only wrong
+second_of_three (remakes _ _) _ wrong _ = grind only wrong
+second_of_three quiet quiet _ wrong = grind only wrong
+second_of_three quiet (stores true _ _) _ wrong = grind only wrong
+second_of_three quiet (loads _ _ _) _ wrong = grind only wrong
+second_of_three quiet (updates _ _) _ wrong = grind only wrong
+second_of_three quiet (remakes _ _) _ wrong = grind only wrong
+second_of_three (stores false _ _) quiet _ wrong = grind only wrong
+second_of_three (stores false _ _) (stores true _ _) _ wrong = grind only wrong
+second_of_three (stores false _ _) (loads _ _ _) _ wrong = grind only wrong
+second_of_three (stores false _ _) (updates _ _) _ wrong = grind only wrong
+second_of_three (stores false _ _) (remakes _ _) _ wrong = grind only wrong
+
+-- The first step is the update of the table, or nothing.
+first_of_three : (d e : Does) → is_first_of_three d ≡ true → is_third_of_three e ≡ true
+    → (((store_kind d ≡ swap_store) × (store_kind e ≡ plain_store))
+        × ((stores_too : Bool) → may_store d stores_too → stores_too ≡ true) × ((stores_too : Bool) → may_store e stores_too → stores_too ≡ true))
+      ⊎ NothingToOrder d e
+first_of_three (remakes _ _) (stores false _ _) _ _ = inl ((refl, refl), (λ _ it. it), (λ _ it. it))
+first_of_three quiet (stores false _ _) _ _ = inr (refl, refl, refl)
+first_of_three (stores _ _ _) _ wrong _ = grind only wrong
+first_of_three (loads _ _ _) _ wrong _ = grind only wrong
+first_of_three (updates _ _) _ wrong _ = grind only wrong
+first_of_three (remakes _ _) quiet _ wrong = grind only wrong
+first_of_three (remakes _ _) (stores true _ _) _ wrong = grind only wrong
+first_of_three (remakes _ _) (loads _ _ _) _ wrong = grind only wrong
+first_of_three (remakes _ _) (updates _ _) _ wrong = grind only wrong
+first_of_three (remakes _ _) (remakes _ _) _ wrong = grind only wrong
+first_of_three quiet quiet _ wrong = grind only wrong
+first_of_three quiet (stores true _ _) _ wrong = grind only wrong
+first_of_three quiet (loads _ _ _) _ wrong = grind only wrong
+first_of_three quiet (updates _ _) _ wrong = grind only wrong
+first_of_three quiet (remakes _ _) _ wrong = grind only wrong
 
 both : {one other : Bool} → one ≡ true → other ≡ true → one && other ≡ true
 both first second = rw (first, second) refl
@@ -362,12 +411,15 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
         → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (g.slot f ≡ m)
     fence_at t m ran it = let (f, low, kind, thread, slot) = has.fences_it t m fence ran it in (f, (low, kind), thread, slot)
 
-    -- What `HasEvents` says of two steps, for an access of each.
-    pub parted_by : (t i j : ℕ) → There t i → There t j → Kept steps start parts g r t (step_of t i) (step_of t j) → Parted drawing first t i j
-    parted_by t i j _ is_j (inl (m, after, until, is_dmb)) =
+    -- What `HasEvents` says of two steps, for an access of each. The mapping call's zeros and its write of the address have no order, so
+    -- of those two it says nothing: they neither load first nor order anything.
+    pub parted_by : (t i j : ℕ) → There t i → There t j
+        → (does_load (D t i) ≡ true) ⊎ ((does_order (D t i) ≡ true) ⊎ (does_order (D t j) ≡ true))
+        → Kept steps start parts g r t (step_of t i) (step_of t j) → Parted drawing first t i j
+    parted_by t i j _ is_j _ (inl (m, after, until, is_dmb)) =
         let (f, fences, thread, slot) = fence_at t m (is_run.from_the_start t (step_of t j) m is_j.1 (omega only until)) is_dmb in
         inl (f, fences, thread, omega only (after, slot), omega only (until, slot))
-    parted_by t i j is_i is_j (inr (next, call_i, call_j, kinds)) =
+    parted_by t i j is_i is_j _ (inr (inl (next, call_i, call_j, kinds))) =
         let (which, stores_i, stores_j) = two_kinds (D t i) (D t j) kinds in
         let one = stores_i (r.stores_too t (step_of t i)) (has.which_store t (step_of t i) is_i.1) in
         let two = stores_j (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_j.1) in
@@ -377,10 +429,29 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
           let x = has.stores_it t (step_of t i) a is_i.1 one in_a in
           let y = has.stores_it t (step_of t j) b is_j.1 two in_b in
           (x.0, y.0, has.stores_by t (step_of t i) a is_i.1 one in_a ∙ call_i, has.stores_by t (step_of t j) b is_j.1 two in_b ∙ call_j,
-            x.2.0 ∙ sym y.2.0, y.2.1 ∙ next ∙ ap suc (sym x.2.1), elim which [
+            x.2.0 ∙ sym y.2.0, inl (y.2.1 ∙ next ∙ ap suc (sym x.2.1), elim which [
               | inl it ↦ inl (x.1 ∙ it.0, y.1 ∙ it.1)
               | inr it ↦ inr (x.1 ∙ it.0, y.1 ∙ it.1)
-            ]))
+            ])))
+    parted_by t i j is_i is_j needs (inr (inr (before, first, _, _, later, _, call_i, call_j, plain, which))) =
+        elim which [
+          | inl it ↦
+              elim (first_of_three (D t i) (D t j) it.1 plain) [
+                | inr nothing ↦ absurd (nothing_to_order (D t i) (D t j) nothing needs)
+                | inl remakes_it ↦
+                    let one = remakes_it.1 (r.stores_too t (step_of t i)) (has.which_store t (step_of t i) is_i.1) in
+                    let two = remakes_it.2 (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_j.1) in
+                    inr (one, two, λ a b covers_a covers_b.
+                      let in_a = in_it t i is_i a (cov_of t i is_i a covers_a) in
+                      let in_b = in_it t j is_j b (cov_of t j is_j b covers_b) in
+                      let x = has.stores_it t (step_of t i) a is_i.1 one in_a in
+                      let y = has.stores_it t (step_of t j) b is_j.1 two in_b in
+                      (x.0, y.0, has.stores_by t (step_of t i) a is_i.1 one in_a ∙ call_i, has.stores_by t (step_of t j) b is_j.1 two in_b ∙ call_j,
+                        x.2.0 ∙ sym y.2.0, inr (y.2.1 ∙ later ∙ ap (λ n. suc (suc n)) (sym it.0 ∙ sym x.2.1),
+                          x.1 ∙ remakes_it.0.0, y.1 ∙ remakes_it.0.1)))
+              ]
+          | inr it ↦ absurd (nothing_to_order (D t i) (D t j) (second_of_three (D t i) (D t j) it.1 plain) needs)
+        ]
 
     -- The kernel's update lies between the barriers of its call.
     walled : (t j : ℕ) → There t j → does_order (D t j) ≡ true → calls_at t j ≡ true → Walled drawing first t j
@@ -388,12 +459,12 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       all_before = λ i less.
           let is_i = from_the_start t j i is_j (omega only less) in
           let byte = is_run.not_empty t (step_of t i) i is_i.1 (parts.is_begun t i) is_i.0 in
-          parted_by t i j is_i is_j (has.is_fenced_before t (step_of t i) (step_of t j) byte.0 is_j.1
+          parted_by t i j is_i is_j (inr (inr orders)) (has.is_fenced_before t (step_of t i) (step_of t j) byte.0 is_j.1
             (rises_past t i j less (λ same. alone_in t i j is_i is_j same (inr orders))) calls
             (in_the_step parts.limit (D t i) (parts.offset t i) (parts.size t i) byte.0 byte.1));
       all_after = λ k is_k less.
           let byte = is_run.not_empty t (step_of t k) k is_k.1 (parts.is_begun t k) is_k.0 in
-          parted_by t j k is_j is_k (has.is_fenced_after t (step_of t j) (step_of t k) byte.0 is_k.1
+          parted_by t j k is_j is_k (inr (inl orders)) (has.is_fenced_after t (step_of t j) (step_of t k) byte.0 is_k.1
             (rises_past t j k less (λ same. alone_in t j k is_j is_k same (inl orders))) calls
             (in_the_step parts.limit (D t k) (parts.offset t k) (parts.size t k) byte.0 byte.1));
     }
@@ -519,7 +590,7 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
           let past = rises_past t i j less (λ same.
             is_its t i is_i a two.1 ∙ ap (λ m. r.piece_of t m a) same ∙ sym (is_its t j is_j a cov_j)) in
           by_flag (calls_at t i || calls_at t j) refl
-            (λ one_does. parted_by t i j is_i is_j (elim (either_one (calls_at t i) (calls_at t j) one_does) [
+            (λ one_does. parted_by t i j is_i is_j (inl two.0) (elim (either_one (calls_at t i) (calls_at t j) one_does) [
               | inl calls ↦ has.is_fenced_after t (step_of t i) (step_of t j) a is_j.1 past calls in_j
               | inr calls ↦ has.is_fenced_before t (step_of t i) (step_of t j) a is_j.1 past calls in_i
             ]))

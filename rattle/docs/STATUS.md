@@ -337,6 +337,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     Mac runtime have no lock of their own: their atomic words are the three `STLR` with which a start hands its words over and the
     `SWPAL` that enters `main`. A lock in Rattle code is MIR code of the program, covered in the same way.
     Loads, stores and bounds checks of one thread are part of each generator's own theorem (M7.1 and M7.2).
+    **Of a built Mac program** there is a theorem about threads: `mac_threads_follow` in
+    [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted with stored results only. It takes
+    the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
+    Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
+    that nobody jumps into the middle of the `spawn` routine is assumed of the run of the words, in both halves (`to_call`,
+    `to_link`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
+    failed call, so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
+    that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
+    lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
+    inside the conclusion, and no run of one is shown with a page unmapped. A guard (`guard_turns`) shows that the premises
+    of the finite part can be met: by each schedule of turns that meets its conditions, two of them over the runtime's words
+    as data. No schedule of a built program with at least one step is shown to meet them.
+    Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
+    not from Apple's promise, that the mapping call writes its address after it has mapped.
     **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
     is one in which the threads take turns, if no such run has a race. For x86 the original proves that a safe source never races
     (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
@@ -371,8 +385,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       on both sides of each call that maps or unmaps pages, and the runtime's words have both: `mmap` and both `munmap` of
       `spawn_itself`, the mapping call of `map_pages` and the `munmap` of `unmap_pages`
       ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
-      `order` from the words as linked). The two `munmap` of `spawn_itself` go to one stub, and `order` asks of a run that one `BL` leads
-      there; so, by reading, a run in which both a start fails and a thread ends doesn't meet that premise. Accepted with stored
+      `order` from the words as linked). `order`'s premise on a run (`IsCompiled.calls` in [`Fenced.antt`](../compiler/backend/arm64/order/lemmas/Fenced.antt)) is
+      asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
+      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). Accepted with stored
       results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`

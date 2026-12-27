@@ -1,0 +1,2433 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A schedule of turns in one memory is a run of the words.** `who i` is the thread that takes turn `i`, one step of the model. From
+-- that and the words alone this gives the states, a graph, the run with its events, and the proofs that the graph is formed and
+-- allowed. It's the guard of the theorem about programs with threads: what that theorem asks of a run can be met, by every
+-- schedule that meets `Turns`.
+--
+-- The graph's events are numbered in the order of time, in blocks of `block` numbers: block 0 has the memory's first values, and
+-- block `j + 1` is turn `j`, with its loads by the byte, then its stores by the byte, then its barrier. A number with no event is
+-- a first value of a byte that nothing accesses, at or above `limit`.
+--
+-- Two choices that hide nothing. `depends` is true of every pair, which is the hardest choice for `IsAllowed`. And nothing here asks
+-- that `LDAR`, `STLR` and the updates are aligned: an unaligned one faults on a real chip unless it stays inside 16 bytes, and the
+-- guard doesn't speak of that.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    Apart, Before, Graph, In, IsAllowed, IsFormed, Kind, Loads, Misses, Overwrites, Pair, ReadsFrom, Stores, acquire_load, fence,
+    initial, load_fence, plain_load, plain_store, release_store, swap_load, swap_store, up_to
+from Arm64.Execute use Access, access_of, reads, writes
+use Arm64.Execute
+from Rattle.arm64_order.specs.Lemmas.Blocks use block_start, place, place_at, place_is, starts_rise
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    MapStep, Op, PageStep, Sizes, accesses_of, answer, asked, asks_pages, carries_out, chip, clears, closes, creates, fills,
+    gives, macos, mapping, only_returns, op_of, page_access, pages, sends, silently, sized, spoils, table_at, table_size, to_create,
+    takes, tells, tells_start, zeroes_pages
+from Rattle.arm64_order.specs.Lemmas.Fenced use IsCompiled, is_fenced_after as fenced_after, is_fenced_before as fenced_before
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall
+from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
+from Rattle.arm64_order.specs.Lemmas.Touched use Spares, leaves_the_rest
+from Rattle.arm64_order.specs.Lemmas.InTurn use IsInTurn, allowed_in_turn
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, got, is_update, load_kind, may_store, store_kind
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, does, in_kind, is_kernels, is_known, is_memory_call, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, both_true, does_load, does_order, in_all, loads, quiet, remakes, size_of, stores, touches, updates, within
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from Prim use Dec
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What a step is
+
+abbrev pub is_store : Does → Bool
+is_store quiet = false
+is_store (loads _ _ _) = false
+is_store (stores _ _ _) = true
+is_store (updates _ _) = true
+is_store (remakes _ _) = true
+
+abbrev pub address_of : Does → ℕ
+address_of quiet = 0
+address_of (loads _ address _) = address
+address_of (stores _ address _) = address
+address_of (updates address _) = address
+address_of (remakes address _) = address
+
+byte_within : (limit address size a : ℕ) → within limit address size 0 size a ≡ true
+    → (within limit address size 0 size address ≡ true) × (a < limit)
+byte_within limit address size a it = (grind_qf only it, grind_qf only it)
+
+pub has_first_byte : (limit : ℕ) (d : Does) (a : ℕ) → in_all limit d a ≡ true
+    → (in_all limit d (address_of d) ≡ true) × (a < limit)
+has_first_byte _ quiet _ wrong = absurd (grind only wrong)
+has_first_byte limit (loads _ address size) a it = byte_within limit address size a it
+has_first_byte limit (stores _ address size) a it = byte_within limit address size a it
+has_first_byte limit (updates address size) a it = byte_within limit address size a it
+has_first_byte limit (remakes address size) a it = byte_within limit address size a it
+
+pub load_kind_is : (d : Does)
+    → (load_kind d ≡ plain_load) ⊎ (load_kind d ≡ acquire_load) ⊎ (load_kind d ≡ swap_load)
+load_kind_is quiet = inr (inr refl)
+load_kind_is (loads true _ _) = inr (inl refl)
+load_kind_is (loads false _ _) = inl refl
+load_kind_is (stores _ _ _) = inr (inr refl)
+load_kind_is (updates _ _) = inr (inr refl)
+load_kind_is (remakes _ _) = inr (inr refl)
+
+pub store_kind_is : (d : Does)
+    → (store_kind d ≡ plain_store) ⊎ (store_kind d ≡ release_store) ⊎ (store_kind d ≡ swap_store)
+store_kind_is quiet = inr (inr refl)
+store_kind_is (loads _ _ _) = inr (inr refl)
+store_kind_is (stores true _ _) = inr (inl refl)
+store_kind_is (stores false _ _) = inl refl
+store_kind_is (updates _ _) = inr (inr refl)
+store_kind_is (remakes _ _) = inr (inr refl)
+
+pub both_is_update : (d : Does) → does_load d ≡ true → is_store d ≡ true
+    → (load_kind d ≡ swap_load) × (store_kind d ≡ swap_store)
+both_is_update quiet wrong _ = absurd (grind only wrong)
+both_is_update (loads _ _ _) _ wrong = absurd (grind only wrong)
+both_is_update (stores _ _ _) wrong _ = absurd (grind only wrong)
+both_is_update (updates _ _) _ _ = (refl, refl)
+both_is_update (remakes _ _) _ _ = (refl, refl)
+
+pub swap_has_load : (d : Does) → is_store d ≡ true → store_kind d ≡ swap_store → does_load d ≡ true
+swap_has_load quiet wrong _ = absurd (grind only wrong)
+swap_has_load (loads _ _ _) wrong _ = absurd (grind only wrong)
+swap_has_load (stores true _ _) _ wrong = absurd (grind only wrong)
+swap_has_load (stores false _ _) _ wrong = absurd (grind only wrong)
+swap_has_load (updates _ _) _ _ = refl
+swap_has_load (remakes _ _) _ _ = refl
+
+-- ## The events
+
+-- What a number is.
+pub data Role : Type 0 where
+  spare : Role
+  first_at : (address : ℕ) → Role
+  load_of : (address : ℕ) → Role
+  store_at : (address : ℕ) → Role
+  fence_of : (full : Bool) → Role
+
+abbrev pub is_full : Kind → Bool
+is_full fence = true
+is_full _ = false
+
+abbrev pub fence_role : Option Kind → Role
+fence_role none = spare
+fence_role (some k) = fence_of (is_full k)
+
+pub barrier_kind : (word : ℕ) (k : Kind) → barrier_of word ≡ some k → cond (is_full k) fence load_fence ≡ k
+barrier_kind word k it = go (eqb word 0xD5033BBF) refl (eqb word 0xD50339BF) refl
+  where
+    Is : Type 0
+    Is = cond (is_full k) fence load_fence ≡ k
+
+    found : {one two : Kind} → one ≡ two → cond (is_full one) fence load_fence ≡ one
+        → cond (is_full two) fence load_fence ≡ two
+    found same is = subst (λ j. cond (is_full j) fence load_fence ≡ j) same is
+
+    go : (a : Bool) → eqb word 0xD5033BBF ≡ a → (b : Bool) → eqb word 0xD50339BF ≡ b → Is
+    go true one _ _ =
+        let is : barrier_of word ≡ some fence = ap (λ c. cond c (some fence) (cond (eqb word 0xD50339BF) (some load_fence) none)) one in
+        found {one = fence} (grind only (sym is ∙ it)) refl
+    go false one true two =
+        let is : barrier_of word ≡ some load_fence =
+          ap (λ c. cond c (some fence) (cond (eqb word 0xD50339BF) (some load_fence) none)) one
+          ∙ ap (λ c. cond c (some load_fence) none) two in
+        found {one = load_fence} (grind only (sym is ∙ it)) refl
+    go false one false two =
+        let is : barrier_of word ≡ none =
+          ap (λ c. cond c (some fence) (cond (eqb word 0xD50339BF) (some load_fence) none)) one
+          ∙ ap (λ c. cond c (some load_fence) none) two in
+        absurd (grind only (sym is ∙ it))
+
+abbrev pub ReadsAcc : Option Access → Type 0
+ReadsAcc (some (reads _ _)) = Unit
+ReadsAcc _ = ⊥
+
+abbrev pub same_sort : Role → Role → Bool
+same_sort (load_of _) (load_of _) = true
+same_sort (store_at _) (store_at _) = true
+same_sort _ _ = false
+
+abbrev pub is_for : Option ℕ → (thread : ℕ) → Bool
+is_for none _ = false
+is_for (some j) k = eqb k j
+
+-- A started thread is never the first one.
+pub not_main : (word_at : (address : ℕ) → ℕ) (s : Registers) (k : ℕ) → spawns_at word_at s ≡ some k → ¬ (k ≡ 0)
+not_main word_at s k it = go (eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0) refl (eqb (answer s 71) 0) refl
+  where
+    go : (made : Bool) → eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0 ≡ made
+        → (zero_ : Bool) → eqb (answer s 71) 0 ≡ zero_ → ¬ (k ≡ 0)
+    go false no_ _ _ _ =
+        let is : spawns_at word_at s ≡ none = ap (λ c. cond c (cond (eqb (answer s 71) 0) none (some (answer s 71))) none) no_ in
+        grind only (sym is ∙ it)
+    go true yes_ true nought _ =
+        let is : spawns_at word_at s ≡ none =
+          ap (λ c. cond c (cond (eqb (answer s 71) 0) none (some (answer s 71))) none) yes_
+          ∙ ap (λ c. cond c none (some (answer s 71))) nought in
+        grind only (sym is ∙ it)
+    go true yes_ false other none_ =
+        let is : spawns_at word_at s ≡ some (answer s 71) =
+          ap (λ c. cond c (cond (eqb (answer s 71) 0) none (some (answer s 71))) none) yes_
+          ∙ ap (λ c. cond c none (some (answer s 71))) other in
+        let same : answer s 71 ≡ k = grind only (sym is ∙ it) in
+        grind_qf only (same, other, none_)
+
+mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : ℕ) (main : Registers)
+    (ready : (thread : ℕ) → Registers) (ram : (address : ℕ) → ℕ) (limit : ℕ) where
+  -- ## The states
+
+  pub record Conf : Type 0 where
+    pub regs : (thread : ℕ) → Registers
+    pub born : (thread : ℕ) → Registers  -- what it begins with
+    pub parent : (thread : ℕ) → ℕ
+    pub started : (thread : ℕ) → ℕ  -- one more than the parent's step, 0 if none
+    pub count : (thread : ℕ) → ℕ  -- how many steps it has taken
+    pub turn_at : (thread step : ℕ) → ℕ
+    pub mem : (address : ℕ) → ℕ
+    pub last : (address : ℕ) → ℕ  -- the store that the byte has
+
+  abbrev pub block : ℕ
+  block = suc (limit + limit)
+
+  abbrev pub begin_of : (turn : ℕ) → ℕ
+  begin_of j = block_start block (suc j)
+
+  abbrev pub does_of : Registers → Does
+  does_of s = (arm64 word_at).does s
+
+  abbrev pub found_by : Registers → (mem : (address : ℕ) → ℕ) → (address : ℕ) → ℕ
+  found_by s mem a = cond (does_load (does_of s) && in_all limit (does_of s) a) (mem a) 0
+
+  abbrev pub left_by : Registers → (mem : (address : ℕ) → ℕ) → (address : ℕ) → ℕ
+  left_by s mem a = (arm64 word_at).leaves s (found_by s mem) a
+
+  abbrev pub next_by_ : Registers → (mem : (address : ℕ) → ℕ) → Registers
+  next_by_ s mem = (arm64 word_at).next s (found_by s mem)
+
+  abbrev pub writes_here : Registers → (address : ℕ) → Bool
+  writes_here s a = is_store (does_of s) && in_all limit (does_of s) a
+
+  abbrev pub child : (parent_ : Registers) (thread : ℕ) → Registers
+  child s k = record (ready k) {
+    pc = s.x 2 % 2 ^ 64;
+    x = λ m. cond (eqb m 0) (s.x 3 % 2 ^ 64) ((ready k).x m);
+  }
+
+  abbrev pub turn_step : (i : ℕ) → Conf → Conf
+  turn_step i c = record {
+    regs = λ k. cond (eqb k (who i)) (next_by_ (c.regs (who i)) c.mem)
+        (cond (is_for (spawns_at word_at (c.regs (who i))) k) (child (c.regs (who i)) k) (c.regs k));
+    born = λ k. cond (is_for (spawns_at word_at (c.regs (who i))) k) (child (c.regs (who i)) k) (c.born k);
+    parent = λ k. cond (is_for (spawns_at word_at (c.regs (who i))) k) (who i) (c.parent k);
+    started = λ k. cond (is_for (spawns_at word_at (c.regs (who i))) k) (suc (c.count (who i))) (c.started k);
+    count = λ k. cond (eqb k (who i)) (suc (c.count k)) (c.count k);
+    turn_at = λ k n. cond (eqb k (who i) && eqb n (c.count (who i))) i (c.turn_at k n);
+    mem = λ a. cond (writes_here (c.regs (who i)) a) (left_by (c.regs (who i)) c.mem a) (c.mem a);
+    last = λ a. cond (writes_here (c.regs (who i)) a) (begin_of i + (limit + a)) (c.last a);
+  }
+
+  abbrev pub conf : (i : ℕ) → Conf
+  conf zero = record {
+    regs = λ k. cond (eqb k 0) main (ready k);
+    born = λ k. cond (eqb k 0) main (ready k);
+    parent = λ _. 0;
+    started = λ _. 0;
+    count = λ _. 0;
+    turn_at = λ _ _. 0;
+    mem = ram;
+    last = λ a. a;
+  }
+  conf (suc i) = turn_step i (conf i)
+
+  -- The thread of turn `i` as it stands there, and what it does.
+  abbrev pub state_at : (turn : ℕ) → Registers
+  state_at j = (conf j).regs (who j)
+
+  abbrev pub does_at : (turn : ℕ) → Does
+  does_at j = does_of (state_at j)
+
+  abbrev pub spawned_at : (turn : ℕ) → Option ℕ
+  spawned_at j = spawns_at word_at (state_at j)
+
+  -- ## The schedules that are meant
+  --
+  -- Each says one thing about each turn, of the state that the words give there.
+  pub record Turns : Type 0 where
+    pub known : (i : ℕ) → i < total → is_known (op_of (word_at (state_at i).pc)) ≡ true
+    -- What orders has a byte to order.
+    pub ordered_has : (i : ℕ) → i < total → does_order (does_at i) ≡ true
+        → in_all limit (does_at i) (address_of (does_at i)) ≡ true
+    -- Only the first thread and those that have been started take turns.
+    pub begun : (i : ℕ) → i < total → ¬ (who i ≡ 0) → ¬ ((conf i).started (who i) ≡ 0)
+    -- A start gives a number that no thread has had.
+    pub fresh : (i k : ℕ) → i < total → spawned_at i ≡ some k
+        → ((conf i).started k ≡ 0) × ((conf i).count k ≡ 0)
+
+  -- ## The graph
+
+  abbrev pub turn_role : (turn offset : ℕ) → Role
+  turn_role j o =
+      cond (ltb o limit) (cond (does_load (does_at j) && in_all limit (does_at j) o) (load_of o) spare)
+        (cond (ltb o (limit + limit))
+          (cond (writes_here (state_at j) (o - limit)) (store_at (o - limit)) spare)
+          (fence_role (barrier_of (word_at (state_at j).pc))))
+
+  abbrev pub role_of : (blocks offset : ℕ) → Role
+  role_of zero o = cond (ltb o limit) (first_at o) spare
+  role_of (suc j) o = turn_role j o
+
+  abbrev pub role : (event : ℕ) → Role
+  role x = role_of (place block x).0 (place block x).1
+
+  abbrev pub turn_of : (event : ℕ) → ℕ
+  turn_of x = (place block x).0 - 1
+
+  abbrev pub kind_of : (turn : ℕ) → Role → Kind
+  kind_of _ spare = initial
+  kind_of _ (first_at _) = initial
+  kind_of j (load_of _) = load_kind (does_at j)
+  kind_of j (store_at _) = store_kind (does_at j)
+  kind_of _ (fence_of full) = cond full fence load_fence
+
+  abbrev pub thread_of : (turn : ℕ) → Role → ℕ
+  thread_of _ spare = 0
+  thread_of _ (first_at _) = 0
+  thread_of j (load_of _) = suc (who j)
+  thread_of j (store_at _) = suc (who j)
+  thread_of j (fence_of _) = suc (who j)
+
+  abbrev pub slot_of : (turn : ℕ) → Role → ℕ
+  slot_of _ spare = 0
+  slot_of _ (first_at _) = 0
+  slot_of j (load_of _) = (conf j).count (who j)
+  slot_of j (store_at _) = (conf j).count (who j)
+  slot_of j (fence_of _) = (conf j).count (who j)
+
+  abbrev pub location_of : (event : ℕ) → Role → ℕ
+  location_of x spare = limit + x
+  location_of _ (first_at a) = a
+  location_of _ (load_of a) = a
+  location_of _ (store_at a) = a
+  location_of x (fence_of _) = limit + x
+
+  abbrev pub value_of : (event turn : ℕ) → Role → ℕ
+  value_of x _ spare = ram (limit + x)
+  value_of _ _ (first_at a) = ram a
+  value_of _ _ (load_of _) = 0
+  value_of _ j (store_at a) = left_by (state_at j) (conf j).mem a
+  value_of _ _ (fence_of _) = 0
+
+  abbrev pub by_of : (turn : ℕ) → Role → Bool
+  by_of _ spare = false
+  by_of _ (first_at _) = false
+  by_of j (load_of _) = (arm64 word_at).calls (state_at j)
+  by_of j (store_at _) = (arm64 word_at).calls (state_at j)
+  by_of _ (fence_of _) = false
+
+  abbrev pub graph : Graph
+  graph = record {
+    size = up_to (block_start block (suc total));
+    kind = λ x. kind_of (turn_of x) (role x);
+    thread = λ x. thread_of (turn_of x) (role x);
+    slot = λ x. slot_of (turn_of x) (role x);
+    location = λ x. location_of x (role x);
+    source = λ x. (conf (turn_of x)).last (location_of x (role x));
+    version = λ x. x;
+    value = λ x. value_of x (turn_of x) (role x);
+    depends = λ _ _. true;
+    is_one = λ y z. eqb (place block y).0 (place block z).0 && same_sort (role y) (role z);
+    by_system = λ x. by_of (turn_of x) (role x);
+    started_by = λ u. elim u [
+      | zero ↦ 0
+      | suc k ↦ suc ((conf total).parent k)
+    ];
+    started_at = λ u. elim u [
+      | zero ↦ 0
+      | suc k ↦ (conf total).started k
+    ];
+  }
+
+  -- ## Where an event is
+
+  some_room : 0 < block
+  some_room = omega
+
+  placed : (k o : ℕ) → o < block → place block (block_start block k + o) ≡ (k, o)
+  placed k o low = place_at block k o low
+
+  role_at : (k o : ℕ) → o < block → role (block_start block k + o) ≡ role_of k o
+  role_at k o low = ap (λ p. role_of p.0 p.1) (placed k o low)
+
+  turn_at_event : (j o : ℕ) → o < block → turn_of (begin_of j + o) ≡ j
+  turn_at_event j o low = ap (λ p. p.0 - 1) (placed (suc j) o low) ∙ omega only
+
+  starts_below : (k l : ℕ) → k ≤ l → block_start block k ≤ block_start block l
+  starts_below k l low = go (ℕ_discrete k l)
+    where
+      go : Dec (k ≡ l) → block_start block k ≤ block_start block l
+      go (yes same) = omega only (ap (block_start block) same)
+      go (no other) = omega only (starts_rise block k l (omega only (low, other)))
+
+  pub cond_yes : {A : Type 0} {c : Bool} (a b : A) → c ≡ true → cond c a b ≡ a
+  cond_yes a b is = ap (λ c. cond c a b) is
+
+  pub cond_no : {A : Type 0} {c : Bool} (a b : A) → c ≡ false → cond c a b ≡ b
+  cond_no a b is = ap (λ c. cond c a b) is
+
+  -- The three kinds of events of a turn, at their numbers.
+  load_role : (j a : ℕ) → a < limit → does_load (does_at j) && in_all limit (does_at j) a ≡ true
+      → role (begin_of j + a) ≡ load_of a
+  load_role j a low it =
+      role_at (suc j) a (omega only low)
+      ∙ cond_yes (cond (does_load (does_at j) && in_all limit (does_at j) a) (load_of a) spare) _ (let it_is : ltb a limit ≡ true = grind_qf only low in it_is)
+      ∙ cond_yes (load_of a) spare it
+
+  store_role : (j a : ℕ) → a < limit → writes_here (state_at j) a ≡ true
+      → role (begin_of j + (limit + a)) ≡ store_at a
+  store_role j a low it =
+      let back : limit + a - limit ≡ a = omega in
+      role_at (suc j) (limit + a) (omega only low)
+      ∙ cond_no (cond (does_load (does_at j) && in_all limit (does_at j) (limit + a)) (load_of (limit + a)) spare) _
+          (let it_is : ltb (limit + a) limit ≡ false = grind_qf only in it_is)
+      ∙ cond_yes (cond (writes_here (state_at j) (limit + a - limit)) (store_at (limit + a - limit)) spare) _
+          (let it_is : ltb (limit + a) (limit + limit) ≡ true = grind_qf only low in it_is)
+      ∙ ap (λ b. cond (writes_here (state_at j) b) (store_at b) spare) back
+      ∙ cond_yes (store_at a) spare it
+
+  fence_role_at : (j : ℕ) (k : Kind) → barrier_of (word_at (state_at j).pc) ≡ some k
+      → role (begin_of j + (limit + limit)) ≡ fence_of (is_full k)
+  fence_role_at j k it =
+      role_at (suc j) (limit + limit) (omega only tt)
+      ∙ cond_no (cond (does_load (does_at j) && in_all limit (does_at j) (limit + limit)) (load_of (limit + limit)) spare) _
+          (let it_is : ltb (limit + limit) limit ≡ false = grind_qf only in it_is)
+      ∙ cond_no (cond (writes_here (state_at j) (limit + limit - limit)) (store_at (limit + limit - limit)) spare) _
+          (let it_is : ltb (limit + limit) (limit + limit) ≡ false = grind_qf only in it_is)
+      ∙ ap fence_role it
+
+  -- What a role says of its number.
+  abbrev pub Is : (event : ℕ) → Role → Type 0
+  Is x spare = Unit
+  Is x (first_at a) = (x ≡ a) × (a < limit)
+  Is x (load_of a) =
+      (j : ℕ) × (x ≡ begin_of j + a) × (a < limit) × (does_load (does_at j) && in_all limit (does_at j) a ≡ true)
+      × (turn_of x ≡ j)
+  Is x (store_at a) =
+      (j : ℕ) × (x ≡ begin_of j + (limit + a)) × (a < limit) × (writes_here (state_at j) a ≡ true) × (turn_of x ≡ j)
+  Is x (fence_of full) =
+      (j : ℕ) × (x ≡ begin_of j + (limit + limit))
+      × (barrier_of (word_at (state_at j).pc) ≡ some (cond full fence load_fence)) × (turn_of x ≡ j)
+
+  role_is : (x : ℕ) → Is x (role x)
+  role_is x =
+      let split = place_is block some_room x in
+      go (place block x).0 (place block x).1 refl split.0 split.1
+    where
+      go : (k o : ℕ) → place block x ≡ (k, o) → x ≡ block_start block (place block x).0 + (place block x).1
+          → (place block x).1 < block → Is x (role x)
+      go k o at_ sum low =
+          let number : x ≡ block_start block k + o = sum ∙ ap (λ p. block_start block p.0 + p.1) at_ in
+          let small : o < block = subst (λ p. p.1 < block) at_ low in
+          let turn : turn_of x ≡ k - 1 = ap (λ p. p.0 - 1) at_ in
+          subst⁻¹ (λ p. Is x (role_of p.0 p.1)) at_ (here k o number small turn)
+        where
+          here : (k o : ℕ) → x ≡ block_start block k + o → o < block → turn_of x ≡ k - 1 → Is x (role_of k o)
+          here zero o number small turn = first (ltb o limit) refl
+            where
+              first : (c : Bool) → ltb o limit ≡ c → Is x (cond c (first_at o) spare)
+              first false _ = tt
+              first true is = (omega only number, grind_qf only is)
+          here (suc j) o number small turn = first (ltb o limit) refl
+            where
+              of_load : (c : Bool) → does_load (does_at j) && in_all limit (does_at j) o ≡ c → o < limit
+                  → Is x (cond c (load_of o) spare)
+              of_load false _ _ = tt
+              of_load true it under = (j, number, under, it, omega only turn)
+
+              of_store : (c : Bool) → writes_here (state_at j) (o - limit) ≡ c → ¬ (o < limit) → o < limit + limit
+                  → Is x (cond c (store_at (o - limit)) spare)
+              of_store false _ _ _ = tt
+              of_store true it over under =
+                  (j, omega only (number, over), omega only (over, under), it, omega only turn)
+
+              of_fence : (b : Option Kind) → barrier_of (word_at (state_at j).pc) ≡ b → ¬ (o < limit + limit)
+                  → Is x (fence_role b)
+              of_fence none _ _ = tt
+              of_fence (some k) it over =
+                  (j, omega only (number, over, small),
+                    it ∙ ap some (sym (barrier_kind (word_at (state_at j).pc) k it)), omega only turn)
+
+              second : (c : Bool) → ltb o (limit + limit) ≡ c → ¬ (o < limit)
+                  → Is x (cond c (cond (writes_here (state_at j) (o - limit)) (store_at (o - limit)) spare)
+                      (fence_role (barrier_of (word_at (state_at j).pc))))
+              second true is over = of_store (writes_here (state_at j) (o - limit)) refl over (grind_qf only is)
+              second false is _ = of_fence (barrier_of (word_at (state_at j).pc)) refl (grind_qf only is)
+
+              first : (c : Bool) → ltb o limit ≡ c
+                  → Is x (cond c (cond (does_load (does_at j) && in_all limit (does_at j) o) (load_of o) spare)
+                      (cond (ltb o (limit + limit))
+                        (cond (writes_here (state_at j) (o - limit)) (store_at (o - limit)) spare)
+                        (fence_role (barrier_of (word_at (state_at j).pc)))))
+              first true is = of_load (does_load (does_at j) && in_all limit (does_at j) o) refl (grind_qf only is)
+              first false is = second (ltb o (limit + limit)) refl (grind_qf only is)
+
+  -- The events by what the graph says of them.
+  pub record IsLoad (x : ℕ) : Type 0 where
+    pub turn : ℕ
+    pub address : ℕ
+    pub number : x ≡ begin_of turn + address
+    pub low : address < limit
+    pub does_it : does_load (does_at turn) && in_all limit (does_at turn) address ≡ true
+    pub is_role : role x ≡ load_of address
+    pub is_turn : turn_of x ≡ turn
+
+  pub record IsStored (x : ℕ) : Type 0 where
+    pub turn : ℕ
+    pub address : ℕ
+    pub number : x ≡ begin_of turn + (limit + address)
+    pub low : address < limit
+    pub does_it : writes_here (state_at turn) address ≡ true
+    pub is_role : role x ≡ store_at address
+    pub is_turn : turn_of x ≡ turn
+
+  pub record IsFirst (x : ℕ) : Type 0 where
+    pub is_initial : graph.kind x ≡ initial
+    pub no_thread : graph.thread x ≡ 0
+    pub no_slot : graph.slot x ≡ 0
+    pub value_is : graph.value x ≡ ram (graph.location x)
+    pub where_is : (graph.location x ≡ limit + x) ⊎ ((graph.location x ≡ x) × (x < limit))
+
+  the_load : (x a : ℕ) → role x ≡ load_of a → IsLoad x
+  the_load x a is =
+      let (j, number, low, it, turn) = subst (Is x) is (role_is x) in
+      record { turn = j; address = a; number = number; low = low; does_it = it; is_role = is; is_turn = turn; }
+
+  the_store : (x a : ℕ) → role x ≡ store_at a → IsStored x
+  the_store x a is =
+      let (j, number, low, it, turn) = subst (Is x) is (role_is x) in
+      record { turn = j; address = a; number = number; low = low; does_it = it; is_role = is; is_turn = turn; }
+
+  load_not_store : (d e : Does) → ¬ (load_kind d ≡ store_kind e)
+  load_not_store d e same = elim (load_kind_is d) [
+    | inl one ↦ elim (store_kind_is e) [
+      | inl two ↦ absurd (grind only (sym one ∙ same ∙ two))
+      | inr more ↦ elim more [
+        | inl two ↦ absurd (grind only (sym one ∙ same ∙ two))
+        | inr two ↦ absurd (grind only (sym one ∙ same ∙ two))
+      ]
+    ]
+    | inr rest ↦ elim rest [
+      | inl one ↦ elim (store_kind_is e) [
+        | inl two ↦ absurd (grind only (sym one ∙ same ∙ two))
+        | inr more ↦ elim more [
+          | inl two ↦ absurd (grind only (sym one ∙ same ∙ two))
+          | inr two ↦ absurd (grind only (sym one ∙ same ∙ two))
+        ]
+      ]
+      | inr one ↦ elim (store_kind_is e) [
+        | inl two ↦ absurd (grind only (sym one ∙ same ∙ two))
+        | inr more ↦ elim more [
+          | inl two ↦ absurd (grind only (sym one ∙ same ∙ two))
+          | inr two ↦ absurd (grind only (sym one ∙ same ∙ two))
+        ]
+      ]
+    ]
+  ]
+
+  -- A load is a load of a turn.
+  abbrev pub LoadKinds : (k : Kind) → Type 0
+  LoadKinds k = (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)
+
+  abbrev pub StoreKinds : (k : Kind) → Type 0
+  StoreKinds k = (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)
+
+  not_a_load : (k : Kind) → (k ≡ initial) ⊎ ((k ≡ fence) ⊎ ((k ≡ load_fence) ⊎ StoreKinds k)) → LoadKinds k → ⊥
+  not_a_load k other it = elim it [
+    | inl a ↦ left (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same))
+        (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same))
+    | inr more ↦ elim more [
+      | inl a ↦ left (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same))
+          (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same))
+      | inr a ↦ left (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same))
+          (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same)) (λ same. grind only (sym a ∙ same))
+    ]
+  ]
+    where
+      left : ¬ (k ≡ initial) → ¬ (k ≡ fence) → ¬ (k ≡ load_fence) → ¬ (k ≡ plain_store) → ¬ (k ≡ release_store)
+          → ¬ (k ≡ swap_store) → ⊥
+      left a b c d e f = elim other [
+        | inl is ↦ a is
+        | inr more ↦ elim more [
+          | inl is ↦ b is
+          | inr rest ↦ elim rest [
+            | inl is ↦ c is
+            | inr stored ↦ elim stored [
+              | inl is ↦ d is
+              | inr last_ ↦ elim last_ [
+                | inl is ↦ e is
+                | inr is ↦ f is
+              ]
+            ]
+          ]
+        ]
+      ]
+
+  fence_kinds : (full : Bool) → (cond full fence load_fence ≡ fence) ⊎ (cond full fence load_fence ≡ load_fence)
+  fence_kinds true = inl refl
+  fence_kinds false = inr refl
+
+  pub loads_are : (x : ℕ) → LoadKinds (graph.kind x) → IsLoad x
+  loads_are x it = go (role x) refl
+    where
+      bad : (r : Role) → role x ≡ r → (kind_of (turn_of x) r ≡ initial) ⊎ ((kind_of (turn_of x) r ≡ fence)
+          ⊎ ((kind_of (turn_of x) r ≡ load_fence) ⊎ StoreKinds (kind_of (turn_of x) r))) → IsLoad x
+      bad r is other = absurd (not_a_load (graph.kind x)
+          (subst⁻¹ (λ q. (kind_of (turn_of x) q ≡ initial) ⊎ ((kind_of (turn_of x) q ≡ fence)
+              ⊎ ((kind_of (turn_of x) q ≡ load_fence) ⊎ StoreKinds (kind_of (turn_of x) q)))) is other) it)
+
+      go : (r : Role) → role x ≡ r → IsLoad x
+      go spare is = bad spare is (inl refl)
+      go (first_at a) is = bad (first_at a) is (inl refl)
+      go (load_of a) is = the_load x a is
+      go (store_at a) is = bad (store_at a) is (inr (inr (inr (store_kind_is (does_at (turn_of x))))))
+      go (fence_of full) is =
+          bad (fence_of full) is (inr (elim (fence_kinds full) [
+            | inl a ↦ inl a
+            | inr a ↦ inr (inl a)
+          ]))
+
+  first_of : (x : ℕ) → role x ≡ spare → IsFirst x
+  first_of x is = record {
+    is_initial = ap (kind_of (turn_of x)) is;
+    no_thread = ap (thread_of (turn_of x)) is;
+    no_slot = ap (slot_of (turn_of x)) is;
+    value_is = ap (value_of x (turn_of x)) is ∙ sym (ap (λ r. ram (location_of x r)) is);
+    where_is = inl (ap (location_of x) is);
+  }
+
+  first_of_at : (x a : ℕ) → role x ≡ first_at a → IsFirst x
+  first_of_at x a is =
+      let (same, low) = subst (Is x) is (role_is x) in
+      record {
+        is_initial = ap (kind_of (turn_of x)) is;
+        no_thread = ap (thread_of (turn_of x)) is;
+        no_slot = ap (slot_of (turn_of x)) is;
+        value_is = ap (value_of x (turn_of x)) is ∙ sym (ap (λ r. ram (location_of x r)) is);
+        where_is = inr (ap (location_of x) is ∙ sym same, omega only (same, low));
+      }
+
+  -- A store is a first value or a turn's store.
+  pub stores_are : (x : ℕ) → (graph.kind x ≡ initial) ⊎ StoreKinds (graph.kind x) → IsFirst x ⊎ IsStored x
+  stores_are x it = go (role x) refl
+    where
+      wrong : (k : Kind) → graph.kind x ≡ k → LoadKinds k ⊎ ((k ≡ fence) ⊎ (k ≡ load_fence)) → IsFirst x ⊎ IsStored x
+      wrong k is other = absurd (no_ (subst (λ q. (q ≡ initial) ⊎ StoreKinds q) is it))
+        where
+          no_ : (k ≡ initial) ⊎ StoreKinds k → ⊥
+          no_ stored = elim other [
+            | inl load ↦ not_a_load k (elim stored [
+                | inl a ↦ inl a
+                | inr a ↦ inr (inr (inr a))
+              ]) load
+            | inr barrier ↦ elim barrier [
+              | inl b ↦ not_stored (λ a. grind only (sym b ∙ a)) (λ a. grind only (sym b ∙ a))
+                  (λ a. grind only (sym b ∙ a)) (λ a. grind only (sym b ∙ a))
+              | inr b ↦ not_stored (λ a. grind only (sym b ∙ a)) (λ a. grind only (sym b ∙ a))
+                  (λ a. grind only (sym b ∙ a)) (λ a. grind only (sym b ∙ a))
+            ]
+          ]
+            where
+              not_stored : ¬ (k ≡ initial) → ¬ (k ≡ plain_store) → ¬ (k ≡ release_store) → ¬ (k ≡ swap_store) → ⊥
+              not_stored a b c d = elim stored [
+                | inl i ↦ a i
+                | inr more ↦ elim more [
+                  | inl i ↦ b i
+                  | inr last_ ↦ elim last_ [
+                    | inl i ↦ c i
+                    | inr i ↦ d i
+                  ]
+                ]
+              ]
+
+      go : (r : Role) → role x ≡ r → IsFirst x ⊎ IsStored x
+      go spare is = inl (first_of x is)
+      go (first_at a) is = inl (first_of_at x a is)
+      go (load_of a) is =
+          wrong (load_kind (does_at (turn_of x))) (ap (kind_of (turn_of x)) is) (inl (load_kind_is (does_at (turn_of x))))
+      go (store_at a) is = inr (the_store x a is)
+      go (fence_of full) is = wrong (cond full fence load_fence) (ap (kind_of (turn_of x)) is) (inr (fence_kinds full))
+
+  -- An event of no thread is a first value, and one of a thread is in a turn.
+  pub record IsOfTurn (x : ℕ) : Type 0 where
+    pub turn : ℕ
+    pub offset : ℕ
+    pub number : x ≡ begin_of turn + offset
+    pub low : offset < block
+    pub thread_is : graph.thread x ≡ suc (who turn)
+    pub slot_is : graph.slot x ≡ (conf turn).count (who turn)
+
+  of_turn : (x : ℕ) → (IsFirst x) ⊎ IsOfTurn x
+  of_turn x = go (role x) refl
+    where
+      made : (j o : ℕ) (r : Role) → role x ≡ r → turn_of x ≡ j → x ≡ begin_of j + o → o < block
+          → thread_of j r ≡ suc (who j) → slot_of j r ≡ (conf j).count (who j) → IsOfTurn x
+      made j o r is turn number low thread_is slot_is = record {
+        turn = j;
+        offset = o;
+        number = number;
+        low = low;
+        thread_is = ap (λ q. thread_of (turn_of x) q) is ∙ ap (λ k. thread_of k r) turn ∙ thread_is;
+        slot_is = ap (λ q. slot_of (turn_of x) q) is ∙ ap (λ k. slot_of k r) turn ∙ slot_is;
+      }
+
+      go : (r : Role) → role x ≡ r → IsFirst x ⊎ IsOfTurn x
+      go spare is = inl (first_of x is)
+      go (first_at a) is = inl (first_of_at x a is)
+      go (load_of a) is =
+          let (j, number, low, _, turn) = subst (Is x) is (role_is x) in
+          inr (made j a (load_of a) is turn number (omega only low) refl refl)
+      go (store_at a) is =
+          let (j, number, low, _, turn) = subst (Is x) is (role_is x) in
+          inr (made j (limit + a) (store_at a) is turn number (omega only low) refl refl)
+      go (fence_of full) is =
+          let (j, number, _, turn) = subst (Is x) is (role_is x) in
+          inr (made j (limit + limit) (fence_of full) is turn number (omega only tt) refl refl)
+
+  -- ## Counting
+
+  same_key : {A : Type 0} (k t : ℕ) (a b : A) → k ≡ t → cond (eqb k t) a b ≡ a
+  same_key k t a b same = cond_yes a b (grind_qf only same)
+
+  other_key : {A : Type 0} (k t : ℕ) (a b : A) → ¬ (k ≡ t) → cond (eqb k t) a b ≡ b
+  other_key k t a b other = cond_no a b (grind_qf only other)
+
+  count_up : (i t : ℕ) → (conf i).count t ≤ (conf (suc i)).count t
+  count_up i t = go (ℕ_discrete t (who i))
+    where
+      go : Dec (t ≡ who i) → (conf i).count t ≤ (conf (suc i)).count t
+      go (yes same) = omega only (same_key t (who i) (suc ((conf i).count t)) ((conf i).count t) same)
+      go (no other) = omega only (other_key t (who i) (suc ((conf i).count t)) ((conf i).count t) other)
+
+  count_rises : (i l t : ℕ) → i ≤ l → (conf i).count t ≤ (conf l).count t
+  count_rises i zero t low = omega only (ap (λ k. (conf k).count t) (let it_is : i ≡ 0 = omega only low in it_is))
+  count_rises i (suc l) t low = go (ℕ_discrete i (suc l)) (λ lower. count_rises i l t lower)
+    where
+      go : Dec (i ≡ suc l) → (i ≤ l → (conf i).count t ≤ (conf l).count t) → (conf i).count t ≤ (conf (suc l)).count t
+      go (yes same) _ = omega only (ap (λ k. (conf k).count t) same)
+      go (no other) before = omega only (before (omega only (low, other)), count_up l t)
+
+  own_count : (i : ℕ) → (conf (suc i)).count (who i) ≡ suc ((conf i).count (who i))
+  own_count i = same_key (who i) (who i) _ _ refl
+
+  past_own : (i l : ℕ) → i < l → (conf i).count (who i) < (conf l).count (who i)
+  past_own i l low = omega only (count_rises (suc i) l (who i) (omega only low), own_count i)
+
+  -- Of one thread, the turn of a later step is later.
+  turns_rise : (i l : ℕ) → who i ≡ who l → (conf i).count (who i) < (conf l).count (who l) → i < l
+  turns_rise i l same less = go (ℕ_discrete i l)
+    where
+      go : Dec (i ≡ l) → i < l
+      go (yes one) = absurd (omega only (less, ap (λ k. (conf k).count (who k)) one))
+      go (no other) = elim (ℕ_discrete (suc l) i) [
+        | yes next_ ↦ absurd (omega only (less, past_own l i (omega only next_), ap (λ t. (conf i).count t) same,
+            ap (λ t. (conf l).count t) same))
+        | no _ ↦ before (ltb i l) refl
+      ]
+        where
+          before : (c : Bool) → ltb i l ≡ c → i < l
+          before true is = grind_qf only is
+          before false is =
+              absurd (omega only (less, past_own l i (grind_qf only (is, other)), ap (λ t. (conf i).count t) same,
+                ap (λ t. (conf l).count t) same))
+
+  one_turn : (i l : ℕ) → who i ≡ who l → (conf i).count (who i) ≡ (conf l).count (who l) → i ≡ l
+  one_turn i l same count_same = go (ℕ_discrete i l)
+    where
+      go : Dec (i ≡ l) → i ≡ l
+      go (yes it) = it
+      go (no other) = way (ltb i l) refl
+        where
+          way : (c : Bool) → ltb i l ≡ c → i ≡ l
+          way true is =
+              absurd (omega only (count_same, past_own i l (grind_qf only is), ap (λ t. (conf l).count t) same))
+          way false is =
+              absurd (omega only (count_same, past_own l i (grind_qf only (is, other)), ap (λ t. (conf i).count t) same))
+
+  mod _ (turns : Turns) where
+    -- ## What holds at every turn
+
+    spawn_free : (i k : ℕ) → i < total → is_for (spawned_at i) k ≡ true
+        → (spawned_at i ≡ some k) × (¬ (k ≡ 0)) × ((conf i).started k ≡ 0) × ((conf i).count k ≡ 0)
+    spawn_free i k low it = go (spawned_at i) refl
+      where
+        go : (sp : Option ℕ) → spawned_at i ≡ sp
+            → (spawned_at i ≡ some k) × (¬ (k ≡ 0)) × ((conf i).started k ≡ 0) × ((conf i).count k ≡ 0)
+        go none is = absurd (grind only (subst (λ o. is_for o k ≡ true) is it))
+        go (some j) is =
+            let same : k ≡ j = grind_qf only (subst (λ o. is_for o k ≡ true) is it) in
+            let found : spawned_at i ≡ some k = is ∙ ap some (sym same) in
+            let free = turns.fresh i k low found in
+            (found, not_main word_at (state_at i) k found, free.0, free.1)
+
+    -- The first thread begins as `main` does: no turn starts it.
+    pub first_born : (i : ℕ) → i ≤ total → (conf i).born 0 ≡ main
+    first_born zero _ = refl
+    first_born (suc i) low = way (is_for (spawned_at i) 0) refl (first_born i (omega only low))
+      where
+        way : (c : Bool) → is_for (spawned_at i) 0 ≡ c → (conf i).born 0 ≡ main → (conf (suc i)).born 0 ≡ main
+        way false is before = cond_no (child (state_at i) 0) ((conf i).born 0) is ∙ before
+        way true is _ = absurd ((spawn_free i 0 (omega only low) is).1 refl)
+
+    -- A thread that has no step and is started, or is the first, stands where it begins.
+    waits : (i k : ℕ) → i ≤ total → (k ≡ 0) ⊎ (¬ ((conf i).started k ≡ 0)) → (conf i).count k ≡ 0
+        → (conf i).regs k ≡ (conf i).born k
+    waits zero k _ _ _ = refl
+    waits (suc i) k low live none_ = go (ℕ_discrete k (who i)) (λ live_ none2. waits i k (omega only low) live_ none2)
+      where
+        go : Dec (k ≡ who i)
+            → ((k ≡ 0) ⊎ (¬ ((conf i).started k ≡ 0)) → (conf i).count k ≡ 0 → (conf i).regs k ≡ (conf i).born k)
+            → (conf (suc i)).regs k ≡ (conf (suc i)).born k
+        go (yes same) _ =
+            absurd (omega only (none_, own_count i, ap (λ t. (conf (suc i)).count t) same))
+        go (no other) ih =
+            other_key k (who i) _ _ other ∙ by_start (is_for (spawned_at i) k) refl
+          where
+            by_start : (c : Bool) → is_for (spawned_at i) k ≡ c
+                → cond (is_for (spawned_at i) k) (child (state_at i) k) ((conf i).regs k) ≡ (conf (suc i)).born k
+            by_start true is =
+                cond_yes (child (state_at i) k) ((conf i).regs k) is
+                ∙ sym (cond_yes (child (state_at i) k) ((conf i).born k) is)
+            by_start false is =
+                let kept : (conf (suc i)).started k ≡ (conf i).started k =
+                  cond_no (suc ((conf i).count (who i))) ((conf i).started k) is in
+                let still : (conf (suc i)).count k ≡ (conf i).count k = other_key k (who i) _ _ other in
+                let before : (k ≡ 0) ⊎ (¬ ((conf i).started k ≡ 0)) = elim live [
+                  | inl zero_ ↦ inl zero_
+                  | inr began ↦ inr (λ gone. began (kept ∙ gone))
+                ] in
+                cond_no (child (state_at i) k) ((conf i).regs k) is
+                ∙ ih before (omega only (none_, still))
+                ∙ sym (cond_no (child (state_at i) k) ((conf i).born k) is)
+
+    -- The record of who started a thread, and where.
+    pub record Origin (i k : ℕ) : Type 0 where
+      pub at_turn : ℕ
+      pub earlier : at_turn < i
+      pub gave : spawned_at at_turn ≡ some k
+      pub parent_is : (conf i).parent k ≡ who at_turn
+      pub step_is : (conf i).started k ≡ suc ((conf at_turn).count (who at_turn))
+      pub born_is : (conf i).born k ≡ child (state_at at_turn) k
+
+    origin : (i k : ℕ) → i ≤ total → ¬ ((conf i).started k ≡ 0) → Origin i k
+    origin zero k _ began = absurd (began refl)
+    origin (suc i) k low began = go (is_for (spawned_at i) k) refl (λ began_. origin i k (omega only low) began_)
+      where
+        go : (c : Bool) → is_for (spawned_at i) k ≡ c → (¬ ((conf i).started k ≡ 0) → Origin i k) → Origin (suc i) k
+        go true is _ =
+            let free = spawn_free i k (omega only low) is in
+            record {
+              at_turn = i;
+              earlier = omega;
+              gave = free.0;
+              parent_is = cond_yes (who i) ((conf i).parent k) is;
+              step_is = cond_yes (suc ((conf i).count (who i))) ((conf i).started k) is;
+              born_is = cond_yes (child (state_at i) k) ((conf i).born k) is;
+            }
+        go false is ih =
+            let kept : (conf (suc i)).started k ≡ (conf i).started k =
+              cond_no (suc ((conf i).count (who i))) ((conf i).started k) is in
+            let it = ih (λ gone. began (kept ∙ gone)) in
+            record {
+              at_turn = it.at_turn;
+              earlier = omega only it.earlier;
+              gave = it.gave;
+              parent_is = cond_no (who i) ((conf i).parent k) is ∙ it.parent_is;
+              step_is = kept ∙ it.step_is;
+              born_is = cond_no (child (state_at i) k) ((conf i).born k) is ∙ it.born_is;
+            }
+
+    -- What a start says stays.
+    stays_born : (i l k : ℕ) → i ≤ l → l ≤ total → ¬ ((conf i).started k ≡ 0)
+        → ((conf l).started k ≡ (conf i).started k) × ((conf l).born k ≡ (conf i).born k)
+          × ((conf l).parent k ≡ (conf i).parent k)
+    stays_born i zero k low _ _ =
+        let same : i ≡ 0 = omega only low in
+        (ap (λ j. (conf j).started k) (sym same), ap (λ j. (conf j).born k) (sym same), ap (λ j. (conf j).parent k) (sym same))
+    stays_born i (suc l) k low high began = go (ℕ_discrete i (suc l)) (λ lower. stays_born i l k lower (omega only high) began)
+      where
+        go : Dec (i ≡ suc l)
+            → (i ≤ l → ((conf l).started k ≡ (conf i).started k) × ((conf l).born k ≡ (conf i).born k)
+                × ((conf l).parent k ≡ (conf i).parent k))
+            → ((conf (suc l)).started k ≡ (conf i).started k)
+              × ((conf (suc l)).born k ≡ (conf i).born k) × ((conf (suc l)).parent k ≡ (conf i).parent k)
+        go (yes same) _ =
+            (ap (λ j. (conf j).started k) (sym same), ap (λ j. (conf j).born k) (sym same),
+              ap (λ j. (conf j).parent k) (sym same))
+        go (no other) ih =
+            let before = ih (omega only (low, other)) in
+            way (is_for (spawned_at l) k) refl before
+          where
+            way : (c : Bool) → is_for (spawned_at l) k ≡ c
+                → ((conf l).started k ≡ (conf i).started k) × ((conf l).born k ≡ (conf i).born k)
+                  × ((conf l).parent k ≡ (conf i).parent k)
+                → ((conf (suc l)).started k ≡ (conf i).started k) × ((conf (suc l)).born k ≡ (conf i).born k)
+                  × ((conf (suc l)).parent k ≡ (conf i).parent k)
+            way true is before =
+                let free = spawn_free l k (omega only high) is in
+                absurd (began (sym before.0 ∙ free.2))
+            way false is before =
+                (cond_no (suc ((conf l).count (who l))) ((conf l).started k) is ∙ before.0,
+                  cond_no (child (state_at l) k) ((conf l).born k) is ∙ before.1,
+                  cond_no (who l) ((conf l).parent k) is ∙ before.2)
+
+    -- The turn of each step.
+    taken : (i t n : ℕ) → i ≤ total → n < (conf i).count t
+        → ((conf i).turn_at t n < i) × (who ((conf i).turn_at t n) ≡ t)
+          × ((conf ((conf i).turn_at t n)).count t ≡ n)
+    taken zero t n _ under = absurd (omega only under)
+    taken (suc i) t n low under = go (ℕ_discrete t (who i)) (λ was. taken i t n (omega only low) was)
+      where
+        Goal : Type 0
+        Goal = ((conf (suc i)).turn_at t n < suc i) × (who ((conf (suc i)).turn_at t n) ≡ t)
+            × ((conf ((conf (suc i)).turn_at t n)).count t ≡ n)
+
+        Before : Type 0
+        Before = n < (conf i).count t → ((conf i).turn_at t n < i) × (who ((conf i).turn_at t n) ≡ t)
+            × ((conf ((conf i).turn_at t n)).count t ≡ n)
+
+        kept : Before → (conf (suc i)).turn_at t n ≡ (conf i).turn_at t n → n < (conf i).count t → Goal
+        kept ih same was =
+            let before = ih was in
+            (omega only (same, before.0), ap who same ∙ before.1, ap (λ j. (conf j).count t) same ∙ before.2)
+
+        go : Dec (t ≡ who i) → Before → Goal
+        go (no other) ih =
+            let not_one : eqb t (who i) && eqb n ((conf i).count (who i)) ≡ false = grind_qf only other in
+            kept ih (cond_no i ((conf i).turn_at t n) not_one)
+              (omega only (under, other_key t (who i) (suc ((conf i).count t)) ((conf i).count t) other))
+        go (yes mine) ih = which (ℕ_discrete n ((conf i).count t))
+          where
+            which : Dec (n ≡ (conf i).count t) → Goal
+            which (yes now) =
+                let one : eqb t (who i) && eqb n ((conf i).count (who i)) ≡ true =
+                  grind_qf only (mine, now, ap (λ k. (conf i).count k) mine) in
+                let is : (conf (suc i)).turn_at t n ≡ i = cond_yes i ((conf i).turn_at t n) one in
+                (omega only is, ap who is ∙ sym mine, ap (λ j. (conf j).count t) is ∙ sym now)
+            which (no earlier_) =
+                let not_one : eqb t (who i) && eqb n ((conf i).count (who i)) ≡ false =
+                  grind_qf only (earlier_, ap (λ k. (conf i).count k) mine) in
+                kept ih (cond_no i ((conf i).turn_at t n) not_one)
+                  (omega only (under, earlier_, same_key t (who i) (suc ((conf i).count t)) ((conf i).count t) mine))
+
+    stays_turn : (i l t n : ℕ) → i ≤ l → n < (conf i).count t → (conf l).turn_at t n ≡ (conf i).turn_at t n
+    stays_turn i zero t n low _ = ap (λ j. (conf j).turn_at t n) (let it_is : 0 ≡ i = omega only low in it_is)
+    stays_turn i (suc l) t n low under = go (ℕ_discrete i (suc l)) (λ lower. stays_turn i l t n lower under)
+      where
+        go : Dec (i ≡ suc l) → (i ≤ l → (conf l).turn_at t n ≡ (conf i).turn_at t n) → (conf (suc l)).turn_at t n ≡ (conf i).turn_at t n
+        go (yes same) _ = ap (λ j. (conf j).turn_at t n) (sym same)
+        go (no other) ih =
+            let before : i ≤ l = omega only (low, other) in
+            let more = count_rises i l t before in
+            let not_one : eqb t (who l) && eqb n ((conf l).count (who l)) ≡ false = keeps (ℕ_discrete t (who l)) more in
+            cond_no l ((conf l).turn_at t n) not_one ∙ ih before
+          where
+            keeps : Dec (t ≡ who l) → (conf i).count t ≤ (conf l).count t
+                → eqb t (who l) && eqb n ((conf l).count (who l)) ≡ false
+            keeps (yes mine) more =
+                grind_qf only (mine, under, more, ap (λ k. (conf l).count k) mine)
+            keeps (no other_) _ = grind_qf only other_
+
+    -- A thread stands as its own last turn left it.
+    latest : (i t n : ℕ) → i ≤ total → (conf i).count t ≡ suc n
+        → (conf i).regs t ≡ (conf (suc ((conf i).turn_at t n))).regs t
+    latest zero t n _ is = absurd (omega only is)
+    latest (suc i) t n low is = go (ℕ_discrete t (who i)) (λ had_. latest i t n (omega only low) had_)
+      where
+        Goal : Type 0
+        Goal = (conf (suc i)).regs t ≡ (conf (suc ((conf (suc i)).turn_at t n))).regs t
+
+        go : Dec (t ≡ who i) → ((conf i).count t ≡ suc n → (conf i).regs t ≡ (conf (suc ((conf i).turn_at t n))).regs t) → Goal
+        go (yes mine) _ =
+            let now : n ≡ (conf i).count t =
+              omega only (is, same_key t (who i) (suc ((conf i).count t)) ((conf i).count t) mine) in
+            let one : eqb t (who i) && eqb n ((conf i).count (who i)) ≡ true =
+              grind_qf only (mine, now, ap (λ k. (conf i).count k) mine) in
+            let here : (conf (suc i)).turn_at t n ≡ i = cond_yes i ((conf i).turn_at t n) one in
+            ap (λ j. (conf (suc j)).regs t) (sym here)
+        go (no other) ih =
+            let had : (conf i).count t ≡ suc n =
+              sym (other_key t (who i) (suc ((conf i).count t)) ((conf i).count t) other) ∙ is in
+            let not_one : eqb t (who i) && eqb n ((conf i).count (who i)) ≡ false = grind_qf only other in
+            let same : (conf (suc i)).turn_at t n ≡ (conf i).turn_at t n = cond_no i ((conf i).turn_at t n) not_one in
+            let unstarted : is_for (spawned_at i) t ≡ false = way (is_for (spawned_at i) t) refl had in
+            other_key t (who i) _ _ other
+            ∙ cond_no (child (state_at i) t) ((conf i).regs t) unstarted
+            ∙ ih had
+            ∙ ap (λ j. (conf (suc j)).regs t) (sym same)
+          where
+            way : (c : Bool) → is_for (spawned_at i) t ≡ c → (conf i).count t ≡ suc n → is_for (spawned_at i) t ≡ false
+            way false it _ = it
+            way true it had =
+                let free = spawn_free i t (omega only low) it in
+                absurd (omega only (had, free.3))
+
+    -- ## The memory
+
+    is_first_value : (a : ℕ) → a < limit → role a ≡ first_at a
+    is_first_value a low =
+        ap role (let it_is : a ≡ block_start block 0 + a = omega only tt in it_is)
+        ∙ role_at 0 a (omega only low)
+        ∙ cond_yes (first_at a) spare (let it_is : ltb a limit ≡ true = grind_qf only low in it_is)
+
+    first_is_store : (a : ℕ) → a < limit → graph.kind a ≡ initial
+    first_is_store a low = ap (kind_of (turn_of a)) (is_first_value a low)
+
+    -- The store that a byte has is a store to it, with the byte's value, made before the turn.
+    pub record Has (i a : ℕ) : Type 0 where
+      pub before : (conf i).last a < begin_of i
+      pub is_stored : (graph.kind ((conf i).last a) ≡ initial) ⊎ StoreKinds (graph.kind ((conf i).last a))
+      pub at_byte : graph.location ((conf i).last a) ≡ a
+      pub value_is : graph.value ((conf i).last a) ≡ (conf i).mem a
+
+    has_store : (i a : ℕ) → a < limit → Has i a
+    has_store zero a low =
+        record {
+          before = omega only (low, starts_below 1 (suc 0) (omega));
+          is_stored = inl (first_is_store a low);
+          at_byte = ap (location_of a) (is_first_value a low);
+          value_is = ap (value_of a (turn_of a)) (is_first_value a low);
+        }
+    has_store (suc i) a low = go (writes_here (state_at i) a) refl (has_store i a low)
+      where
+        next_block : begin_of (suc i) ≡ begin_of i + block
+        next_block = refl
+
+        go : (c : Bool) → writes_here (state_at i) a ≡ c → Has i a → Has (suc i) a
+        go true it _ =
+            let e = begin_of i + (limit + a) in
+            let is_last : (conf (suc i)).last a ≡ e = cond_yes e ((conf i).last a) it in
+            let is_role = store_role i a low it in
+            let turn : turn_of e ≡ i = turn_at_event i (limit + a) (omega only low) in
+            record {
+              before = omega only (is_last, low, next_block);
+              is_stored = inr (subst⁻¹ (λ x. StoreKinds (graph.kind x)) is_last
+                  (subst⁻¹ StoreKinds (ap (kind_of (turn_of e)) is_role) (store_kind_is (does_at (turn_of e)))));
+              at_byte = ap graph.location is_last ∙ ap (location_of e) is_role;
+              value_is = ap graph.value is_last ∙ ap (value_of e (turn_of e)) is_role
+                  ∙ ap (λ j. left_by (state_at j) (conf j).mem a) turn
+                  ∙ sym (cond_yes (left_by (state_at i) (conf i).mem a) ((conf i).mem a) it);
+            }
+        go false it before =
+            let same : (conf (suc i)).last a ≡ (conf i).last a = cond_no (begin_of i + (limit + a)) ((conf i).last a) it in
+            record {
+              before = omega only (same, before.before, next_block);
+              is_stored = subst⁻¹ (λ x. (graph.kind x ≡ initial) ⊎ StoreKinds (graph.kind x)) same before.is_stored;
+              at_byte = ap graph.location same ∙ before.at_byte;
+              value_is = ap graph.value same ∙ before.value_is
+                  ∙ sym (cond_no (left_by (state_at i) (conf i).mem a) ((conf i).mem a) it);
+            }
+
+    -- And no store to the byte came later.
+    is_latest : (i a w : ℕ) → a < limit → w < begin_of i
+        → (graph.kind w ≡ initial) ⊎ StoreKinds (graph.kind w) → graph.location w ≡ a → w ≤ (conf i).last a
+    is_latest zero a w low under stored at_byte = elim (stores_are w stored) [
+      | inl first ↦ elim first.where_is [
+        | inl past ↦ absurd (omega only (past, at_byte, low))
+        | inr own ↦ omega only (own.0, at_byte)
+      ]
+      | inr it ↦
+          let above : begin_of 0 ≤ begin_of it.turn = starts_below 1 (suc it.turn) (omega) in
+          absurd (omega only (under, it.number, above))
+    ]
+    is_latest (suc i) a w low under stored at_byte =
+        go (ltb w (begin_of i)) refl (λ under_. is_latest i a w low under_ stored at_byte)
+      where
+        step_up : (conf i).last a ≤ (conf (suc i)).last a
+        step_up = up (writes_here (state_at i) a) refl
+          where
+            up : (c : Bool) → writes_here (state_at i) a ≡ c → (conf i).last a ≤ (conf (suc i)).last a
+            up true it =
+                omega only ((has_store i a low).before, cond_yes (begin_of i + (limit + a)) ((conf i).last a) it)
+            up false it = omega only (cond_no (begin_of i + (limit + a)) ((conf i).last a) it)
+
+        go : (c : Bool) → ltb w (begin_of i) ≡ c → (w < begin_of i → w ≤ (conf i).last a) → w ≤ (conf (suc i)).last a
+        go true is ih = omega only (ih (grind_qf only is), step_up)
+        go false is _ =
+            let above : ¬ (w < begin_of i) = grind_qf only is in
+            elim (stores_are w stored) [
+              | inl first ↦ elim first.where_is [
+                | inl past ↦ absurd (omega only (past, at_byte, low))
+                | inr own ↦
+                    let big : 0 + block ≤ begin_of i = starts_below 1 (suc i) (omega) in
+                    absurd (omega only (own.1, above, big))
+              ]
+              | inr it ↦
+                  let next : begin_of (suc i) ≡ begin_of i + block = refl in
+                  let one : it.turn ≡ i = same_block it.turn (limit + it.address) above it.number (omega only it.low) in
+                  let byte : it.address ≡ a =
+                    sym (ap (location_of w) it.is_role) ∙ at_byte in
+                  let writes : writes_here (state_at i) a ≡ true =
+                    subst (λ b. writes_here (state_at i) b ≡ true) byte
+                      (subst (λ j. writes_here (state_at j) it.address ≡ true) one it.does_it) in
+                  omega only (it.number, ap begin_of one, byte,
+                    cond_yes (begin_of i + (limit + a)) ((conf i).last a) writes)
+            ]
+          where
+            same_block : (j o : ℕ) → ¬ (w < begin_of i) → w ≡ begin_of j + o → o < block → j ≡ i
+            same_block j o above number small =
+                let offset : w - begin_of i < block = omega only (under, above, (let it_is : begin_of (suc i) ≡ begin_of i + block = refl in it_is)) in
+                let split : w ≡ begin_of i + (w - begin_of i) = omega only (above) in
+                let one : (suc j, o) ≡ (suc i, w - begin_of i) =
+                  sym (placed (suc j) o small) ∙ ap (place block) (sym number ∙ split)
+                  ∙ placed (suc i) (w - begin_of i) offset in
+                omega only (ap (λ p. p.0) one)
+
+    -- ## The run
+
+    abbrev pub threads_start : (thread : ℕ) → Registers
+    threads_start = (conf total).born
+
+    abbrev pub step_turn : (thread step : ℕ) → ℕ
+    step_turn t n = (conf total).turn_at t n
+
+    abbrev pub ran : (thread step : ℕ) → Type 0
+    ran t n = n < (conf total).count t
+
+    abbrev pub before : (thread step : ℕ) → Registers
+    before t zero = threads_start t
+    before t (suc m) = (conf (suc (step_turn t m))).regs t
+
+    pub the_turn : (t n : ℕ) → ran t n
+        → (step_turn t n < total) × (who (step_turn t n) ≡ t) × ((conf (step_turn t n)).count t ≡ n)
+    the_turn t n it = taken total t n (omega) it
+
+    began : (j : ℕ) → j < total → (who j ≡ 0) ⊎ (¬ ((conf j).started (who j) ≡ 0))
+    began j low = elim (ℕ_discrete (who j) 0) [
+      | yes zero_ ↦ inl zero_
+      | no other ↦ inr (turns.begun j low other)
+    ]
+
+    -- So the step is taken from where the schedule has the thread.
+    at_step : (t n : ℕ) → ran t n → before t n ≡ (conf (step_turn t n)).regs t
+    at_step t zero it =
+        let turn = the_turn t 0 it in
+        let j = step_turn t 0 in
+        let none_ : (conf j).count t ≡ 0 = turn.2 in
+        let live : (t ≡ 0) ⊎ (¬ ((conf j).started t ≡ 0)) =
+          subst (λ k. (k ≡ 0) ⊎ (¬ ((conf j).started k ≡ 0))) turn.1 (began j turn.0) in
+        sym (waits j t (omega only turn.0) live none_ ∙ born_is live)
+      where
+        born_is : (t ≡ 0) ⊎ (¬ ((conf (step_turn t 0)).started t ≡ 0))
+            → (conf (step_turn t 0)).born t ≡ (conf total).born t
+        born_is live = elim live [
+          | inl zero_ ↦
+              ap ((conf (step_turn t 0)).born) zero_
+              ∙ first_born (step_turn t 0) (omega only (the_turn t 0 it).0)
+              ∙ sym (first_born total (omega))
+              ∙ ap ((conf total).born) (sym zero_)
+          | inr started ↦
+              sym (stays_born (step_turn t 0) total t (omega only (the_turn t 0 it).0) (omega) started).1
+        ]
+    at_step t (suc m) it =
+        let turn = the_turn t (suc m) it in
+        let j = step_turn t (suc m) in
+        let had : (conf j).count t ≡ suc m = turn.2 in
+        let under : m < (conf j).count t = omega only had in
+        let same : (conf total).turn_at t m ≡ (conf j).turn_at t m =
+          stays_turn j total t m (omega only turn.0) under in
+        ap (λ k. (conf (suc k)).regs t) same
+        ∙ sym (latest j t m (omega only turn.0) had)
+
+    pub run_state : (t n : ℕ) → ran t n → before t n ≡ state_at (step_turn t n)
+    run_state t n it = at_step t n it ∙ ap ((conf (step_turn t n)).regs) (sym (the_turn t n it).1)
+
+    -- ### The accesses of each step, as pieces: one for a step that has a byte, none for one that hasn't.
+
+    abbrev pub has_byte : Does → Bool
+    has_byte d = in_all limit d (address_of d)
+
+    abbrev pub pieces : (thread step : ℕ) → ℕ
+    pieces t n = cond (ltb n ((conf total).count t)) (cond (has_byte (does_of (before t n))) 1 0) 1
+
+    abbrev pub first_piece : (thread step : ℕ) → ℕ
+    first_piece t zero = 0
+    first_piece t (suc n) = first_piece t n + pieces t n
+
+    pub at_most_one : (t n : ℕ) → pieces t n ≤ 1
+    at_most_one t n = go (ltb n ((conf total).count t)) (has_byte (does_of (before t n)))
+      where
+        go : (one two : Bool) → cond one (cond two 1 0) 1 ≤ 1
+        go true true = omega
+        go true false = omega
+        go false _ = omega
+
+    pub first_rises : (t n m : ℕ) → n ≤ m → first_piece t n ≤ first_piece t m
+    first_rises t n zero low = omega only (ap (first_piece t) (let it_is : n ≡ 0 = omega only low in it_is))
+    first_rises t n (suc m) low = go (ℕ_discrete n (suc m)) (λ lower. first_rises t n m lower)
+      where
+        go : Dec (n ≡ suc m) → (n ≤ m → first_piece t n ≤ first_piece t m) → first_piece t n ≤ first_piece t (suc m)
+        go (yes same) _ = omega only (ap (first_piece t) same)
+        go (no other) before = omega only (before (omega only (low, other)))
+
+    pub grows : (t k : ℕ) → k ≤ first_piece t ((conf total).count t + k)
+    grows t zero = omega
+    grows t (suc k) =
+        let c = (conf total).count t in
+        let one : pieces t (c + k) ≡ 1 =
+          cond_no (cond (has_byte (does_of (before t (c + k)))) 1 0) 1 (let it_is : ltb (c + k) c ≡ false = grind_qf only in it_is) in
+        let next : first_piece t (c + suc k) ≡ first_piece t (c + k) + pieces t (c + k) =
+          ap (first_piece t) (let it_is : c + suc k ≡ suc (c + k) = omega only tt in it_is) in
+        omega only (grows t k, one, next)
+
+    abbrev pub search : (thread slot fuel step : ℕ) → ℕ
+    search t j zero n = n
+    search t j (suc fuel) n = cond (ltb j (first_piece t (suc n))) n (search t j fuel (suc n))
+
+    pub search_finds : (t j fuel n : ℕ) → first_piece t n ≤ j → j < first_piece t (n + fuel)
+        → (first_piece t (search t j fuel n) ≤ j) × (j < first_piece t (suc (search t j fuel n)))
+    search_finds t j zero n low high = absurd (omega only (low, high, ap (first_piece t) (let it_is : n + 0 ≡ n = omega only tt in it_is)))
+    search_finds t j (suc fuel) n low high =
+        go (ltb j (first_piece t (suc n))) refl (λ low_ high_. search_finds t j fuel (suc n) low_ high_)
+      where
+        Found : ℕ → Type 0
+        Found m = (first_piece t m ≤ j) × (j < first_piece t (suc m))
+
+        go : (c : Bool) → ltb j (first_piece t (suc n)) ≡ c
+            → (first_piece t (suc n) ≤ j → j < first_piece t (suc n + fuel) → Found (search t j fuel (suc n)))
+            → Found (search t j (suc fuel) n)
+        go true is _ =
+            subst⁻¹ Found (cond_yes n (search t j fuel (suc n)) is) (low, grind_qf only is)
+        go false is ih =
+            let past : first_piece t (suc n) ≤ j = grind_qf only is in
+            let on : first_piece t (suc n + fuel) ≡ first_piece t (n + suc fuel) =
+              ap (first_piece t) (let it_is : suc n + fuel ≡ n + suc fuel = omega only tt in it_is) in
+            subst⁻¹ Found (cond_no n (search t j fuel (suc n)) is)
+              (ih past (omega only (high, on)))
+
+    abbrev pub step_of : (thread slot : ℕ) → ℕ
+    step_of t j = search t j ((conf total).count t + suc j) 0
+
+    pub found_step : (t j : ℕ) → (first_piece t (step_of t j) ≤ j) × (j < first_piece t (suc (step_of t j)))
+    found_step t j =
+        let far : suc j ≤ first_piece t ((conf total).count t + suc j) = grows t (suc j) in
+        search_finds t j ((conf total).count t + suc j) 0 (omega)
+          (omega only (far, ap (first_piece t) (let it_is : 0 + ((conf total).count t + suc j)
+              ≡ (conf total).count t + suc j = omega only tt in it_is)))
+
+    pub only_step : (t j n : ℕ) → first_piece t n ≤ j → j < first_piece t (suc n) → step_of t j ≡ n
+    only_step t j n low high = go (ℕ_discrete (step_of t j) n)
+      where
+        go : Dec (step_of t j ≡ n) → step_of t j ≡ n
+        go (yes same) = same
+        go (no other) = way (ltb (step_of t j) n) refl
+          where
+            way : (c : Bool) → ltb (step_of t j) n ≡ c → step_of t j ≡ n
+            way true is =
+                let up = first_rises t (suc (step_of t j)) n (grind_qf only is) in
+                absurd (omega only (up, low, (found_step t j).1))
+            way false is =
+                let up = first_rises t (suc n) (step_of t j) (grind_qf only (is, other)) in
+                absurd (omega only (up, high, (found_step t j).0))
+
+    abbrev pub parts : Parts
+    parts = record {
+      first = first_piece;
+      number = step_of;
+      offset = λ _ _. 0;
+      size = λ t j. size_of (does_of (before t (step_of t j)));
+      limit = limit;
+      is_first = λ _. refl;
+      numbers_rise = λ t j later low. number_rises t j later low;
+      rises = λ t n. omega;
+      is_begun = λ t j. (found_step t j).0;
+      is_in = λ t n j low high. only_step t j n low high;
+      apart = λ t j later less same. no_two t j later less same;
+    }
+      where
+        number_rises : (t j later : ℕ) → j ≤ later → step_of t j ≤ step_of t later
+        number_rises t j later low = go (ltb (step_of t later) (step_of t j)) refl
+          where
+            go : (c : Bool) → ltb (step_of t later) (step_of t j) ≡ c → step_of t j ≤ step_of t later
+            go false is = grind_qf only is
+            go true is =
+                let up = first_rises t (suc (step_of t later)) (step_of t j) (grind_qf only is) in
+                absurd (omega only (up, low, (found_step t j).0, (found_step t later).1))
+
+        no_two : (t j later : ℕ) → j < later → step_of t j ≡ step_of t later
+            → 0 + size_of (does_of (before t (step_of t j))) ≤ 0
+        no_two t j later less same =
+            let one = found_step t j in
+            let two = found_step t later in
+            let end_ : first_piece t (suc (step_of t j)) ≡ first_piece t (suc (step_of t later)) =
+              ap (λ n. first_piece t (suc n)) same in
+            let begin_ : first_piece t (step_of t j) ≡ first_piece t (step_of t later) = ap (first_piece t) same in
+            absurd (omega only (less, one.0, one.1, two.1, end_, at_most_one t (step_of t j)))
+
+    abbrev pub run : Run (arm64 word_at) threads_start parts graph
+    run = record {
+      ran = ran;
+      before = before;
+      load = λ t n a. begin_of (step_turn t n) + a;
+      store = λ t n a. begin_of (step_turn t n) + (limit + a);
+      piece_of = λ t n _. first_piece t n;
+      stores_too = λ t n. is_store (does_of (before t n));
+    }
+
+    -- ### What a step finds is what the memory has
+
+    turn_ran : (j : ℕ) → j < total → ran (who j) ((conf j).count (who j))
+    turn_ran j low = past_own j total low
+
+    turn_of_step : (j : ℕ) → j < total → step_turn (who j) ((conf j).count (who j)) ≡ j
+    turn_of_step j low =
+        let t = who j in
+        let n = (conf j).count t in
+        let under : n < (conf (suc j)).count t = omega only (own_count j) in
+        let here : eqb t (who j) && eqb n ((conf j).count (who j)) ≡ true = grind_qf only in
+        stays_turn (suc j) total t n (omega only low) under ∙ cond_yes j ((conf j).turn_at t n) here
+
+    loaded_value : (t n a : ℕ) → ran t n → a < limit
+        → graph.value (graph.source (begin_of (step_turn t n) + a))
+          ≡ graph.value ((conf (step_turn t n)).last a)
+          → does_load (does_at (step_turn t n)) && in_all limit (does_at (step_turn t n)) a ≡ true
+          → graph.source (begin_of (step_turn t n) + a) ≡ (conf (step_turn t n)).last a
+    loaded_value t n a it low _ does_it =
+        let j = step_turn t n in
+        let e = begin_of j + a in
+        let is_role = load_role j a low does_it in
+        let turn : turn_of e ≡ j = turn_at_event j a (omega only low) in
+        ap (λ r. (conf (turn_of e)).last (location_of e r)) is_role ∙ ap (λ k. (conf k).last a) turn
+
+    got_is : (t n : ℕ) → ran t n
+        → got (arm64 word_at) threads_start parts graph run t n ≡ found_by (state_at (step_turn t n)) (conf (step_turn t n)).mem
+    got_is t n it = fun_ext at_byte
+      where
+        j : ℕ
+        j = step_turn t n
+
+        same : does_of (before t n) ≡ does_at j
+        same = ap does_of (run_state t n it)
+
+        at_byte : (a : ℕ) → got (arm64 word_at) threads_start parts graph run t n a
+            ≡ found_by (state_at j) (conf j).mem a
+        at_byte a =
+            ap (λ d. cond (does_load d && in_all limit d a) (graph.value (graph.source (begin_of j + a))) 0) same
+            ∙ go (does_load (does_at j) && in_all limit (does_at j) a) refl
+          where
+            go : (c : Bool) → does_load (does_at j) && in_all limit (does_at j) a ≡ c
+                → cond c (graph.value (graph.source (begin_of j + a))) 0 ≡ cond c ((conf j).mem a) 0
+            go false _ = refl
+            go true does_it =
+                let low : a < limit = (has_first_byte limit (does_at j) a (grind only does_it)).1 in
+                let is_role = load_role j a low does_it in
+                let e = begin_of j + a in
+                let turn : turn_of e ≡ j = turn_at_event j a (omega only low) in
+                let source : graph.source e ≡ (conf j).last a =
+                  ap (λ r. (conf (turn_of e)).last (location_of e r)) is_role ∙ ap (λ k. (conf k).last a) turn in
+                ap graph.value source ∙ (has_store j a low).value_is
+
+    pub is_run : IsRun (arm64 word_at) threads_start parts graph run
+    is_run = record {
+      begins = λ _. refl;
+      goes_on = λ t n it. goes t n it;
+      from_the_start = λ t n low it under. omega only (it, under);
+      is_known = λ t n it.
+          subst⁻¹ (λ s. is_known (op_of (word_at s.pc)) ≡ true) (run_state t n it)
+            (turns.known (step_turn t n) (the_turn t n it).0);
+      has_all = λ t n a it has. all_bytes t n a it has;
+      has_once = λ t n slot a it low high _. once t n slot it low high;
+      not_empty = λ t n slot it low high. full t n slot it low high;
+      orders_alone = λ t n it orders. alone t n it orders;
+    }
+      where
+        goes : (t n : ℕ) → ran t n
+            → before t (suc n) ≡ (arm64 word_at).next (before t n) (got (arm64 word_at) threads_start parts graph run t n)
+        goes t n it =
+            let j = step_turn t n in
+            let turn = the_turn t n it in
+            let mine : t ≡ who j = sym turn.1 in
+            same_key t (who j) (next_by_ (state_at j) (conf j).mem) _ mine
+            ∙ sym (ap (λ s. (arm64 word_at).next s (got (arm64 word_at) threads_start parts graph run t n)) (run_state t n it)
+                ∙ ap ((arm64 word_at).next (state_at j)) (got_is t n it))
+
+        is_one_piece : (t n : ℕ) → ran t n → has_byte (does_of (before t n)) ≡ true
+            → first_piece t (suc n) ≡ suc (first_piece t n)
+        is_one_piece t n it has =
+            let one : pieces t n ≡ 1 =
+              cond_yes (cond (has_byte (does_of (before t n))) 1 0) 1
+                (let it_is : ltb n ((conf total).count t) ≡ true = grind_qf only it in it_is)
+              ∙ cond_yes 1 0 has in
+            omega only (one, (let it_is : first_piece t (suc n) ≡ first_piece t n + pieces t n = refl in it_is))
+
+        in_range_piece : (t n slot : ℕ) → ran t n → first_piece t n ≤ slot → slot < first_piece t (suc n)
+            → (slot ≡ first_piece t n) × (has_byte (does_of (before t n)) ≡ true)
+        in_range_piece t n slot it low high = go (has_byte (does_of (before t n))) refl
+          where
+            go : (c : Bool) → has_byte (does_of (before t n)) ≡ c
+                → (slot ≡ first_piece t n) × (has_byte (does_of (before t n)) ≡ true)
+            go true is = (omega only (low, high, is_one_piece t n it is), is)
+            go false is =
+                let none_ : pieces t n ≡ 0 =
+                  cond_yes (cond (has_byte (does_of (before t n))) 1 0) 1
+                    (let it_is : ltb n ((conf total).count t) ≡ true = grind_qf only it in it_is)
+                  ∙ cond_no 1 0 is in
+                absurd (omega only (low, high, none_, (let it_is : first_piece t (suc n) ≡ first_piece t n + pieces t n = refl in it_is)))
+
+        size_is : (t n : ℕ) → ran t n → has_byte (does_of (before t n)) ≡ true
+            → size_of (does_of (before t (step_of t (first_piece t n)))) ≡ size_of (does_of (before t n))
+        size_is t n it has =
+            let one = is_one_piece t n it has in
+            let number : step_of t (first_piece t n) ≡ n =
+              only_step t (first_piece t n) n (omega) (omega only one) in
+            ap (λ m. size_of (does_of (before t m))) number
+
+        all_bytes : (t n a : ℕ) → ran t n → in_all limit (does_of (before t n)) a ≡ true
+            → (first_piece t n ≤ first_piece t n) × (first_piece t n < first_piece t (suc n))
+              × (touches limit (does_of (before t n)) 0 (size_of (does_of (before t (step_of t (first_piece t n))))) a ≡ true)
+        all_bytes t n a it has =
+            let first_ = (has_first_byte limit (does_of (before t n)) a has).0 in
+            (omega, omega only (is_one_piece t n it first_),
+              ap (λ s. touches limit (does_of (before t n)) 0 s a) (size_is t n it first_) ∙ has)
+
+        once : (t n slot : ℕ) → ran t n → first_piece t n ≤ slot → slot < first_piece t (suc n) → slot ≡ first_piece t n
+        once t n slot it low high = (in_range_piece t n slot it low high).0
+
+        full : (t n slot : ℕ) → ran t n → first_piece t n ≤ slot → slot < first_piece t (suc n)
+            → (a : ℕ) × (touches limit (does_of (before t n)) 0 (size_of (does_of (before t (step_of t slot)))) a ≡ true)
+        full t n slot it low high =
+            let (same, has) = in_range_piece t n slot it low high in
+            let size : size_of (does_of (before t (step_of t slot))) ≡ size_of (does_of (before t n)) =
+              ap (λ j. size_of (does_of (before t (step_of t j)))) same ∙ size_is t n it has in
+            (address_of (does_of (before t n)), ap (λ s. touches limit (does_of (before t n)) 0 s
+              (address_of (does_of (before t n)))) size ∙ has)
+
+        alone : (t n : ℕ) → ran t n → does_order (does_of (before t n)) ≡ true
+            → first_piece t (suc n) ≡ suc (first_piece t n)
+        alone t n it orders =
+            let turn = the_turn t n it in
+            let has : has_byte (does_of (before t n)) ≡ true =
+              subst⁻¹ (λ s. has_byte (does_of s) ≡ true) (run_state t n it)
+                (turns.ordered_has (step_turn t n) turn.0
+                  (subst (λ s. does_order (does_of s) ≡ true) (run_state t n it) orders)) in
+            is_one_piece t n it has
+
+    -- ## What the graph has of them
+
+    in_size : (j o : ℕ) → j < total → o < block → In (begin_of j + o) graph.size
+    in_size j o low small =
+        omega only (small, starts_rise block (suc j) (suc total) (omega only low),
+          (let it_is : graph.size ≡ up_to (block_start block (suc total)) = refl in it_is))
+
+    -- A number in the graph that is of turn `j` says that there is such a turn.
+    turn_below : (x j o : ℕ) → In x graph.size → x ≡ begin_of j + o → j < total
+    turn_below x j o inside number = go (ltb j total) refl
+      where
+        go : (c : Bool) → ltb j total ≡ c → j < total
+        go true is = grind_qf only is
+        go false is =
+            let above : block_start block (suc total) ≤ begin_of j =
+              starts_below (suc total) (suc j) (grind_qf only is) in
+            absurd (omega only (above, number, (let it_is : x < block_start block (suc total) = inside in it_is)))
+
+    load_kind_loads : (d : Does) → LoadKinds (load_kind d)
+    load_kind_loads d = load_kind_is d
+
+    is_a_load : (x j : ℕ) (a : ℕ) → j < total → x ≡ begin_of j + a → a < limit
+        → role x ≡ load_of a → turn_of x ≡ j → Loads graph x
+    is_a_load x j a low number under is turn =
+        (subst⁻¹ (λ y. In y graph.size) number (in_size j a low (omega only under)),
+          subst⁻¹ LoadKinds (ap (kind_of (turn_of x)) is ∙ ap (λ k. load_kind (does_at k)) turn) (load_kind_loads (does_at j)))
+
+    is_a_store : (x j a : ℕ) → j < total → x ≡ begin_of j + (limit + a) → a < limit
+        → role x ≡ store_at a → turn_of x ≡ j → Stores graph x
+    is_a_store x j a low number under is turn =
+        (subst⁻¹ (λ y. In y graph.size) number (in_size j (limit + a) low (omega only under)),
+          inr (subst⁻¹ StoreKinds (ap (kind_of (turn_of x)) is ∙ ap (λ k. store_kind (does_at k)) turn)
+            (store_kind_is (does_at j))))
+
+    loads_keep : (op : Option Op) (s : Registers) (bytes : ℕ → ℕ) (a : ℕ)
+        → does_load (does op s) ≡ true → is_store (does op s) ≡ false → (after op s bytes).bytes a ≡ bytes a
+    loads_keep none _ _ _ _ _ = refl
+    loads_keep (some k) s bytes a loads_ none_ = kept k (reads_only k (accesses_of k s) loads_ none_)
+      where
+        reads_only : (i : Op) (acc : Option Access) → does_load (in_kind i acc) ≡ true → is_store (in_kind i acc) ≡ false
+            → ReadsAcc acc
+        reads_only _ none wrong _ = absurd (grind only wrong)
+        reads_only _ (some (reads _ _)) _ _ = tt
+        reads_only _ (some (writes _ _)) wrong _ = absurd (grind only wrong)
+        reads_only i (some (Execute.updates address size)) _ wrong = go (is_kernels i) refl
+          where
+            go : (c : Bool) → is_kernels i ≡ c → ⊥
+            go true is =
+                absurd (grind only (subst (λ d. is_store d ≡ false)
+                  (cond_yes (remakes address size) (Rattle.arm64_order.specs.Lemmas.Stepped.updates address size) is) wrong))
+            go false is =
+                absurd (grind only (subst (λ d. is_store d ≡ false)
+                  (cond_no (remakes address size) (Rattle.arm64_order.specs.Lemmas.Stepped.updates address size) is) wrong))
+
+        spared : (acc : Option Access) → ReadsAcc acc → Spares acc a
+        spared (some (reads _ _)) _ = tt
+        spared none wrong = absurd wrong
+        spared (some (writes _ _)) wrong = absurd wrong
+        spared (some (Execute.updates _ _)) wrong = absurd wrong
+
+        unless_ : (c : Bool) (one two : Option Access) → (ReadsAcc one → ⊥) → (ReadsAcc two → ⊥) → ReadsAcc (cond c one two) → ⊥
+        unless_ true _ _ not_one _ it = not_one it
+        unless_ false _ _ _ not_two it = not_two it
+
+        never_ : (its : Sizes) (step : PageStep) (t : Registers) → ReadsAcc (page_access its step t) → ⊥
+        never_ its takes t it = unless_ (eqb (answer t 0) 0) none (some (Execute.updates (table_at its) (table_size its)))
+            (λ x. x) (λ x. x) it
+        never_ _ clears _ it = it
+        never_ _ spoils _ it = it
+        never_ its gives t it = unless_ (eqb (answer t 0) 0) (some (Execute.updates (table_at its) (table_size its))) none
+            (λ x. x) (λ x. x) it
+
+        kept : (i : Op) → ReadsAcc (accesses_of i s)
+            → (carries_out i (record { registers = s; bytes = bytes })).bytes a ≡ bytes a
+        kept (chip i) rd = leaves_the_rest i s bytes a (spared (access_of i s) rd)
+        kept sends _ = refl
+        kept only_returns _ = refl
+        kept creates _ = refl
+        kept (silently _) _ = refl
+        kept tells rd = absurd rd
+        kept fills rd = absurd rd
+        kept closes rd = absurd (never_ macos spoils s rd)
+        kept (pages its step) rd = absurd (never_ its step s rd)
+        kept (mapping asks_pages) rd = absurd (never_ macos takes (asked s) rd)
+        kept (mapping zeroes_pages) rd = absurd (never_ macos clears (sized s) rd)
+        kept (mapping tells_start) rd = absurd rd
+
+    -- The events of one step of a turn.
+    load_event : (t n a : ℕ) → ran t n → does_load (does_of (before t n)) ≡ true
+        → in_all limit (does_of (before t n)) a ≡ true
+        → (a < limit) × (does_load (does_at (step_turn t n)) && in_all limit (does_at (step_turn t n)) a ≡ true)
+    load_event t n a it loads_ has =
+        let same : does_of (before t n) ≡ does_at (step_turn t n) = ap does_of (run_state t n it) in
+        ((has_first_byte limit (does_of (before t n)) a has).1,
+          rw (subst (λ d. does_load d ≡ true) same loads_, subst (λ d. in_all limit d a ≡ true) same has) refl)
+
+    store_event : (t n a : ℕ) → ran t n → is_store (does_of (before t n)) ≡ true
+        → in_all limit (does_of (before t n)) a ≡ true
+        → (a < limit) × (writes_here (state_at (step_turn t n)) a ≡ true)
+    store_event t n a it stores_ has =
+        let same : does_of (before t n) ≡ does_at (step_turn t n) = ap does_of (run_state t n it) in
+        ((has_first_byte limit (does_of (before t n)) a has).1,
+          rw (subst (λ d. is_store d ≡ true) same stores_, subst (λ d. in_all limit d a ≡ true) same has) refl)
+
+    -- The turn of a step, by all that is said of it.
+    the_step : (t n : ℕ) → ran t n
+        → (step_turn t n < total) × (who (step_turn t n) ≡ t) × ((conf (step_turn t n)).count t ≡ n)
+          × (before t n ≡ state_at (step_turn t n))
+    the_step t n it =
+        let turn = the_turn t n it in
+        (turn.0, turn.1, turn.2, run_state t n it)
+
+    -- Where the load and the store of a byte lie, and what the graph says of them.
+    at_load : (t n a : ℕ) → ran t n → does_load (does_of (before t n)) ≡ true
+        → in_all limit (does_of (before t n)) a ≡ true
+        → let e = begin_of (step_turn t n) + a in
+          (role e ≡ load_of a) × (turn_of e ≡ step_turn t n) × (a < limit) × (graph.thread e ≡ suc t)
+          × (graph.slot e ≡ n)
+    at_load t n a it loads_ has =
+        let j = step_turn t n in
+        let e = begin_of j + a in
+        let step_ = the_step t n it in
+        let (low, does_it) = load_event t n a it loads_ has in
+        let is_role = load_role j a low does_it in
+        let turn : turn_of e ≡ j = turn_at_event j a (omega only low) in
+        (is_role, turn, low,
+          ap (λ r. thread_of (turn_of e) r) is_role ∙ ap (λ k. suc (who k)) turn ∙ ap suc step_.1,
+          ap (λ r. slot_of (turn_of e) r) is_role ∙ ap (λ k. (conf k).count (who k)) turn
+            ∙ ap ((conf j).count) step_.1 ∙ step_.2)
+
+    at_store : (t n a : ℕ) → ran t n → is_store (does_of (before t n)) ≡ true
+        → in_all limit (does_of (before t n)) a ≡ true
+        → let e = begin_of (step_turn t n) + (limit + a) in
+          (role e ≡ store_at a) × (turn_of e ≡ step_turn t n) × (a < limit) × (graph.thread e ≡ suc t)
+          × (graph.slot e ≡ n)
+    at_store t n a it stores_ has =
+        let j = step_turn t n in
+        let e = begin_of j + (limit + a) in
+        let step_ = the_step t n it in
+        let (low, does_it) = store_event t n a it stores_ has in
+        let is_role = store_role j a low does_it in
+        let turn : turn_of e ≡ j = turn_at_event j (limit + a) (omega only low) in
+        (is_role, turn, low,
+          ap (λ r. thread_of (turn_of e) r) is_role ∙ ap (λ k. suc (who k)) turn ∙ ap suc step_.1,
+          ap (λ r. slot_of (turn_of e) r) is_role ∙ ap (λ k. (conf k).count (who k)) turn
+            ∙ ap ((conf j).count) step_.1 ∙ step_.2)
+
+    -- A step that starts a thread, with its turn.
+    the_start : (t n k : ℕ) → ran t n → spawns_at word_at (before t n) ≡ some k
+        → ((conf total).parent k ≡ t) × ((conf total).started k ≡ suc n) × (¬ (k ≡ 0))
+          × ((conf total).born k ≡ child (before t n) k)
+    the_start t n k it spawns_ =
+        let j = step_turn t n in
+        let step_ = the_step t n it in
+        let found : spawned_at j ≡ some k = ap (spawns_at word_at) (sym step_.3) ∙ spawns_ in
+        let gives : is_for (spawned_at j) k ≡ true =
+          ap (λ o. is_for o k) found ∙ (let it_is : eqb k k ≡ true = grind_qf only in it_is) in
+        let parent_ : (conf (suc j)).parent k ≡ who j = cond_yes (who j) ((conf j).parent k) gives in
+        let started_ : (conf (suc j)).started k ≡ suc ((conf j).count (who j)) =
+          cond_yes (suc ((conf j).count (who j))) ((conf j).started k) gives in
+        let born_ : (conf (suc j)).born k ≡ child (state_at j) k =
+          cond_yes (child (state_at j) k) ((conf j).born k) gives in
+        let live : ¬ ((conf (suc j)).started k ≡ 0) = λ gone. absurd (omega only (gone, started_)) in
+        let stays = stays_born (suc j) total k (omega only step_.0) (omega) live in
+        (stays.2 ∙ parent_ ∙ step_.1,
+          stays.0 ∙ started_ ∙ ap (λ u. suc ((conf j).count u)) step_.1 ∙ ap suc step_.2,
+          not_main word_at (state_at j) k found,
+          stays.1 ∙ born_ ∙ ap (λ s. child s k) (sym step_.3))
+
+    who_started : (k : ℕ) → ¬ ((conf total).started k ≡ 0)
+        → (t : ℕ) × (n : ℕ) × ran t n × (spawns_at word_at (before t n) ≡ some k)
+    who_started k live =
+        let it = origin total k (omega) live in
+        let j = it.at_turn in
+        let t = who j in
+        let n = (conf j).count t in
+        let ran_ : ran t n = turn_ran j it.earlier in
+        let is : before t n ≡ state_at j = run_state t n ran_ ∙ ap state_at (turn_of_step j it.earlier) in
+        (t, n, ran_, ap (spawns_at word_at) is ∙ it.gave)
+
+    events_ : (compiled : IsCompiled {word_at = word_at} run is_run)
+        → HasEvents (arm64 word_at) threads_start parts graph run ram (spawns_at word_at)
+    events_ compiled = record {
+      loads_it = λ t n a it loads_ has. loads_it t n a it loads_ has;
+      stores_it = λ t n a it stores_ has. stores_it t n a it stores_ has;
+      loads_by = λ t n a it loads_ has. loads_by t n a it loads_ has;
+      stores_by = λ t n a it stores_ has. stores_by t n a it stores_ has;
+      which_store = λ t n _. which (does_of (before t n));
+      leaves_it = λ t n a it none_ loads_ _. leaves t n a it none_ loads_;
+      belongs = λ x stores_x past. belongs x stores_x past;
+      starts_with = λ x stores_x first_. starts_with x stores_x first_;
+      loads_belong = λ x loads_x. loads_belong x loads_x;
+      starts_it = λ t n k it spawns_. starts_it t n k it spawns_;
+      started_from = λ u positive. started_from u positive;
+      one_load = λ t n a b it loads_ has other _. one_load t n a b it loads_ has other;
+      one_store = λ t n a b it stores_ has other _. one_store t n a b it stores_ has other;
+      fences_it = λ t n kind it orders. fences_it t n kind it orders;
+      fenced_by = λ f inside is_fence. fenced_by f inside is_fence;
+      always_stores = λ t n _ update _. always (does_of (before t n)) update;
+      is_fenced_before = λ t n call a it less is_call has.
+          fenced_before run is_run compiled t n call a it less is_call has;
+      is_fenced_after = λ t call n a it less is_call has.
+          fenced_after run is_run compiled t call n a it less is_call has;
+    }
+      where
+        loads_it : (t n a : ℕ) → ran t n → does_load (does_of (before t n)) ≡ true
+            → in_all limit (does_of (before t n)) a ≡ true
+            → let e = begin_of (step_turn t n) + a in
+              Loads graph e × (graph.kind e ≡ load_kind (does_of (before t n)))
+              × ((graph.thread e ≡ suc t) × (graph.slot e ≡ n) × (graph.location e ≡ a))
+        loads_it t n a it loads_ has =
+            let j = step_turn t n in
+            let e = begin_of j + a in
+            let step_ = the_step t n it in
+            let (is_role, turn, low, thread_is, slot_is) = at_load t n a it loads_ has in
+            (is_a_load e j a step_.0 refl low is_role turn,
+              ap (kind_of (turn_of e)) is_role ∙ ap (λ k. load_kind (does_at k)) turn
+                ∙ ap (λ s. load_kind (does_of s)) (sym step_.3),
+              (thread_is, slot_is, ap (location_of e) is_role))
+
+        stores_it : (t n a : ℕ) → ran t n → is_store (does_of (before t n)) ≡ true
+            → in_all limit (does_of (before t n)) a ≡ true
+            → let e = begin_of (step_turn t n) + (limit + a) in
+              Stores graph e × (graph.kind e ≡ store_kind (does_of (before t n)))
+              × ((graph.thread e ≡ suc t) × (graph.slot e ≡ n) × (graph.location e ≡ a))
+              × (graph.value e ≡ (arm64 word_at).leaves (before t n) (got (arm64 word_at) threads_start parts graph run t n) a)
+        stores_it t n a it stores_ has =
+            let j = step_turn t n in
+            let e = begin_of j + (limit + a) in
+            let step_ = the_step t n it in
+            let (is_role, turn, low, thread_is, slot_is) = at_store t n a it stores_ has in
+            (is_a_store e j a step_.0 refl low is_role turn,
+              ap (kind_of (turn_of e)) is_role ∙ ap (λ k. store_kind (does_at k)) turn
+                ∙ ap (λ s. store_kind (does_of s)) (sym step_.3),
+              (thread_is, slot_is, ap (location_of e) is_role),
+              ap (value_of e (turn_of e)) is_role ∙ ap (λ k. left_by (state_at k) (conf k).mem a) turn
+                ∙ sym (ap (λ s. (arm64 word_at).leaves s (got (arm64 word_at) threads_start parts graph run t n) a) step_.3
+                  ∙ ap (λ bytes. (arm64 word_at).leaves (state_at j) bytes a) (got_is t n it)))
+
+        loads_by : (t n a : ℕ) → ran t n → does_load (does_of (before t n)) ≡ true
+            → in_all limit (does_of (before t n)) a ≡ true
+            → graph.by_system (begin_of (step_turn t n) + a) ≡ (arm64 word_at).calls (before t n)
+        loads_by t n a it loads_ has =
+            let e = begin_of (step_turn t n) + a in
+            let (is_role, turn, _, _, _) = at_load t n a it loads_ has in
+            ap (by_of (turn_of e)) is_role ∙ ap (λ k. (arm64 word_at).calls (state_at k)) turn
+            ∙ ap ((arm64 word_at).calls) (sym (run_state t n it))
+
+        stores_by : (t n a : ℕ) → ran t n → is_store (does_of (before t n)) ≡ true
+            → in_all limit (does_of (before t n)) a ≡ true
+            → graph.by_system (begin_of (step_turn t n) + (limit + a)) ≡ (arm64 word_at).calls (before t n)
+        stores_by t n a it stores_ has =
+            let e = begin_of (step_turn t n) + (limit + a) in
+            let (is_role, turn, _, _, _) = at_store t n a it stores_ has in
+            ap (by_of (turn_of e)) is_role ∙ ap (λ k. (arm64 word_at).calls (state_at k)) turn
+            ∙ ap ((arm64 word_at).calls) (sym (run_state t n it))
+
+        which : (d : Does) → may_store d (is_store d)
+        which quiet = refl
+        which (loads _ _ _) = refl
+        which (stores _ _ _) = refl
+        which (updates _ _) = tt
+        which (remakes _ _) = refl
+
+        always : (d : Does) → is_update d ≡ true → is_store d ≡ true
+        always quiet wrong = absurd (grind only wrong)
+        always (loads _ _ _) wrong = absurd (grind only wrong)
+        always (stores _ _ _) wrong = absurd (grind only wrong)
+        always (updates _ _) _ = refl
+        always (remakes _ _) _ = refl
+
+        leaves : (t n a : ℕ) → ran t n → is_store (does_of (before t n)) ≡ false → does_load (does_of (before t n)) ≡ true
+            → (arm64 word_at).leaves (before t n) (got (arm64 word_at) threads_start parts graph run t n) a
+              ≡ got (arm64 word_at) threads_start parts graph run t n a
+        leaves t n a it none_ loads_ =
+            loads_keep (op_of (word_at (before t n).pc)) (before t n)
+              (got (arm64 word_at) threads_start parts graph run t n) a loads_ none_
+
+        belongs : (x : ℕ) → Stores graph x → ¬ (graph.kind x ≡ initial)
+            → (t : ℕ) × (n : ℕ) × ran t n × (is_store (does_of (before t n)) ≡ true)
+              × (in_all limit (does_of (before t n)) (graph.location x) ≡ true)
+              × (begin_of (step_turn t n) + (limit + graph.location x) ≡ x)
+        belongs x stores_x past = elim (stores_are x stores_x.1) [
+          | inl first_ ↦ absurd (past first_.is_initial)
+          | inr it ↦
+              let j = it.turn in
+              let low : j < total = turn_below x j (limit + it.address) stores_x.0 it.number in
+              let t = who j in
+              let n = (conf j).count t in
+              let ran_ : ran t n = turn_ran j low in
+              let here : step_turn t n ≡ j = turn_of_step j low in
+              let same : does_of (before t n) ≡ does_at j = ap does_of (run_state t n ran_ ∙ ap state_at here) in
+              let byte : graph.location x ≡ it.address = ap (location_of x) it.is_role in
+              let both = both_true (is_store (does_at j)) (in_all limit (does_at j) it.address) it.does_it in
+              (t, n, ran_, ap is_store same ∙ both.0,
+                ap (λ d. in_all limit d (graph.location x)) same
+                  ∙ ap (in_all limit (does_at j)) byte ∙ both.1,
+                omega only (ap begin_of here, byte, it.number))
+        ]
+
+        not_initial : (d : Does) → ¬ (store_kind d ≡ initial)
+        not_initial d same = elim (store_kind_is d) [
+          | inl one ↦ absurd (grind only (sym one ∙ same))
+          | inr more ↦ elim more [
+            | inl one ↦ absurd (grind only (sym one ∙ same))
+            | inr one ↦ absurd (grind only (sym one ∙ same))
+          ]
+        ]
+
+        starts_with : (x : ℕ) → Stores graph x → graph.kind x ≡ initial → graph.value x ≡ ram (graph.location x)
+        starts_with x stores_x first_ = elim (stores_are x stores_x.1) [
+          | inl it ↦ it.value_is
+          | inr it ↦
+              let kind : graph.kind x ≡ store_kind (does_at it.turn) =
+                ap (kind_of (turn_of x)) it.is_role ∙ ap (λ k. store_kind (does_at k)) it.is_turn in
+              absurd (not_initial (does_at it.turn) (sym kind ∙ first_))
+        ]
+
+        loads_belong : (x : ℕ) → Loads graph x
+            → (t : ℕ) × (n : ℕ) × (a : ℕ) × ran t n × (does_load (does_of (before t n)) ≡ true)
+              × (in_all limit (does_of (before t n)) a ≡ true) × (begin_of (step_turn t n) + a ≡ x)
+        loads_belong x loads_x =
+            let it = loads_are x loads_x.1 in
+            let j = it.turn in
+            let low : j < total = turn_below x j it.address loads_x.0 it.number in
+            let t = who j in
+            let n = (conf j).count t in
+            let ran_ : ran t n = turn_ran j low in
+            let here : step_turn t n ≡ j = turn_of_step j low in
+            let same : does_of (before t n) ≡ does_at j = ap does_of (run_state t n ran_ ∙ ap state_at here) in
+            let both = both_true (does_load (does_at j)) (in_all limit (does_at j) it.address) it.does_it in
+            (t, n, it.address, ran_, ap does_load same ∙ both.0,
+              ap (λ d. in_all limit d it.address) same ∙ both.1,
+              omega only (ap begin_of here, it.number))
+
+        starts_it : (t n k : ℕ) → ran t n → spawns_at word_at (before t n) ≡ some k
+            → (graph.started_by (suc k) ≡ suc t) × (graph.started_at (suc k) ≡ suc n)
+        starts_it t n k it spawns_ =
+            let start_ = the_start t n k it spawns_ in
+            (ap suc start_.0, start_.1)
+
+        started_from : (u : ℕ) → 0 < graph.started_at u
+            → (t : ℕ) × (n : ℕ) × (k : ℕ) × ran t n × (spawns_at word_at (before t n) ≡ some k) × (u ≡ suc k)
+        started_from zero positive = absurd (omega only ((let it_is : 0 < 0 = positive in it_is)))
+        started_from (suc k) positive =
+            let live : ¬ ((conf total).started k ≡ 0) =
+              λ gone. absurd (omega only (gone, (let it_is : 0 < (conf total).started k = positive in it_is))) in
+            let (t, n, ran_, spawns_) = who_started k live in
+            (t, n, k, ran_, spawns_, refl)
+
+        one_load : (t n a b : ℕ) → ran t n → does_load (does_of (before t n)) ≡ true
+            → in_all limit (does_of (before t n)) a ≡ true → in_all limit (does_of (before t n)) b ≡ true
+            → graph.is_one (begin_of (step_turn t n) + a) (begin_of (step_turn t n) + b) ≡ true
+        one_load t n a b it loads_ has other =
+            let j = step_turn t n in
+            let one = at_load t n a it loads_ has in
+            let two = at_load t n b it loads_ other in
+            let block_a : (place block (begin_of j + a)).0 ≡ suc j =
+              ap (λ p. p.0) (placed (suc j) a (omega only one.2)) in
+            let block_b : (place block (begin_of j + b)).0 ≡ suc j =
+              ap (λ p. p.0) (placed (suc j) b (omega only two.2)) in
+            rw ((let it_is : eqb (place block (begin_of j + a)).0 (place block (begin_of j + b)).0 ≡ true = grind_qf only (block_a, block_b) in it_is),
+              ap (λ r. same_sort r (role (begin_of j + b))) one.0 ∙ ap (same_sort (load_of a)) two.0) refl
+
+        one_store : (t n a b : ℕ) → ran t n → is_store (does_of (before t n)) ≡ true
+            → in_all limit (does_of (before t n)) a ≡ true → in_all limit (does_of (before t n)) b ≡ true
+            → graph.is_one (begin_of (step_turn t n) + (limit + a)) (begin_of (step_turn t n) + (limit + b)) ≡ true
+        one_store t n a b it stores_ has other =
+            let j = step_turn t n in
+            let one = at_store t n a it stores_ has in
+            let two = at_store t n b it stores_ other in
+            let e = begin_of j + (limit + a) in
+            let f = begin_of j + (limit + b) in
+            let block_a : (place block e).0 ≡ suc j = ap (λ p. p.0) (placed (suc j) (limit + a) (omega only one.2)) in
+            let block_b : (place block f).0 ≡ suc j = ap (λ p. p.0) (placed (suc j) (limit + b) (omega only two.2)) in
+            rw ((let it_is : eqb (place block e).0 (place block f).0 ≡ true = grind_qf only (block_a, block_b) in it_is),
+              ap (λ r. same_sort r (role f)) one.0 ∙ ap (same_sort (store_at a)) two.0) refl
+
+        fences_it : (t n : ℕ) (kind : Kind) → ran t n → (arm64 word_at).orders (before t n) ≡ some kind
+            → (f : ℕ) × In f graph.size × (graph.kind f ≡ kind) × (graph.thread f ≡ suc t) × (graph.slot f ≡ n)
+        fences_it t n kind it orders =
+            let j = step_turn t n in
+            let step_ = the_step t n it in
+            let f = begin_of j + (limit + limit) in
+            let barrier : barrier_of (word_at (state_at j).pc) ≡ some kind =
+              ap ((arm64 word_at).orders) (sym step_.3) ∙ orders in
+            let is_role = fence_role_at j kind barrier in
+            let turn : turn_of f ≡ j = turn_at_event j (limit + limit) (omega only tt) in
+            (f, in_size j (limit + limit) step_.0 (omega only tt),
+              ap (kind_of (turn_of f)) is_role ∙ barrier_kind (word_at (state_at j).pc) kind barrier,
+              ap (thread_of (turn_of f)) is_role ∙ ap (λ k. suc (who k)) turn ∙ ap suc step_.1,
+              ap (slot_of (turn_of f)) is_role ∙ ap (λ k. (conf k).count (who k)) turn
+                ∙ ap ((conf j).count) step_.1 ∙ step_.2)
+
+        fenced_by : (f : ℕ) → In f graph.size → (graph.kind f ≡ fence) ⊎ (graph.kind f ≡ load_fence)
+            → (t : ℕ) × (n : ℕ) × ran t n × (graph.thread f ≡ suc t) × (graph.slot f ≡ n)
+              × ((arm64 word_at).orders (before t n) ≡ some (graph.kind f))
+        fenced_by f inside is_fence = go (role f) refl
+          where
+            Goal : Type 0
+            Goal = (t : ℕ) × (n : ℕ) × ran t n × (graph.thread f ≡ suc t) × (graph.slot f ≡ n)
+                × ((arm64 word_at).orders (before t n) ≡ some (graph.kind f))
+
+            not_these : (k : Kind) → graph.kind f ≡ k → (k ≡ initial) ⊎ (LoadKinds k ⊎ StoreKinds k) → Goal
+            not_these k is other = absurd (no_ (subst (λ q. (q ≡ fence) ⊎ (q ≡ load_fence)) is is_fence))
+              where
+                no_ : (k ≡ fence) ⊎ (k ≡ load_fence) → ⊥
+                no_ barrier = elim other [
+                  | inl first_ ↦ elim barrier [
+                    | inl b ↦ absurd (grind only (sym b ∙ first_))
+                    | inr b ↦ absurd (grind only (sym b ∙ first_))
+                  ]
+                  | inr access ↦ elim access [
+                    | inl load ↦ not_a_load k (elim barrier [
+                        | inl b ↦ inr (inl b)
+                        | inr b ↦ inr (inr (inl b))
+                      ]) load
+                    | inr store ↦ elim store [
+                      | inl s ↦ elim barrier [
+                        | inl b ↦ absurd (grind only (sym b ∙ s))
+                        | inr b ↦ absurd (grind only (sym b ∙ s))
+                      ]
+                      | inr more ↦ elim more [
+                        | inl s ↦ elim barrier [
+                          | inl b ↦ absurd (grind only (sym b ∙ s))
+                          | inr b ↦ absurd (grind only (sym b ∙ s))
+                        ]
+                        | inr s ↦ elim barrier [
+                          | inl b ↦ absurd (grind only (sym b ∙ s))
+                          | inr b ↦ absurd (grind only (sym b ∙ s))
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+
+            go : (r : Role) → role f ≡ r → Goal
+            go spare is = not_these initial (ap (kind_of (turn_of f)) is) (inl refl)
+            go (first_at a) is = not_these initial (ap (kind_of (turn_of f)) is) (inl refl)
+            go (load_of a) is =
+                not_these (load_kind (does_at (turn_of f))) (ap (kind_of (turn_of f)) is)
+                  (inr (inl (load_kind_is (does_at (turn_of f)))))
+            go (store_at a) is =
+                not_these (store_kind (does_at (turn_of f))) (ap (kind_of (turn_of f)) is)
+                  (inr (inr (store_kind_is (does_at (turn_of f)))))
+            go (fence_of full) is =
+                let (j, number, barrier, turn) = subst (Is f) is (role_is f) in
+                let low : j < total = turn_below f j (limit + limit) inside number in
+                let t = who j in
+                let n = (conf j).count t in
+                let ran_ : ran t n = turn_ran j low in
+                let here : step_turn t n ≡ j = turn_of_step j low in
+                let same : before t n ≡ state_at j = run_state t n ran_ ∙ ap state_at here in
+                (t, n, ran_, ap (thread_of (turn_of f)) is ∙ ap (λ k. suc (who k)) turn,
+                  ap (slot_of (turn_of f)) is ∙ ap (λ k. (conf k).count (who k)) turn,
+                  ap ((arm64 word_at).orders) same ∙ barrier ∙ ap some (sym (ap (kind_of (turn_of f)) is)))
+
+    pub events : IsCompiled {word_at = word_at} run is_run → HasEvents (arm64 word_at) threads_start parts graph run ram (spawns_at word_at)
+    events compiled = events_ compiled
+
+    -- ## The graph is formed, and allowed
+
+    located_below : (x : ℕ) → graph.location x ≤ limit + x
+    located_below x = go (role x) refl
+      where
+        go : (r : Role) → role x ≡ r → graph.location x ≤ limit + x
+        go spare is = omega only (ap (location_of x) is)
+        go (first_at a) is =
+            let it = subst (Is x) is (role_is x) in
+            omega only (ap (location_of x) is, it.1)
+        go (load_of a) is =
+            let (_, _, low, _, _) = subst (Is x) is (role_is x) in
+            omega only (ap (location_of x) is, low)
+        go (store_at a) is =
+            let (_, _, low, _, _) = subst (Is x) is (role_is x) in
+            omega only (ap (location_of x) is, low)
+        go (fence_of full) is = omega only (ap (location_of x) is)
+
+    -- Below the first turn there are first values alone, and a byte's own has its number.
+    in_first : (y : ℕ) → y < limit → graph.location y ≡ y
+    in_first y low = ap (location_of y) (is_first_value y low)
+
+    sort_of : (x y : Role) → same_sort x y ≡ true
+        → ((a : ℕ) × (y ≡ load_of a)) ⊎ ((a : ℕ) × (y ≡ store_at a))
+    sort_of spare _ wrong = absurd (grind only wrong)
+    sort_of (first_at _) _ wrong = absurd (grind only wrong)
+    sort_of (fence_of _) _ wrong = absurd (grind only wrong)
+    sort_of (load_of _) spare wrong = absurd (grind only wrong)
+    sort_of (load_of _) (first_at _) wrong = absurd (grind only wrong)
+    sort_of (load_of _) (load_of b) _ = inl (b, refl)
+    sort_of (load_of _) (store_at _) wrong = absurd (grind only wrong)
+    sort_of (load_of _) (fence_of _) wrong = absurd (grind only wrong)
+    sort_of (store_at _) spare wrong = absurd (grind only wrong)
+    sort_of (store_at _) (first_at _) wrong = absurd (grind only wrong)
+    sort_of (store_at _) (load_of _) wrong = absurd (grind only wrong)
+    sort_of (store_at _) (store_at b) _ = inr (b, refl)
+    sort_of (store_at _) (fence_of _) wrong = absurd (grind only wrong)
+
+    pub formed : IsFormed graph
+    formed = record {
+      initial_apart = λ x _. initial_apart x;
+      initial_first = λ x y stores_x first_ over. initial_first x y stores_x first_ over;
+      has_source = λ r loads_r. has_source r loads_r;
+      are_distinct = λ v w _ _ _ same. same;
+      are_paired = λ r w loads_r stores_w thread_ slot_ byte. paired r w loads_r stores_w thread_ slot_ byte;
+      has_load = λ w inside swap. has_load w inside swap;
+      stores_once = λ v w stores_v stores_w past thread_ slot_ byte. once v w stores_v stores_w past thread_ slot_ byte;
+      one_access = λ y z inside access one. one_access y z inside access one;
+    }
+      where
+        thread_is_first : (x : ℕ) → graph.kind x ≡ initial → graph.thread x ≡ 0
+        thread_is_first x first_ = elim (stores_are x (inl first_)) [
+          | inl it ↦ it.no_thread
+          | inr it ↦
+              let kind : graph.kind x ≡ store_kind (does_at it.turn) =
+                ap (kind_of (turn_of x)) it.is_role ∙ ap (λ k. store_kind (does_at k)) it.is_turn in
+              elim (store_kind_is (does_at it.turn)) [
+                | inl one ↦ absurd (grind only (sym one ∙ sym kind ∙ first_))
+                | inr more ↦ elim more [
+                  | inl one ↦ absurd (grind only (sym one ∙ sym kind ∙ first_))
+                  | inr one ↦ absurd (grind only (sym one ∙ sym kind ∙ first_))
+                ]
+              ]
+        ]
+
+        initial_apart : (x : ℕ) → (graph.kind x ≡ initial → graph.thread x ≡ 0)
+            × (graph.thread x ≡ 0 → graph.kind x ≡ initial)
+        initial_apart x = elim (of_turn x) [
+          | inl first_ ↦ (λ _. first_.no_thread, λ _. first_.is_initial)
+          | inr it ↦ (λ first_. thread_is_first x first_, λ none_. absurd (omega only (none_, it.thread_is)))
+        ]
+
+        initial_first : (x y : ℕ) → Stores graph x → graph.kind x ≡ initial → Overwrites graph y x → ⊥
+        initial_first x y stores_x first_ over =
+            let (_, _, byte, older) = over in
+            let under : y < x = older in
+            elim (stores_are x stores_x.1) [
+              | inl it ↦ elim it.where_is [
+                | inl past ↦ absurd (omega only (past, byte, located_below y, under))
+                | inr own ↦ absurd (omega only (own.0, byte, in_first y (omega only (under, own.1)), under))
+              ]
+              | inr it ↦
+                  let kind : graph.kind x ≡ store_kind (does_at it.turn) =
+                    ap (kind_of (turn_of x)) it.is_role ∙ ap (λ k. store_kind (does_at k)) it.is_turn in
+                  elim (store_kind_is (does_at it.turn)) [
+                    | inl one ↦ absurd (grind only (sym one ∙ sym kind ∙ first_))
+                    | inr more ↦ elim more [
+                      | inl one ↦ absurd (grind only (sym one ∙ sym kind ∙ first_))
+                      | inr one ↦ absurd (grind only (sym one ∙ sym kind ∙ first_))
+                    ]
+                  ]
+            ]
+
+        has_source : (r : ℕ) → Loads graph r → ReadsFrom graph (graph.source r) r
+        has_source r loads_r =
+            let it = loads_are r loads_r.1 in
+            let j = it.turn in
+            let low : j < total = turn_below r j it.address loads_r.0 it.number in
+            let had = has_store j it.address it.low in
+            let byte : graph.location r ≡ it.address = ap (location_of r) it.is_role in
+            let source : graph.source r ≡ (conf j).last it.address =
+              ap (λ k. (conf k).last (graph.location r)) it.is_turn ∙ ap ((conf j).last) byte in
+            let inside : In ((conf j).last it.address) graph.size =
+              omega only (had.before, starts_below (suc j) (suc total) (omega only low),
+                (let it_is : graph.size ≡ up_to (block_start block (suc total)) = refl in it_is)) in
+            (subst⁻¹ (λ s. Stores graph s) source (inside, had.is_stored), loads_r, refl,
+              ap graph.location source ∙ had.at_byte ∙ sym byte)
+
+        paired : (r w : ℕ) → Loads graph r → Stores graph w → graph.thread r ≡ graph.thread w
+            → graph.slot r ≡ graph.slot w → graph.location r ≡ graph.location w → Pair graph r w
+        paired r w loads_r stores_w thread_ slot_ byte =
+            let load = loads_are r loads_r.1 in
+            let thread_r : graph.thread r ≡ suc (who load.turn) =
+              ap (thread_of (turn_of r)) load.is_role ∙ ap (λ k. suc (who k)) load.is_turn in
+            let slot_r : graph.slot r ≡ (conf load.turn).count (who load.turn) =
+              ap (slot_of (turn_of r)) load.is_role ∙ ap (λ k. (conf k).count (who k)) load.is_turn in
+            elim (stores_are w stores_w.1) [
+              | inl first_ ↦ absurd (omega only (first_.no_thread, thread_, thread_r))
+              | inr store ↦
+                  let thread_w : graph.thread w ≡ suc (who store.turn) =
+                    ap (thread_of (turn_of w)) store.is_role ∙ ap (λ k. suc (who k)) store.is_turn in
+                  let slot_w : graph.slot w ≡ (conf store.turn).count (who store.turn) =
+                    ap (slot_of (turn_of w)) store.is_role ∙ ap (λ k. (conf k).count (who k)) store.is_turn in
+                  let one : load.turn ≡ store.turn =
+                    one_turn load.turn store.turn (omega only (thread_r, thread_, thread_w))
+                      (omega only (slot_r, slot_, slot_w)) in
+                  let loads_it : does_load (does_at load.turn) ≡ true =
+                    (both_true (does_load (does_at load.turn)) (in_all limit (does_at load.turn) load.address) load.does_it).0 in
+                  let stores_it : is_store (does_at load.turn) ≡ true =
+                    ap (λ k. is_store (does_at k)) one
+                    ∙ (both_true (is_store (does_at store.turn)) (in_all limit (does_at store.turn) store.address) store.does_it).0 in
+                  let kinds = both_is_update (does_at load.turn) loads_it stores_it in
+                  (loads_r.0, stores_w.0,
+                    ap (kind_of (turn_of r)) load.is_role ∙ ap (λ k. load_kind (does_at k)) load.is_turn ∙ kinds.0,
+                    ap (kind_of (turn_of w)) store.is_role ∙ ap (λ k. store_kind (does_at k)) store.is_turn
+                      ∙ ap (λ k. store_kind (does_at k)) (sym one) ∙ kinds.1,
+                    thread_, slot_, byte)
+            ]
+
+        has_load : (w : ℕ) → In w graph.size → graph.kind w ≡ swap_store → (r : ℕ) × Pair graph r w
+        has_load w inside swap =
+            let stores_w : Stores graph w = (inside, inr (inr (inr swap))) in
+            elim (stores_are w (inr (inr (inr swap)))) [
+              | inl first_ ↦ absurd (grind only (sym first_.is_initial ∙ swap))
+              | inr store ↦
+                  let j = store.turn in
+                  let low : j < total = turn_below w j (limit + store.address) inside store.number in
+                  let both = both_true (is_store (does_at j)) (in_all limit (does_at j) store.address) store.does_it in
+                  let kind : store_kind (does_at j) ≡ swap_store =
+                    sym (ap (kind_of (turn_of w)) store.is_role ∙ ap (λ k. store_kind (does_at k)) store.is_turn) ∙ swap in
+                  let loads_ : does_load (does_at j) ≡ true = swap_has_load (does_at j) both.0 kind in
+                  let r = begin_of j + store.address in
+                  let does_it : does_load (does_at j) && in_all limit (does_at j) store.address ≡ true =
+                    rw (loads_, both.1) refl in
+                  let is_role = load_role j store.address store.low does_it in
+                  let turn : turn_of r ≡ j = turn_at_event j store.address (omega only store.low) in
+                  let loads_r = is_a_load r j store.address low refl store.low is_role turn in
+                  let thread_ : graph.thread r ≡ graph.thread w =
+                    ap (thread_of (turn_of r)) is_role ∙ ap (λ k. suc (who k)) turn
+                    ∙ sym (ap (thread_of (turn_of w)) store.is_role ∙ ap (λ k. suc (who k)) store.is_turn) in
+                  let slot_ : graph.slot r ≡ graph.slot w =
+                    ap (slot_of (turn_of r)) is_role ∙ ap (λ k. (conf k).count (who k)) turn
+                    ∙ sym (ap (slot_of (turn_of w)) store.is_role ∙ ap (λ k. (conf k).count (who k)) store.is_turn) in
+                  let byte : graph.location r ≡ graph.location w =
+                    ap (location_of r) is_role ∙ sym (ap (location_of w) store.is_role) in
+                  (r, paired r w loads_r stores_w thread_ slot_ byte)
+            ]
+
+        once : (v w : ℕ) → Stores graph v → Stores graph w → ¬ (graph.kind v ≡ initial)
+            → graph.thread v ≡ graph.thread w → graph.slot v ≡ graph.slot w → graph.location v ≡ graph.location w → v ≡ w
+        once v w stores_v stores_w past thread_ slot_ byte = elim (stores_are v stores_v.1) [
+          | inl first_ ↦ absurd (past first_.is_initial)
+          | inr one ↦
+              let thread_v : graph.thread v ≡ suc (who one.turn) =
+                ap (thread_of (turn_of v)) one.is_role ∙ ap (λ k. suc (who k)) one.is_turn in
+              let slot_v : graph.slot v ≡ (conf one.turn).count (who one.turn) =
+                ap (slot_of (turn_of v)) one.is_role ∙ ap (λ k. (conf k).count (who k)) one.is_turn in
+              elim (stores_are w stores_w.1) [
+                | inl first_ ↦ absurd (omega only (first_.no_thread, thread_, thread_v))
+                | inr two ↦
+                    let thread_w : graph.thread w ≡ suc (who two.turn) =
+                      ap (thread_of (turn_of w)) two.is_role ∙ ap (λ k. suc (who k)) two.is_turn in
+                    let slot_w : graph.slot w ≡ (conf two.turn).count (who two.turn) =
+                      ap (slot_of (turn_of w)) two.is_role ∙ ap (λ k. (conf k).count (who k)) two.is_turn in
+                    let same : one.turn ≡ two.turn =
+                      one_turn one.turn two.turn (omega only (thread_v, thread_, thread_w))
+                        (omega only (slot_v, slot_, slot_w)) in
+                    let at_byte : one.address ≡ two.address =
+                      sym (ap (location_of v) one.is_role) ∙ byte ∙ ap (location_of w) two.is_role in
+                    omega only (one.number, two.number, ap begin_of same, at_byte)
+              ]
+        ]
+
+        one_access : (y z : ℕ) → In z graph.size → Loads graph y ⊎ Stores graph y → graph.is_one y z ≡ true
+            → Loads graph z ⊎ Stores graph z
+        one_access y z inside _ one =
+            let both = both_true (eqb (place block y).0 (place block z).0) (same_sort (role y) (role z)) one in
+            elim (sort_of (role y) (role z) both.1) [
+              | inl found ↦
+                  let (j, number, under, _, turn) = subst (Is z) found.1 (role_is z) in
+                  let low : j < total = turn_below z j found.0 inside number in
+                  inl (is_a_load z j found.0 low number under found.1 turn)
+              | inr found ↦
+                  let (j, number, under, _, turn) = subst (Is z) found.1 (role_is z) in
+                  let low : j < total = turn_below z j (limit + found.0) inside number in
+                  inr (is_a_store z j found.0 low number under found.1 turn)
+            ]
+
+    pub in_turn : IsInTurn graph
+    in_turn = record {
+      steps_rise = λ x y first_. steps_rise x y first_;
+      loads_first = λ r w loads_r stores_w thread_ slot_. loads_first r w loads_r stores_w thread_ slot_;
+      reads_earlier = λ w r from. reads_earlier w r from;
+      reads_latest = λ r w misses. reads_latest r w misses;
+      versions_rise = λ v w over. let (_, _, _, older) = over in older;
+      one_together = λ x y z below apart byte inside one. together x y z below apart byte inside one;
+      pair_rises = λ r w pair. pair_rises r w pair;
+      none_between = λ r v w pair low high stored byte. none_between r v w pair low high stored byte;
+      born_later = λ x own inside parent_ early own_inside. born x own inside parent_ early own_inside;
+    }
+      where
+        -- Of events of turns, the one of the earlier turn has the lower number.
+        rise : (x y : ℕ) (one : IsOfTurn x) (two : IsOfTurn y) → one.turn < two.turn → x < y
+        rise x y one two less =
+            omega only (one.number, one.low, two.number,
+              starts_rise block (suc one.turn) (suc two.turn) (omega only less))
+
+        steps_rise : (x y : ℕ) → Before graph x y → x < y
+        steps_rise x y first_ =
+            let (same, less) = first_ in
+            elim (of_turn y) [
+              | inl it ↦ absurd (omega only (less, it.no_slot))
+              | inr two ↦ elim (of_turn x) [
+                | inl it ↦ absurd (omega only (same, it.no_thread, two.thread_is))
+                | inr one ↦
+                    rise x y one two (turns_rise one.turn two.turn (omega only (same, one.thread_is, two.thread_is))
+                      (omega only (less, one.slot_is, two.slot_is)))
+              ]
+            ]
+
+        loads_first : (r w : ℕ) → Loads graph r → Stores graph w → graph.thread r ≡ graph.thread w
+            → graph.slot r ≡ graph.slot w → r < w
+        loads_first r w loads_r stores_w thread_ slot_ =
+            let load = loads_are r loads_r.1 in
+            let thread_r : graph.thread r ≡ suc (who load.turn) =
+              ap (thread_of (turn_of r)) load.is_role ∙ ap (λ k. suc (who k)) load.is_turn in
+            let slot_r : graph.slot r ≡ (conf load.turn).count (who load.turn) =
+              ap (slot_of (turn_of r)) load.is_role ∙ ap (λ k. (conf k).count (who k)) load.is_turn in
+            elim (stores_are w stores_w.1) [
+              | inl first_ ↦ absurd (omega only (first_.no_thread, thread_, thread_r))
+              | inr store ↦
+                  let thread_w : graph.thread w ≡ suc (who store.turn) =
+                    ap (thread_of (turn_of w)) store.is_role ∙ ap (λ k. suc (who k)) store.is_turn in
+                  let slot_w : graph.slot w ≡ (conf store.turn).count (who store.turn) =
+                    ap (slot_of (turn_of w)) store.is_role ∙ ap (λ k. (conf k).count (who k)) store.is_turn in
+                  let one : load.turn ≡ store.turn =
+                    one_turn load.turn store.turn (omega only (thread_r, thread_, thread_w))
+                      (omega only (slot_r, slot_, slot_w)) in
+                  omega only (load.number, load.low, store.number, ap begin_of one)
+            ]
+
+        reads_earlier : (w r : ℕ) → ReadsFrom graph w r → w < r
+        reads_earlier w r from =
+            let (_, loads_r, source, _) = from in
+            let it = loads_are r loads_r.1 in
+            let byte : graph.location r ≡ it.address = ap (location_of r) it.is_role in
+            let is : graph.source r ≡ (conf it.turn).last it.address =
+              ap (λ k. (conf k).last (graph.location r)) it.is_turn ∙ ap ((conf it.turn).last) byte in
+            omega only (source, is, (has_store it.turn it.address it.low).before, it.number)
+
+        reads_latest : (r w : ℕ) → Misses graph r w → r < w
+        reads_latest r w misses =
+            let (source_at, over) = misses in
+            let (_, loads_r, _, source_byte) = source_at in
+            let (_, stores_w, byte, older) = over in
+            let it = loads_are r loads_r.1 in
+            let at_r : graph.location r ≡ it.address = ap (location_of r) it.is_role in
+            let at_w : graph.location w ≡ it.address = sym byte ∙ source_byte ∙ at_r in
+            let is : graph.source r ≡ (conf it.turn).last it.address =
+              ap (λ k. (conf k).last (graph.location r)) it.is_turn ∙ ap ((conf it.turn).last) at_r in
+            go it.turn it.address it.number it.low is stores_w at_w older (ltb r w) refl
+          where
+            go : (j a : ℕ) → r ≡ begin_of j + a → a < limit → graph.source r ≡ (conf j).last a → Stores graph w
+                → graph.location w ≡ a → graph.source r < w → (c : Bool) → ltb r w ≡ c → r < w
+            go _ _ _ _ _ _ _ _ true is = grind_qf only is
+            go j a number low source stores_w at_w older false is =
+                let back : w ≤ r = grind_qf only is in
+                let under : w < begin_of j = way (ltb w (begin_of j)) refl back in
+                absurd (omega only (older, source, is_latest j a w low under stores_w.1 at_w))
+              where
+                way : (c : Bool) → ltb w (begin_of j) ≡ c → w ≤ r → w < begin_of j
+                way true is _ = grind_qf only is
+                way false is back =
+                    let above : ¬ (w < begin_of j) = grind_qf only is in
+                    let o = w - begin_of j in
+                    let split : w ≡ begin_of j + o = omega only (above) in
+                    let small : o ≤ a = omega only (split, back, number) in
+                    let role_w : role w ≡ turn_role j o =
+                      ap role split ∙ role_at (suc j) o (omega only (small, low)) in
+                    elim (stores_are w stores_w.1) [
+                      | inl first_ ↦ elim first_.where_is [
+                        | inl past ↦ absurd (omega only (past, at_w, low))
+                        | inr own ↦
+                            let big : 0 + block ≤ begin_of j = starts_below 1 (suc j) (omega) in
+                            absurd (omega only (own.1, above, big))
+                      ]
+                      | inr store ↦
+                          let place_ : (suc store.turn, limit + store.address) ≡ (suc j, o) =
+                            sym (placed (suc store.turn) (limit + store.address) (omega only store.low))
+                            ∙ ap (place block) (sym store.number ∙ split)
+                            ∙ placed (suc j) o (omega only (small, low)) in
+                          let offset : limit + store.address ≡ o = ap (λ p. p.1) place_ in
+                          absurd (omega only (offset, small, low))
+                    ]
+
+        together : (x y z : ℕ) → x < y → Apart graph x y → graph.location x ≡ graph.location y → In z graph.size
+            → graph.is_one y z ≡ true → x < z
+        together x y z below apart byte inside one =
+            let both = both_true (eqb (place block y).0 (place block z).0) (same_sort (role y) (role z)) one in
+            let blocks : (place block y).0 ≡ (place block z).0 = grind_qf only (both.0) in
+            let split_y = place_is block some_room y in
+            let split_z = place_is block some_room z in
+            elim (of_turn y) [
+              | inl first_ ↦ absurd (not_first y (role z) both.1 first_)
+              | inr two ↦
+                  let block_y : (place block y).0 ≡ suc two.turn =
+                    ap (λ p. p.0) (ap (place block) two.number ∙ placed (suc two.turn) two.offset two.low) in
+                  let z_above : begin_of two.turn ≤ z =
+                    omega only (split_z.0, ap (block_start block) (sym blocks ∙ block_y)) in
+                  way both.1 two z_above (ltb x (begin_of two.turn)) refl
+            ]
+          where
+            not_first : (e : ℕ) (q : Role) → same_sort (role e) q ≡ true → IsFirst e → ⊥
+            not_first e q same first_ = go (role e) refl
+              where
+                go : (r : Role) → role e ≡ r → ⊥
+                go spare is = absurd (grind only (subst (λ r. same_sort r q ≡ true) is same))
+                go (first_at _) is = absurd (grind only (subst (λ r. same_sort r q ≡ true) is same))
+                go (fence_of _) is = absurd (grind only (subst (λ r. same_sort r q ≡ true) is same))
+                go (load_of a) is =
+                    let (j, _, _, _, turn) = subst (Is e) is (role_is e) in
+                    absurd (omega only (first_.no_thread, ap (thread_of (turn_of e)) is ∙ ap (λ k. suc (who k)) turn))
+                go (store_at a) is =
+                    let (j, _, _, _, turn) = subst (Is e) is (role_is e) in
+                    absurd (omega only (first_.no_thread, ap (thread_of (turn_of e)) is ∙ ap (λ k. suc (who k)) turn))
+
+            byte_below : (e : ℕ) (q : Role) → same_sort (role e) q ≡ true → graph.location e < limit
+            byte_below e q same = go (role e) refl
+              where
+                go : (r : Role) → role e ≡ r → graph.location e < limit
+                go spare is = absurd (grind only (subst (λ r. same_sort r q ≡ true) is same))
+                go (first_at _) is = absurd (grind only (subst (λ r. same_sort r q ≡ true) is same))
+                go (fence_of _) is = absurd (grind only (subst (λ r. same_sort r q ≡ true) is same))
+                go (load_of a) is =
+                    let (_, _, low, _, _) = subst (Is e) is (role_is e) in
+                    omega only (ap (location_of e) is, low)
+                go (store_at a) is =
+                    let (_, _, low, _, _) = subst (Is e) is (role_is e) in
+                    omega only (ap (location_of e) is, low)
+
+            way : same_sort (role y) (role z) ≡ true → (two : IsOfTurn y) → begin_of two.turn ≤ z → (c : Bool) → ltb x (begin_of two.turn) ≡ c → x < z
+            way _ two z_above true is = omega only (let it_is : x < begin_of two.turn = grind_qf only is in it_is, z_above)
+            way sorted two z_above false is =
+                let above : ¬ (x < begin_of two.turn) = grind_qf only is in
+                let o = x - begin_of two.turn in
+                let split : x ≡ begin_of two.turn + o = omega only (above) in
+                let small : o < block = omega only (split, below, two.number, two.low) in
+                let turn : turn_of x ≡ two.turn =
+                  ap turn_of split ∙ turn_at_event (two.turn) o small in
+                elim (of_turn x) [
+                  | inl first_ ↦ elim first_.where_is [
+                    | inl past ↦
+                        let y_byte : graph.location y < limit = byte_below y (role z) sorted in
+                        absurd (omega only (past, byte, y_byte))
+                    | inr own ↦
+                        let big : 0 + block ≤ begin_of two.turn = starts_below 1 (suc two.turn) (omega) in
+                        absurd (omega only (own.1, above, big))
+                  ]
+                  | inr mine ↦
+                      let place_ : (suc mine.turn, mine.offset) ≡ (suc two.turn, o) =
+                        sym (placed (suc mine.turn) mine.offset mine.low)
+                        ∙ ap (place block) (sym mine.number ∙ split)
+                        ∙ placed (suc two.turn) o small in
+                      let same : mine.turn ≡ two.turn = omega only (ap (λ p. p.0) place_) in
+                      absurd (apart (mine.thread_is ∙ ap (λ k. suc (who k)) same ∙ sym two.thread_is))
+                ]
+
+        pair_rises : (r w : ℕ) → Pair graph r w → r < w
+        pair_rises r w pair =
+            let (inside_r, inside_w, load_, store_, thread_, slot_, _) = pair in
+            loads_first r w (inside_r, inr (inr load_)) (inside_w, inr (inr (inr store_))) thread_ slot_
+
+        none_between : (r v w : ℕ) → Pair graph r w → r < v → v < w → Stores graph v
+            → graph.location v ≡ graph.location w → ⊥
+        none_between r v w pair low high stored byte =
+            let (inside_r, inside_w, load_, store_, thread_, slot_, at_byte) = pair in
+            let load = loads_are r (inr (inr load_)) in
+            elim (stores_are w (inr (inr (inr store_)))) [
+              | inl first_ ↦ absurd (grind only (sym first_.is_initial ∙ store_))
+              | inr store ↦
+                  let at_r : graph.location r ≡ load.address = ap (location_of r) load.is_role in
+                  let at_w : graph.location w ≡ store.address = ap (location_of w) store.is_role in
+                  let same_byte : load.address ≡ store.address = sym at_r ∙ at_byte ∙ at_w in
+                  let thread_r : graph.thread r ≡ suc (who load.turn) =
+                    ap (thread_of (turn_of r)) load.is_role ∙ ap (λ k. suc (who k)) load.is_turn in
+                  let slot_r : graph.slot r ≡ (conf load.turn).count (who load.turn) =
+                    ap (slot_of (turn_of r)) load.is_role ∙ ap (λ k. (conf k).count (who k)) load.is_turn in
+                  let thread_w : graph.thread w ≡ suc (who store.turn) =
+                    ap (thread_of (turn_of w)) store.is_role ∙ ap (λ k. suc (who k)) store.is_turn in
+                  let slot_w : graph.slot w ≡ (conf store.turn).count (who store.turn) =
+                    ap (slot_of (turn_of w)) store.is_role ∙ ap (λ k. (conf k).count (who k)) store.is_turn in
+                  let one : load.turn ≡ store.turn =
+                    one_turn load.turn store.turn (omega only (thread_r, thread_, thread_w))
+                      (omega only (slot_r, slot_, slot_w)) in
+                  let j = load.turn in
+                  let o = v - begin_of j in
+                  let split : v ≡ begin_of j + o = omega only (low, load.number) in
+                  let small : o < limit + load.address =
+                    omega only (split, high, store.number, ap begin_of one, same_byte) in
+                  elim (stores_are v stored.1) [
+                    | inl first_ ↦ elim first_.where_is [
+                      | inl past ↦ absurd (omega only (past, byte, at_w, store.low))
+                      | inr own ↦
+                          let big : 0 + block ≤ begin_of j = starts_below 1 (suc j) (omega) in
+                          absurd (omega only (own.1, split, big))
+                    ]
+                    | inr between ↦
+                        let place_ : (suc between.turn, limit + between.address) ≡ (suc j, o) =
+                          sym (placed (suc between.turn) (limit + between.address) (omega only between.low))
+                          ∙ ap (place block) (sym between.number ∙ split)
+                          ∙ placed (suc j) o (omega only (small, load.low)) in
+                        let offset : limit + between.address ≡ o = ap (λ p. p.1) place_ in
+                        let its : graph.location v ≡ between.address = ap (location_of v) between.is_role in
+                        omega only (offset, small, its, byte, at_w, same_byte)
+                  ]
+            ]
+
+        born : (x own : ℕ) → In x graph.size → graph.thread x ≡ graph.started_by (graph.thread own)
+            → graph.slot x < graph.started_at (graph.thread own) → In own graph.size → x < own
+        born x own inside parent_ early own_inside = elim (of_turn own) [
+          | inl first_ ↦
+              absurd (omega only (early, ap (λ u. graph.started_at u) first_.no_thread,
+                (let it_is : graph.started_at 0 ≡ 0 = refl in it_is)))
+          | inr two ↦
+              let k = who two.turn in
+              let by_ : graph.started_by (graph.thread own) ≡ suc ((conf total).parent k) =
+                ap (graph.started_by) two.thread_is in
+              let at_ : graph.started_at (graph.thread own) ≡ (conf total).started k =
+                ap (graph.started_at) two.thread_is in
+              let live : ¬ ((conf total).started k ≡ 0) = λ gone. absurd (omega only (early, at_, gone)) in
+              let found = origin total k (omega) live in
+              let low : two.turn < total = turn_below own two.turn two.offset own_inside two.number in
+              let later : found.at_turn < two.turn = spawn_first two.turn found low in
+              elim (of_turn x) [
+                | inl first_ ↦ absurd (omega only (parent_, by_, first_.no_thread))
+                | inr one ↦
+                    let parent_is : who one.turn ≡ who found.at_turn =
+                      omega only (one.thread_is, parent_, by_, found.parent_is) in
+                    let not_after : (conf one.turn).count (who one.turn) ≤ (conf found.at_turn).count (who found.at_turn) =
+                      omega only (early, at_, found.step_is, one.slot_is) in
+                    let before_ : one.turn ≤ found.at_turn =
+                      at_most one.turn found.at_turn parent_is not_after (ltb found.at_turn one.turn) refl in
+                    rise x own one two (omega only (before_, later))
+              ]
+        ]
+          where
+            at_most : (i l : ℕ) → who i ≡ who l → (conf i).count (who i) ≤ (conf l).count (who l)
+                → (c : Bool) → ltb l i ≡ c → i ≤ l
+            at_most i l _ _ false is = grind_qf only is
+            at_most i l same low true is =
+                let up = past_own l i (grind_qf only is) in
+                absurd (omega only (up, low, ap (λ t. (conf i).count t) same))
+
+            spawn_first : (j : ℕ) (found : Origin total (who j)) → j < total → found.at_turn < j
+            spawn_first j found low =
+                let k = who j in
+                let other : ¬ (k ≡ 0) =
+                  (not_main word_at (state_at found.at_turn) k found.gave) in
+                let began_j : ¬ ((conf j).started k ≡ 0) = turns.begun j low other in
+                let here = origin j k (omega only low) began_j in
+                let kept = stays_born j total k (omega only low) (omega) began_j in
+                let same_step : suc ((conf here.at_turn).count (who here.at_turn))
+                      ≡ suc ((conf found.at_turn).count (who found.at_turn)) =
+                  sym here.step_is ∙ sym kept.0 ∙ found.step_is in
+                let same_parent : who here.at_turn ≡ who found.at_turn =
+                  sym here.parent_is ∙ sym kept.2 ∙ found.parent_is in
+                let one : here.at_turn ≡ found.at_turn =
+                  one_turn here.at_turn found.at_turn same_parent (omega only same_step) in
+                omega only (one, here.earlier)
+
+    pub allowed : IsAllowed graph
+    allowed = allowed_in_turn graph in_turn
+
+    -- What the theorem asks of the starts and of the run, beside the events.
+    pub all_started : (t n : ℕ) → ran t n → ¬ (t ≡ 0)
+        → (u : ℕ) × (m : ℕ) × (ran u m) × (spawns_at word_at (before u m) ≡ some t)
+    all_started t n it other =
+        let turn = the_turn t 0 (omega only it) in
+        let j = step_turn t 0 in
+        let began_j : ¬ ((conf j).started t ≡ 0) =
+          subst (λ k. ¬ ((conf j).started k ≡ 0)) turn.1
+            (turns.begun j turn.0 (λ gone. other (sym turn.1 ∙ gone))) in
+        let kept = stays_born j total t (omega only turn.0) (omega) began_j in
+        who_started t (λ gone. began_j (sym kept.0 ∙ gone))
+
+    pub asked_for : (t n k : ℕ) → ran t n → spawns_at word_at (before t n) ≡ some k
+        → (eqb (threads_start k).pc ((before t n).x 2 % 2 ^ 64))
+          && (eqb ((threads_start k).x 0) ((before t n).x 3 % 2 ^ 64)) ≡ true
+    asked_for t n k it spawns_ =
+        let born_ : threads_start k ≡ child (before t n) k = (the_start t n k it spawns_).3 in
+        let at_pc : (threads_start k).pc ≡ (before t n).x 2 % 2 ^ 64 = ap (λ s. s.pc) born_ in
+        let argument : (threads_start k).x 0 ≡ (before t n).x 3 % 2 ^ 64 = ap (λ s. s.x 0) born_ in
+        rw ((let it_is : eqb (threads_start k).pc ((before t n).x 2 % 2 ^ 64) ≡ true = grind_qf only at_pc in it_is),
+          (let it_is : eqb ((threads_start k).x 0) ((before t n).x 3 % 2 ^ 64) ≡ true = grind_qf only argument in it_is)) refl
+
+    -- A thread's stack is `main`'s or the one that was made ready for it.
+    pub its_stack : (k : ℕ)
+        → ((k ≡ 0) × (threads_start k ≡ main)) ⊎ ((threads_start k).sp ≡ (ready k).sp)
+    its_stack k = elim (ℕ_discrete k 0) [
+      | yes zero_ ↦ inl (zero_, ap threads_start zero_ ∙ first_born total (omega))
+      | no other ↦ inr (stack total (omega) other)
+    ]
+      where
+        stack : (i : ℕ) → i ≤ total → ¬ (k ≡ 0) → ((conf i).born k).sp ≡ (ready k).sp
+        stack zero _ other = ap (λ s. s.sp) (other_key k 0 main (ready k) other)
+        stack (suc i) low other = way (is_for (spawned_at i) k) refl (stack i (omega only low) other)
+          where
+            way : (c : Bool) → is_for (spawned_at i) k ≡ c → ((conf i).born k).sp ≡ (ready k).sp
+                → ((conf (suc i)).born k).sp ≡ (ready k).sp
+            way true is _ = ap (λ s. s.sp) (cond_yes (child (state_at i) k) ((conf i).born k) is)
+            way false is ih =
+                ap (λ s. s.sp) (cond_no (child (state_at i) k) ((conf i).born k) is)
+                ∙ ih
+
+    -- ## What the theorem asks of the starts of new threads
+    --
+    -- The words' side of it is the caller's: that a place that stands for `pthread_create` is come to over `DMB ISH` and BL.
+    pub from_run : (compiled : IsCompiled {word_at = word_at} run is_run) (barrier_at : (place : ℕ) → ℕ)
+        (is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place))
+        (to_call : (place : ℕ) → word_at place ≡ to_create
+            → ComesFrom {word_at = word_at} run is_run place (barrier_at place + 4))
+        (to_link : (place : ℕ) → word_at place ≡ to_create
+            → ComesFrom {word_at = word_at} run is_run (barrier_at place + 4) (barrier_at place))
+        → FromRun word_at threads_start parts graph run is_run ram (events compiled) formed
+            (block_start block (suc total)) refl
+    from_run compiled barrier_at is_form to_call to_link = record {
+      asked_for = λ t n k it spawns_. asked_for t n k it spawns_;
+      barrier_at = barrier_at;
+      is_form = is_form;
+      to_call = to_call;
+      to_link = to_link;
+    }

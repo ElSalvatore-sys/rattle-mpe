@@ -177,13 +177,13 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | --- | --- | --- |
 | the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
 | the premises `source`, `layouts` | our compiler and linker | |
-| the premises `built`, `overflows`, `panics`, `rows`, `exit`, `reports`, `has`, `imports` (the linked program; `linked_but` and `stubs` are had from them) | our compiler and linker | no program is known to meet them |
+| the premises `built`, `overflows`, `panics`, `exit`, `reports`, `has`, `imports` (the linked program; `linked_but` and `stubs` are had from them) | our compiler and linker | no program is known to meet them |
 | the premise `safe` | the user's proof | |
 | the premise `prepared` (at the run's own `main`, given `fits`) | our compiler and linker | proved for `MacLayouts`' layouts: `built_threads_from_dyld` and `built_run_from_dyld` (`Bridged.antt`) take premises on the built program instead, which no program meets yet |
 | the premise `fits` | the reader, of the run's own `main` | NOT met |
 | the premises `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
 | the premise `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
-| the premise `rows` of the run | our compiler | not applied |
+| `rows` of the run of threads | the Mac host's table (`mac_rows`) | shown. Until 27 December it asked for Linux's row of `write`, false of the Mac host, so the theorem about a built program with threads said nothing of any run |
 | the premises `start`, `parts`, `is_wide`, `ram`, `size` and the run `g`, `r`, `is_run`, `has`, `formed`, `allowed` | the run itself, under Arm's model | the theorem is of every one |
 | the premises `start_is`, `same_ram`, `free_is_gone` | whoever takes a run: which run of the words is meant (from `main`'s registers and the process's memory) | met by choosing the run |
 | the premises `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
@@ -380,6 +380,65 @@ nothing about the source.
 - **That the file on disk is the program of the statement.** Trusted: that the command line tool hands the linker exactly
   the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
   and started is the `file` of the statement.
+
+## Assumed of macOS's kernel: the mapping call's address comes after its mapping (27 December)
+
+`in_the_call` (`order/specs/Graph.antt`) orders, besides two neighbouring steps of one call, the mapping call's update of the table and
+its write of the address two steps later. It is from reading XNU's source (`main` on 2026-12-27; the shipping kernel may differ), not
+Apple's promise: `_kernelrpc_mach_vm_map_trap` (`osfmk/ipc/mach_kernelrpc.c`) copies the address out only after
+`mach_vm_map_external` succeeded; `vm_map_enter` (`osfmk/vm/vm_map.c`) inserts the entry between `vm_map_lock` and `vm_map_unlock`;
+the exclusive lock (`osfmk/kern/lock_rw.c`) is taken with acquire and given back with release; `vm_fault_internal`
+(`osfmk/vm/vm_fault.c`) takes it as a reader before it looks the address up. The release alone doesn't order the `copyout` after the
+insertion. But a CPU that has read the address and uses the page faults and takes the lock after the mapper's acquire, so after its
+unlock: the address can't be used before the mapping is seen. **That rests on a newly mapped page having no old translation on any
+CPU.** Not read: arm64's expansion of those memory orders, and the fast paths before `vm_fault`.
+
+## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
+
+- **Assumed of the run of the words, in both halves (finite and endless): nobody jumps into the middle of the `spawn`
+  routine.** That is `to_call` (a thread at the stub of `pthread_create` came from the BL of `spawn`) and `to_link`
+  (a thread at that BL came from the `DMB ISH` before it). True of the code that is linked, proved of no run.
+- A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
+  call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
+  join reads memory written before that. That the thread is gone isn't said.
+- Nothing is said of what is written or of the exit status (M7.8).
+- No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
+  shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
+
+## The guard: the premises inside the theorem about threads can be met (27 December)
+
+The theorem has three times had a premise inside its conclusion that no real run could meet, so it said nothing of those runs.
+The guard is against that.
+
+What it shows:
+
+- **Any schedule of turns is a run of the words** (`arm64/order/lemmas/ByTurns.antt`): a graph, a run, events, formed and
+  allowed.
+- **`guard_turns` (`arm64/darwin/lemmas/AtMainThreads.antt`) meets every premise of the finite part**, at the first state at
+  `main` and of the words that the theorem gives there, for each schedule that meets the conditions below. `there_is_ram`
+  shows a memory as asked. The first thread's stack is shown to be one a thread can begin on.
+- **The conditions aren't empty for the runtime's words.** `Guarded.antt`: `spawn` maps, writes and starts a thread, both
+  take steps, and `unmap_pages` calls `munmap`. `GuardedMapping.antt`: the three steps of the mapping call and a step after
+  its barrier. Without the barrier after the mapping call, or before `pthread_create`, they're refused.
+
+The conditions, left to whoever gives a schedule:
+
+1. `Turns`: each word that a turn is at is known, an ordered access is below the limit, only started threads take turns, and
+   each start gives a new number.
+2. `IsCompiled`: whoever is at a call that touches memory came to it over the call's barrier.
+3. A thread at a place with the word of `pthread_create` came over `DMB ISH` and BL.
+4. Stacks that a thread can begin on for the threads, and a limit above the table.
+
+What it doesn't show:
+
+- **The two schedules are over the runtime's words as data**, not over the words of a built program, and their registers,
+  memory and kernel's answers are chosen. No schedule of a built program with at least one step is shown to meet the
+  conditions: not even one turn of `main`, since nothing says here what `main`'s first word is. The empty schedule says
+  nothing.
+- The stubs' words and addresses in them are chosen, and the BLs are filled in by hand.
+- `guard_turns` takes `HasRoom` from `MayCall` as a premise, as the theorem's own proof does (`Bridged.antt`).
+- Nothing about runs that don't end. Nothing about which runs a real Mac has.
+- `LDAR`, `STLR` and the updates aren't asked to be aligned.
 
 ## The premises of `mac_program_follows` about the process can hold (27 December)
 
