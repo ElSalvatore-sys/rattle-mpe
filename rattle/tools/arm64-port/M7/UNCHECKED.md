@@ -203,7 +203,7 @@ its fields these are used: `serves_map`, `serves_mapping`, `is_mapped` (`task_se
 host `guard = 16384` and `freed = freed_on_darwin`, and room on the stack for libSystem (`HasRoom`).
 
 Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
-answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
+answers as `IsReportServed` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
@@ -211,10 +211,30 @@ as `Behaves` says and there is room for its function. The theorem of the Darwin 
 Left out too:
 
 - Which error a failed `report` had: MIR is told `EIO` for every one.
-- `readv`, `writev` and the other vectored calls, `sendmsg` and `recvmsg`: their memory is that of a list's buffers,
-  which a row's kinds don't say.
 - `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
   assumption can't stand beside it.
+
+## What is assumed of the calls on a list of buffers
+
+`Listed.antt` (the field `listed` of `Behaves`) says what `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and
+`recvmsg` may read and store and what
+they return: Linux's description of the list and of the header, with macOS's flags. Sources: `write(2)`, `read(2)`,
+`send(2)`, `recv(2)` of macOS 26.7 and XNU at tag `xnu-12377.121.6` (`bsd/kern/sys_generic.c`, `bsd/kern/uipc_syscalls.c`,
+`bsd/kern/kern_subr.c`); the Mac that the probes ran on has a later XNU whose source isn't published.
+Nothing is said of which bytes go out, of the count beyond what `std`'s contract says, or of a buffer that another
+thread changes during the call, of the offset of `preadv` and `pwritev`, or of the values that `recvmsg` stores.
+
+**One assumption is more than a silence: `recvmsg`'s header.** XNU copies all 48 bytes of it back after a success
+(`recvmsg_nocancel`), so it stores the pointers and counts too, with the values that it read. `Listed.antt` leaves
+that out: it assumes that storing unchanged values can't be seen. The kernel's read of them is in the model, so a
+thread that writes them during the call races.
+
+Limits, as for `write`:
+
+- A write to a closed pipe or socket raises `SIGPIPE`. The start ignores it, so the call answers `EPIPE`. A foreign host
+  that runs Rattle code without our start isn't covered.
+- A write past the file size limit raises `SIGXFSZ`, which nothing ignores: the model has such a call as one that never
+  answers.
 
 ## What macOS does that no row says
 
@@ -284,3 +304,8 @@ calls is macOS's in it.
 Assumed of Apple's code, through the choice `may_call := stack_may_call process.stack`: each function of libSystem that the
 runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack below SP.
 No instruction of a program writes SP, so the room is the same at every call. Not measured on a Mac.
+
+Assumed of `dyld` (`MacAssumed.file_off_stack`, `mac_program_follows`): the main stack that it gives holds no byte of a page
+that it maps from the file. That includes the page after the program, which `dyld` fills with libSystem's addresses: the
+argument of the record is the file's items, pointers, cache and thread locals, **and that page** (since 27 December; the
+approved text had the page left out, and then nothing said that the start's pushes don't hit the table).

@@ -54,7 +54,7 @@ from Rattle.runtime.specs.Inputs use bounds_symbol
 from Rattle.runtime.specs.Made use IsStart
 use Rattle.runtime.specs.Darwin as Darwin
 use Rattle.runtime.specs.Begin as begin
-from Rattle.runtime_theory.specs.Lemmas.Memory.Items use final_ram, is_from_file, is_present
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use final_ram, has_no_pointer, is_from_file, is_present
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use filling_is_pointwise
 from Rattle.runtime_theory.specs.Lemmas.Bounds use with_bounds, with_words, words_of
 from Rattle.runtime_theory.specs.Lemmas.Start use Space, filled_in
@@ -374,6 +374,22 @@ mod _ (mapped : Mapped) (address : ℕ) where
 
 -- ## The settings, the input bounds and the code, as the start finds them
 
+code_points_at_nothing : (held : Contents) → is_code held ≡ true → pointers_of held ≡ []
+code_points_at_nothing (Kinds.Code _) _ = refl
+code_points_at_nothing (Kinds.Constant _) never = absurd (false≢true never)
+code_points_at_nothing (Kinds.Variable _) never = absurd (false≢true never)
+code_points_at_nothing (Kinds.Zeroed _ _) never = absurd (false≢true never)
+code_points_at_nothing (Kinds.ThreadLocal _ _) never = absurd (false≢true never)
+code_points_at_nothing (Kinds.Cache _ _) never = absurd (false≢true never)
+
+get_value : Option ℕ → ℕ → ℕ
+get_value (some value) _ = value
+get_value none default = default
+
+some_is_some : {one other : ℕ} → some one ≡ some other → one ≡ other
+unfolding get_value
+some_is_some {one = one} same = ap (λ (value : Option ℕ). get_value value one) same
+
 some_of : (test : Bool) (value : Option ℕ) → is_some (cond test value none) ≡ true
     → (test ≡ true) × (is_some value ≡ true)
 some_of true _ is = (refl, is)
@@ -444,6 +460,64 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
   settings_are_writable address inside =
       let (written, listed, below, outside) = settings_hold there address inside in
       (grind_qf only (written, listed), says_nothing address below outside, off_stack address listed)
+
+  -- A byte of the image before `main` is in memory as `dyld` left it: of the code, or of the page after the program.
+  pub image_is_there : (address n : ℕ) → the_host.image.bytes address ≡ some n
+      → (image.ram address ≡ n) × (memory address ≡ true)
+  image_is_there address n has =
+      let full = MacLayouts.image_at can image arguments variables most has_tables source choices address_of may_call
+            called fits code statics ids fills foreign has_addresses base in
+      let test = in_range (text_range there) address
+            || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address in
+      let outer = some_of test (full.bytes address) (ap is_some has) in
+      let there_is : full.bytes address ≡ some n =
+        sym (ap (λ (one : Bool). cond one (full.bytes address) none) outer.0) ∙ has in
+      let program_below : MacLayouts.end_of_program can image arguments variables most + 4096 + 16 ≤ base.floor =
+        omega only (base.is_stack.is_above, base.is_stack.has_room) in
+      let same : image_end there ≡ MacLayouts.end_of_program can image arguments variables most = refl in
+      let kept : (below : address < base.floor - 16)
+            → (none_here : (one : Definition) → Owns there one address → pointers_of one.contents ≡ [])
+            → (full.bytes address ≡ some (final_ram there address)) → image.ram address ≡ n =
+        λ below none_here says.
+          sym (MacLayouts.given_keeps can image arguments variables most base.floor address below)
+          ∙ sym (has_no_pointer there address none_here there.ram)
+          ∙ some_is_some (sym says ∙ there_is) in
+      by_test (in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
+        (λ on_page.
+          let either : in_an_item there is_fixed address
+                || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address
+              ≡ true =
+            grind_qf only (on_page) in
+          let says : full.bytes address ≡ some (final_ram there address) = rw (either) refl in
+          let none_here : (one : Definition) → Owns there one address → pointers_of one.contents ≡ [] =
+            λ one owns. let past : MacLayouts.end_of_program can image arguments variables most ≤ address = grind_qf only (on_page) in
+            absurd (omega only (owns.is_inside, (item_is_inside there owns.is_item).1, same, past)) in
+          let near : address < MacLayouts.end_of_program can image arguments variables most + 4096 =
+            grind_qf only (on_page) in
+          (kept (omega only (program_below, near)) none_here says, grind_qf only (on_page)))
+        (λ off_page.
+          let in_text : in_range (text_range there) address ≡ true = grind_qf only (outer.0, off_page) in
+          let fixed : in_an_item there is_fixed address ≡ true =
+            elim (in_an_item there is_fixed address) as (λ one. in_an_item there is_fixed address ≡ one
+                → in_an_item there is_fixed address ≡ true) [
+              | true ↦ λ is. is
+              | false ↦ λ is.
+                  let not_constant : in_range there.constants address ≡ false =
+                    grind_qf only (constants_are_not_code there address, in_text) in
+                  let not_settings : in_range (settings_range there) address ≡ false =
+                    grind_qf only (settings_are_not_code there address, in_text) in
+                  let nothing : full.bytes address ≡ none =
+                    rw (is, not_constant, not_settings) refl in
+                  absurd (false≢true (ap is_some (sym nothing) ∙ outer.1))
+            ] refl in
+          let says : full.bytes address ≡ some (final_ram there address) = rw (fixed) refl in
+          let none_here : (one : Definition) → Owns there one address → pointers_of one.contents ≡ [] =
+            λ one owns. code_points_at_nothing one.contents (text_is_code there address owns in_text) in
+          let (it, owns, _) = which_item there is_fixed address fixed in
+          let below : address < image_end there =
+            omega only (owns.is_inside, (item_is_inside there owns.is_item).1) in
+          (kept (omega only (below, same, program_below)) none_here says,
+            ap (λ (one : Bool). one || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address) (code_holds there address in_text fixed).0))
 
   pub bounds_are_writable : (address : ℕ)
       → in_range (range ((linked_of there).address bounds_symbol) 48) address ≡ true
