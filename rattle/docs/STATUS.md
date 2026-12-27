@@ -526,10 +526,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       original has no such bound), and verified programs with more than 4 KiB of thread locals, which are refused;
     - programs with C (above), and Quick's and O3's builds (M7.7).
 
-    The command line tool's `image` has a contract for the step to `macho_image` (the premise `written_is` and the linked file),
-    about the very value that is written; it is checked on the x86-64 build. Not proved: that the objects which the build
-    proved reach it unchanged, and that its file is what gets written (`write_mach_image` and its callers have no contract, as
-    in the original's Linux path; [what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
+    The contract of the command line tool's `image` covers from the objects that it is given to the exact bytes that are
+    handed to `disk::write_executable` (the premise `written_is` and the linked file); it is checked on the x86-64 build.
+    Trusted: the thin unconfined driver code that passes the build's objects on to it, writes the file and prints the line,
+    as the original's `link_inputs` is on Linux ([the driver](THREAT_MODEL.md);
+    [what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
@@ -606,8 +607,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
     of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
     no uncovered call gets "yes" (`println!` does), one that starts a thread gets "no: starting a thread", and one that
-    calls `pread` "no: the call `pread`". It also gets "no" with a `--table-space` other than the default. That the command line hands the writer the
-    program's objects and the stubs of libSystem's functions, as the theorem assumes, is trusted. What is assumed of
+    calls `pread` "no: the call `pread`". It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
+    exact bytes handed to `disk::write_executable`; the thin unconfined driver code that passes the objects on, writes the
+    file and prints the line is trusted. What is assumed of
     `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and `recvmsg`:
     [`Listed.antt`](../compiler/backend/arm64/darwin/specs/Listed.antt), from the man pages and XNU
     `xnu-12377.121.6`. **"Yes" says that the calls are

@@ -396,9 +396,10 @@ nothing about the source.
   every failure of `report`.
 - **Anything about a Mac's page or data layout.** The source is verified for `x86_64`: 64-bit pointers, little endian, and
   pages of 4096 bytes where a Mac has 16384 (see "What a macOS verdict says that isn't macOS").
-- **That the file on disk is the program of the statement.** Trusted: that the command line tool hands the linker exactly
-  the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
-  and started is the `file` of the statement.
+- **That the file on disk is the program of the statement.** The contract of `image::image` covers from the objects that it is given to
+  the exact bytes that are handed to `disk::write_executable` (`written_is`, see "What the Mac's cli does"). Trusted: the thin
+  unconfined driver code that passes the build's objects on to it, writes the file and prints the line, as the original's
+  `link_inputs` is on Linux (`docs/THREAT_MODEL.md`, "The driver"), and that what is on disk and started is that file.
 
 ## Assumed of macOS's kernel: the mapping call's address comes after its mapping (27 December)
 
