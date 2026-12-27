@@ -64,7 +64,7 @@ from RattleThreads.Runs use ProcessSteps
 from RattleThreads.Start use IsStartWith, Layouts
 from RattleThreads.Theorem use IsLinked
 from std.Bool use Bool, false, false≢true, true
-from std.List use List
+from std.List use List, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -77,7 +77,16 @@ from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, gave
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at
 from Rattle.arm64_order.specs.Lemmas.Spawned use done_at, its_graph, more_of, the_bound, wide_parts
+from Rattle.arm64_darwin.specs.Lemmas.RunSaid use
+    asks_nothing, heard_joined, of_joined, of_thread, others_asked, run_says, thread_asked, unnamed_asked
+from Rattle.arm64_order.specs.Lemmas.Starting use Lag, at_gate, lag_behind
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, touches
+from Rattle.arm64_order.specs.Lemmas.Widened use
+    an_old, empty_touches, first_wide, number_at_slot, offset_at_slot, size_at_slot, sort, the_empty
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use joined_nothing
 use Rattle.arm64_order.specs.Lemmas.Cleared
+use Rattle.arm64_order.specs.Lemmas.Started
+use Rattle.arm64_order.specs.Lemmas.Widened
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, Done
 from Rattle.arm64_order.specs.Lemmas.Cleared use
     SameTurns, allowed_same, cleared_free, cleared_low, loads_low, moved, moved_low, moved_once, race_same, started_same, starts_same,
@@ -267,6 +276,25 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         pub heard : follows.now.trace ≡ heard_after origin.trace (turns_say word_at start the_parts ram follows.name turns)
         -- **The source has a run that shows the process as it now is**, still running, with those events.
         pub shown : (seen : Snapshot) × LooksLike follows.now seen × (seen.trace ≡ follows.now.trace) × IsShown source seen
+        -- **What is on the trace is what the run's own calls ask** (`RunSaid.antt`). For each thread of the run that the process has under
+        -- the number `i`: the events under `i` since `origin` are one request and one reply for each `write` and `read` call that the
+        -- thread made in the run, in its order, none missing and none added. Each pair has the run's registers at the call (file,
+        -- address, length) and the count or error that the run's answer registers give. Of `write` the request has the bytes that the
+        -- call's own loads read in the run (all of the length asked for). Of `read` the request has none and the reply has all the bytes
+        -- asked for, also past the count: each as the word stores it, which is what the call's own stores have in the run. **That the
+        -- system really returned that count or error, and read or stored exactly those bytes, is assumed of the word**, not shown.
+        --
+        -- The steps counted are steps that ran (`r.ran`). Such a step has all its loads and stores in the graph, so a call that the run
+        -- ends in the middle of is no step that ran: it isn't counted and isn't on the trace, though the system may have written some of
+        -- its bytes. Of steps that ran, only calls of length 0 after the thread's last turn are left out.
+        pub thread_heard : (t i : ℕ) → follows.name t ≡ some i
+            → (count : ℕ) × ((n : ℕ) → n < count → r.ran t n) × ((n : ℕ) → r.ran t n → count ≤ n → asks_nothing word_at (r.before t n))
+              × (of_thread i follows.now.trace ≡ of_thread i origin.trace ++ run_says word_at the_graph the_run t i count)
+        -- A thread of the run without a number asks for no byte: no thread with output is left out. (`follows.named` says that two threads
+        -- never have one number.)
+        pub unnamed_silent : (t : ℕ) → follows.name t ≡ none → (n : ℕ) → r.ran t n → asks_nothing word_at (r.before t n)
+        -- And the trace has nothing new under a number that no thread of the run has.
+        pub others_silent : (i : ℕ) → ((t : ℕ) → follows.name t ≡ some i → ⊥) → of_thread i follows.now.trace ≡ of_thread i origin.trace
 
       mod _ (low : IsBounded (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) origin) where
 
@@ -275,13 +303,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           turns = without.kept;
           may = real_may;
           in_order = real_in_order;
-          is_done = λ t s low ran. subst (λ slots. wide_slot t s < slots t) (same without.kept).slot (kept_done t s low ran);
-          gets = λ t s a low ran reads.
-              let done : wide_slot t s < (run its_words cl_ram without.kept).slot t = kept_done t s low ran in
-              let got = it.gets t s a low ran reads in
-              let both = without.alike.gave t (skip_of t) (gate_past t s low ran) (wide_slot t s) a done in
-              sym (ap (λ gave. gave t (wide_slot t s) a) (same without.kept).gave)
-              ∙ both ∙ ap (λ m. (run gated cl_ram it.turns).gave t m a) (sym (is_after t s)) ∙ got;
+          is_done = real_done;
+          gets = real_gets;
           untouched = λ a low none_stores.
               kept_memory a low
               ∙ it.untouched a low (λ y stores at_a. none_stores y stores (moved_once parts.limit _ _ (at_a ∙ sym (moved_there a low))))
@@ -306,8 +329,24 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
               refused_threads = omega;
             } in
             (seen, looks, refl, entered.is_explained before_now followed.now steps seen looks);
-          no_race = never_race_on_macos_with_starts address_of may_call quiet abi own source first entered word_at is_image none_outside asks calls
-                    origin before path to_system start the_parts wider_limit darwin ram its_bound starts_ready as_origin rows;
+          no_race = real_no_race;
+          thread_heard = λ t i named.
+              let counted = thread_asked word_at start parts the_parts (λ t s. wide_slot t s) wide_old wide_sorted the_limit high
+                    the_graph the_run is_run ram without.kept real_may real_done only_ran real_gets its_bound real_in_order real_no_race
+                    followed.name one_to_one t i named in
+              (counted.0, counted.1, counted.2,
+               on_the_trace i ∙ ap (λ events. of_thread i origin.trace ++ events) counted.3);
+          unnamed_silent = λ t none_has.
+              unnamed_asked word_at start parts the_parts (λ t s. wide_slot t s) wide_old wide_sorted the_limit high
+                the_graph the_run is_run ram without.kept real_may real_done only_ran real_gets its_bound real_in_order real_no_race
+                t (followed.idle t none_has);
+          others_silent = λ i never.
+              on_the_trace i
+              ∙ ap (λ events. of_thread i origin.trace ++ events)
+                  (others_asked word_at start parts the_parts (λ t s. wide_slot t s) wide_old wide_sorted the_limit high
+                    the_graph the_run is_run ram without.kept real_may real_done only_ran real_gets its_bound real_in_order real_no_race
+                    followed.name i never)
+              ∙ joined_nothing (of_thread i origin.trace);
         }
           where
             agree : (a : ℕ) → a < the_parts.limit → cl_ram a ≡ ram a
@@ -396,6 +435,108 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                 let at = is_after t s in
                 omega only (done, slots, at)
 
+            real_done : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+                → Done its_words ram (run its_words ram without.kept) t (wide_slot t s)
+            real_done t s low ran = subst (λ slots. wide_slot t s < slots t) (same without.kept).slot (kept_done t s low ran)
+
+            real_gets : (t s a : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+                → (code (arm64 word_at) start parts).reads t s (gave (arm64 word_at) start parts the_graph the_run t) a ≡ true
+                → (run its_words ram without.kept).gave t (wide_slot t s) a
+                  ≡ the_graph.value (the_graph.source (the_run.load t (parts.number t s) a))
+            real_gets t s a low ran reads =
+                let done : wide_slot t s < (run its_words cl_ram without.kept).slot t = kept_done t s low ran in
+                let got = it.gets t s a low ran reads in
+                let both = without.alike.gave t (skip_of t) (gate_past t s low ran) (wide_slot t s) a done in
+                sym (ap (λ gave. gave t (wide_slot t s) a) (same without.kept).gave)
+                ∙ both ∙ ap (λ m. (run gated cl_ram it.turns).gave t m a) (sym (is_after t s)) ∙ got
+
+            real_no_race : (others : List ℕ) → Allowed its_words ram others → Starts word_at start the_parts its_bound ram others
+                → (race : Races its_words ram (run its_words ram others))
+                → (race.one ≡ 0) ⊎ IsStarted word_at start the_parts its_bound ram others race.one
+                → (race.other ≡ 0) ⊎ IsStarted word_at start the_parts its_bound ram others race.other → ⊥
+            real_no_race =
+                never_race_on_macos_with_starts address_of may_call quiet abi own source first entered word_at is_image none_outside asks calls
+                  origin before path to_system start the_parts wider_limit darwin ram its_bound starts_ready as_origin rows
+
+            the_limit : the_parts.limit ≡ parts.limit
+            the_limit = limit_is parts _ _ _
+
+            high : 2 ^ 65 ≤ parts.limit
+            high =
+                let at : table_at macos ≡ 2 ^ 65 = refl in
+                omega only (is_wide, at)
+
+            wide_old : (t s : ℕ) → s < parts.first t (suc (parts.number t s))
+                → (the_parts.number t (wide_slot t s) ≡ parts.number t s) × (the_parts.offset t (wide_slot t s) ≡ parts.offset t s)
+                  × (the_parts.size t (wide_slot t s) ≡ parts.size t s)
+                  × (wide_slot t s < the_parts.first t (suc (parts.number t s)))
+            wide_old t s low =
+                let n : ℕ = parts.number t s in
+                let begun : parts.first t n ≤ s = parts.is_begun t s in
+                (number_at_slot parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                   (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t n s begun low,
+                 offset_at_slot parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                   (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t n s begun low,
+                 size_at_slot parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                   (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t n s begun low,
+                 (let top = first_wide parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                   (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t (suc n) in omega only (low, top)))
+
+            wide_sorted : (t w : ℕ) → w < the_parts.first t (suc (the_parts.number t w))
+                → ((s : ℕ) × (s < parts.first t (suc (parts.number t s))) × (w ≡ wide_slot t s))
+                  ⊎ ((d : Does) (a : ℕ) → touches the_parts.limit d (the_parts.offset t w) (the_parts.size t w) a ≡ false)
+            wide_sorted t w below =
+                elim (sort parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                   (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t w below) [
+                  | the_empty n extra_is first_is ↦
+                      inr (λ d a.
+                        ap (λ x. touches the_parts.limit d (the_parts.offset t x) (the_parts.size t x) a) first_is
+                        ∙ empty_touches parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                   (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t n extra_is d a)
+                  | an_old s bound_is slot_is_it ↦
+                      inl (s, bound_is,
+                        slot_is_it ∙ Widened.slot_is parts (Started.gets word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) (Started.reaches word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked)
+                            (Started.its_reach word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked) t s)
+                ]
+
+            only_ran : (t w : ℕ) → w < (run its_words ram without.kept).slot t → r.ran t (the_parts.number t w)
+            only_ran t w under =
+                let under' : w < (run its_words cl_ram without.kept).slot t =
+                  subst⁻¹ (λ slots. w < slots t) (same without.kept).slot under in
+                past (lag (gates word_at start the_parts its_bound) t ((run gated cl_ram it.turns).slot t)
+                        ((run gated cl_ram it.turns).gave t)) refl under'
+              where
+                by_thread : (u : ℕ) → u ≡ t → (k : ℕ)
+                    → lag (gates word_at start the_parts its_bound) t ((run gated cl_ram it.turns).slot t) ((run gated cl_ram it.turns).gave t)
+                      ≡ runs k
+                    → w < (run its_words cl_ram without.kept).slot t → r.ran t (the_parts.number t w)
+                by_thread zero is_first k is under =
+                    let slots = without.alike.slots t k is in
+                    let taken : w < (run gated cl_ram it.turns).slot t = omega only (under, slots) in
+                    subst (λ u. r.ran u (the_parts.number u w)) is_first
+                      (it.only_ran 0 w (subst⁻¹ (λ u. w < (run gated cl_ram it.turns).slot u) is_first taken))
+                by_thread (suc u) is_later k is under =
+                    let slots = without.alike.slots t k is in
+                    let behind_one : 1 ≤ k =
+                      lag_behind (gates word_at start the_parts its_bound) t ((run gated cl_ram it.turns).slot t) k
+                        ((run gated cl_ram it.turns).gave t) (Started.gate_at word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked (suc u))
+                        (subst (λ x. gates word_at start the_parts its_bound x
+                              ≡ some (Started.gate_at word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked (suc u)))
+                          is_later (Started.has_gate word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_formed size is_size cl_asked u))
+                        is in
+                    let taken : suc w < (run gated cl_ram it.turns).slot t = omega only (under, slots, behind_one) in
+                    subst (λ u. r.ran u (the_parts.number u w)) is_later
+                      (it.only_ran (suc u) w (subst⁻¹ (λ u. suc w < (run gated cl_ram it.turns).slot u) is_later taken))
+
+                past : (behind_by : Lag)
+                    → lag (gates word_at start the_parts its_bound) t ((run gated cl_ram it.turns).slot t) ((run gated cl_ram it.turns).gave t)
+                      ≡ behind_by
+                    → w < (run its_words cl_ram without.kept).slot t → r.ran t (the_parts.number t w)
+                past (at_gate gate) is under =
+                    let none_taken = without.alike.waits t gate is in
+                    absurd (omega only (under, none_taken))
+                past (runs k) is under = by_thread t refl k is under
+
             kept_memory : (a : ℕ) → a < parts.limit → (run its_words ram without.kept).memory a ≡ (run gated cl_ram it.turns).memory a
             kept_memory a low =
                 let low' : a < the_parts.limit = subst⁻¹ (λ n. a < n) (limit_is parts _ _ _) low in
@@ -440,6 +581,17 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                   (starting_fits address_of may_call quiet abi own source first entered word_at is_image none_outside asks calls
                         origin before path to_system start the_parts wider_limit darwin ram its_bound starts_ready rows)
                   without.kept real_may real_in_order
+
+            one_to_one : (c t i : ℕ) → followed.name c ≡ some i → followed.name t ≡ some i → c ≡ t
+            one_to_one c t i one two = sym (followed.named c i one) ∙ followed.named t i two
+
+            -- What is under a thread's number on the trace is what was there and what the turns ask under it.
+            on_the_trace : (i : ℕ) → of_thread i followed.now.trace
+                ≡ of_thread i origin.trace ++ of_thread i (turns_say word_at start the_parts ram followed.name without.kept)
+            on_the_trace i =
+                ap (of_thread i)
+                  (followed.heard followed.name (λ _ _ it. it) low ∙ heard_joined origin.trace (turns_say word_at start the_parts ram followed.name without.kept))
+                ∙ of_joined i origin.trace (turns_say word_at start the_parts ram followed.name without.kept)
 
 -- **The same from what the original asks, as it asks it**: `source_theorem_from` where the threads start at a process that
 -- `IsStartWith` describes.
