@@ -254,7 +254,8 @@ calls is macOS's in it.
 - It is from 16384 to 2^40. It isn't said to be a multiple of the page: the start doesn't round, and nothing is assumed of macOS
   for that.
 - Running out of stack is an allowed end of the source, so the theorems don't promise that a program has enough stack.
-- `built_threads_from_mac_launch`: no program that starts a thread is known to meet `stubs`. Its layouts are built with
-  `spawns = false`, and the proof of the Mac's `spawn` stub asks for the three words that a new thread is then handed.
+- `built_threads_from_mac_launch`: its `darwin`, `behaves` and `assumed` speak of the kernel that may also give what a run
+  of threads takes (the start's extra answers and forks), not of macOS's answers alone. Not checked that macOS with those
+  meets them; if it can't, the theorem says nothing.
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
   aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.
