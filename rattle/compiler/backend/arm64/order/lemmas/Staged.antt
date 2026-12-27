@@ -1,0 +1,678 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run that goes on for ever, up to a stage that it has come to.** A stage is how many steps each thread has taken, where
+-- what a load among them found was stored by a step among them, and a started thread's start is among them. It is a run of
+-- its own, with finitely many events, so what is proved of runs that end holds of it.
+--
+-- The events keep their numbers. One that isn't of the stage, but has a number below the bound, becomes what one place has
+-- first: a place of its own that nobody else uses (`far`). So nothing loads it, overwrites it or comes after it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Apart, Before, Fences, Graph, In, InOneCall, IsAllowed, IsFormed, Kind, LoadFences, Loads, Misses, Ob,
+    Observed, Overwrites, Pair, ReadsFrom, Releases, Acquires, Stores, acquire_load, after_acquire, after_fence,
+    after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, endless, fence, in_one, in_the_call,
+    initial, load_fence, missed, overwritten, plain_load, plain_store, pthread_create_starts, release_acquire, release_store,
+    same_place, seen, swap_load, swap_store, swaps, then_ob, up_to
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all, IsAt
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, does_load, in_the_step, does_order
+from native.Decide use ℕ_discrete, dec_le, dec_lt
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+unfoldable pub pick : {P A : Type 0} → Dec P → A → A → A
+pick (yes _) here _ = here
+pick (no _) _ other = other
+
+pub pick_yes : {P A : Type 0} (d : Dec P) (here other : A) → P → pick d here other ≡ here
+unfolding pick
+pick_yes (yes _) _ _ _ = refl
+pick_yes (no wrong) _ _ it = absurd (wrong it)
+
+pub pick_no : {P A : Type 0} (d : Dec P) (here other : A) → (P → ⊥) → pick d here other ≡ other
+unfolding pick
+pick_no (yes it) _ _ wrong = absurd (wrong it)
+pick_no (no _) _ _ _ = refl
+
+pub record Stage (g : Graph) : Type 0 where
+  pub steps : (thread : ℕ) → ℕ
+  pub bound : ℕ
+  -- What a thread did before where it is has a number below the bound.
+  pub within : (x : ℕ) → ¬ (g.kind x ≡ initial) → g.slot x < steps (g.thread x) → x < bound
+  pub sources : (l : ℕ) → Loads g l → l < bound → g.slot l < steps (g.thread l)
+      → (g.source l < bound) × (¬ (g.kind (g.source l) ≡ initial) → g.slot (g.source l) < steps (g.thread (g.source l)))
+  pub starts : (u : ℕ) → 0 < g.started_at u → 0 < steps u → g.started_at u ≤ steps (g.started_by u)
+
+-- The places from here on are used by nothing below `n`, nor by any step.
+abbrev pub above : (limit : ℕ) (location : ℕ → ℕ) → ℕ → ℕ
+above limit _ zero = limit
+above limit location (suc n) = pick (dec_le (above limit location n) (location n)) (suc (location n)) (above limit location n)
+
+pub above_limit : (limit : ℕ) (location : ℕ → ℕ) (n : ℕ) → limit ≤ above limit location n
+above_limit _ _ zero = omega
+above_limit limit location (suc n) =
+    let before = above_limit limit location n in
+    elim (dec_le (above limit location n) (location n)) [
+      | yes higher ↦
+          let is = pick_yes (dec_le (above limit location n) (location n)) (suc (location n)) (above limit location n) higher in
+          omega only (before, higher, is)
+      | no lower ↦
+          let is = pick_no (dec_le (above limit location n) (location n)) (suc (location n)) (above limit location n) lower in
+          omega only (before, is)
+    ]
+
+pub above_all : (limit : ℕ) (location : ℕ → ℕ) (n x : ℕ) → x < n → location x < above limit location n
+above_all _ _ zero _ low = absurd (omega only low)
+above_all limit location (suc n) x low =
+    elim (dec_le (above limit location n) (location n)) [
+      | yes higher ↦
+          let is = pick_yes (dec_le (above limit location n) (location n)) (suc (location n)) (above limit location n) higher in
+          elim (ℕ_discrete x n) [
+            | yes same ↦ let at = ap location same in omega only (at, is)
+            | no other ↦
+                let under = above_all limit location n x (omega only (low, other)) in
+                omega only (under, higher, is)
+          ]
+      | no lower ↦
+          let is = pick_no (dec_le (above limit location n) (location n)) (suc (location n)) (above limit location n) lower in
+          elim (ℕ_discrete x n) [
+            | yes same ↦ let at = ap location same in omega only (at, lower, is)
+            | no other ↦
+                let under = above_all limit location n x (omega only (low, other)) in
+                omega only (under, is)
+          ]
+    ]
+
+mod _ (limit : ℕ) (g : Graph) (is_endless : g.size ≡ endless) (stage : Stage g) (ram : (address : ℕ) → ℕ) where
+  pub in_g : (x : ℕ) → In x g.size
+  in_g x = subst⁻¹ (In x) is_endless tt
+
+  -- Whether an event is of the stage. What a word has first always is.
+  abbrev pub Of : (x : ℕ) → Type 0
+  Of x = (x < stage.bound) × ((g.kind x ≡ initial) ⊎ (g.slot x < stage.steps (g.thread x)))
+
+  unfoldable pub of : (x : ℕ) → Dec (Of x)
+  of x =
+      elim (dec_lt x stage.bound) [
+        | no high ↦ no λ it. high it.0
+        | yes low ↦
+            elim (is (g.kind x) initial) [
+              | yes first ↦ yes (low, inl first)
+              | no other ↦
+                  elim (dec_lt (g.slot x) (stage.steps (g.thread x))) [
+                    | yes done ↦ yes (low, inr done)
+                    | no not_yet ↦ no λ it. elim it.1 [ | inl first ↦ other first | inr done ↦ not_yet done ]
+                  ]
+            ]
+      ]
+
+  abbrev pub top : ℕ
+  top = above limit g.location stage.bound
+
+  abbrev pub far : (x : ℕ) → ℕ
+  far x = top + x
+
+  -- A start stays where the call is of the stage.
+  abbrev pub Kept : (u : ℕ) → Type 0
+  Kept u = g.started_at u ≤ stage.steps (g.started_by u)
+
+  abbrev pub staged : Graph
+  staged = record {
+    size = up_to stage.bound;
+    kind = λ x. pick (of x) (g.kind x) initial;
+    thread = λ x. pick (of x) (g.thread x) 0;
+    slot = λ x. pick (of x) (g.slot x) x;
+    location = λ x. pick (of x) (g.location x) (far x);
+    source = g.source;
+    version = λ x. pick (of x) (g.version x) 0;
+    value = λ x. pick (of x) (g.value x) (ram (far x));
+    depends = g.depends;
+    is_one = λ x y. pick (of x) (pick (of y) (g.is_one x y) false) false;
+    by_system = λ x. pick (of x) (g.by_system x) false;
+    started_by = λ u. pick (dec_le (g.started_at u) (stage.steps (g.started_by u))) (g.started_by u) 0;
+    started_at = λ u. pick (dec_le (g.started_at u) (stage.steps (g.started_by u))) (g.started_at u) 0;
+  }
+
+  -- ## What an event of the stage is
+
+  pub kind_in : (x : ℕ) → Of x → staged.kind x ≡ g.kind x
+  kind_in x it = pick_yes (of x) _ _ it
+
+  pub thread_in : (x : ℕ) → Of x → staged.thread x ≡ g.thread x
+  thread_in x it = pick_yes (of x) _ _ it
+
+  pub slot_in : (x : ℕ) → Of x → staged.slot x ≡ g.slot x
+  slot_in x it = pick_yes (of x) _ _ it
+
+  pub location_in : (x : ℕ) → Of x → staged.location x ≡ g.location x
+  location_in x it = pick_yes (of x) _ _ it
+
+  pub version_in : (x : ℕ) → Of x → staged.version x ≡ g.version x
+  version_in x it = pick_yes (of x) _ _ it
+
+  pub value_in : (x : ℕ) → Of x → staged.value x ≡ g.value x
+  value_in x it = pick_yes (of x) _ _ it
+
+  pub system_in : (x : ℕ) → Of x → staged.by_system x ≡ g.by_system x
+  system_in x it = pick_yes (of x) _ _ it
+
+  pub one_in : (x y : ℕ) → Of x → Of y → staged.is_one x y ≡ g.is_one x y
+  one_in x y first second =
+      pick_yes (of x) (pick (of y) (g.is_one x y) false) false first ∙ pick_yes (of y) (g.is_one x y) false second
+
+  -- One that isn't is what a far place has first.
+  pub kind_out : (x : ℕ) → (Of x → ⊥) → staged.kind x ≡ initial
+  kind_out x not = pick_no (of x) _ _ not
+
+  pub thread_out : (x : ℕ) → (Of x → ⊥) → staged.thread x ≡ 0
+  thread_out x not = pick_no (of x) _ _ not
+
+  pub location_out : (x : ℕ) → (Of x → ⊥) → staged.location x ≡ far x
+  location_out x not = pick_no (of x) _ _ not
+
+  pub version_out : (x : ℕ) → (Of x → ⊥) → staged.version x ≡ 0
+  version_out x not = pick_no (of x) _ _ not
+
+  pub value_out : (x : ℕ) → (Of x → ⊥) → staged.value x ≡ ram (far x)
+  value_out x not = pick_no (of x) _ _ not
+
+  -- What isn't a first value is of the stage.
+  pub real : (x : ℕ) → ¬ (staged.kind x ≡ initial) → Of x
+  real x other = elim (of x) [ | yes it ↦ it | no not ↦ absurd (other (kind_out x not)) ]
+
+  place_low : (x : ℕ) → Of x → g.location x < top
+  place_low x it = above_all limit g.location stage.bound x it.0
+
+  -- Two events of one place in the stage are both of it, or one and the same.
+  pub one_place : (x y : ℕ) → staged.location x ≡ staged.location y → (Of x × Of y) ⊎ (x ≡ y)
+  one_place x y same =
+      elim (of x) [
+        | yes one ↦
+            elim (of y) [
+              | yes two ↦ inl (one, two)
+              | no not ↦
+                  let low = place_low x one in
+                  absurd (omega only (sym (location_in x one) ∙ same ∙ location_out y not, low))
+            ]
+        | no not ↦
+            elim (of y) [
+              | yes two ↦
+                  let low = place_low y two in
+                  absurd (omega only (sym (location_out x not) ∙ same ∙ location_in y two, low))
+              | no other ↦ inr (omega only (sym (location_out x not) ∙ same ∙ location_out y other))
+            ]
+      ]
+
+  -- ## Its parts in `g`
+
+  stores_back : (x : ℕ) → Of x → Stores staged x → Stores g x
+  stores_back x it stores =
+      (in_g x, subst (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)) (kind_in x it) stores.1)
+
+  load_is_of : (x : ℕ) → Loads staged x → Of x
+  load_is_of x loads =
+      real x λ first. elim loads.1 [
+        | inl is ↦ grind only (first, is)
+        | inr more ↦ elim more [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is) ]
+      ]
+
+  loads_back : (x : ℕ) → Loads staged x → Loads g x
+  loads_back x loads =
+      (in_g x, subst (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (kind_in x (load_is_of x loads)) loads.1)
+
+  accesses_back : (x : ℕ) → Of x → Accesses staged x → Accesses g x
+  accesses_back x it (inl loads) = inl (loads_back x loads)
+  accesses_back x it (inr stores) = inr (stores_back x it stores)
+
+  release_is_of : (x : ℕ) → Releases staged x → Of x
+  release_is_of x release =
+      real x λ first. elim release.1 [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is.0) ]
+
+  releases_back : (x : ℕ) → Releases staged x → Releases g x
+  releases_back x release =
+      let it = release_is_of x release in
+      (in_g x, elim release.1 [
+        | inl is ↦ inl (sym (kind_in x it) ∙ is)
+        | inr is ↦ inr (sym (kind_in x it) ∙ is.0, sym (system_in x it) ∙ is.1)
+      ])
+
+  acquire_is_of : (x : ℕ) → Acquires staged x → Of x
+  acquire_is_of x acquire =
+      real x λ first. elim acquire.1 [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is.0) ]
+
+  acquires_back : (x : ℕ) → Acquires staged x → Acquires g x
+  acquires_back x acquire =
+      let it = acquire_is_of x acquire in
+      (in_g x, elim acquire.1 [
+        | inl is ↦ inl (sym (kind_in x it) ∙ is)
+        | inr is ↦ inr (sym (kind_in x it) ∙ is.0, sym (system_in x it) ∙ is.1)
+      ])
+
+  fence_is_of : (x : ℕ) → Fences staged x → Of x
+  fence_is_of x fences = real x λ first. grind only (first, fences.1)
+
+  fences_back : (x : ℕ) → Fences staged x → Fences g x
+  fences_back x fences = (in_g x, sym (kind_in x (fence_is_of x fences)) ∙ fences.1)
+
+  load_fence_is_of : (x : ℕ) → LoadFences staged x → Of x
+  load_fence_is_of x fences = real x λ first. grind only (first, fences.1)
+
+  load_fences_back : (x : ℕ) → LoadFences staged x → LoadFences g x
+  load_fences_back x fences = (in_g x, sym (kind_in x (load_fence_is_of x fences)) ∙ fences.1)
+
+  before_back : (x y : ℕ) → Of x → Of y → Before staged x y → Before g x y
+  before_back x y one two before =
+      (sym (thread_in x one) ∙ before.0 ∙ thread_in y two,
+        omega only (before.1, slot_in x one, slot_in y two))
+
+  pair_is_of : (x y : ℕ) → Pair staged x y → Of x × Of y
+  pair_is_of x y pair =
+      (real x (λ first. grind only (first, pair.2)), real y (λ first. grind only (first, pair.3)))
+
+  pair_back : (x y : ℕ) → Pair staged x y → Pair g x y
+  pair_back x y pair =
+      let one = (pair_is_of x y pair).0 in
+      let two = (pair_is_of x y pair).1 in
+      (in_g x, in_g y, sym (kind_in x one) ∙ pair.2, sym (kind_in y two) ∙ pair.3,
+        sym (thread_in x one) ∙ pair.4 ∙ thread_in y two,
+        sym (slot_in x one) ∙ pair.5 ∙ slot_in y two,
+        sym (location_in x one) ∙ pair.6 ∙ location_in y two)
+
+  mod _ (formed : IsFormed g) where
+    -- A thread other than the first has no first values.
+    runs : (x : ℕ) → ¬ (g.kind x ≡ initial) → ¬ (g.thread x ≡ 0)
+    runs x other none = other ((formed.initial_apart x (in_g x)).1 none)
+
+    -- What is in a thread with an event of the stage that isn't a first value is of the stage too.
+    with_one : (x y : ℕ) → Of y → ¬ (g.kind y ≡ initial) → staged.thread x ≡ staged.thread y → Of x
+    with_one x y two other same =
+        elim (of x) [
+          | yes it ↦ it
+          | no not ↦ absurd (runs y other (sym (thread_in y two) ∙ sym same ∙ thread_out x not))
+        ]
+
+    -- Before one of the stage, or after it.
+    earlier : (x y : ℕ) → Of y → ¬ (staged.kind y ≡ initial) → Before staged x y → Of x
+    earlier x y two other before = with_one x y two (λ first. other (kind_in y two ∙ first)) before.0
+
+    later : (x y : ℕ) → Of x → ¬ (staged.kind x ≡ initial) → Before staged x y → Of y
+    later x y one other before = with_one y x one (λ first. other (kind_in x one ∙ first)) (sym before.0)
+
+    not_first_load : (x : ℕ) → Loads staged x → ¬ (staged.kind x ≡ initial)
+    not_first_load x loads first =
+        elim loads.1 [
+          | inl is ↦ grind only (first, is)
+          | inr more ↦ elim more [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is) ]
+        ]
+
+    not_first_release : (x : ℕ) → Releases staged x → ¬ (staged.kind x ≡ initial)
+    not_first_release x release first =
+        elim release.1 [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is.0) ]
+
+    not_first_fence : (x : ℕ) → Fences staged x → ¬ (staged.kind x ≡ initial)
+    not_first_fence x fences first = grind only (first, fences.1)
+
+    not_first_load_fence : (x : ℕ) → LoadFences staged x → ¬ (staged.kind x ≡ initial)
+    not_first_load_fence x fences first = grind only (first, fences.1)
+
+    -- A load of the stage and the store that it reads from.
+    reads_back : (w l : ℕ) → ReadsFrom staged w l → Of w × Of l × ReadsFrom g w l
+    reads_back w l from =
+        let loads = from.1 in
+        let at_l = load_is_of l loads in
+        let at_w : Of w =
+          elim (of w) [
+            | yes it ↦ it
+            | no not ↦
+                let low = place_low l at_l in
+                absurd (omega only (sym (location_out w not) ∙ from.3 ∙ location_in l at_l, low))
+          ] in
+        (at_w, at_l,
+          (stores_back w at_w from.0, loads_back l loads, from.2, sym (location_in w at_w) ∙ from.3 ∙ location_in l at_l))
+
+    over_back : (v w : ℕ) → Overwrites staged v w → Of v × Of w × Overwrites g v w
+    over_back v w newer =
+        let both : Of v × Of w =
+          elim (one_place v w newer.2) [
+            | inl it ↦ it
+            | inr same ↦ absurd (omega only (ap staged.version same, newer.3))
+          ] in
+        let one = both.0 in
+        let two = both.1 in
+        (one, two,
+          (stores_back v one newer.0, stores_back w two newer.1,
+            sym (location_in v one) ∙ newer.2 ∙ location_in w two,
+            omega only (newer.3, version_in v one, version_in w two)))
+
+    misses_back : (l w : ℕ) → Misses staged l w → Of l × Of w × Misses g l w
+    misses_back l w miss =
+        let from = reads_back (g.source l) l miss.0 in
+        let newer = over_back (g.source l) w miss.1 in
+        (from.1, newer.1, (from.2, newer.2))
+
+    apart_back : (x y : ℕ) → Of x → Of y → Apart staged x y → Apart g x y
+    apart_back x y one two apart same = apart (thread_in x one ∙ same ∙ sym (thread_in y two))
+
+    observed_back : (x y : ℕ) → Observed staged x y → Of x × Of y × Observed g x y
+    observed_back x y observed =
+        let apart = observed.1 in
+        elim observed.0 [
+          | inl from ↦
+              let it = reads_back x y from in
+              (it.0, it.1, (inl it.2, apart_back x y it.0 it.1 apart))
+          | inr more ↦
+              elim more [
+                | inl miss ↦
+                    let it = misses_back x y miss in
+                    (it.0, it.1, (inr (inl it.2), apart_back x y it.0 it.1 apart))
+                | inr newer ↦
+                    let it = over_back x y newer in
+                    (it.0, it.1, (inr (inr it.2), apart_back x y it.0 it.1 apart))
+              ]
+        ]
+
+    stores_staged : (x : ℕ) → Of x → Stores g x → Stores staged x
+    stores_staged x it stores =
+        (it.0,
+          subst⁻¹ (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)) (kind_in x it) stores.1)
+
+    -- The store that a load of the stage reads from is of the stage.
+    source_of : (l : ℕ) → Of l → Loads g l → Of (g.source l)
+    source_of l at_l loads =
+        let done : g.slot l < stage.steps (g.thread l) =
+          elim at_l.1 [
+            | inl first ↦ absurd (elim loads.1 [
+                  | inl is ↦ grind only (first, is)
+                  | inr more ↦ elim more [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is) ]
+                ])
+            | inr it ↦ it
+          ] in
+        let found = stage.sources l loads at_l.0 done in
+        (found.0,
+          elim (is (g.kind (g.source l)) initial) [
+            | yes first ↦ inl first
+            | no other ↦ inr (found.1 other)
+          ])
+
+    loads_staged : (l : ℕ) → Of l → Loads g l → Loads staged l
+    loads_staged l it loads =
+        (it.0, subst⁻¹ (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (kind_in l it) loads.1)
+
+    accesses_staged : (x : ℕ) → Of x → Accesses g x → Accesses staged x
+    accesses_staged x it (inl loads) = inl (loads_staged x it loads)
+    accesses_staged x it (inr stores) = inr (stores_staged x it stores)
+
+    from_staged : (l : ℕ) → Of l → ReadsFrom g (g.source l) l → ReadsFrom staged (g.source l) l
+    from_staged l at_l from =
+        let at_w = source_of l at_l from.1 in
+        (stores_staged (g.source l) at_w from.0, loads_staged l at_l from.1, refl,
+          location_in (g.source l) at_w ∙ from.3 ∙ sym (location_in l at_l))
+
+    over_staged : (v w : ℕ) → Of v → Of w → Overwrites g v w → Overwrites staged v w
+    over_staged v w at_v at_w newer =
+        (stores_staged v at_v newer.0, stores_staged w at_w newer.1,
+          location_in v at_v ∙ newer.2 ∙ sym (location_in w at_w),
+          omega only (newer.3, version_in v at_v, version_in w at_w))
+
+    system_is_of : (x : ℕ) → staged.by_system x ≡ true → Of x
+    system_is_of x system =
+        elim (of x) [
+          | yes it ↦ it
+          | no not ↦
+              let off : staged.by_system x ≡ false = pick_no (of x) (g.by_system x) false not in
+              absurd (grind only (off, system))
+        ]
+
+    -- A thread that no call of the stage started has no start.
+    never_started : g.started_at 0 ≡ 0 → (own : ℕ) → (Of own → ⊥) → staged.started_at (staged.thread own) ≡ 0
+    never_started none own not =
+        ap staged.started_at (thread_out own not)
+        ∙ elim (dec_le (g.started_at 0) (stage.steps (g.started_by 0))) [
+            | yes it ↦ pick_yes (dec_le (g.started_at 0) (stage.steps (g.started_by 0))) (g.started_at 0) 0 it ∙ none
+            | no other ↦ pick_no (dec_le (g.started_at 0) (stage.steps (g.started_by 0))) (g.started_at 0) 0 other
+          ]
+
+    pub one_of : (y z : ℕ) → staged.is_one y z ≡ true → Of y × Of z × (g.is_one y z ≡ true)
+    one_of y z one =
+        let at_y : Of y =
+          elim (of y) [
+            | yes there ↦ there
+            | no not ↦
+                let off : staged.is_one y z ≡ false = pick_no (of y) (pick (of z) (g.is_one y z) false) false not in
+                absurd (grind only (off, one))
+          ] in
+        let at_z : Of z =
+          elim (of z) [
+            | yes there ↦ there
+            | no not ↦
+                let off : staged.is_one y z ≡ false =
+                  pick_yes (of y) (pick (of z) (g.is_one y z) false) false at_y
+                  ∙ pick_no (of z) (g.is_one y z) false not in
+                absurd (grind only (off, one))
+          ] in
+        (at_y, at_z, sym (one_in y z at_y at_z) ∙ one)
+
+    -- **What every thread agrees comes before what, in the stage, does so in the whole run.** `none` is that nothing started
+    -- the first thread, and `starter` that what starts one isn't the first.
+    mod _ (none : g.started_at 0 ≡ 0) (starter : (u : ℕ) → 0 < g.started_at u → ¬ (g.started_by u ≡ 0)) where
+      pub ob_back : {x y : ℕ} → Ob staged x y → Ob g x y
+      ob_back (seen {w} {r = l} from apart) =
+          let it = reads_back w l from in
+          seen it.2 (apart_back w l it.0 it.1 apart)
+      ob_back (missed {r = l} {w} miss apart) =
+          let it = misses_back l w miss in
+          missed it.2 (apart_back l w it.0 it.1 apart)
+      ob_back (overwritten {v} {w} newer apart) =
+          let it = over_back v w newer in
+          overwritten it.2 (apart_back v w it.0 it.1 apart)
+      ob_back (in_one {x} {y} {z} observed _ one) =
+          let it = observed_back x y observed in
+          in_one it.2 (in_g z) (one_of y z one).2
+      ob_back (same_place {x} {w} accesses before stores place one two) =
+          let both : Of x × Of w =
+            elim (one_place x w place) [
+              | inl it ↦ it
+              | inr same ↦ absurd (omega only (ap staged.slot same, before.1))
+            ] in
+          let at_x = both.0 in
+          let at_w = both.1 in
+          same_place (accesses_back x at_x accesses) (before_back x w at_x at_w before) (stores_back w at_w stores)
+            (sym (location_in x at_x) ∙ place ∙ location_in w at_w) (sym (system_in x at_x) ∙ one) (sym (system_in w at_w) ∙ two)
+      ob_back (swaps {r = l} {w} pair) = swaps (pair_back l w pair)
+      ob_back (before_release {x} {w} accesses before release) =
+          let at_w = release_is_of w release in
+          let at_x = earlier x w at_w (not_first_release w release) before in
+          before_release (accesses_back x at_x accesses) (before_back x w at_x at_w before) (releases_back w release)
+      ob_back (after_acquire {r = l} {y} acquire before accesses) =
+          let at_l = acquire_is_of l acquire in
+          let not_first : ¬ (staged.kind l ≡ initial) =
+            λ first. elim acquire.1 [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is.0) ] in
+          let at_y = later l y at_l not_first before in
+          after_acquire (acquires_back l acquire) (before_back l y at_l at_y before) (accesses_back y at_y accesses)
+      ob_back (release_acquire {w} {r = l} _ is_release before acquire) =
+          let not_first : ¬ (staged.kind w ≡ initial) = λ first. grind only (first, is_release) in
+          let at_w = real w not_first in
+          let at_l = acquire_is_of l acquire in
+          release_acquire (in_g w) (sym (kind_in w at_w) ∙ is_release) (before_back w l at_w at_l before) (acquires_back l acquire)
+      ob_back (after_swap {r = l} {w} {y} pair by before accesses) =
+          let at_w = (pair_is_of l w pair).1 in
+          let not_first : ¬ (staged.kind w ≡ initial) = λ first. grind only (first, pair.3) in
+          let at_y = later w y at_w not_first before in
+          after_swap (pair_back l w pair) (sym (system_in w at_w) ∙ by) (before_back w y at_w at_y before)
+            (accesses_back y at_y accesses)
+      ob_back (before_fence {x} {f} accesses before fences) =
+          let at_f = fence_is_of f fences in
+          let at_x = earlier x f at_f (not_first_fence f fences) before in
+          before_fence (accesses_back x at_x accesses) (before_back x f at_x at_f before) (fences_back f fences)
+      ob_back (after_fence {f} {y} fences before accesses) =
+          let at_f = fence_is_of f fences in
+          let at_y = later f y at_f (not_first_fence f fences) before in
+          after_fence (fences_back f fences) (before_back f y at_f at_y before) (accesses_back y at_y accesses)
+      ob_back (before_load_fence {r = l} {f} loads before fences) =
+          let at_f = load_fence_is_of f fences in
+          let at_l = load_is_of l loads in
+          before_load_fence (loads_back l loads) (before_back l f at_l at_f before) (load_fences_back f fences)
+      ob_back (after_load_fence {f} {y} fences before accesses) =
+          let at_f = load_fence_is_of f fences in
+          let at_y = later f y at_f (not_first_load_fence f fences) before in
+          after_load_fence (load_fences_back f fences) (before_back f y at_f at_y before) (accesses_back y at_y accesses)
+      ob_back (depended {r = l} {w} loads stores before depends) =
+          let at_l = load_is_of l loads in
+          let at_w = later l w at_l (not_first_load l loads) before in
+          depended (loads_back l loads) (stores_back w at_w stores) (before_back l w at_l at_w before) depends
+      ob_back (in_the_call {x} {y} call) =
+          let at_x = system_is_of x call.2 in
+          let at_y = system_is_of y call.3 in
+          in_the_call (stores_back x at_x call.0, stores_back y at_y call.1,
+            sym (system_in x at_x) ∙ call.2, sym (system_in y at_y) ∙ call.3,
+            sym (thread_in x at_x) ∙ call.4 ∙ thread_in y at_y,
+            sym (slot_in y at_y) ∙ call.5 ∙ ap suc (slot_in x at_x),
+            elim call.6 [
+              | inl it ↦ inl (sym (kind_in x at_x) ∙ it.0, sym (kind_in y at_y) ∙ it.1)
+              | inr it ↦ inr (sym (kind_in x at_x) ∙ it.0, sym (kind_in y at_y) ∙ it.1)
+            ])
+      ob_back (then_ob one two) = then_ob (ob_back one) (ob_back two)
+      ob_back (pthread_create_starts {x} {own} _ thread before _) =
+          let at_own : Of own =
+            elim (of own) [
+              | yes it ↦ it
+              | no not ↦ absurd (omega only (never_started none own not, before))
+            ] in
+          let u : ℕ = g.thread own in
+          let kept = dec_le (g.started_at u) (stage.steps (g.started_by u)) in
+          let is_u : staged.thread own ≡ u = thread_in own at_own in
+          let it : Kept u =
+            elim kept [
+              | yes it ↦ it
+              | no not ↦
+                  let gone : staged.started_at u ≡ 0 = pick_no (dec_le (g.started_at u) (stage.steps (g.started_by u))) (g.started_at u) 0 not in
+                  absurd (omega only (ap staged.started_at is_u ∙ gone, before))
+            ] in
+          let by : staged.started_by u ≡ g.started_by u = pick_yes kept (g.started_by u) 0 it in
+          let at : staged.started_at u ≡ g.started_at u = pick_yes kept (g.started_at u) 0 it in
+          let started : 0 < g.started_at u = omega only (ap staged.started_at is_u ∙ at, before) in
+          let at_x : Of x =
+            elim (of x) [
+              | yes it ↦ it
+              | no not ↦
+                  absurd (starter u started (sym by ∙ sym (ap staged.started_by is_u) ∙ sym thread ∙ thread_out x not))
+            ] in
+          pthread_create_starts (in_g x) (sym (thread_in x at_x) ∙ thread ∙ ap staged.started_by is_u ∙ by)
+            (omega only (before, slot_in x at_x, ap staged.started_at is_u ∙ at)) (in_g own)
+
+      pub staged_allowed : IsAllowed g → IsAllowed staged
+      staged_allowed allowed = record {
+        external = λ x round. allowed.external x (ob_back round);
+        not_later = λ l w from thread slot.
+            let it = reads_back w l from in
+            let at_w = it.0 in
+            let at_l = it.1 in
+            allowed.not_later l w it.2 (sym (thread_in l at_l) ∙ thread ∙ thread_in w at_w)
+              (omega only (slot, slot_in l at_l, slot_in w at_w));
+        not_missed = λ w l before miss.
+            let it = misses_back l w miss in
+            allowed.not_missed w l (before_back w l it.1 it.0 before) it.2;
+        not_reversed = λ v w before newer.
+            let it = over_back w v newer in
+            allowed.not_reversed v w (before_back v w it.1 it.0 before) it.2;
+        atomic = λ l v w pair miss newer own_between.
+            let one = misses_back l v miss in
+            let two = over_back v w newer in
+            let halves = pair_is_of l w pair in
+            let at_l = halves.0 in
+            let at_w = halves.1 in
+            allowed.atomic l v w (pair_back l w pair) one.2 two.2 (λ own missed_it over_it apart.
+              -- An own store between them is of the stage: it comes before `w` in the thread.
+              let same : g.thread own ≡ g.thread w = sym apart ∙ (pair_back l w pair).4 in
+              let not_first : ¬ (g.kind w ≡ initial) =
+                λ first. grind only (first, (pair_back l w pair).3) in
+              let low : g.slot own ≤ g.slot w =
+                elim (dec_le (g.slot own) (g.slot w)) [
+                  | yes it ↦ it
+                  | no high ↦ absurd (allowed.not_reversed w own (sym same, omega only high) over_it)
+                ] in
+              let running : ¬ (g.kind own ≡ initial) =
+                λ first. runs w not_first (sym same ∙ (formed.initial_apart own (in_g own)).0 first) in
+              let done : g.slot own < stage.steps (g.thread own) =
+                let w_done : g.slot w < stage.steps (g.thread w) =
+                  elim at_w.1 [ | inl first ↦ absurd (not_first first) | inr it ↦ it ] in
+                subst⁻¹ (λ t. g.slot own < stage.steps t) same (omega only (low, w_done)) in
+              let at_own : Of own = (stage.within own running done, inr done) in
+              let missed_here : Misses staged l own =
+                ((from_staged l at_l missed_it.0), over_staged (g.source l) own (source_of l at_l missed_it.0.1) at_own missed_it.1) in
+              let over_here : Overwrites staged own w =
+                over_staged own w at_own at_w over_it in
+              own_between own missed_here over_here
+                (thread_in l at_l ∙ apart ∙ sym (thread_in own at_own)));
+      }
+
+    pub staged_formed : IsFormed staged
+    staged_formed = record {
+      initial_apart = λ x _. apart x;
+      initial_first = λ x y stores_x first newer.
+          let it = over_back y x newer in
+          formed.initial_first x y (stores_back x it.1 stores_x) (sym (kind_in x it.1) ∙ first) it.2;
+      has_source = λ l loads.
+          let at_l = load_is_of l loads in
+          let there = loads_back l loads in
+          from_staged l at_l (formed.has_source l there);
+      are_distinct = λ v w stores_v stores_w place version.
+          elim (one_place v w place) [
+            | inl it ↦
+                formed.are_distinct v w (stores_back v it.0 stores_v) (stores_back w it.1 stores_w)
+                  (sym (location_in v it.0) ∙ place ∙ location_in w it.1)
+                  (sym (version_in v it.0) ∙ version ∙ version_in w it.1)
+            | inr same ↦ same
+          ];
+      are_paired = λ l w loads stores thread slot place.
+          let at_l = load_is_of l loads in
+          let at_w = with_one w l at_l (λ first. not_first_load l loads (kind_in l at_l ∙ first)) (sym thread) in
+          let pair = formed.are_paired l w (loads_back l loads) (stores_back w at_w stores)
+            (sym (thread_in l at_l) ∙ thread ∙ thread_in w at_w)
+            (sym (slot_in l at_l) ∙ slot ∙ slot_in w at_w)
+            (sym (location_in l at_l) ∙ place ∙ location_in w at_w) in
+          (loads.0, stores.0, kind_in l at_l ∙ pair.2, kind_in w at_w ∙ pair.3, thread, slot, place);
+      has_load = λ w low is_swap.
+          let at_w = real w (λ first. grind only (first, is_swap)) in
+          let it = formed.has_load w (in_g w) (sym (kind_in w at_w) ∙ is_swap) in
+          let l = it.0 in
+          let pair = it.1 in
+          let running : ¬ (g.kind l ≡ initial) = λ first. grind only (first, pair.2) in
+          let done : g.slot l < stage.steps (g.thread l) =
+            let w_done : g.slot w < stage.steps (g.thread w) =
+              elim at_w.1 [
+                | inl first ↦ absurd (grind only (first, pair.3))
+                | inr it ↦ it
+              ] in
+            subst⁻¹ (λ t. g.slot l < stage.steps t) pair.4 (subst⁻¹ (λ n. n < stage.steps (g.thread w)) pair.5 w_done) in
+          let at_l : Of l = (stage.within l running done, inr done) in
+          (l, (at_l.0, low, kind_in l at_l ∙ pair.2, kind_in w at_w ∙ pair.3,
+            thread_in l at_l ∙ pair.4 ∙ sym (thread_in w at_w),
+            slot_in l at_l ∙ pair.5 ∙ sym (slot_in w at_w),
+            location_in l at_l ∙ pair.6 ∙ sym (location_in w at_w)));
+      stores_once = λ v w stores_v stores_w other thread slot place.
+          let at_v = real v other in
+          let at_w = with_one w v at_v (λ first. other (kind_in v at_v ∙ first)) (sym thread) in
+          formed.stores_once v w (stores_back v at_v stores_v) (stores_back w at_w stores_w)
+            (λ first. other (kind_in v at_v ∙ first))
+            (sym (thread_in v at_v) ∙ thread ∙ thread_in w at_w)
+            (sym (slot_in v at_v) ∙ slot ∙ slot_in w at_w)
+            (sym (location_in v at_v) ∙ place ∙ location_in w at_w);
+      one_access = λ y z low access one.
+          let it = one_of y z one in
+          accesses_staged z it.1 (formed.one_access y z (in_g z) (accesses_back y it.0 access) it.2);
+    }
+      where
+        apart : (x : ℕ) → (staged.kind x ≡ initial → staged.thread x ≡ 0) × (staged.thread x ≡ 0 → staged.kind x ≡ initial)
+        apart x =
+            elim (of x) [
+              | yes it ↦
+                  let old = formed.initial_apart x (in_g x) in
+                  (λ first. thread_in x it ∙ old.0 (sym (kind_in x it) ∙ first),
+                    λ none. kind_in x it ∙ old.1 (sym (thread_in x it) ∙ none))
+              | no not ↦ (λ _. thread_out x not, λ _. kind_out x not)
+            ]
