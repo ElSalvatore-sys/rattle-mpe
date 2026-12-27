@@ -465,7 +465,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     No proof reads std's macOS system calls, which the compiler itself links: [what the proofs leave out](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
-    Each call of macOS's table by name does what its MIR says, but for `pread`, `preadv`, `pwritev` and `recvmsg`,
+    Each call of macOS's table by name does what its MIR says, but for `pread`,
     and so does `report`, which a panic of `core`'s makes. Assumed beyond the model: that libSystem's `read`, `write` and
     `write$NOCANCEL` answer with a count below 2^63 or -1 (`Assumed.antt`).
     **The theorem about a whole program that calls by name** (`named_program_follows_at_main`) is proved, under
@@ -475,7 +475,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
     of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
     no uncovered call gets "yes" (`println!` does), one that starts a thread gets "no: starting a thread", and one that
-    calls `pread` "no: the call `pread`". What is assumed of `writev`, `readv` and `sendmsg`:
+    calls `pread` "no: the call `pread`". What is assumed of `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and `recvmsg`:
     [`Listed.antt`](../compiler/backend/arm64/darwin/specs/Listed.antt), from the man pages and XNU `xnu-12377.121.6`. **"Yes" says that the calls are
     covered, not that a theorem about the whole program applies to the file that was built**: the premises about the
     build and the link aren't met yet.
