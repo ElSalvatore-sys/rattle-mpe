@@ -71,16 +71,18 @@ with their arguments and the room below SP (`Strict.antt`). No program meets all
 
 No program meets all its premises. Some are only ours (the original has no separate words model, so it takes none of them),
 and are still left to the reader: `to_system` (the stubs above), how a run is cut into accesses and what is known of it,
-`asked : FromRun`, `all_started` (nothing but our `pthread_create` runs our words, a statement about macOS), `starts_as`,
-`closes_keep` and `as_origin`. `FromRun`'s control-flow fields, `starts_as` and `closes_keep` don't follow from a run alone:
-that takes an induction along the turns, which isn't designed.
+`asked : FromRun`, `all_started`, `starts_as` and `as_origin`. `FromRun`'s control-flow fields and `starts_as` don't follow from
+a run alone: that takes an induction along the turns, which isn't designed. A theorem of threads says nothing of memory's bytes
+out of use, the pages that `mprotect` has closed among them (`IsOut`), so none takes a premise about what a closing stores.
 
-`ClosesKeep` and `StartsAsAsked` are asked only of turns in which each thread runs after the call that starts it (`Starts`, as
-`no_race` is). Until 2026-12-26 they were asked of every `Allowed` turns, and those let a thread run before its start. Then a
-real run can falsify them: `main` maps, zeroes and closes a guard at r, later starts a thread whose stack reuses addresses so
-that it covers r, and turns that put that thread's first store between the zeros and the closing leave another value at r than
-the closing stores. This fault was found by reading and isn't shown in AnTT. What holds of every turns holds of the gated
-ones (`keeps_gated`, `starts_gated`), so no program that met the old premises is lost.
+Assumed (`all_started`): no thread runs the program's words except the first and those that a granted `pthread_create` of the
+run started. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
+libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
+which the thread model hasn't).
+
+`StartsAsAsked` is asked only of turns in which each thread runs after the call that starts it (`Starts`, as `no_race` is). Until
+2026-12-26 it was asked of every `Allowed` turns, and those let a thread run before its start. What holds of every turns holds of
+the gated ones (`starts_gated`), so no program that met the old premise is lost.
 
 ## From `dyld` to the source on a Mac
 
