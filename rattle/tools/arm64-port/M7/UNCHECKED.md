@@ -134,6 +134,14 @@ source's `main` says. Both accepted with the proof store, not from nothing.
 
 ## The theorem about threads at `main` on a Mac
 
+**The premise on the spawn routine holds for no program built today.** `has` asks that the linked program holds
+`darwin/lemmas/SpawnCode.antt`'s routine: 177 words, with a stub inside it for each function of libSystem that it calls. The compiler
+writes 128 words (`spawns_itself` in `runtime/specs/Darwin.antt`), whose calls are `BL` to stubs that are items of their own, with a
+reserve of 4128 bytes where `spawn_words` and `child_words` have 4112, and `BLR` where `child_words` has `BR`. So the theorems that
+take `has`, `HasSpawn` or `BuiltStubs` speak of no built program. Seen in a file of `macho_image`'s (27 December); no proof found it,
+since nothing ties `SpawnCode.antt` to the runtime's contract.
+
+
 `arm64/darwin/lemmas/AtMainThreads.antt`. `threads_chain_from_dyld`: a run from `dyld`, and, where it gets to `main`, what
 `source_theorem` says of the threads from that very `main`. What it takes of where the threads start is made from the start,
 so it's no premise. Accepted with the proof store, not from nothing.

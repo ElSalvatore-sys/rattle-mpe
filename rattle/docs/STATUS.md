@@ -386,6 +386,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
       show only that the proof uses a premise, and 35 show nothing. AnTT alone refused them, with stored results, on copies of the files. The
       wrong variants of the theorem about a process are the 45 above.
+    - [ ] **The linked spawn routine.** The Mac theorems that take a program's `spawn` from the linker describe a routine that the
+      compiler no longer writes (`arm64/darwin/lemmas/SpawnCode.antt`, with its stubs inside; see
+      [UNCHECKED](../tools/arm64-port/M7/UNCHECKED.md)). Until they are moved to the runtime's own, they speak of no built program.
     - [ ] **Thread starts.** [`order`](../compiler/backend/arm64/order/README.md#threads-that-a-program-starts) has it for the words that
       run: a run with an end that Arm's rules allow, in which threads are started as it goes, is one in turns, if the code with a gate for
       each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
