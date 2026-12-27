@@ -1686,7 +1686,7 @@ WRONG = [
         (SHIFTING, "Richer.shift_right 3 6 17 b", "Richer.shift_right 3 7 17 b")], None, "arm64_performs contracts"),
     ("the encoder keeps what FCVTZS gave for a float too large", TRUNCATING_CODE,
         "registers(0x9A802000, dst.n, 16, dst.n)", "registers(0x9A802000, dst.n, dst.n, dst.n)", "arm64_performs theorem"),
-    ("the limit of a double to an integer is 2^32", [
+    ("the limit of a double to an integer is 2^32", TRUNCATING, [
         (TRUNCATING, "0xD2E87C10", "0xD2E83E10"), (TRUNCATING_CODE, "0xD2E87C10", "0xD2E83E10")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
     ("code that may write X18 to X29 is handed out all the same", PASS, "if !leaving::are_low(lines, &ends, &bytes) {", "if !leaving::are_low(lines, &ends, &bytes) && bytes.is_empty() {", "o3_emit theorem"),
