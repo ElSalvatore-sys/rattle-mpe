@@ -80,7 +80,7 @@ chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback
 
 # `lanes` compiles a program's functions in parallel, for each of the three generators. `mac_optimized` makes a Mac program's
 # objects of them after the passes over MIR. `chosen` is what gives it an optimizing build: O3, then Quick, then the baseline for each function.
-GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "chosen")
+GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "specializing", "mac_quick", "chosen")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
 # that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about

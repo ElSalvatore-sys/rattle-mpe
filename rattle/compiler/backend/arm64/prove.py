@@ -194,6 +194,7 @@ def take_out(tree):
     """Removes NOT_CHECKED's modules and their proofs from the tree, with the lines that name them."""
     for folder, modules in NOT_CHECKED.items():
         at = f"{tree}/rattle/{folder}"
+        if not os.path.exists(f"{at}/src/lib.rt"): continue  # this check does not have the crate
         camel = ["".join(part.title() for part in m.split("_")) for m in modules]
         for m, c in zip(modules, camel):
             for f in (f"src/{m}.rt", f"proofs/Answers/{c}.antt", f"proofs/Invariants/{c}.antt"):

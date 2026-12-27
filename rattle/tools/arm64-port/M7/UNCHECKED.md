@@ -41,9 +41,8 @@ What is missing for a Mac program is the same for all three generators: its obje
 
 | Crate | What isn't known |
 | --- | --- |
-| `specialized` | that an executable of the specialized program is one of the program as written |
 
-The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build rests on. `inlined`, `recurred`, `pruned`,
+The specializer's build side is `specialized`, which is in part, below. The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build rests on. `inlined`, `recurred`, `pruned`,
 `one_thread` and `rewrite_theory` are checked in part: their theorems that join a pass to an x86-64 executable are left out
 (`compiler/backend/arm64/quick/left_out.tsv`). What the passes keep for a Mac program is said by `mac_objects`' theorem.
 
@@ -52,7 +51,6 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
 | Crate | What isn't known |
 | --- | --- |
 | `backend` | that the stages put together, from a program's MIR to its executable, give an executable of that program. Its statement is about an x86-64 process on Linux |
-| `specializing` | that Quick's build of a proved program (specialize, compile, link) meets its contract |
 | `beside`, `assembled` | what a program with code from outside MIR, such as an `asm fn`, does |
 | `objects` | only that its functions meet their contracts. It serves builds with no verdict, and the original says that no theorem covers the code it writes |
 
@@ -301,9 +299,11 @@ No script checks these, so they stay in the tables above. On 25 December 2026 th
 names what an x86-64 executable is.
 
 - `driver`, `prover`, `link_versions`: whole.
-- In part, with these modules left out: `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`:
-  `Copies`, `Holding`, `Reaching`, `Specializing`, `Theorem`). What is left out is what composes the pass with the theorem about
-  an x86-64 executable, so no chain from it to an ARM64 program follows from this.
+
+`quick/prove.py` checks `specializing` and `mac_quick`, and `specialized` below them in part: what composes the pass with
+an x86-64 executable is left out, and so are `specializing`'s modules that give one (`NOT_CHECKED` in `prove.py`). What
+`mac_quick` says of a dev build's objects is in `build/mac/quick/specs/Program.antt`. No theorem about a program's run
+takes such a build.
 
 ## Programs outside the start's theorem
 
