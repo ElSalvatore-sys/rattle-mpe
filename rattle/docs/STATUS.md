@@ -113,7 +113,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   Mac, `mac_objects` says that the objects of a verified program hold its code and statics, by the baseline. No theorem yet goes
   from those objects to the file and the process. **It isn't a proved program yet** either way: what the runtime's routines do isn't proved (M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
-  baseline. Native O3, and the Quick that it falls back to, have the proved encoders with or without `--proved-quick`. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
+  baseline. Native O3, and the Quick that it falls back to, have the proved
+  encoders with or without `--proved-quick`. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
   **A known fault in the release of 23 December,** which has the older encoder: it writes no barrier after a compare-exchange that fails. By Arm's
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
@@ -559,7 +560,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     premises about hidden fields of the compiler's own library types: how the private fields of a `Vec` or a `HashMap` are
     read, and proofs that this agrees with what the type owns. They are about the compiler, so they are the same for every
     program that it builds. Each is proved in the theorem of the crate that owns the type (in that run the library's were
-    checked for `aarch64-macos`, but for the modules that are listed as unproved, and the compiler's others for x86-64, from the same sources), and nobody has put these parts
+    checked for `aarch64-macos`, but for the modules that are listed as unproved, and the compiler's others
+    for x86-64, from the same sources), and nobody has put these parts
     together on ARM64 yet (M7.8).
     **Left out.** Quick's own build of a program, the one that specializes it (`specializing`, `specialized`, `backend`): none
     of the three is checked for ARM64, and a verdict for a Mac takes `--baseline` or `-O3` only, so Quick is in a proved Mac
@@ -598,7 +600,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     None is made for ARM64. The original makes it on Linux: its filegroup `//compiler:verdicts` holds the compiler
     (`//compiler/cli/rattle:rattle`), and its README gives `bazel test //compiler:proved //compiler:verdicts` for the
     compiler's proofs. `rattle_verdict_test` itself is tagged manual and the original's public repository has no CI
-    configuration, so whether the original's own CI runs it isn't known. And those theorems are about the sources as for `x86_64-linux`, while the compiler for Macs is
+    configuration, so whether the original's own CI runs it isn't known. The compiler's theorems
+    are also about the sources as for `x86_64-linux`, while the compiler for Macs is
     built [for `aarch64-macos`](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
 
 ### Before calling the Apple Silicon port complete
