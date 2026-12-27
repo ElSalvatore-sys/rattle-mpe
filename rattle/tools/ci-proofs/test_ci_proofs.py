@@ -809,6 +809,28 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertIn(f"      - name: {pin.PINNING}\n        id: pin\n        if: env.PUT_TOGETHER == 'yes' || env.DAILY == 'yes'\n", flow)
         self.assertIn("needs: [tool-tests, plan,", flow)
 
+    def test_the_plan_guards_the_pinned_checker(self):
+        """plan.sh is what the workflow runs, and `guard` is what stops a daily run."""
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/repo/rattle/tools/ci-proofs"); os.makedirs(at + "/bin")
+            put(at + "/repo/rattle/tools/ci-proofs/plan.sh", text_of(ci_proofs.HERE + "/plan.sh"))
+            git = ["git", "-C", at + "/repo", "-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"]
+            for words in (["init", "-q"], ["add", "."], ["commit", "-qm", "a"]): subprocess.run(git + words, check=True)
+            put(at + "/bin/python3", f'#!/bin/sh\necho "$@" >> {at}/said\ncase "$*" in *"pin.py guard"*) exit 1;; esac\n'); os.chmod(at + "/bin/python3", 0o755)
+            for name, guarded in (("DAILY", True), ("PUT_TOGETHER", True), ("FROM_NOTHING", False)):
+                put(at + "/said")
+                env = {**os.environ, "PATH": f"{at}/bin:{os.environ['PATH']}", "TESTS_APART": "yes", name: "yes"}
+                r = subprocess.run(["bash", at + "/repo/rattle/tools/ci-proofs/plan.sh", "all"], env=env, capture_output=True, text=True)
+                self.assertEqual("pin.py guard" in text_of(at + "/said"), guarded, name + r.stdout)
+                self.assertEqual(r.returncode != 0, guarded, name + r.stdout)
+
+    def test_a_link_of_what_stops_a_daily_run(self):
+        """Many of the logic's sources are links to third_party, and git's list of changes has only the file there."""
+        behind = "rattle/third_party/nola/logic/ownership/src/Stored/World.antt"
+        other = "rattle/third_party/nola/NOTICE.md"
+        with unittest.mock.patch.object(ci_proofs.pin, "names", lambda *_: [behind, other]):
+            self.assertEqual(ci_proofs.pin.stops("a", "b"), [behind])
+
     def test_the_verdict_of_a_daily_run(self):
         its = {"run": "7", "commit": "c" * 40, "rattle": "ab" * 32, "antt": "cd" * 32, "antt_core": "ef" * 32}
         sums = {k: its[k] for k in ("rattle", "antt", "antt_core")}
@@ -1806,6 +1828,18 @@ class RowsOfThisTree(unittest.TestCase):
             gone = self.of.unneeded(crate)
             key = self.key(crate)
             self.assertFalse([p for p in gone[::200] if self.key(crate, p) != key], crate)
+
+    def test_the_order_row_has_orders_files(self):
+        """order/'s own script has AnTT read them, and no command of the compiler names the crate."""
+        def key(changed=None):
+            listing = self.listing | ({changed: "file another"} if changed else {})
+            with unittest.mock.patch.object(ci_proofs.rows, "listing", lambda root: listing):
+                return self.of.key("several order", sorted(map(list, self.of.declared("several order"))))
+        first = key()
+        for name in ("specs/Graph.antt", "lemmas/Calls.antt", "tests/check.py"):
+            path = "rattle/compiler/backend/arm64/order/" + name
+            self.assertIn(path, self.listing)
+            self.assertNotEqual(key(path), first, name)
 
     def test_links_lead_to_keyed_files(self):
         real = os.path.realpath(ci_proofs.REPO)

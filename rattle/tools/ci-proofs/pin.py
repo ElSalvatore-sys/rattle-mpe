@@ -58,7 +58,10 @@ def built_in_logic():
 
 def stops(old, new):
     logic = built_in_logic()
-    return [n for n in names(old, new) if n.startswith(STOPS) or n.startswith(logic) and n.endswith(".antt")]
+    def is_its(n): return n.startswith(STOPS) or n.startswith(logic) and n.endswith(".antt")
+    # Many of the logic's sources are links to third_party, where git's list of changes has only the file itself.
+    behind = {os.path.relpath(os.path.realpath(f"{REPO}/{p}"), REPO) for p in tools.tracked() if is_its(p) and os.path.islink(f"{REPO}/{p}")}
+    return [n for n in names(old, new) if is_its(n) or any(n == t or n.startswith(t + "/") for t in behind)]
 
 
 def crates():

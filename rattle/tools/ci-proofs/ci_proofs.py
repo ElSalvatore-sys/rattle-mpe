@@ -1024,7 +1024,9 @@ class Rows:
     def declared(self, row):
         """The crates that a row reads, if no command of it names them. All other files are in every row's key."""
         if self.kind == "darwin-wrong": return self.closure("arm64_darwin")
-        if row.startswith("threads ") or row == "several order": return [["repo", "rattle"]]  # no crate, so only those of all rows
+        if row.startswith("threads "): return [["repo", "rattle"]]  # no crate, so only those of all rows
+        # order/'s own script has AnTT read its crate's files, with no command of the compiler that would name the crate.
+        if row == "several order": return [["tree", "rattle/" + self.prove.CRATES["arm64_order"][0]]]
         return []
 
     def closure(self, crate):
