@@ -352,6 +352,16 @@ wrong |= {
          "tells_nothing (finds_transfer _) (negsuc _) never = grind_qf only never\n"), "tells_nothing"),
     "an object without the routine that wakes": ("lemmas/Joined.antt", "one_of_them 4, one_of_them 5 ]", "one_of_them 4, one_of_them 4 ]", "has_thread_routines"),
 }
+# A thread keeps 16 bytes below its stack, where the start of a program that spawns says 4128.
+wrong |= {
+    "a start that says 4112 for a program that spawns": (LT4, "(cond threads 4128 4112)", "(cond threads 4112 4112)", "suits_there"),
+    "a host that keeps nothing below a thread's stack": (HO,
+        "            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 16384 0)",
+        "            below = cond spawns 0 0;\n            below_fits = elim spawns as (λ b. cond b 0 0 ≤ cond b 16384 0)", "has_spawn"),
+    "a built program that keeps nothing below a thread's stack": ("lemmas/MacLayouts.antt",
+        "          below = cond spawns 16 0;\n          below_fits = elim spawns as (λ b. cond b 16 0 ≤ 16384)",
+        "          below = cond spawns 0 0;\n          below_fits = elim spawns as (λ b. cond b 0 0 ≤ 16384)", "has_spawn"),
+}
 BH = "specs/Behaves.antt"
 wrong |= {
     # `IsDarwin` speaks of `pread` as of a `read` with no room, so its row can't be assumed beside it.
