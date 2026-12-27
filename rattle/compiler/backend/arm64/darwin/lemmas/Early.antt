@@ -299,6 +299,16 @@ permits_writes (atomic (updates _)) (locks _ _) allowed =
 permits_writes (atomic _) _ never = absurd never
 
 mod _ {processor : Processor} (host : Host processor) where
+  -- `P` holds of every state of this run, its first and its last among them.
+  pub data Along (P : Process processor → Type 0)
+      : {now : Process processor} → {labels : List Label} → {last : Process processor}
+      → ProcessSteps host now labels last → Type 0 where
+    at_end : {now : Process processor} → P now → Along P (stays {now = now})
+    further : {now next last : Process processor} {label : Label} {labels : List Label} {id : ThreadId}
+        {running : now.ended ≡ none} {step : ProcessStep host now id label next}
+        {rest : ProcessSteps host next labels last}
+        → P now → Along P rest → Along P (then_steps id running step rest)
+
   -- What the main thread sees.
   abbrev pub view : Process processor → (address : ℕ) → ℕ
   view now = seen_by now.memory 0
@@ -1679,22 +1689,30 @@ mod _ {processor : Processor} (host : Host processor) where
 
     -- Where a run from a process that starts has got to: it has passed a state at which the main thread had arrived,
     -- from which the rest of it goes on; or it is still starting; or it has given up.
+    -- A state of the start: the thread's judgement, with `Arrived` for where it is to get, goes on from it, so every
+    -- run from it gets there or gives up after finitely many instructions and answers. Or the start has given up.
+    pub data InStart (now : Process processor) : Type 0 where
+      in_start : (bound : Bound Outcome) → IsStarting now bound → InStart now
+      has_stopped : now.ended ≡ some overflowed → InStart now
+
     pub data Walked (now : Process processor) (labels : List Label) (last : Process processor)
-        : Type 0 where
+        (steps : ProcessSteps host now labels last) : Type 0 where
       passed : (before after : List Label) (middle : Process processor) (bound : Bound Outcome)
           → ProcessSteps host now before middle
           → ProcessSteps host middle after last
           → IsStarting middle bound
           → HasArrived middle
-          → Walked now labels last
-      on_the_way : (bound : Bound Outcome) → IsStarting last bound → Walked now labels last
-      gave_up : last.ended ≡ some overflowed → Shown last.trace → Walked now labels last
+          → Walked now labels last steps
+      on_the_way : (bound : Bound Outcome) → IsStarting last bound → Along InStart steps
+          → Walked now labels last steps
+      gave_up : last.ended ≡ some overflowed → Shown last.trace → Along InStart steps
+          → Walked now labels last steps
 
     pub walks : {labels : List Label} {now last : Process processor} {bound : Bound Outcome}
-        → ProcessSteps host now labels last
+        → (steps : ProcessSteps host now labels last)
         → IsStarting now bound
-        → Walked now labels last
-    walks stays holds = on_the_way _ holds
+        → Walked now labels last steps
+    walks stays holds = on_the_way _ holds (at_end (in_start _ holds))
     walks {now = now} {last = last} {bound = bound}
           (then_steps {next = next} {label = label} {labels = labels} zero running step rest) holds =
         elim (on_main_step now bound holds step) [
@@ -1705,27 +1723,29 @@ mod _ {processor : Processor} (host : Host processor) where
               | is_closer _ _ after ↦ prepend running step (walks rest after)
               | is_as_far _ after ↦ prepend running step (walks rest after)
               | has_given_up ended shown ↦
-                  let at_end = stops ended shown rest in
-                  gave_up at_end.0 at_end.1
+                  let stopped = stops ended shown rest in
+                  gave_up stopped.0 stopped.1 (further (in_start _ holds) stopped.2)
             ]
         ]
       where
         prepend : {labels : List Label} {next : Process processor} {label : Label}
-            → now.ended ≡ none
-            → ProcessStep host now 0 label next
-            → Walked next labels last
-            → Walked now (label ∷ labels) last
+            {rest : ProcessSteps host next labels last}
+            → (running : now.ended ≡ none)
+            → (step : ProcessStep host now 0 label next)
+            → Walked next labels last rest
+            → Walked now (label ∷ labels) last (then_steps 0 running step rest)
         prepend running step (passed before after middle bound' first rest holds' arrived) =
             passed (_ ∷ before) after middle bound' (then_steps 0 running step first) rest holds'
               arrived
-        prepend _ _ (on_the_way bound' holds') = on_the_way bound' holds'
-        prepend _ _ (gave_up ended shown) = gave_up ended shown
+        prepend _ _ (on_the_way bound' holds' path) =
+            on_the_way bound' holds' (further (in_start _ holds) path)
+        prepend _ _ (gave_up ended shown path) = gave_up ended shown (further (in_start _ holds) path)
 
         stops : {labels : List Label} {next : Process processor}
             → next.ended ≡ some overflowed
             → Shown next.trace
-            → ProcessSteps host next labels last
-            → (last.ended ≡ some overflowed) × Shown last.trace
-        stops ended shown stays = (ended, shown)
+            → (rest : ProcessSteps host next labels last)
+            → (last.ended ≡ some overflowed) × Shown last.trace × Along InStart rest
+        stops ended shown stays = (ended, shown, at_end (has_stopped ended))
         stops ended _ (then_steps _ running _ _) = absurd (none-ne-some _ (sym running ∙ ended))
     walks (then_steps (suc n) _ step _) holds = absurd (no_other_step _ _ holds n step)
