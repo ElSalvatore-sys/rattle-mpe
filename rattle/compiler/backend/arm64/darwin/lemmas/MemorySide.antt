@@ -173,12 +173,17 @@ from Rattle.object.types use symbol-Symbol as Symbols
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.link.specs.Link use is_cache, is_code
 from Rattle.link.specs.Memory use rights_of
-from Rattle.runtime_theory.specs.Fixed use is_fixed, is_local
-from Rattle.runtime_theory.specs.Items use text_range, is_from_file, in_an_item, linked_of
+from Rattle.runtime_theory.specs.Items use text_range
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from RattleTables.Table use IsIn
 from std.Logic use inr
 from std.Bool use false≢true
+from Rattle.object.types use contents-Contents as Kinds
+from Rattle.runtime_theory.specs.Items use address_of as symbol_address, place_of, settings_range
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Owns, bounds_range, constants_are_not_code, image_end, is_in_item, is_outside_cache, is_outside_locals,
+    is_per_thread, item_is_inside, owns_bounds, owns_settings, same_owner, settings_are_not_code, stack_is_above,
+    which_item
 from Rattle.arm64_loading.specs.Started use CanStart
 from Rattle.link.specs.Lemmas.Program use joined_is_complete
 
@@ -238,3 +243,212 @@ can_start _ config _ _ objects written rest _ built tables written_is linked_fil
               (among bounds (at_index bounds runtime.start.definitions j bounds_inside bounds_same)),
           is_bounds);
     }, has_tables)
+
+code_is_plain : (held : Contents) → is_code held ≡ true
+    → ((rights_of held).may_write ≡ false) × (is_cache held ≡ false) × (is_per_thread held ≡ false)
+code_is_plain (Kinds.Code _) _ = (refl, refl, refl)
+code_is_plain (Kinds.Constant _) never = absurd (false≢true never)
+code_is_plain (Kinds.Variable _) never = absurd (false≢true never)
+code_is_plain (Kinds.Zeroed _ _) never = absurd (false≢true never)
+code_is_plain (Kinds.ThreadLocal _ _) never = absurd (false≢true never)
+code_is_plain (Kinds.Cache _ _) never = absurd (false≢true never)
+
+-- ## The same of a mapped program, whatever places it
+--
+-- The settings and the input bounds are variables of the file, below the program's end and outside its code.
+
+not_in_both : (address : ℕ) (text other : Range) → in_range text address && in_range other address ≡ false
+    → in_range other address ≡ true → in_range text address ≡ false
+not_in_both _ _ _ apart inside = grind_qf only (apart, inside)
+
+mod _ (mapped : Mapped) (address : ℕ) where
+
+  -- A variable's bytes may be written, are the file's, and are below the end.
+  variable_holds : (it : Definition) → IsIn it (definitions_of mapped.objects)
+      → ((place_of mapped it).start ≤ address) × (address < end_of (place_of mapped it))
+      → (rights_of it.contents).may_write ≡ true
+      → (may_be_written mapped address ≡ true) × (is_from_file mapped address ≡ true)
+        × (address < image_end mapped)
+  variable_holds it is_item inside writes =
+      let owns : Owns mapped it address =
+        record { is_item = as_indexed it (definitions_of mapped.objects) is_item; is_inside = inside } in
+      let written = is_in_item mapped (λ (held : Contents). (rights_of held).may_write) owns writes in
+      let listed = is_in_item mapped (λ (_ : Contents). true) owns refl in
+      let below = (item_is_inside mapped owns.is_item).1 in
+      (grind_qf only (written), grind_qf only (listed), omega only (below, inside))
+
+  settings_hold : in_range (range ((linked_of mapped).address (Symbol.Runtime Runtimes.Settings)) 24) address ≡ true
+      → (may_be_written mapped address ≡ true) × (is_from_file mapped address ≡ true)
+        × (address < image_end mapped) × (in_range (text_range mapped) address ≡ false)
+  settings_hold inside =
+      let within : in_range (settings_range mapped) address ≡ true = grind_qf only (inside) in
+      let owns = owns_settings mapped address within in
+      let writes : (rights_of mapped.settings.contents).may_write ≡ true =
+        ap (λ (held : Contents). (rights_of held).may_write) mapped.has_settings.1.1 in
+      let written = is_in_item mapped (λ (held : Contents). (rights_of held).may_write) owns writes in
+      let listed = is_in_item mapped (λ (_ : Contents). true) owns refl in
+      let below = (item_is_inside mapped owns.is_item).1 in
+      (grind_qf only (written), grind_qf only (listed), omega only (below, owns.is_inside),
+        not_in_both address (text_range mapped) (settings_range mapped) (settings_are_not_code mapped address)
+            within)
+
+  outside_text : {it : Definition} → Owns mapped it address → is_code it.contents ≡ false
+      → in_range (text_range mapped) address ≡ false
+  outside_text {it} owns other = grind_qf only (owns.is_inside,
+      rw (owns.is_item.is_at it, other) at
+        (mapped.program.has_text.separates owns.is_item.index it owns.is_item.is_index))
+
+  bounds_hold : in_range (range ((linked_of mapped).address bounds_symbol) 48) address ≡ true
+      → (may_be_written mapped address ≡ true) × (is_from_file mapped address ≡ true)
+        × (address < image_end mapped) × (in_range (text_range mapped) address ≡ false)
+  bounds_hold inside =
+      let within : in_range (bounds_range mapped) address ≡ true = grind_qf only (inside) in
+      let owns = owns_bounds mapped address within in
+      let writes : (rights_of mapped.input_bounds.0.contents).may_write ≡ true =
+        ap (λ (held : Contents). (rights_of held).may_write) mapped.input_bounds.2.1 in
+      let written = is_in_item mapped (λ (held : Contents). (rights_of held).may_write) owns writes in
+      let listed = is_in_item mapped (λ (_ : Contents). true) owns refl in
+      let below = (item_is_inside mapped owns.is_item).1 in
+      let not_code : is_code mapped.input_bounds.0.contents ≡ false = ap is_code mapped.input_bounds.2.1 in
+      (grind_qf only (written), grind_qf only (listed), omega only (below, owns.is_inside),
+        outside_text owns not_code)
+
+  -- A fixed item's bytes in the text are a function's code: the file's, and never written.
+  text_is_code : {it : Definition} → Owns mapped it address → in_range (text_range mapped) address ≡ true
+      → is_code it.contents ≡ true
+  text_is_code {it} owns inside =
+      elim (is_code it.contents) as (λ test. is_code it.contents ≡ test → is_code it.contents ≡ true) [
+        | true ↦ λ is. is
+        | false ↦ λ is. absurd (false≢true (sym (outside_text owns is) ∙ inside))
+      ] refl
+
+  code_holds : in_range (text_range mapped) address ≡ true → in_an_item mapped is_fixed address ≡ true
+      → (is_from_file mapped address ≡ true) × (may_be_written mapped address ≡ false)
+  code_holds in_text fixed =
+      let (it, owns, _) = which_item mapped is_fixed address fixed in
+      let plain = code_is_plain it.contents (text_is_code owns in_text) in
+      let listed = is_in_item mapped (λ (_ : Contents). true) owns refl in
+      let in_cache = is_outside_cache mapped owns plain.1 in
+      let in_locals = is_outside_locals mapped owns plain.2 in
+      let below = (item_is_inside mapped owns.is_item).1 in
+      let not_the_stack : eqb address mapped.first_stack.start ≡ false =
+        grind_qf only (below, owns.is_inside, stack_is_above mapped) in
+      let written_by_none : in_an_item mapped (λ (held : Contents). (rights_of held).may_write) address ≡ false =
+        elim (in_an_item mapped (λ (held : Contents). (rights_of held).may_write) address) as (λ test.
+            in_an_item mapped (λ (held : Contents). (rights_of held).may_write) address ≡ test
+            → in_an_item mapped (λ (held : Contents). (rights_of held).may_write) address ≡ false) [
+          | false ↦ λ is. is
+          | true ↦ λ is.
+              let (other, its, writes) =
+                which_item mapped (λ (held : Contents). (rights_of held).may_write) address is in
+              let same : other ≡ it = same_owner mapped its owns in
+              absurd (false≢true (sym plain.0 ∙ ap (λ (one : Definition). (rights_of one.contents).may_write) (sym same)
+                  ∙ writes))
+        ] refl in
+      (grind_qf only (listed), grind_qf only (written_by_none, in_cache, in_locals, not_the_stack))
+
+-- ## The settings, the input bounds and the code, as the start finds them
+
+some_of : (test : Bool) (value : Option ℕ) → is_some (cond test value none) ≡ true
+    → (test ≡ true) × (is_some value ≡ true)
+some_of true _ is = (refl, is)
+some_of false _ is = absurd (false≢true is)
+
+mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
+    (arguments variables : List (List ℕ)) (most : ℕ) (has_tables : can.tables ≡ 2 ^ 28)
+    (source : Behavior.Source) (choices : Choices) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (fits : FitsObjects macos_calls source)
+    (code : HoldsCode source.program choices (definitions_of objects))
+    (statics : HoldsStatics source.program (definitions_of objects)) (ids : List ℕ)
+    (fills : HoldsFills source.program choices.tables.needs choices.tables.has_globals
+      statics.compiled ids (holes_of (definitions_of objects)))
+    (foreign : HoldsForeign (suiting address_of may_call called) source.program.foreign
+      (definitions_of objects))
+    (has_addresses : (place : MacLayouts.Place can image arguments variables most) (space : Space)
+      → IsSpace (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+          called place) space
+      → (suiting address_of may_call called).NeedsImage
+          (linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+              may_call called place))
+          (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+              address_of may_call called place) space))
+    (base : MacLayouts.Place can image arguments variables most)
+    (kernel : Kernel (MacLayouts.processor_at can image arguments variables most has_tables source choices address_of
+        may_call called fits code statics ids fills foreign has_addresses base))
+    (stack : Range)
+    (off_stack : (address : ℕ)
+      → is_from_file (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+          may_call called base) address ≡ true
+      → in_range stack address ≡ false) where
+
+  abbrev there : Mapped
+  there = MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call called
+      base
+
+  abbrev the_host : Host (MacLayouts.processor_at can image arguments variables most has_tables source choices
+      address_of may_call called fits code statics ids fills foreign has_addresses base)
+  the_host = MacLayouts.the_host can image arguments variables most has_tables source choices address_of may_call
+      called fits code statics ids fills foreign has_addresses base kernel true
+      (λ (address : ℕ). in_range stack address) (λ (address : ℕ). in_range stack address)
+
+  abbrev memory : (address : ℕ) → Bool
+  memory address =
+      is_from_file there address
+      || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address
+
+  -- Below the program's end and outside the text, the image says nothing before `main`.
+  says_nothing : (address : ℕ) → address < image_end there → in_range (text_range there) address ≡ false
+      → the_host.image.bytes address ≡ none
+  says_nothing address below outside =
+      let same : image_end there ≡ MacLayouts.end_of_program can image arguments variables most = refl in
+      let not_past : in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address
+            ≡ false =
+        grind_qf only (below, same) in
+      let neither : (in_range (text_range there) address
+              || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
+            ≡ false =
+        grind_qf only (outside, not_past) in
+      ap (λ (test : Bool). cond test
+          ((MacLayouts.image_at can image arguments variables most has_tables source choices address_of may_call called
+              fits code statics ids fills foreign has_addresses base).bytes address) none) neither
+
+  pub settings_are_writable : (address : ℕ)
+      → in_range (range ((linked_of there).address (Symbol.Runtime Runtimes.Settings)) 24) address ≡ true
+      → ((may_be_written there address && memory address) ≡ true) × (the_host.image.bytes address ≡ none)
+        × (in_range stack address ≡ false)
+  settings_are_writable address inside =
+      let (written, listed, below, outside) = settings_hold there address inside in
+      (grind_qf only (written, listed), says_nothing address below outside, off_stack address listed)
+
+  pub bounds_are_writable : (address : ℕ)
+      → in_range (range ((linked_of there).address bounds_symbol) 48) address ≡ true
+      → ((may_be_written there address && memory address) ≡ true) × (the_host.image.bytes address ≡ none)
+  bounds_are_writable address inside =
+      let (written, listed, below, outside) = bounds_hold there address inside in
+      (grind_qf only (written, listed), says_nothing address below outside)
+
+  pub code_is_fixed : (address : ℕ) → is_some (code_bytes the_host.image address) ≡ true
+      → (the_host.is_loaded address ≡ true) × (the_host.is_loaded_writable address ≡ false)
+  code_is_fixed address found =
+      let outer = some_of (in_range (text_range there) address) (the_host.image.bytes address) found in
+      let full = MacLayouts.image_at can image arguments variables most has_tables source choices address_of may_call
+            called fits code statics ids fills foreign has_addresses base in
+      let inner = some_of (in_range (text_range there) address
+              || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
+            (full.bytes address) outer.1 in
+      let fixed : in_an_item there is_fixed address ≡ true =
+        elim (in_an_item there is_fixed address) as (λ test. in_an_item there is_fixed address ≡ test
+            → in_an_item there is_fixed address ≡ true) [
+          | true ↦ λ is. is
+          | false ↦ λ is.
+              let not_constant : in_range there.constants address ≡ false =
+                grind_qf only (constants_are_not_code there address, outer.0) in
+              let not_settings : in_range (settings_range there) address ≡ false =
+                grind_qf only (settings_are_not_code there address, outer.0) in
+              let nothing : full.bytes address ≡ none =
+                rw (is, not_constant, not_settings) refl in
+              absurd (false≢true (ap is_some (sym nothing) ∙ inner.1))
+        ] refl in
+      let (listed, not_written) = code_holds there address outer.0 fixed in
+      let not_stacked = off_stack address listed in
+      (grind_qf only (listed), grind_qf only (not_written, not_stacked))
