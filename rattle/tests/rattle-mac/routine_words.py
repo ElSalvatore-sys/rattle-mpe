@@ -17,6 +17,7 @@ def table(text):
 
 # In a built program, word for word.
 BUILT = table("""
+AdapterWords getpid_words narrow_words eight_words
 Entered entry_words goes_words again_words back_words
 Child child_words
 Invoking calls_words
