@@ -1,0 +1,931 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Where a linked program calls macOS.** `Chosen.chosen` takes nine predicates that say where. A program that the compiler and the linker built
+-- has a stub for every function that the runtime may call (`runtime::stubs::linked`), at a slot that the name alone gives, so the place of a call
+-- is the first word of its stub. It is the stub and not the branch to it: every stand-in returns to X30, which the branch to the stub sets.
+--
+-- The eight stand-ins stand at eight different stubs: a stub holds its slot's number in its sixth word. The ninth predicate, `gave_at` of
+-- `Silent.antt`, is at libSystem's own addresses of the four quiet functions, where the stubs jump, and those are outside the image.
+
+from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, adds_zero, asks_error, closes_map, detaches_itself, opens_map, place_of as silent_place,
+    silent_symbol, tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.Chosen use HasMacWords, chosen, quiet_word, words_on_macos
+from Rattle.arm64_darwin.specs.Lemmas.Behaving use same_list
+from Rattle.arm64_darwin.specs.Lemmas.NamedMade use stubs_are_in
+from Rattle.arm64_darwin.specs.Lemmas.Linked use no_byte_outside
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use IsInProcess
+from Rattle.arm64_darwin.specs.Dyld use Process as DyldProcess
+from Rattle.arm64_darwin.specs.Lemmas.Reached use ImportStub, calls_reach
+from Rattle.arm64_darwin.specs.Lemmas.Starting use AtMap, AtStart
+from Rattle.arm64_darwin.specs.Lemmas.Strict use stricter
+from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, service_at
+from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps, gave_is_at, silent_gave
+from Rattle.arm64_darwin.specs.Called use Called, calling
+from Rattle.arm64_darwin.specs.MacAssumed use IsAsked, NamesApart
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use Call, FindsError, IsDarwin, symbol_of as call_symbol
+from Rattle.arm64_darwin.specs.Threads use HasThreads, wait_symbol, wake_symbol, yield_symbol
+use Rattle.arm64_darwin.specs.Lemmas.NamedLinked as Linked
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName
+from Rattle.arm64_darwin.specs.Lemmas.Near use long_words
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use both_fit, all_fit, fits_a_word
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.arm64_darwin.specs.Lemmas.Silent use gave_at
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    call_of_others, is_for_call, is_for_pages, is_silent, silent_base, silent_word, to_clear, to_close, to_create, to_give, to_map, to_map_start, to_map_zeros, to_read,
+    to_spoil, to_take, to_tell, to_write
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use CallsReach
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes
+from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsFixed
+from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
+from Rattle.arm64_loading.specs.Image use BranchesAreNear
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Machine use load
+from Arm64.State use Registers
+from Prim.Native.String use String
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Holds
+from RattleThreads.Machine use Host, Label, Process, code_bytes as image_code_bytes
+from RattleThreads.Runs use IsSound, ProcessSteps
+from RattleFunction.Processor use Cpu, Rights
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, and_word
+from Rattle.runtime.specs.Stubs use runtime_names, stub_code, stub_for, stubs_from
+from Rattle.runtime.specs.Written use foreign
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, address_of, image_end, image_of, items
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.base.specs.Text use Text
+from Rattle.object.types use LocalsEnd, symbol-Symbol as Symbol
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.arm64_loading.specs.Image use address_in
+from Rattle.link.specs.Link use definitions_of
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.object.specs.Code use distance
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use is_some
+from RattleLemmas.Text use codes
+from RattleLists.Cases use both_true, by_test as by_bool
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, ltb
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from X86.Std.List use ◌∈◌
+from std.Option use Option, get_or as option_or, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What `Chosen.chosen` asks of the image's own word, as it asks it.
+abbrev has_code : (image : Image) (address : ℕ) → Bool
+has_code image a =
+    is_some (image.bytes a) && in_range image.code a && in_range image.code (a + 1) && in_range image.code (a + 2) && in_range image.code (a + 3)
+
+abbrev word_there : (image : Image) (address : ℕ) → ℕ
+word_there image a =
+    option_or (image.bytes a) 0 + 256 * (option_or (image.bytes (a + 1)) 0 + 256 * (option_or (image.bytes (a + 2)) 0
+      + 256 * option_or (image.bytes (a + 3)) 0))
+
+abbrev is_barrier : (image : Image) (address : ℕ) → Bool
+is_barrier image a = has_code image a && eqb (word_there image a) 0xD50339BF
+
+-- ## The words that stand in for a call
+
+-- The eight words that a call starts with.
+abbrev pub starts_a_call : (word : ℕ) → Bool
+starts_a_call word =
+    eqb word to_spoil || eqb word to_take || eqb word call_of_others || eqb word to_create || eqb word to_close || eqb word to_map
+      || eqb word to_write || eqb word to_read
+
+-- A word of 32 bits is none of them, and none of the later steps.
+pub word_is_no_call : (word : ℕ) → word < 2 ^ 32 → is_for_call word ≡ false
+word_is_no_call word small = grind only (is_for_call, is_for_pages, is_silent, small)
+
+word_starts_none : (word : ℕ) → word < 2 ^ 32 → starts_a_call word ≡ false
+word_starts_none word small = grind only (starts_a_call, small)
+
+quiet_starts_none : (gave : ℕ) → starts_a_call (silent_word (gave % 256)) ≡ false
+quiet_starts_none gave = grind only (starts_a_call, silent_word, silent_base)
+
+of_quiet : (gave : Option ℕ) → starts_a_call (quiet_word gave) ≡ false
+of_quiet none = refl
+of_quiet (some gave) = quiet_starts_none gave
+
+-- The later steps of a call start none.
+second_starts_none : (first : ℕ)
+    → starts_a_call (cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear (cond (eqb first to_create) to_tell
+        (cond (eqb first to_map) to_map_zeros 0)))) ≡ false
+second_starts_none first = by_bool (eqb first to_spoil)
+    (λ one. rw one refl)
+    (λ no_one. by_bool (eqb first to_take)
+      (λ two. rw (no_one, two) refl)
+      (λ no_two. by_bool (eqb first to_create)
+        (λ three. rw (no_one, no_two, three) refl)
+        (λ no_three. by_bool (eqb first to_map)
+          (λ four. rw (no_one, no_two, no_three, four) refl)
+          (λ no_four. rw (no_one, no_two, no_three, no_four) refl))))
+
+third_starts_none : (first : ℕ) → starts_a_call (cond (eqb first to_map) to_map_start 0) ≡ false
+third_starts_none first = by_bool (eqb first to_map) (λ one. rw one refl) (λ no_one. rw no_one refl)
+
+-- What `HasWord` says of an address, as `Chosen.chosen` reads it.
+pub reading : (image : Image) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) (a w : ℕ) → HasWord image a w
+    → (a < 2 ^ 64) × (has_code image a ≡ true) × (word_there image a ≡ w)
+reading image is_low a w has =
+    let first : a + 0 ≡ a = omega in
+    let zeroth : image.bytes a ≡ some (w % 256) =
+      sym (ap image.bytes first) ∙ has.byte 0 omega ∙ ap (λ (n : ℕ). some n) omega in
+    let low : a < 2 ^ 64 =
+      by_bool (ltb a (2 ^ 64))
+        (λ is. grind_qf only (is))
+        (λ not_low.
+          let high : 2 ^ 64 ≤ a = grind_qf only (not_low) in
+          absurd (none-ne-some _ (sym (is_low a high) ∙ zeroth))) in
+    let one : image.bytes (a + 1) ≡ some (w / 256 % 256) = has.byte 1 omega ∙ ap (λ (n : ℕ). some n) omega in
+    let two : image.bytes (a + 2) ≡ some (w / 65536 % 256) = has.byte 2 omega ∙ ap (λ (n : ℕ). some n) omega in
+    let three : image.bytes (a + 3) ≡ some (w / 16777216 % 256) = has.byte 3 omega ∙ ap (λ (n : ℕ). some n) omega in
+    let in0 : in_range image.code a ≡ true = sym (ap (in_range image.code) first) ∙ has.is_code 0 omega in
+    let in1 : in_range image.code (a + 1) ≡ true = has.is_code 1 omega in
+    let in2 : in_range image.code (a + 2) ≡ true = has.is_code 2 omega in
+    let in3 : in_range image.code (a + 3) ≡ true = has.is_code 3 omega in
+    let code : has_code image a ≡ true = grind only (has_code, is_some, zeroth, one, two, three, in0, in1, in2, in3) in
+    let there : word_there image a ≡ w =
+      let as_bytes : word_there image a ≡ w % 256 + 256 * (w / 256 % 256 + 256 * (w / 65536 % 256 + 256 * (w / 16777216 % 256))) =
+        rw (zeroth, one, two, three) refl in
+      as_bytes ∙ omega only (has.is_word) in
+    (low, code, there)
+
+mod _ (image : Image) (is_unmap is_map is_other is_create is_close is_mapping is_write is_read : (address : ℕ) → Bool)
+    (gave_at : (address : ℕ) → Option ℕ) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
+  abbrev pub word_at : (address : ℕ) → ℕ
+  word_at = chosen image is_unmap is_map is_other is_create is_close is_mapping is_write is_read gave_at is_low
+
+  abbrev first_of : (address : ℕ) → ℕ
+  first_of a =
+      cond (is_barrier image a) 0xD50339BF (
+        cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (is_create a) to_create (cond (is_close a) to_close (cond (is_mapping a) to_map
+          (cond (is_write a) to_write (cond (is_read a) to_read (cond (has_code image a) (word_there image a % 2 ^ 32) (quiet_word (gave_at a)))))))))))
+
+  -- What stands at an address: one of the eight stand-ins, and then its predicate holds there, or none of them.
+  pub data Standing (a : ℕ) : Type 0 where
+    unmaps : is_unmap a ≡ true → word_at a ≡ to_spoil → Standing a
+    maps : is_map a ≡ true → word_at a ≡ to_take → Standing a
+    others : is_other a ≡ true → word_at a ≡ call_of_others → Standing a
+    creates : is_create a ≡ true → word_at a ≡ to_create → Standing a
+    closes : is_close a ≡ true → word_at a ≡ to_close → Standing a
+    mapping : is_mapping a ≡ true → word_at a ≡ to_map → Standing a
+    writes : is_write a ≡ true → word_at a ≡ to_write → Standing a
+    reads : is_read a ≡ true → word_at a ≡ to_read → Standing a
+    none_of : starts_a_call (word_at a) ≡ false → Standing a
+
+  pub standing : (a : ℕ) → Standing a
+  standing a = by_bool (ltb a (2 ^ 64))
+      (λ low. by_bool (is_barrier image a)
+        (λ is.
+          let word : word_at a ≡ 0xD50339BF = rw (low, is) refl in
+          Standing.none_of (subst⁻¹ (λ w. starts_a_call w ≡ false) word (word_starts_none 0xD50339BF omega)))
+        (λ no_barrier. by_bool (is_unmap a)
+          (λ is. Standing.unmaps is (rw (low, no_barrier, is) refl))
+          (λ no_unmap. by_bool (is_map a)
+            (λ is. Standing.maps is (rw (low, no_barrier, no_unmap, is) refl))
+            (λ no_map. by_bool (is_other a)
+              (λ is. Standing.others is (rw (low, no_barrier, no_unmap, no_map, is) refl))
+              (λ no_other. by_bool (is_create a)
+                (λ is. Standing.creates is (rw (low, no_barrier, no_unmap, no_map, no_other, is) refl))
+                (λ no_create. by_bool (is_close a)
+                  (λ is. Standing.closes is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, is) refl))
+                  (λ no_close. by_bool (is_mapping a)
+                    (λ is. Standing.mapping is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, is) refl))
+                    (λ no_mapping. by_bool (is_write a)
+                      (λ is. Standing.writes is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, is) refl))
+                      (λ no_write. by_bool (is_read a)
+                        (λ is. Standing.reads is (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, no_write, is) refl))
+                        (λ no_read. by_bool (has_code image a)
+                          (λ has.
+                            let word : word_at a ≡ word_there image a % 2 ^ 32 = rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, no_write, no_read, has) refl in
+                            Standing.none_of (subst⁻¹ (λ w. starts_a_call w ≡ false) word (word_starts_none (word_there image a % 2 ^ 32) omega)))
+                          (λ hasnt.
+                            let word : word_at a ≡ quiet_word (gave_at a) = rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, no_write, no_read, hasnt) refl in
+                            Standing.none_of (subst⁻¹ (λ w. starts_a_call w ≡ false) word (of_quiet (gave_at a))))))))))))))
+      (λ not_low. by_bool (ltb a (2 ^ 65))
+        (λ middle. Standing.none_of (rw (not_low, middle) (second_starts_none (first_of (a - 2 ^ 64)))))
+        (λ far. Standing.none_of (rw (not_low, far) (third_starts_none (first_of (a - 2 ^ 65))))))
+
+  -- The predicate of each stand-in.
+  abbrev pub wanted : (word address : ℕ) → Bool
+  wanted w a =
+      cond (eqb w to_spoil) (is_unmap a) (cond (eqb w to_take) (is_map a) (cond (eqb w call_of_others) (is_other a)
+        (cond (eqb w to_create) (is_create a) (cond (eqb w to_close) (is_close a) (cond (eqb w to_map) (is_mapping a)
+          (cond (eqb w to_write) (is_write a) (is_read a)))))))
+
+  -- Where the word of a call is, its predicate holds.
+  pub only_there : (a w : ℕ) → word_at a ≡ w → starts_a_call w ≡ true → wanted w a ≡ true
+  only_there a w is one = elim (standing a) [
+    | unmaps held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | maps held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | others held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | creates held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | closes held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | mapping held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | writes held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | reads held has ↦ subst (λ v. wanted v a ≡ true) (sym has ∙ is) held
+    | none_of never ↦ absurd (cc only (sym never ∙ ap starts_a_call is ∙ one))
+  ]
+
+  -- Below 2^64, `chosen` has the barrier of the image or else the first of the stand-ins whose predicate holds.
+  pub first_is : (a : ℕ) → a < 2 ^ 64 → is_barrier image a ≡ false
+      → word_at a ≡ cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (is_create a) to_create (cond (is_close a) to_close
+          (cond (is_mapping a) to_map (cond (is_write a) to_write (cond (is_read a) to_read
+            (cond (has_code image a) (word_there image a % 2 ^ 32) (quiet_word (gave_at a))))))))))
+  first_is a low no_barrier =
+      let is_low_one : ltb a (2 ^ 64) ≡ true = grind_qf only (low) in
+      rw (is_low_one, no_barrier) refl
+
+  -- A word of the image that isn't a stub's first word, where no predicate holds, is the image's.
+  pub image_word : (a w : ℕ) → HasWord image a w
+      → is_unmap a ≡ false → is_map a ≡ false → is_other a ≡ false → is_create a ≡ false → is_close a ≡ false → is_mapping a ≡ false
+      → is_write a ≡ false → is_read a ≡ false → word_at a ≡ w
+  image_word a w has one two three four five six seven eight =
+      let (low, code, there) = reading image is_low a w has in
+      by_bool (is_barrier image a)
+        (λ is.
+          let (_, same) = both_true (has_code image a) (eqb (word_there image a) 0xD50339BF) is in
+          let value : word_there image a ≡ 0xD50339BF = grind_qf only (same) in
+          let barrier : w ≡ 0xD50339BF = sym there ∙ value in
+          let chosen_is : word_at a ≡ 0xD50339BF =
+            let is_low_one : ltb a (2 ^ 64) ≡ true = grind_qf only (low) in
+            rw (is_low_one, is) refl in
+          chosen_is ∙ sym barrier)
+        (λ no_barrier.
+          let chosen_is : word_at a ≡ word_there image a % 2 ^ 32 =
+            first_is a low no_barrier ∙ rw (one, two, three, four, five, six, seven, eight, code) refl in
+          chosen_is ∙ ap (◌% 2 ^ 32) there ∙ omega only (has.is_word))
+
+reflexive : (n : ℕ) → eqb n n ≡ true
+reflexive n = grind_qf
+
+-- ## The stubs of a linked program
+
+-- Two words at one place are one word.
+same_word : (image : Image) (a v w : ℕ) → HasWord image a v → HasWord image a w → v ≡ w
+same_word image a v w first second =
+    let byte : (i : ℕ) → i < 4 → v / 256 ^ i % 256 ≡ w / 256 ^ i % 256 =
+      λ i few. ap (λ (o : Option ℕ). option_or o 0) (sym (first.byte i few) ∙ second.byte i few) in
+    let zeroth : v % 256 ≡ w % 256 = omega only (byte 0 omega) in
+    let one : v / 256 % 256 ≡ w / 256 % 256 = omega only (byte 1 omega) in
+    let two : v / 65536 % 256 ≡ w / 65536 % 256 = omega only (byte 2 omega) in
+    let three : v / 16777216 % 256 ≡ w / 16777216 % 256 = omega only (byte 3 omega) in
+    omega only (zeroth, one, two, three, first.is_word, second.is_word)
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    -- The names after the runtime's own that the program needs, as `stubs::linked` gives them.
+    (rest : List (RefValue Text))
+    (has_stubs : (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest)
+      → IsIn (items mapped) (stub_for j (get_or (runtime_names ++ rest) j other).now)) where
+  abbrev the_image : Image
+  the_image = image_of mapped space symbol_for
+
+  abbrev pub cnames : List (RefValue Text)
+  cnames = runtime_names ++ rest
+
+  -- **The place of a call**: the first word of the function's stub.
+  abbrev pub stub_of : (c : Text) → ℕ
+  stub_of c = address_of mapped (foreign c)
+
+  -- The stub's first word, `ADR X16`, and its sixth, which holds the slot.
+  pub stub_words : (c : Text) (name : HasName cnames c)
+      → HasWord the_image (stub_of c) 0x100000B0 × HasWord the_image (stub_of c + 20) (0xD2800011 + name.slot * 0x100)
+  stub_words c name =
+      let j = name.slot in
+      let target = foreign c in
+      let stub = stub_for j (get_or cnames j name.other).now in
+      let stub_listed = has_stubs j name.other name.is_inside in
+      let stub_named : symbol_of stub ≡ target = ap foreign name.is_it in
+      let offset = mapped.program.offset in
+      let gap = distance (offset target + 20) (offset (Symbol.Marker LocalsEnd)) in
+      let move = 0xD2800011 + j * 0x100 in
+      let fit : AreWords (long_words gap move) =
+        both_fit [ 0x100000B0, 0x98000071, 0x8B110210, 0x14000002 ] _
+          (all_fit [ 0x100000B0, 0x98000071, 0x8B110210, 0x14000002 ] refl)
+          (and_word (fits_a_word (offset target + 20) (offset (Symbol.Marker LocalsEnd)))
+            (and_word (omega only (name.is_few)) (all_fit [ 0x8B110210, 0xF8400210, 0xD61F0200 ] refl))) in
+      let words =
+        Routed.words_are mapped space symbol_for {symbol = target} (stub_code j) (long_words gap move)
+          (stub, stub_listed, stub_named, refl) (Linked.stub_filled offset (offset target) j) fit (Linked.length_long gap move) in
+      let first = word_of words 0 (omega only []) in
+      let sixth = word_of words 5 (omega only []) in
+      let at_first : stub_of c + 4 * 0 ≡ stub_of c = omega in
+      let at_sixth : stub_of c + 4 * 5 ≡ stub_of c + 20 = omega in
+      (subst (λ (n : ℕ). HasWord the_image n 0x100000B0) at_first first,
+        subst (λ (n : ℕ). HasWord the_image n move) at_sixth sixth)
+
+  -- **Each call has its own place**: stubs at one place have one slot.
+  pub same_slot : (c d : Text) (one : HasName cnames c) (two : HasName cnames d) → stub_of c ≡ stub_of d → one.slot ≡ two.slot
+  same_slot c d one two same =
+      let moved : HasWord the_image (stub_of d + 20) (0xD2800011 + one.slot * 0x100) =
+        subst (λ (n : ℕ). HasWord the_image (n + 20) (0xD2800011 + one.slot * 0x100)) same (stub_words c one).1 in
+      omega only (same_word the_image (stub_of d + 20) _ _ moved (stub_words d two).1)
+
+  pub apart : (c d : Text) (one : HasName cnames c) (two : HasName cnames d) → eqb one.slot two.slot ≡ false
+      → eqb (stub_of c) (stub_of d) ≡ false
+  apart c d one two differ = by_bool (eqb (stub_of c) (stub_of d))
+      (λ is.
+        let slots : one.slot ≡ two.slot = same_slot c d one two (grind_qf only (is)) in
+        let same : eqb one.slot two.slot ≡ true = ap (eqb one.slot) (sym slots) ∙ reflexive one.slot in
+        absurd (false≢true (sym differ ∙ same)))
+      (λ isnt. isnt)
+
+  -- The runtime's names are in every program, at their slots.
+  pub named : (slot : ℕ) (c : Text) → slot < 82 → (get_or cnames slot record { now = [] }).now ≡ c → HasName cnames c
+  named slot c inside is =
+      let count : length runtime_names ≡ 82 = refl in
+      let within : slot < length cnames =
+        rw (length-append runtime_names rest, count) (omega only (inside)) in
+      record {
+        slot = slot;
+        other = record { now = [] };
+        is_inside = within;
+        is_few = omega only (inside);
+        is_it = is;
+      }
+
+  abbrev pub mapping_name : HasName cnames (codes "_kernelrpc_mach_vm_map_trap")
+  mapping_name = named 5 (codes "_kernelrpc_mach_vm_map_trap") (omega only []) refl
+
+  abbrev pub unmap_name : HasName cnames (codes "munmap")
+  unmap_name = named 6 (codes "munmap") (omega only []) refl
+
+  abbrev pub wait_name : HasName cnames (codes "__ulock_wait2")
+  wait_name = named 7 (codes "__ulock_wait2") (omega only []) refl
+
+  abbrev pub yield_name : HasName cnames (codes "sched_yield")
+  yield_name = named 8 (codes "sched_yield") (omega only []) refl
+
+  abbrev pub wake_name : HasName cnames (codes "__ulock_wake")
+  wake_name = named 9 (codes "__ulock_wake") (omega only []) refl
+
+  abbrev pub map_name : HasName cnames (codes "mmap")
+  map_name = named 10 (codes "mmap") (omega only []) refl
+
+  abbrev pub close_name : HasName cnames (codes "mprotect")
+  close_name = named 11 (codes "mprotect") (omega only []) refl
+
+  abbrev pub create_name : HasName cnames (codes "pthread_create")
+  create_name = named 12 (codes "pthread_create") (omega only []) refl
+
+  abbrev pub write_name : HasName cnames (codes "write")
+  write_name = named 17 (codes "write") (omega only []) refl
+
+  abbrev pub read_name : HasName cnames (codes "read")
+  read_name = named 21 (codes "read") (omega only []) refl
+
+  -- **The eight predicates of `chosen`.** Each is decidable: is this address the first word of the stub?
+  abbrev pub is_mapping : (address : ℕ) → Bool
+  is_mapping a = eqb a (stub_of (codes "_kernelrpc_mach_vm_map_trap"))
+
+  abbrev pub is_unmap : (address : ℕ) → Bool
+  is_unmap a = eqb a (stub_of (codes "munmap"))
+
+  abbrev pub is_map : (address : ℕ) → Bool
+  is_map a = eqb a (stub_of (codes "mmap"))
+
+  abbrev pub is_close : (address : ℕ) → Bool
+  is_close a = eqb a (stub_of (codes "mprotect"))
+
+  abbrev pub is_create : (address : ℕ) → Bool
+  is_create a = eqb a (stub_of (codes "pthread_create"))
+
+  abbrev pub is_write : (address : ℕ) → Bool
+  is_write a = eqb a (stub_of (codes "write"))
+
+  abbrev pub is_read : (address : ℕ) → Bool
+  is_read a = eqb a (stub_of (codes "read"))
+
+  abbrev pub is_other : (address : ℕ) → Bool
+  is_other a = eqb a (stub_of (codes "__ulock_wait2")) || eqb a (stub_of (codes "__ulock_wake")) || eqb a (stub_of (codes "sched_yield"))
+
+  -- ### The words of the program
+  mod _ (quiet : Quiet) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → the_image.bytes a ≡ none) where
+    abbrev pub its_words : (address : ℕ) → ℕ
+    its_words = word_at the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low
+
+    -- **A word of the image that is no stub's first is the image's**, and so no stand-in.
+    pub word_kept : (a w : ℕ) → HasWord the_image a w → ¬ (w ≡ 0x100000B0) → its_words a ≡ w
+    word_kept a w has other =
+        let none_at : (c : Text) (name : HasName cnames c) → eqb a (stub_of c) ≡ false =
+          λ c name. by_bool (eqb a (stub_of c))
+            (λ is.
+              let at_stub : a ≡ stub_of c = grind_qf only (is) in
+              let moved : HasWord the_image a 0x100000B0 =
+                subst⁻¹ (λ (n : ℕ). HasWord the_image n 0x100000B0) at_stub (stub_words c name).0 in
+              absurd (other (same_word the_image a w 0x100000B0 has moved)))
+            (λ isnt. isnt) in
+        let others : is_other a ≡ false =
+          rw (none_at (codes "__ulock_wait2") wait_name, none_at (codes "__ulock_wake") wake_name,
+            none_at (codes "sched_yield") yield_name) refl in
+        image_word the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low a w has
+          (none_at (codes "munmap") unmap_name) (none_at (codes "mmap") map_name) others (none_at (codes "pthread_create") create_name)
+          (none_at (codes "mprotect") close_name) (none_at (codes "_kernelrpc_mach_vm_map_trap") mapping_name)
+          (none_at (codes "write") write_name) (none_at (codes "read") read_name)
+
+    -- What `SpawnWords` asks of the two words of the spawn routine.
+    pub no_call_kept : (a w : ℕ) → HasWord the_image a w → ¬ (w ≡ 0x100000B0) → is_for_call (its_words a) ≡ false
+    no_call_kept a w has other =
+        subst⁻¹ (λ n. is_for_call n ≡ false) (word_kept a w has other) (word_is_no_call w has.is_word)
+
+    -- A stub is no barrier, and its first word is at an address that there is.
+    at_stub : (c : Text) (name : HasName cnames c)
+        → (stub_of c < 2 ^ 64) × (is_barrier the_image (stub_of c) ≡ false)
+    at_stub c name =
+        let (low, code, there) = reading the_image is_low (stub_of c) 0x100000B0 (stub_words c name).0 in
+        let not_barrier : is_barrier the_image (stub_of c) ≡ false = rw (code, there) refl in
+        (low, not_barrier)
+
+    -- **At each stub stands its call.**
+    pub stands_unmap : its_words (stub_of (codes "munmap")) ≡ to_spoil
+    unfolding named
+    stands_unmap =
+        let (low, not_barrier) = at_stub (codes "munmap") unmap_name in
+        let own : is_unmap (stub_of (codes "munmap")) ≡ true = reflexive (stub_of (codes "munmap")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "munmap")) low not_barrier
+          ∙ rw (own) refl
+
+    pub stands_map : its_words (stub_of (codes "mmap")) ≡ to_take
+    unfolding named
+    stands_map =
+        let (low, not_barrier) = at_stub (codes "mmap") map_name in
+        let no_unmap : is_unmap (stub_of (codes "mmap")) ≡ false =
+          apart (codes "mmap") (codes "munmap") map_name unmap_name refl in
+        let own : is_map (stub_of (codes "mmap")) ≡ true = reflexive (stub_of (codes "mmap")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "mmap")) low not_barrier
+          ∙ rw (no_unmap, own) refl
+
+    pub stands_create : its_words (stub_of (codes "pthread_create")) ≡ to_create
+    unfolding named
+    stands_create =
+        let (low, not_barrier) = at_stub (codes "pthread_create") create_name in
+        let no_unmap : is_unmap (stub_of (codes "pthread_create")) ≡ false =
+          apart (codes "pthread_create") (codes "munmap") create_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "pthread_create")) ≡ false =
+          apart (codes "pthread_create") (codes "mmap") create_name map_name refl in
+        let no_others : is_other (stub_of (codes "pthread_create")) ≡ false =
+          rw (apart (codes "pthread_create") (codes "__ulock_wait2") create_name wait_name refl,
+            apart (codes "pthread_create") (codes "__ulock_wake") create_name wake_name refl,
+            apart (codes "pthread_create") (codes "sched_yield") create_name yield_name refl) refl in
+        let own : is_create (stub_of (codes "pthread_create")) ≡ true = reflexive (stub_of (codes "pthread_create")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "pthread_create")) low not_barrier
+          ∙ rw (no_unmap, no_map, no_others, own) refl
+
+    pub stands_close : its_words (stub_of (codes "mprotect")) ≡ to_close
+    unfolding named
+    stands_close =
+        let (low, not_barrier) = at_stub (codes "mprotect") close_name in
+        let no_unmap : is_unmap (stub_of (codes "mprotect")) ≡ false =
+          apart (codes "mprotect") (codes "munmap") close_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "mprotect")) ≡ false =
+          apart (codes "mprotect") (codes "mmap") close_name map_name refl in
+        let no_others : is_other (stub_of (codes "mprotect")) ≡ false =
+          rw (apart (codes "mprotect") (codes "__ulock_wait2") close_name wait_name refl,
+            apart (codes "mprotect") (codes "__ulock_wake") close_name wake_name refl,
+            apart (codes "mprotect") (codes "sched_yield") close_name yield_name refl) refl in
+        let no_create : is_create (stub_of (codes "mprotect")) ≡ false =
+          apart (codes "mprotect") (codes "pthread_create") close_name create_name refl in
+        let own : is_close (stub_of (codes "mprotect")) ≡ true = reflexive (stub_of (codes "mprotect")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "mprotect")) low not_barrier
+          ∙ rw (no_unmap, no_map, no_others, no_create, own) refl
+
+    pub stands_mapping : its_words (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ to_map
+    unfolding named
+    stands_mapping =
+        let (low, not_barrier) = at_stub (codes "_kernelrpc_mach_vm_map_trap") mapping_name in
+        let no_unmap : is_unmap (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ false =
+          apart (codes "_kernelrpc_mach_vm_map_trap") (codes "munmap") mapping_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ false =
+          apart (codes "_kernelrpc_mach_vm_map_trap") (codes "mmap") mapping_name map_name refl in
+        let no_others : is_other (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ false =
+          rw (apart (codes "_kernelrpc_mach_vm_map_trap") (codes "__ulock_wait2") mapping_name wait_name refl,
+            apart (codes "_kernelrpc_mach_vm_map_trap") (codes "__ulock_wake") mapping_name wake_name refl,
+            apart (codes "_kernelrpc_mach_vm_map_trap") (codes "sched_yield") mapping_name yield_name refl) refl in
+        let no_create : is_create (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ false =
+          apart (codes "_kernelrpc_mach_vm_map_trap") (codes "pthread_create") mapping_name create_name refl in
+        let no_close : is_close (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ false =
+          apart (codes "_kernelrpc_mach_vm_map_trap") (codes "mprotect") mapping_name close_name refl in
+        let own : is_mapping (stub_of (codes "_kernelrpc_mach_vm_map_trap")) ≡ true = reflexive (stub_of (codes "_kernelrpc_mach_vm_map_trap")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "_kernelrpc_mach_vm_map_trap")) low not_barrier
+          ∙ rw (no_unmap, no_map, no_others, no_create, no_close, own) refl
+
+    pub stands_write : its_words (stub_of (codes "write")) ≡ to_write
+    unfolding named
+    stands_write =
+        let (low, not_barrier) = at_stub (codes "write") write_name in
+        let no_unmap : is_unmap (stub_of (codes "write")) ≡ false =
+          apart (codes "write") (codes "munmap") write_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "write")) ≡ false =
+          apart (codes "write") (codes "mmap") write_name map_name refl in
+        let no_others : is_other (stub_of (codes "write")) ≡ false =
+          rw (apart (codes "write") (codes "__ulock_wait2") write_name wait_name refl,
+            apart (codes "write") (codes "__ulock_wake") write_name wake_name refl,
+            apart (codes "write") (codes "sched_yield") write_name yield_name refl) refl in
+        let no_create : is_create (stub_of (codes "write")) ≡ false =
+          apart (codes "write") (codes "pthread_create") write_name create_name refl in
+        let no_close : is_close (stub_of (codes "write")) ≡ false =
+          apart (codes "write") (codes "mprotect") write_name close_name refl in
+        let no_mapping : is_mapping (stub_of (codes "write")) ≡ false =
+          apart (codes "write") (codes "_kernelrpc_mach_vm_map_trap") write_name mapping_name refl in
+        let own : is_write (stub_of (codes "write")) ≡ true = reflexive (stub_of (codes "write")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "write")) low not_barrier
+          ∙ rw (no_unmap, no_map, no_others, no_create, no_close, no_mapping, own) refl
+
+    pub stands_read : its_words (stub_of (codes "read")) ≡ to_read
+    unfolding named
+    stands_read =
+        let (low, not_barrier) = at_stub (codes "read") read_name in
+        let no_unmap : is_unmap (stub_of (codes "read")) ≡ false =
+          apart (codes "read") (codes "munmap") read_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "read")) ≡ false =
+          apart (codes "read") (codes "mmap") read_name map_name refl in
+        let no_others : is_other (stub_of (codes "read")) ≡ false =
+          rw (apart (codes "read") (codes "__ulock_wait2") read_name wait_name refl,
+            apart (codes "read") (codes "__ulock_wake") read_name wake_name refl,
+            apart (codes "read") (codes "sched_yield") read_name yield_name refl) refl in
+        let no_create : is_create (stub_of (codes "read")) ≡ false =
+          apart (codes "read") (codes "pthread_create") read_name create_name refl in
+        let no_close : is_close (stub_of (codes "read")) ≡ false =
+          apart (codes "read") (codes "mprotect") read_name close_name refl in
+        let no_mapping : is_mapping (stub_of (codes "read")) ≡ false =
+          apart (codes "read") (codes "_kernelrpc_mach_vm_map_trap") read_name mapping_name refl in
+        let no_write : is_write (stub_of (codes "read")) ≡ false =
+          apart (codes "read") (codes "write") read_name write_name refl in
+        let own : is_read (stub_of (codes "read")) ≡ true = reflexive (stub_of (codes "read")) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "read")) low not_barrier
+          ∙ rw (no_unmap, no_map, no_others, no_create, no_close, no_mapping, no_write, own) refl
+
+    pub stands_wait : its_words (stub_of (codes "__ulock_wait2")) ≡ call_of_others
+    unfolding named
+    stands_wait =
+        let (low, not_barrier) = at_stub (codes "__ulock_wait2") wait_name in
+        let no_unmap : is_unmap (stub_of (codes "__ulock_wait2")) ≡ false =
+          apart (codes "__ulock_wait2") (codes "munmap") wait_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "__ulock_wait2")) ≡ false =
+          apart (codes "__ulock_wait2") (codes "mmap") wait_name map_name refl in
+        let own : is_other (stub_of (codes "__ulock_wait2")) ≡ true =
+          grind only (is_other, reflexive (stub_of (codes "__ulock_wait2"))) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "__ulock_wait2")) low not_barrier
+          ∙ rw (no_unmap, no_map, own) refl
+
+    pub stands_wake : its_words (stub_of (codes "__ulock_wake")) ≡ call_of_others
+    unfolding named
+    stands_wake =
+        let (low, not_barrier) = at_stub (codes "__ulock_wake") wake_name in
+        let no_unmap : is_unmap (stub_of (codes "__ulock_wake")) ≡ false =
+          apart (codes "__ulock_wake") (codes "munmap") wake_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "__ulock_wake")) ≡ false =
+          apart (codes "__ulock_wake") (codes "mmap") wake_name map_name refl in
+        let own : is_other (stub_of (codes "__ulock_wake")) ≡ true =
+          grind only (is_other, reflexive (stub_of (codes "__ulock_wake"))) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "__ulock_wake")) low not_barrier
+          ∙ rw (no_unmap, no_map, own) refl
+
+    pub stands_yield : its_words (stub_of (codes "sched_yield")) ≡ call_of_others
+    unfolding named
+    stands_yield =
+        let (low, not_barrier) = at_stub (codes "sched_yield") yield_name in
+        let no_unmap : is_unmap (stub_of (codes "sched_yield")) ≡ false =
+          apart (codes "sched_yield") (codes "munmap") yield_name unmap_name refl in
+        let no_map : is_map (stub_of (codes "sched_yield")) ≡ false =
+          apart (codes "sched_yield") (codes "mmap") yield_name map_name refl in
+        let own : is_other (stub_of (codes "sched_yield")) ≡ true =
+          grind only (is_other, reflexive (stub_of (codes "sched_yield"))) in
+        first_is the_image is_unmap is_map is_other is_create is_close is_mapping is_write is_read (gave_at quiet) is_low (stub_of (codes "sched_yield")) low not_barrier
+          ∙ rw (no_unmap, no_map, own) refl
+
+
+-- ## The words that the theorems take
+
+-- No call that is followed has the name of a function that shows nothing and has a word.
+abbrev named_unlike_quiet : (name : Name) → Bool
+named_unlike_quiet name =
+    not (same_list name (silent_symbol asks_error)) && not (same_list name (silent_symbol tells_self))
+      && not (same_list name (silent_symbol detaches_itself)) && not (same_list name (silent_symbol tells_task))
+
+calls_unlike_quiet : (call : Call) → named_unlike_quiet (call_symbol call) ≡ true
+calls_unlike_quiet Call.exits = refl
+calls_unlike_quiet Call.maps_pages = refl
+calls_unlike_quiet Call.unmaps_pages = refl
+calls_unlike_quiet Call.reads_file = refl
+calls_unlike_quiet Call.reads_nothing = refl
+calls_unlike_quiet Call.writes_file = refl
+calls_unlike_quiet Call.waits_on = refl
+calls_unlike_quiet Call.wakes_one = refl
+calls_unlike_quiet Call.wakes_all = refl
+calls_unlike_quiet Call.gives_way = refl
+calls_unlike_quiet Call.sets_action = refl
+
+-- So `dyld`, which gives different names different addresses, has no call where a word stands for a quiet function.
+pub no_call_at_quiet : (called : String → Bool) (address_of : Name → ℕ) → NamesApart called address_of
+    → (call : Call) (which : Silent) (gave : ℕ) → silent_gave which ≡ some gave
+    → ¬ (address_of (call_symbol call) ≡ address_of (silent_symbol which))
+no_call_at_quiet called address_of names call which gave its same =
+    let name : call_symbol call ≡ silent_symbol which =
+      names.apart (call_symbol call) (silent_symbol which) (IsAsked.of_call call) (IsAsked.of_silent which (one_of which its)) same in
+    let unlike : named_unlike_quiet (silent_symbol which) ≡ true =
+      subst (λ (n : Name). named_unlike_quiet n ≡ true) name (calls_unlike_quiet call) in
+    absurd (never which its unlike)
+  where
+    one_of : (which : Silent) → silent_gave which ≡ some gave
+        → which ∈ (asks_error ∷ tells_self ∷ detaches_itself ∷ tells_task ∷ [])
+    one_of asks_error _ = ◌∈◌.head
+    one_of tells_self _ = ◌∈◌.tail ◌∈◌.head
+    one_of detaches_itself _ = ◌∈◌.tail (◌∈◌.tail ◌∈◌.head)
+    one_of tells_task _ = ◌∈◌.tail (◌∈◌.tail (◌∈◌.tail ◌∈◌.head))
+    one_of adds_zero it = absurd (none-ne-some gave it)
+    one_of tells_id it = absurd (none-ne-some gave it)
+    one_of opens_map it = absurd (none-ne-some gave it)
+    one_of closes_map it = absurd (none-ne-some gave it)
+
+    never : (which : Silent) → silent_gave which ≡ some gave → named_unlike_quiet (silent_symbol which) ≡ true → ⊥
+    never asks_error _ wrong = false≢true wrong
+    never tells_self _ wrong = false≢true wrong
+    never detaches_itself _ wrong = false≢true wrong
+    never tells_task _ wrong = false≢true wrong
+    never adds_zero it _ = none-ne-some gave it
+    never tells_id it _ = none-ne-some gave it
+    never opens_map it _ = none-ne-some gave it
+    never closes_map it _ = none-ne-some gave it
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (rest : List (RefValue Text))
+    (has_stubs : (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest)
+      → IsIn (items mapped) (stub_for j (get_or (runtime_names ++ rest) j other).now))
+    (is_low : (a : ℕ) → 2 ^ 64 ≤ a → (image_of mapped space symbol_for).bytes a ≡ none)
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) where
+  -- **The premises of `Safe.antt` about the words, for a linked program** (`Chosen.words_on_macos`).
+  mod _ (called : List Called) (names_called : String → Bool) (names : NamesApart names_called address_of)
+      (outside : AreOutside address_of (image_of mapped space symbol_for))
+      (are_low : (call : Call) → address_of (call_symbol call) < 2 ^ 64)
+      (silent_low : (which : Silent) → silent_place (calling address_of may_call called) which < 2 ^ 64)
+      (computing_low : (address : ℕ) → is_some ((calling address_of may_call called).computes address) ≡ true → address < 2 ^ 64)
+      (abi : Running.Abi (wider (silent_steps (calling address_of may_call called))))
+      (host : Host (processor_of (wider (silent_steps (calling address_of may_call called))) abi))
+      (same_image : host.image ≡ image_of mapped space symbol_for)
+      (serves : (s : Registers) → host.kernel.service_at s ≡ service_at address_of may_call called (image_of mapped space symbol_for) abi s)
+      (finds : FindsError (calling address_of may_call called) (image_of mapped space symbol_for)) where
+    pub linked_has_words : HasMacWords (silent_steps (calling address_of may_call called)) abi host
+        (its_words mapped space symbol_for rest has_stubs (calling address_of may_call called) is_low)
+    linked_has_words =
+        words_on_macos (image_of mapped space symbol_for)
+          (is_unmap mapped space symbol_for rest has_stubs) (is_map mapped space symbol_for rest has_stubs)
+          (is_other mapped space symbol_for rest has_stubs) (is_create mapped space symbol_for rest has_stubs)
+          (is_close mapped space symbol_for rest has_stubs) (is_mapping mapped space symbol_for rest has_stubs)
+          (is_write mapped space symbol_for rest has_stubs) (is_read mapped space symbol_for rest has_stubs)
+          (gave_at (calling address_of may_call called)) is_low address_of may_call called outside are_low silent_low computing_low
+          abi host same_image serves
+          (λ a gave it.
+            let (which, (at, its)) = gave_is_at (calling address_of may_call called) a gave it in
+            (finds, λ call same. quiet_apart which gave its call (same ∙ at), (which, (at, its))))
+      where
+        quiet_apart : (which : Silent) (gave : ℕ) → silent_gave which ≡ some gave → (call : Call)
+            → address_of (call_symbol call) ≡ silent_place (calling address_of may_call called) which → ⊥
+        quiet_apart asks_error gave its call same = no_call_at_quiet names_called address_of names call asks_error gave its same
+        quiet_apart tells_self gave its call same = no_call_at_quiet names_called address_of names call tells_self gave its same
+        quiet_apart detaches_itself gave its call same = no_call_at_quiet names_called address_of names call detaches_itself gave its same
+        quiet_apart tells_task gave its call same = no_call_at_quiet names_called address_of names call tells_task gave its same
+        quiet_apart adds_zero gave its _ _ = none-ne-some gave its
+        quiet_apart tells_id gave its _ _ = none-ne-some gave its
+        quiet_apart opens_map gave its _ _ = none-ne-some gave its
+        quiet_apart closes_map gave its _ _ = none-ne-some gave its
+
+  -- ### `CallsReach`, which `to_system` asks
+  mod _ (is_near : BranchesAreNear mapped.program.offset (items mapped))
+      (is_address : (name : Name) → address_of name < 2 ^ 64)
+      (is_constant : (a : ℕ) → in_range (range (image_end mapped) 4096) a ≡ true → in_range mapped.constants a ≡ true)
+      (bound : (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest) → j < 512
+        → load 8 (image_end mapped + 8 * j) mapped.ram ≡ address_of (95 ∷ (get_or (runtime_names ++ rest) j other).now))
+      (has_room : image_end mapped + 8192 ≤ 2 ^ 47)
+      (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+      (host : Host (processor_of (wider (silent_steps quiet)) abi))
+      (darwin : IsDarwin abi host.kernel host.image address_of may_call)
+      (threads : HasThreads {quiet = quiet} abi host.kernel address_of may_call)
+      (origin : Process (processor_of (wider (silent_steps quiet)) abi))
+      (image_is : host.image ≡ image_of mapped space symbol_for)
+      (code_is_fixed : (address : ℕ) → is_some (image_code_bytes host.image address) ≡ true → IsFixed host address)
+      (constants_are_fixed : (address : ℕ) → in_range mapped.constants address ≡ true → IsFixed host address)
+      (holds : Holds origin.memory.ram (image_of mapped space symbol_for).bytes) where
+    abbrev not_run : (rights : Rights) (cpu : Cpu Registers) → arm64_chip.MayRun host.image rights cpu
+        → host.kernel.service_at cpu.registers ≡ none
+    not_run rights cpu runs = darwin.is_not_run (λ _ _ _. false) rights cpu (inl (inl runs))
+
+    abbrev words : (address : ℕ) → ℕ
+    words = its_words mapped space symbol_for rest has_stubs quiet is_low
+
+    -- **At the stub of a function stands an `ImportStub` that leads to it.**
+    stub_to : (c : Text) (name : HasName (runtime_names ++ rest) c) (a : ℕ) → a ≡ stub_of mapped space symbol_for rest has_stubs c
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ c))
+    stub_to c name a at =
+        subst⁻¹ (λ (n : ℕ). ImportStub (silent_steps quiet) abi host origin not_run n (address_of (95 ∷ c))) at
+          (Linked.named_stub mapped space symbol_for is_near address_of is_address (runtime_names ++ rest) has_stubs is_constant bound
+            has_room (silent_steps quiet) abi host origin not_run image_is code_is_fixed constants_are_fixed holds c name)
+
+    only_stand : (a w : ℕ) → words a ≡ w → starts_a_call w ≡ true
+        → wanted (image_of mapped space symbol_for)
+          (is_unmap mapped space symbol_for rest has_stubs) (is_map mapped space symbol_for rest has_stubs)
+          (is_other mapped space symbol_for rest has_stubs) (is_create mapped space symbol_for rest has_stubs)
+          (is_close mapped space symbol_for rest has_stubs) (is_mapping mapped space symbol_for rest has_stubs)
+          (is_write mapped space symbol_for rest has_stubs) (is_read mapped space symbol_for rest has_stubs)
+          (gave_at quiet) is_low w a ≡ true
+    only_stand a w is one =
+        only_there (image_of mapped space symbol_for)
+          (is_unmap mapped space symbol_for rest has_stubs) (is_map mapped space symbol_for rest has_stubs)
+          (is_other mapped space symbol_for rest has_stubs) (is_create mapped space symbol_for rest has_stubs)
+          (is_close mapped space symbol_for rest has_stubs) (is_mapping mapped space symbol_for rest has_stubs)
+          (is_write mapped space symbol_for rest has_stubs) (is_read mapped space symbol_for rest has_stubs)
+          (gave_at quiet) is_low a w is one
+
+    mapping_from : (a : ℕ) → words a ≡ to_map
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "_kernelrpc_mach_vm_map_trap")))
+    mapping_from a is =
+        let here : is_mapping mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_map is refl in
+        stub_to (codes "_kernelrpc_mach_vm_map_trap") (mapping_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    maps_from : (a : ℕ) → words a ≡ to_take
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "mmap")))
+    maps_from a is =
+        let here : is_map mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_take is refl in
+        stub_to (codes "mmap") (map_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    closes_from : (a : ℕ) → words a ≡ to_close
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "mprotect")))
+    closes_from a is =
+        let here : is_close mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_close is refl in
+        stub_to (codes "mprotect") (close_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    unmaps_from : (a : ℕ) → words a ≡ to_spoil
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "munmap")))
+    unmaps_from a is =
+        let here : is_unmap mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_spoil is refl in
+        stub_to (codes "munmap") (unmap_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    creates_from : (a : ℕ) → words a ≡ to_create
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "pthread_create")))
+    creates_from a is =
+        let here : is_create mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_create is refl in
+        stub_to (codes "pthread_create") (create_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    writes_from : (a : ℕ) → words a ≡ to_write
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "write")))
+    writes_from a is =
+        let here : is_write mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_write is refl in
+        stub_to (codes "write") (write_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    reads_from : (a : ℕ) → words a ≡ to_read
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of (95 ∷ (codes "read")))
+    reads_from a is =
+        let here : is_read mapped space symbol_for rest has_stubs a ≡ true = only_stand a to_read is refl in
+        stub_to (codes "read") (read_name mapped space symbol_for rest has_stubs) a (grind_qf only (here))
+
+    others_from : (a : ℕ) → words a ≡ call_of_others
+        → ImportStub (silent_steps quiet) abi host origin not_run a (address_of wait_symbol)
+          ⊎ (ImportStub (silent_steps quiet) abi host origin not_run a (address_of wake_symbol)
+            ⊎ ImportStub (silent_steps quiet) abi host origin not_run a (address_of yield_symbol))
+    others_from a is =
+        let here : is_other mapped space symbol_for rest has_stubs a ≡ true = only_stand a call_of_others is refl in
+        let at_wait = stub_of mapped space symbol_for rest has_stubs (codes "__ulock_wait2") in
+        let at_wake = stub_of mapped space symbol_for rest has_stubs (codes "__ulock_wake") in
+        let at_yield = stub_of mapped space symbol_for rest has_stubs (codes "sched_yield") in
+        by_bool (eqb a at_wait)
+          (λ one. inl (stub_to (codes "__ulock_wait2") (wait_name mapped space symbol_for rest has_stubs) a (grind_qf only (one))))
+          (λ no_wait. by_bool (eqb a at_wake)
+            (λ two. inr (inl (stub_to (codes "__ulock_wake") (wake_name mapped space symbol_for rest has_stubs) a (grind_qf only (two)))))
+            (λ no_wake.
+              let last : eqb a at_yield ≡ true = grind only (is_other, here, no_wait, no_wake) in
+              inr (inr (stub_to (codes "sched_yield") (yield_name mapped space symbol_for rest has_stubs) a (grind_qf only (last))))))
+
+    pub linked_calls_reach : (first : Process (processor_of (wider (silent_steps quiet)) abi)) (before : List Label)
+        (path : ProcessSteps host first before origin)
+        (strict_is_sound : (now : Process (processor_of (wider (silent_steps quiet)) abi))
+          → Goes (stricter address_of may_call (silent_steps quiet) abi host) first now → now.ended ≡ none
+          → (id : ThreadId) → IsSound (stricter address_of may_call (silent_steps quiet) abi host) now id)
+        → CallsReach (silent_steps quiet) abi host words (AtStart address_of may_call host.image quiet)
+          (AtMap address_of may_call host.image quiet) origin
+    linked_calls_reach first before path strict_is_sound =
+        calls_reach address_of may_call quiet abi host darwin threads origin words mapping_from maps_from closes_from unmaps_from
+          creates_from writes_from reads_from others_from first before path strict_is_sound
+
+-- ## The stubs, the table and the end of the image, from how the program was linked
+--
+-- The parameters above that the linker and the loader answer for. `mapped` is what `Placed.there` makes of a loaded file: its constants
+-- are the table's page.
+
+-- Every name of the table has its stub among what is linked (`stubs::linked` gives the names and the writer the definitions).
+pub stubs_listed : (mapped : Mapped) (rest : List (RefValue Text)) (definitions : List Definition)
+    → items mapped ≡ definitions ++ stubs_from 0 (runtime_names ++ rest)
+    → (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest)
+    → IsIn (items mapped) (stub_for j (get_or (runtime_names ++ rest) j other).now)
+stubs_listed mapped rest definitions is_linked = stubs_are_in definitions (items mapped) (runtime_names ++ rest) is_linked
+
+-- The image has no byte where no address is.
+pub image_is_low : (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    → image_end mapped + 8192 ≤ 2 ^ 47 → mapped.constants ≡ range (image_end mapped) 4096
+    → (a : ℕ) → 2 ^ 64 ≤ a → (image_of mapped space symbol_for).bytes a ≡ none
+image_is_low mapped space symbol_for has_room constants a high =
+    let past : image_end mapped + 4096 ≤ a = omega only (has_room, high) in
+    let not_constant : in_range (range (image_end mapped) 4096) a ≡ false =
+      by_bool (in_range (range (image_end mapped) 4096) a)
+        (λ is.
+          let inside : a < image_end mapped + 4096 = grind_qf only (is) in
+          absurd (omega only (past, inside)))
+        (λ isnt. isnt) in
+    no_byte_outside mapped space symbol_for a (inr (omega only (past)))
+      (ap (λ (part : Range). in_range part a) constants ∙ not_constant)
+
+pub table_is_constant : (mapped : Mapped) → mapped.constants ≡ range (image_end mapped) 4096
+    → (a : ℕ) → in_range (range (image_end mapped) 4096) a ≡ true → in_range mapped.constants a ≡ true
+table_is_constant mapped constants a is = ap (λ (part : Range). in_range part a) constants ∙ is
+
+mapped_length : (names : List (RefValue Text)) → length (map (λ (n : RefValue Text). 95 ∷ n.now) names) ≡ length names
+mapped_length [] = refl
+mapped_length (_ ∷ rest) = ap suc (mapped_length rest)
+
+mapped_name : (names : List (RefValue Text)) (j : ℕ) (other : RefValue Text) → j < length names
+    → get_or (map (λ (n : RefValue Text). 95 ∷ n.now) names) j [] ≡ 95 ∷ (get_or names j other).now
+mapped_name [] _ _ never = absurd (omega only (never))
+mapped_name (_ ∷ _) zero _ _ = refl
+mapped_name (_ ∷ rest) (suc j) other inside = mapped_name rest j other (omega only (inside))
+
+-- `dyld` wrote each function's address into the table (`FromFile.IsInProcess.bound`).
+pub table_is_bound : {objects : List Object} {process : DyldProcess} (mapped : Mapped) (rest : List (RefValue Text))
+    (there : IsInProcess objects (map (λ (n : RefValue Text). 95 ∷ n.now) (runtime_names ++ rest)) process)
+    → image_end mapped ≡ address_in there.image (Symbol.Marker LocalsEnd)
+    → ((a : ℕ) → in_range (range (image_end mapped) 4096) a ≡ true → mapped.ram a ≡ process.bytes a)
+    → (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest) → j < 512
+    → load 8 (image_end mapped + 8 * j) mapped.ram ≡ process.address_of (95 ∷ (get_or (runtime_names ++ rest) j other).now)
+table_is_bound {process = process} mapped rest there end_same ram_same j other inside few =
+    let cnames = runtime_names ++ rest in
+    let listed : j < length (map (λ (n : RefValue Text). 95 ∷ n.now) cnames) =
+      rw (mapped_length cnames) inside in
+    let same : load 8 (image_end mapped + 8 * j) mapped.ram ≡ load 8 (image_end mapped + 8 * j) process.bytes =
+      load_cong 8 (image_end mapped + 8 * j) (image_end mapped + 8 * j) process.bytes mapped.ram
+        (λ i small.
+          let inside_table : in_range (range (image_end mapped) 4096) (image_end mapped + 8 * j + i) ≡ true =
+            grind_qf only (small, few) in
+          ap (◌% 256) (ram_same (image_end mapped + 8 * j + i) inside_table)) in
+    same ∙ ap (λ (a : ℕ). load 8 (a + 8 * j) process.bytes) end_same ∙ there.bound j [] listed
+      ∙ ap process.address_of (mapped_name cnames j other inside)
+
+-- ## For a theorem about a built program
+--
+-- What is left to give is what such a theorem has of the linking and the loading: the definitions that the stubs are behind
+-- (`is_linked`), the loaded process (`there`), that the program's table is the loaded one's (`end_same`, `ram_same`), and that
+-- the constants are the table's page (`Placed.there`).
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (rest : List (RefValue Text)) (definitions : List Definition)
+    (is_linked : items mapped ≡ definitions ++ stubs_from 0 (runtime_names ++ rest))
+    (constants : mapped.constants ≡ range (image_end mapped) 4096)
+    {objects : List Object} {process : DyldProcess}
+    (there : IsInProcess objects (map (λ (n : RefValue Text). 95 ∷ n.now) (runtime_names ++ rest)) process)
+    (end_same : image_end mapped ≡ address_in there.image (Symbol.Marker LocalsEnd))
+    (ram_same : (a : ℕ) → in_range (range (image_end mapped) 4096) a ≡ true → mapped.ram a ≡ process.bytes a) where
+  abbrev has_room : image_end mapped + 8192 ≤ 2 ^ 47
+  has_room = omega only (there.table_is_low, end_same)
+
+  abbrev pub built_is_low : (a : ℕ) → 2 ^ 64 ≤ a → (image_of mapped space symbol_for).bytes a ≡ none
+  built_is_low = image_is_low mapped space symbol_for has_room constants
+
+  abbrev pub built_has_stubs : (j : ℕ) (other : RefValue Text) → j < length (runtime_names ++ rest)
+      → IsIn (items mapped) (stub_for j (get_or (runtime_names ++ rest) j other).now)
+  built_has_stubs = stubs_listed mapped rest definitions is_linked
+
+  -- The words of the built program: `word_kept` and `no_call_kept` are of these.
+  abbrev pub built_words : Quiet → (address : ℕ) → ℕ
+  built_words quiet = its_words mapped space symbol_for rest built_has_stubs quiet built_is_low
+
+  -- **`CallsReach` of a built program**, of any kernel that does what `IsDarwin` and `HasThreads` say, the looser ones too.
+  pub built_calls_reach : (may_call : Name → (sp : ℕ) → Bool)
+      (is_near : BranchesAreNear mapped.program.offset (items mapped))
+      (is_address : (name : Name) → process.address_of name < 2 ^ 64)
+      (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+      (host : Host (processor_of (wider (silent_steps quiet)) abi))
+      (darwin : IsDarwin abi host.kernel host.image process.address_of may_call)
+      (threads : HasThreads {quiet = quiet} abi host.kernel process.address_of may_call)
+      (origin : Process (processor_of (wider (silent_steps quiet)) abi))
+      (image_is : host.image ≡ image_of mapped space symbol_for)
+      (code_is_fixed : (address : ℕ) → is_some (image_code_bytes host.image address) ≡ true → IsFixed host address)
+      (constants_are_fixed : (address : ℕ) → in_range mapped.constants address ≡ true → IsFixed host address)
+      (holds : Holds origin.memory.ram (image_of mapped space symbol_for).bytes)
+      (first : Process (processor_of (wider (silent_steps quiet)) abi)) (before : List Label)
+      (path : ProcessSteps host first before origin)
+      (strict_is_sound : (now : Process (processor_of (wider (silent_steps quiet)) abi))
+        → Goes (stricter process.address_of may_call (silent_steps quiet) abi host) first now → now.ended ≡ none
+        → (id : ThreadId) → IsSound (stricter process.address_of may_call (silent_steps quiet) abi host) now id)
+      → CallsReach (silent_steps quiet) abi host (built_words quiet) (AtStart process.address_of may_call host.image quiet)
+        (AtMap process.address_of may_call host.image quiet) origin
+  built_calls_reach may_call is_near is_address quiet abi host darwin threads origin image_is code_is_fixed
+      constants_are_fixed holds first before path strict_is_sound =
+      linked_calls_reach mapped space symbol_for rest built_has_stubs built_is_low process.address_of may_call is_near is_address
+        (table_is_constant mapped constants) (table_is_bound mapped rest there end_same ram_same) has_room quiet abi host darwin
+        threads origin image_is code_is_fixed constants_are_fixed holds first before path strict_is_sound

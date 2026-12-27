@@ -521,6 +521,14 @@ WN = "lemmas/NamedWitness.antt"
 wrong["a witness that reports"] = (WN, 'intrinsic (system_call "getpid") []', 'intrinsic (system_call "report") []', "witness_keeps")
 wrong["a witness that may not write"] = (WN, 'witness_called name = same_name name "getpid" || same_name name "write"',
     'witness_called name = same_name name "getpid"', "witness_keeps")
+# The places of the calls of a linked program (`lemmas/CallPlaces.antt`): what stands at a stub is claimed, and here another
+# call's place, or the stub of a function that has no stand-in, is given.
+# counts, both
+CP = "lemmas/CallPlaces.antt"
+wrong["two calls given one place"] = (CP, 'is_read a = eqb a (stub_of (codes "read"))', 'is_read a = eqb a (stub_of (codes "write"))',
+    "stands_read")
+wrong["a thread's start at the stub of a detach"] = (CP, 'is_create a = eqb a (stub_of (codes "pthread_create"))',
+    'is_create a = eqb a (stub_of (codes "pthread_detach"))', "stands_create")
 # The by-name host and what is assumed of macOS (`specs/Reporting.antt`, `lemmas/Reported.antt`, `lemmas/Clash.antt`).
 # counts: the claim is about which number a register holds, or about what the host's results are
 RP = "specs/Reporting.antt"
@@ -529,14 +537,14 @@ wrong["a clash of the told and the own at EIO, which both number 5"] = ("lemmas/
     ("negsuc 4", "minus (cond b empty_number linux_number 5)", "negsuc 4"), "clash")
 wrong["every result at the report's address told as the report's"] = (RP,
     "eqb before.pc (address_of report_symbol) && eqb (argument before 0 % 2 ^ 32) 2",
-    "eqb before.pc (address_of report_symbol) && true", "asks_it not_asked")
+    "eqb before.pc (address_of report_symbol) && true", "asks_it")
 wrong["every result on descriptor 2 told as the report's"] = (RP,
     "eqb before.pc (address_of report_symbol) && eqb (argument before 0 % 2 ^ 32) 2",
-    "true && eqb (argument before 0 % 2 ^ 32) 2", "asks_it not_asked")
+    "true && eqb (argument before 0 % 2 ^ 32) 2", "asks_it")
 wrong["a host that tells a failed report with macOS's number"] = (RP,
     "said true own = reported own", "said true own = own", "reported_assumed")
 controls["the descriptor written out"] = (RP, "eqb (argument before 0 % 2 ^ 32) 2",
-    "eqb (before.x 0 % 2 ^ 64 % 2 ^ 32) 2", "")
+    "eqb (before.x 0 % 2 ^ 64 % 2 ^ 32) 2")
 
 # The form for threads over macOS's own kernel (`lemmas/ApartNames.antt`). counts: a function that the rows call is one
 # where an answer is added
@@ -546,7 +554,7 @@ wrong["a row at pread taken to stand apart"] = (AS,
     'same_name name "read" || same_name name "write"', "every_row_stands")
 controls["the three rows in another order"] = (AS,
     'same_name name "read" || same_name name "write" || same_name name "pread"',
-    'same_name name "write" || same_name name "read" || same_name name "pread"', "")
+    'same_name name "write" || same_name name "read" || same_name name "pread"')
 
 # The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
 # counts, all three: what is claimed to be in memory isn't
@@ -586,6 +594,12 @@ for name, (file, old, new) in solved.items():
     wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
 controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
     tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
+# `may_call` on the threads' stacks (27 December).
+wrong["no thread's stack but the main one"] = ("specs/MacAssumed.antt",
+    "stack_may_call stack name sp || has_library_room (stack_of sp) name sp", "stack_may_call stack name sp", "forks")
+for side in ("below", "above"):
+    wrong[f"a child {side} the main stack gives nothing, whatever the threads' stacks"] = ("lemmas/Clashing.antt",
+        "no_stack _ = range 0 0", "no_stack _ = range 0 (2 ^ 63)", f"audit_thread_{side}")
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]
 # Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
 premises = {*solved, "a first thread's room that nothing promises",
