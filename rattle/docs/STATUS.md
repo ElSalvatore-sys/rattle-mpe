@@ -346,6 +346,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
     inside the conclusion, and no run is shown with a page unmapped in it.
+    Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
+    not from Apple's promise, that the mapping call writes its address after it has mapped.
     **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
     is one in which the threads take turns, if no such run has a race. For x86 the original proves that a safe source never races
     (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
