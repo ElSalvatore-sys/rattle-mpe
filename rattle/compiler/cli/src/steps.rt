@@ -384,15 +384,20 @@ fn link_mach_object(
     let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
         .map_err(|error| link_error(arguments, &error))?;
     check_plain(&objects, runtime)?;
-    write_mach_program(arguments, objects, false, pool)
+    write_mach_program(arguments, objects, false, None, pool)
 }
 
 /// Writes a program's objects, which have its runtime, as an object for `ld` or as the executable.
+///
+/// `covered` is what `mac_objects` says of the program, for a build that the verdict proves. Which writer wrote an
+/// executable and whether a theorem covers the program's run are then told in one note, after the file is written: a file
+/// that the writer without a theorem wrote is covered by none.
 #[unconfined]
 pub fn write_mach_program(
     arguments: &Arguments<'_>,
     mut objects: Vec<Object>,
     is_verified: bool,
+    covered: Option<&Result<(), Vec<u8>>>,
     pool: &Pool,
 ) -> Result<(), String> {
     // With nothing but the program's own objects to link, our writer of executables does it: the one with a theorem.
@@ -404,7 +409,7 @@ pub fn write_mach_program(
                 objects = others;
                 other_reason = reason;
             }
-            None => return disk::note("macho_image, the writer with a theorem, wrote the executable"),
+            None => return note_written(covered),
         }
     } else {
         // Both writers want every import met. `image` does this for the first.
@@ -413,9 +418,13 @@ pub fn write_mach_program(
     let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         write_mach_executable(arguments, file, pool)?;
-        return disk::note(&format!(
+        let line = format!(
             "link_macho_executable wrote the executable, not macho_image, so no theorem covers the file: {other_reason}"
-        ));
+        );
+        return match covered {
+            None => disk::note(&line),
+            Some(_) => disk::note(&format!("macOS calls covered by the theorem: no: {line}")),
+        };
     }
 
     // Write-then-rename, as for an executable. The mode doesn't matter to `ld`.
@@ -441,6 +450,20 @@ fn refuse_runtime_names(objects: &[Object]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Only prints: that `macho_image` wrote the executable and, for a build that the verdict proves, the answer of
+/// `mac_objects`.
+#[unconfined]
+fn note_written(covered: Option<&Result<(), Vec<u8>>>) -> Result<(), String> {
+    let written = "macho_image, the writer with a theorem, wrote the executable";
+    match covered {
+        None => disk::note(written),
+        Some(Ok(())) => disk::note(&format!("macOS calls covered by the theorem: yes; {written}")),
+        Some(Err(why)) => {
+            disk::note(&format!("macOS calls covered by the theorem: no: {}; {written}", String::from_utf8_lossy(why)))
+        }
+    }
 }
 
 /// A program without C, as a signed executable: the program's objects, and a stub for each function of libSystem.
