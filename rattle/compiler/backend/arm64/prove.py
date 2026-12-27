@@ -120,7 +120,7 @@ THEOREMS = {
     "mir_library": ["its functions meet their contracts"],
     "lanes": ["its functions meet their contracts"],
     "mac_objects": ["its functions meet their contracts"],
-    "arm64_darwin": ["prepared_at_main", "built_run_from_dyld", "built_threads_from_dyld", "safe_at_any_size", "followed_at", "built_run_from_mac_launch", "built_threads_from_mac_launch", "endless_follows", "at_least_a_page", "size_in_range", "ran_is_launched", "keeps_at_any_size", "built_at_size", "linked_built", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "has_stubs_allowing", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_named_vectored", "does_named_send", "endless_theorem", "built_fair_run_from_mac_launch", "some_behavior", "darwin_extends", "assumed_extends", "behaves_extends", "unbounded_assumes_false"],
+    "arm64_darwin": ["prepared_at_main", "built_run_from_dyld", "built_threads_from_dyld", "safe_at_any_size", "followed_at", "built_run_from_mac_launch", "built_threads_from_mac_launch", "endless_follows", "at_least_a_page", "size_in_range", "ran_is_launched", "keeps_at_any_size", "built_at_size", "linked_built", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "has_stubs_allowing", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_named_vectored", "does_named_send", "does_named_receive", "endless_theorem", "built_fair_run_from_mac_launch", "some_behavior", "darwin_extends", "assumed_extends", "behaves_extends", "unbounded_assumes_false"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -873,6 +873,28 @@ def wrong_limits(tree, proof):
 
 # The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
 # Each routine's proof names its words, so a row that changes a word changes the name too. What is refused is what the word does.
+# What the calls on a list of buffers are assumed to ask (`Listed.antt`), made wrong: the words that `find` reads.
+def listed_words(call, words, shifted=True):
+    """The edits of one call's line, and of the imports that a shifted word needs."""
+    old = {"writev": "find_vectored (false, at_cursor) word", "readv": "find_vectored (true, at_cursor) word", "sendmsg": "find_message false word",
+           "preadv": "find_vectored (true, at_offset) word", "pwritev": "find_vectored (false, at_offset) word", "recvmsg": "find_message true word"}
+    name = {"writev": "gathering", "readv": "scattering", "sendmsg": "sending", "preadv": "scattering_at", "pwritev": "gathering_at", "recvmsg": "receiving"}[call]
+    line = [(f"find_listed {name} word = {old[call]}\n", f"find_listed {name} word = {words}\n")]
+    if not shifted: return line
+    return line + [("from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌", "from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌"),
+                   ("from std.Bool use Bool, false, true", "from std.Bool use Bool, cond, false, true"),
+                   ("from std.List use", "from native.Bool use eqb\nfrom std.List use")]
+
+
+# `recvmsg` stores into its header last: the address's and the control data's sizes, and the flags.
+NO_WRITE_BACK = listed_words("recvmsg", "λ bytes. map (λ found. record found { filled = reverse (drop 2 (reverse found.filled)) }) (find_message true word bytes)", False) + [
+    ("from std.List use [], ◌∷◌", "from native.List use drop\nfrom std.List use [], reverse, ◌∷◌"), ("from std.Option use Option, some", "from std.Option use Option, map, some")]
+
+
+def shifted_word(index, by):
+    return f"(λ i. cond (eqb i {index}) (word i + {by}) (word i))"
+
+
 WRONG_SYSTEM = [
     ("only a comment about a routine", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
     ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]"),
@@ -899,6 +921,17 @@ WRONG_SYSTEM = [
        "(there.image.program.base + 4)\n        (get_or (definitions_of objects) k default)\n")], "MacProgram"),
     ("a stub bound to the next name", "MacProgram",
      [("        (stub_for j (get_or called j name).now)\nstubs_in_process", "        (stub_for j (get_or called (j + 1) name).now)\nstubs_in_process")], "MacProgram"),
+    ("a `writev` of one buffer more than the program lists", "../specs/Listed", listed_words("writev", f"find_vectored (false, at_cursor) {shifted_word(2, 1)}"), "NamedListed"),
+    ("a `writev` of a list that is elsewhere", "../specs/Listed", listed_words("writev", f"find_vectored (false, at_cursor) {shifted_word(1, 16)}"), "NamedListed"),
+    ("a `readv` of one buffer more than the program lists", "../specs/Listed", listed_words("readv", f"find_vectored (true, at_cursor) {shifted_word(2, 1)}"), "NamedListed"),
+    ("a `readv` that stores by a list that is elsewhere", "../specs/Listed", listed_words("readv", f"find_vectored (true, at_cursor) {shifted_word(1, 16)}"), "NamedListed"),
+    ("a `sendmsg` whose header is read 8 bytes further on", "../specs/Listed", listed_words("sendmsg", f"find_message false {shifted_word(1, 8)}"), "NamedListed"),
+    ("a `sendmsg` that stores into the listed buffers", "../specs/Listed", listed_words("sendmsg", "find_message true word", False), "NamedListed"),
+    ("a `preadv` that reads at the file's position", "../specs/Listed", listed_words("preadv", "find_vectored (true, at_cursor) word", False), "NamedListed"),
+    ("a `pwritev` that writes at the file's position", "../specs/Listed", listed_words("pwritev", "find_vectored (false, at_cursor) word", False), "NamedListed"),
+    ("a `recvmsg` that stores nothing into the listed buffers", "../specs/Listed", listed_words("recvmsg", "find_message false word", False), "NamedListed"),
+    ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
+    ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
 ]
 
 
