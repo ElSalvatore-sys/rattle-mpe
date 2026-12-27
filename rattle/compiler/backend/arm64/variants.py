@@ -978,7 +978,7 @@ ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
 ITEMS_LEMMA = "../codegen/lemmas/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
 IMAGE_WRITER = "../macho/image/src/lib.rt"
-TO_END = ["codegen contracts", "mac_objects contracts", "arm64_darwin contracts"]
+TO_END = ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 END_ALONE = ["arm64_darwin contracts"]
 END_REFUSED = [
     # A build whose start runs recipes although no static needs one: `items` needs that it runs none.
