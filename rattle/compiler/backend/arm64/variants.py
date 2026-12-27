@@ -997,8 +997,9 @@ END_REFUSED = [
         (MAC_ASSUMED, "pub stack_is_above_first_page : 4096 ≤ process.stack.start",
          "pub stack_is_above_first_page : 0 ≤ process.stack.start")]),
     ("a file that leaves out the page of dyld's table", "image_is_there", END_ALONE, [
-        (MAC_FOLLOWS, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
-         "|| false)")]),
+        (MAC_FOLLOWS, "\n              source choices address_of may_call called base) address\n              "
+         "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
+         "\n              source choices address_of may_call called base) address\n              || false)")]),
     ("a link that leaves out the first stub", "items", END_ALONE, [
         (MAC_FOLLOWS, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
