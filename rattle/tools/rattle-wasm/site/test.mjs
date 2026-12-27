@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // node test.mjs SITE WORK [chrome] [firefox] [webkit]: tries the folder that build.py wrote, in real browsers.
 // It serves SITE at /rattle-mpe/ on 127.0.0.1, with two altered copies for a wrong expected value and for Stop.
+// PARTS=own tries only the section that compiles, PARTS=rest only the others, so that they can run side by side.
 // Each browser gets a new profile under WORK; screenshots go to WORK/shots. WebKit needs macOS and swiftc.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 const SITE = resolve(process.argv[2]);
 const WORK = resolve(process.argv[3]);
 const BROWSERS = process.argv.length > 4 ? process.argv.slice(4) : ['chrome', 'firefox', 'webkit'];
+const PARTS = process.env.PARTS ?? 'own rest';
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const SHOTS = join(WORK, 'shots');
 const DESKTOP = 1280;
@@ -61,7 +63,7 @@ function underNode() {
   const page = readFileSync(join(SITE, 'index.html'), 'utf8');
   const unescape = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
     .replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
-  return page.split('<section class="card example"').slice(1).map((section) => {
+  return page.split('<section class="card example"').slice(1).filter((section) => section.includes('data-module=')).map((section) => {
     const id = section.match(/id="([^"]+)"/)[1];
     const args = section.match(/class="args" type="text" value="([^"]*)"/);
     const input = section.match(/<textarea class="input"[^>]*>([\s\S]*?)<\/textarea>/);
@@ -263,13 +265,78 @@ const until = async (browser, js, seconds) => {
   }
 };
 
-const EXAMPLE = (at) => `document.querySelectorAll('.example')[${at}]`;
+const EXAMPLE = (at) => `document.querySelectorAll('.example[data-module]')[${at}]`;
 const ENDED = (at) => `(() => { const s = ${EXAMPLE(at)}, t = s.querySelector('.status').textContent;
   return t && t !== 'Running...' ? { status: t, out: s.querySelector('.output').textContent } : null; })()`;
 const RESULT = `(() => { const s = document.querySelector('#selftest .status');
   return s.dataset.result ? { text: s.textContent, failures: [...document.querySelectorAll('#failures li')].map((l) => l.textContent) }
     : null; })()`;
 const NARROW = 'document.documentElement.scrollWidth <= document.documentElement.clientWidth';
+
+// What one may write in the page: [name, source, start of the status, what the output has to have in it].
+const deep = (text) => `fn main() {\n    let x = ${text};\n    println!("{x}");\n}\n`;
+const WRITTEN = [
+  ['the program on the page', null, 'Ended with status 0.', 'They add up to 328'],
+  ['a trait and a map', `use std::collections::BTreeMap;
+trait Area { fn area(&self) -> u64; }
+enum Shape { Square(u64), Box { w: u64, h: u64 } }
+impl Area for Shape { fn area(&self) -> u64 { match self { Shape::Square(a) => a * a, Shape::Box { w, h } => w * h } } }
+fn main() {
+    let mut m: BTreeMap<String, u64> = BTreeMap::new();
+    for (k, s) in [("b", Shape::Square(7)), ("a", Shape::Box { w: 3, h: 5 })] { m.insert(k.to_string(), s.area()); }
+    for (k, v) in &m { println!("{k}={v}"); }
+}
+`, 'Ended with status 0.', 'a=15\nb=49'],
+  ['a type error', 'fn main() {\n    let x: u64 = "hi";\n}\n', 'Not compiled.', 'main.rs:2:18'],
+  ['a value used after it moved', 'fn main() { let a = String::from("x"); let b = a; println!("{a}{b}"); }\n', 'Not compiled.', 'may have been moved'],
+  ['an overflow', 'fn main() {\n    let mut x = 250u8;\n    for _ in 0..10 { x += 1; }\n    println!("{x}");\n}\n', 'Ended with status 132.', 'overflow'],
+  ['an index out of bounds', 'fn main() {\n    let v: Vec<u64> = Vec::new();\n    println!("{}", v[3]);\n}\n', 'Ended with status 132.', 'main.rs:3'],
+  ['a division by zero', 'fn main() { let n = "0".parse::<i32>().unwrap(); println!("{}", 100 / n); }\n', 'Ended with status 132.', 'divide by zero'],
+  ['unsafe', 'fn main() {\n    let v = vec![1u64];\n    println!("{}", unsafe { v.get_unchecked(3) });\n}\n', 'Not compiled.', 'main.rs:3'],
+  ['threads', 'fn main() {\n    let t = std::thread::spawn(|| 1u8);\n    let _ = t.join();\n}\n', 'Not compiled.', 'thread'],
+  ['a long expression', deep(`${'1u64 + '.repeat(1000)}1u64`), 'Ended with status 0.', '1001'],
+  ['nested parentheses', deep(`${'('.repeat(100)}1u64${')'.repeat(100)}`), 'Ended with status 0.', '1'],
+  ['nested blocks', `fn main() {\n${'if true {\n'.repeat(60)}println!("deep");\n${'}\n'.repeat(60)}}\n`, 'Ended with status 0.', 'deep'],
+  ['a recursion without end', 'fn f(n: u64) -> u64 { if n == 0 { 0 } else { 1 + f(n - 1) } }\nfn main() { println!("{}", f(100000000)); }\n', 'Ended with status 132. Reason: aborted: stack overflow', ''],
+  ['an empty text', '', 'Not compiled.', 'main'],
+];
+const OWN = `document.querySelector('#own')`;
+const DONE = `(() => { const t = ${OWN}.querySelector('.status').textContent;
+  return /^(Ended|Not compiled|Could not|Stopped)/.test(t) ? { status: t, out: ${OWN}.querySelector('.output').textContent } : null; })()`;
+
+async function tryOwn(name, browser, check) {
+  const before = requests.length;
+  await browser.open(`${ORIGIN}/rattle-mpe/`, DESKTOP, false);
+  await until(browser, `!${OWN}.querySelector('.run').disabled`, 20);
+  check(!requests.slice(before).some((path) => path.includes('/compiler/')), 'the compiler is not fetched before it is asked for');
+  const write = (source) => browser.eval(`${OWN}.querySelector('.own').value = ${JSON.stringify(source)}`);
+  const press = (button) => browser.eval(`${OWN}.querySelector('.${button}').click()`);
+  for (const [what, source, status, output] of WRITTEN) {
+    if (source !== null) await write(source);
+    await press('run');
+    const got = await until(browser, DONE, 120);
+    const right = got.status.startsWith(status) && got.out.includes(output);
+    check(right, `${what}: ${got.status}`);
+    if (!right) console.log({ wanted: [status, output], got: got.out.slice(0, 1500) });
+    if (source === null) await browser.shot(join(SHOTS, `${name}-own.png`));
+  }
+  await write('fn main() {\n    println!("on");\n    loop {}\n}\n');
+  await press('run');
+  await until(browser, `${OWN}.querySelector('.output').textContent.includes('on')`, 60);
+  await press('stop');
+  check((await until(browser, DONE, 10)).status.startsWith('Stopped by you.'), 'Stop ends an endless program');
+  await write('fn main() { println!("again"); }\n');
+  await press('run');
+  check((await until(browser, DONE, 60)).out === 'again\n', 'and the next one runs');
+  const fetched = requests.slice(before).filter((path) => path.includes('/compiler/'));
+  check(fetched.length === new Set(fetched).size && fetched.length > 0, `the compiler is fetched once: ${fetched.length} files`);
+  await browser.open(`${ORIGIN}/rattle-mpe/`, PHONE, true);
+  await until(browser, `!${OWN}.querySelector('.run').disabled`, 20);
+  await press('run');
+  await until(browser, DONE, 120);
+  check(await browser.eval(NARROW), 'on a phone: no sideways scrolling');
+  await browser.shot(join(SHOTS, `${name}-own-phone.png`));
+}
 
 async function tryOut(name, browser, expected) {
   const faults = [];
@@ -278,6 +345,17 @@ async function tryOut(name, browser, expected) {
     if (!good) faults.push(text);
   };
   console.log(`${name}: ${browser.version}`);
+  if (PARTS.includes('own') && readFileSync(join(SITE, 'index.html'), 'utf8').includes('id="own"')) await tryOwn(name, browser, check);
+  if (PARTS.includes('rest')) await tryRest(name, browser, expected, check);
+  const errors = await browser.errors();
+  check(errors.length === 0, `no console errors ${errors.slice(0, 5).join(' | ')}`);
+  const outside = browser.urls.filter((url) => !url.startsWith(`${ORIGIN}/`) && !url.startsWith('data:')
+    && !url.startsWith('about:') && !url.startsWith('chrome:'));
+  check(outside.length === 0, `no request outside the server ${outside.slice(0, 5).join(' ')}`);
+  return faults;
+}
+
+async function tryRest(name, browser, expected, check) {
   const page = `${ORIGIN}/rattle-mpe/`;
 
   await browser.open(page, DESKTOP, false);
@@ -302,7 +380,7 @@ async function tryOut(name, browser, expected) {
     let found = false;
     for (let presses = 0; presses < 30 && !found; presses += 1) {
       await browser.key('Tab');
-      found = await browser.eval(`document.activeElement.matches('.example .run')`);
+      found = await browser.eval(`document.activeElement.matches('.example[data-module] .run')`);
     }
     if (found) await browser.key('Enter');
     const got = found ? await until(browser, ENDED(0), 60) : null;
@@ -341,13 +419,6 @@ async function tryOut(name, browser, expected) {
   await browser.eval(`document.querySelector('#selftest .stop').click()`);
   const stopped = await until(browser, RESULT, 10);
   check(stopped.text === `Stopped. Passed 0, failed 0, of ${list.length}.`, `Stop in the self-test: ${stopped.text}`);
-
-  const errors = await browser.errors();
-  check(errors.length === 0, `no console errors ${errors.slice(0, 5).join(' | ')}`);
-  const outside = browser.urls.filter((url) => !url.startsWith(`${ORIGIN}/`) && !url.startsWith('data:')
-    && !url.startsWith('about:') && !url.startsWith('chrome:'));
-  check(outside.length === 0, `no request outside the server ${outside.slice(0, 5).join(' ')}`);
-  return faults;
 }
 
 const expected = underNode();
