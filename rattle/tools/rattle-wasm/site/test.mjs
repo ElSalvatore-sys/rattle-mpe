@@ -179,7 +179,8 @@ async function firefox() {
       'user_pref("app.update.disabledForTesting", true);', 'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
       ''].join('\n'));
     child = spawn(program, ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'],
-      { stdio: ['ignore', 'ignore', 'pipe'] });
+      // A newer Firefox starts on a page of its own, which it lets no one steer without this.
+      { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
     const url = await new Promise((done) => {
       createInterface({ input: child.stderr }).on('line', (line) => {
         const found = line.match(/WebDriver BiDi listening on (ws:\S+)/);
