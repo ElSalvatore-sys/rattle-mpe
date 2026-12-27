@@ -1082,9 +1082,11 @@ class Recorder:
     def command(self, step, crate):
         prove = self.its.prove
         self.folders |= {tuple(f) for f in self.its.closure(crate)}
-        now = snapshot(self.tree)
-        for path, it in now.items():
-            if it[0] == "folder" or self.before.get(path) == it: continue
+        for path in not_links(self.tree):  # a changed file takes a link's place, so no link is read
+            it = self.before.get(path)
+            if it and it[0] == "file":
+                with open(path, "rb") as f:
+                    if f.read() == it[1]: continue
             at = os.path.relpath(path, self.tree + "/rattle")
             owner = max((c for c in prove.CRATES if at.startswith(prove.CRATES[c][0] + "/")), key=lambda c: len(prove.CRATES[c][0]), default=None)
             in_logic = step == "logic" and any(at.startswith(f + "/") for _, f in prove.LOGIC + prove.X86_LOGIC)
@@ -1095,6 +1097,15 @@ class Recorder:
         self.found[row] = {"folders": self.folders, "unread": [p for p, read in self.edited.items() if not read], "lines": self.lines,
                            "texts": self.texts, "seconds": round(time.time() - self.start, 1)}
         self.reset()
+
+
+def not_links(folder):
+    """The files below it that aren't links. A link to a folder isn't followed."""
+    with os.scandir(folder) as its:
+        for it in its:
+            if it.is_symlink(): continue
+            if it.is_dir(): yield from not_links(it.path)
+            else: yield it.path
 
 
 def rows_file(kind, out): return f"{out}/proved/rows-{kind}.json"
