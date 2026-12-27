@@ -574,7 +574,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `xnu-12377.121.6`. **"Yes" says that the calls are
     covered, not that a theorem about the whole program applies to the file that was built**: the premises about the
     build and the link aren't met yet.
-    `named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+    `named_program_follows_at_main` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
     assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does
     (EAGAIN is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until
     such a host is defined, the theorem says nothing about a Mac for a program whose calls can fail.

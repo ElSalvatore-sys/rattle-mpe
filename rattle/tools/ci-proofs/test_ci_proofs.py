@@ -1174,6 +1174,39 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these")
 
+    def test_recheck_writes_no_moved_statement_unasked(self):
+        """A new row gets its hash, and a row with another hash is printed and stops the writing."""
+        ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
+import recheck
+found = {"new": ("3", "none"), "same": ("1", "none"), "other": ("2", "none")}
+print(recheck.rewritten({"new": "", "same": "1"}, found, False))
+print(recheck.rewritten({"other": "1"}, found, True))
+try: recheck.rewritten({"other": "1"}, found, False)
+except recheck.prove.Surprise: print("stopped")"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(said.splitlines(), ["{'new': '3', 'same': '1'}", "moved: other\t1 -> 2", "{'other': '2'}",
+                                             "moved: other\t1 -> 2", "stopped"])
+
+    def test_every_end_theorem_is_listed_and_has_a_row(self):
+        """`recheck` looks at the listed theorems' statements and no others. So a theorem of a whole program that our
+        documents name is in prove.py's THEOREMS and has a row, and so are the Mac's end theorems, what gives their premise
+        about calls and what shows that their premises hold together."""
+        named = {"mac_program_follows", "mac_fair_program_follows", "theorem_applies", "covered_keeps"}
+        for at in ("README.md", "rattle/docs/STATUS.md", "rattle/tools/arm64-port/M7/UNCHECKED.md"):
+            with open(f"{ci_proofs.REPO}/{at}") as f:
+                for quoted in re.findall(r"`([^`\n]*)`", f.read()):
+                    named |= set(re.findall(r"\b\w+(?:_follows?|_implements)(?:_at_main)?\b", quoted))
+        ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
+import recheck
+listed = {n for all in recheck.THEOREMS.values() for n in all}
+rows = {row.rsplit(".", 1)[-1] for row in recheck.rows_of("")}
+print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in rows))"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], input=" ".join(named), env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        self.assertEqual(said, "", "not in THEOREMS, or without a row in statements.tsv")
+
     def test_every_crate_that_ships_with_a_theorem_is_in_a_part(self):
         """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""
         ships = ci_proofs.shipped()

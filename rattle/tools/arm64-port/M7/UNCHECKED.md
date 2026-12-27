@@ -237,7 +237,7 @@ as `Behaves` says and there is room for its function. The theorem of the Darwin 
 are linked with them in `arm64/darwin/lemmas` (`*Whole.antt`) and those of `arm64/theorems` that rest on `Tabled.antt`: they
 speak of programs made by hand, with an earlier runtime, and no program that the compiler builds today is one of them.
 
-`named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+`named_program_follows_at_main` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
 assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
 is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
 is defined, the theorem says nothing about a Mac for a program whose calls can fail.
