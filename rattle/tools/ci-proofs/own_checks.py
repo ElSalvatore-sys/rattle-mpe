@@ -7,6 +7,7 @@ does. `antt-tests` runs AnTT's own `cargo test` on Linux, where all of its tests
 `hardware` also has three steps from here: AnTT gets its memory from the system by numbers of its own, and those for macOS are used only on a Mac; and what
 is assumed of the addresses of a thread's four functions can only be asked of a Mac's libSystem."""
 import json, os, re, shutil, sys, tempfile, time
+import unittest.mock
 import lemmas, one_step, original, trusted
 
 RATTLE = lemmas.RATTLE
@@ -106,8 +107,8 @@ def axioms_of(folder):
 
 def run_antt(result, name, words, cwd, see=None):
     """Runs one command with what it leaves in a cache of its own. Its text is printed, and is given to `see`."""
-    with tempfile.TemporaryDirectory() as cache:
-        os.environ["ANTT_CACHE_DIR"] = cache
+    # The variable goes again: the key of a row of wrong variants has the ANTT_ variables, and the ground job makes keys later.
+    with tempfile.TemporaryDirectory() as cache, unittest.mock.patch.dict(os.environ, {"ANTT_CACHE_DIR": cache}):
         start = time.time()
         code, text, usage = one_step.run(words, cwd)
         result.command(name, code, time.time() - start, usage)
