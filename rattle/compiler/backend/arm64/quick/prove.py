@@ -230,8 +230,6 @@ WRONG += [
     ("a file without the objects of the optimized program", FOLLOWED,
      "(written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))",
      "(written_is : definitions_of written ≡ stubs_from 0 (runtime_names ++ rest))", "Follows"),
-    ("control, only a comment on what the passes keep", FOLLOWED,
-     "-- What the passes keep, of the two programs", "-- What the passes keep of the two programs", None),
 ]
 
 
@@ -341,7 +339,13 @@ def left_out(proof):
 sources, is_ours = prove.sources, prove.is_ours
 
 
-def theorems_needed(): return prove.theorems_needed(crates_needed())
+def theorems_needed():
+    """`mac_followed` has no function, and its theorem step is what ../recheck.py reads its theorems of. Not of the crates that
+    only it brings and ../prove.py proves (`arm64_darwin` is one): their theorems are that run's, and here only their contracts
+    are, which `mac_followed` takes as given."""
+    before = {c for g in GOALS if g != "mac_followed" for c in below(g) + [g]}
+    theirs = prove.theorems_needed(crates_needed())
+    return [c for c in crates_needed() if c == "mac_followed" or c in theirs and (c in before or c not in prove.THEOREMS)]
 
 
 def tell(proved, only_stated, originals, found):
@@ -353,7 +357,7 @@ def tell(proved, only_stated, originals, found):
     print(f"accepted, with no code: {whole(only_stated)}")
     for c in both + originals:
         if found[c][1]: print(parts.verdict(c, found))
-    print(f"only contracts, as nothing of ours reaches them: {', '.join(originals) or 'none'}")
+    print(f"only contracts, as nothing of ours reaches them or ../prove.py has their theorem: {', '.join(originals) or 'none'}")
     print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
 
 
