@@ -18,6 +18,7 @@ def table(text):
 # In a built program, word for word.
 BUILT = table("""
 Entered entry_words goes_words again_words back_words
+Child child_words
 Invoking calls_words
 Launching page_words measure_words
 Library keep_words back_words
@@ -30,6 +31,8 @@ Remapping remap_words
 Setting name_words entry_words compare_words found_words digit_words
 Sizing limit_words count_words choose_words cap_words
 Sleeping wake_words wait_words
+SpawnCode pieces
+Spawning spawn_words
 Stacking sum_words page_words ask_words guard_words above_words top_words last_words
 Unmapping unmap_words
 """)
@@ -37,16 +40,14 @@ Unmapping unmap_words
 # Said of built programs, but the compiler writes other words today.
 STALE = table("""
 CallingOut out_words
-Child child_words
 Copying copying_words
-SpawnCode pieces
-Spawning spawn_words
 """)
 
 # The runtime of the programs that are made by hand in AnTT (Tabled, Correct, ...), which no compiler builds.
 HAND_MADE = table("""
 Failing telling_words
 Routed table_words empty_table_words
+SpawnInline pieces
 ShortCode wake_front unmap_front wait_front map_front
 Transferring front_words empty_front_words
 """)

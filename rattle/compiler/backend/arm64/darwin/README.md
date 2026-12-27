@@ -142,6 +142,10 @@ that `write` makes of them, any process that loads it and any kernel with `IsDar
 the process does only what the source allows: every state that its threads reach follows a state of the source
 (`FollowsSource`), from the entry point on.
 
+**A program that spawns has the start with 4128**, which is what the compiler writes for `main`'s limit (a program
+without threads keeps 4112 here). Its threads keep 16 bytes below their stacks, where a call to C notes something, so
+`main`'s stack starts 16 bytes above the pages that the start gives it, and those have to be at least 4144 bytes.
+
 **On macOS a spawn may also be refused because the system wouldn't close the guard**, the pages below the new thread's
 stack. A refused spawn is one that was refused a thread or memory, and here "a thread" includes this.
 
