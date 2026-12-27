@@ -85,7 +85,7 @@ wrong = {
     "start code with half the tables": (LX, "all_tables = 0xD2A20011", "all_tables = 0xD2A10011", "takes_all"),
     "start code that skips a word of the settings": (LX + " " + LT, "0xF8008211", "0xF8010211", "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
-    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 + kept_below_sp ≤", "process.stack.start + 2 ^ 24 + kept_below_sp ≤", "is_loaded"),
+    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 + kept_below_sp ≤", "process.stack.start + 2 ^ 24 + kept_below_sp ≤", "is_loaded_with"),
     "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", "filled_in",
         "`filled_in` says what the start's words are once filled, and the changed table fills another word"),
     "a stack without its return address": (LX, "0xF8000090", "0xF800008F", "calls"),

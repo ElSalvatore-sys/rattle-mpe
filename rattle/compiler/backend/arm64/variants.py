@@ -978,18 +978,15 @@ mod _ (source"""),
 MAC_FOLLOWS = "darwin/lemmas/MacFollows.antt"
 MAC_ASSUMED = "darwin/specs/MacAssumed.antt"
 ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
-ITEMS_LEMMA = "../codegen/lemmas/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
 IMAGE_WRITER = "../macho/image/src/lib.rt"
 TO_END = ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 END_ALONE = ["arm64_darwin contracts"]
 END_REFUSED = [
-    # A build whose start runs recipes although no static needs one: `items` needs that it runs none.
-    ("a Mac build that may run recipes with no static to fill in", "complete", TO_END, [
-        (ITEMS_WORDS, "pub no_fills : holes ≡ [] → ids ≡ []", "pub no_fills : holes ≡ [] → ids ≡ ids"),
-        (ITEMS_LEMMA, """      no_fills = λ empty.
-          none (no_holders (subst (λ (all : List Hole). AreHolders all holders) empty are_holders));""",
-         "      no_fills = λ _. refl;")]),
+    # That a build with no static to fill in runs no recipe (`no_fills`) was asked by `items` until the end theorem took
+    # programs with tables and holes. `mac_objects` still ensures it of a build, and no theorem above asks it, so a row
+    # that weakens it shows nothing. What the start runs is guarded below: "a start that doesn't run a recipe" (`start`)
+    # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
