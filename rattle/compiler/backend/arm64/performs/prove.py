@@ -1145,9 +1145,6 @@ WRONG = [
         "arm64_performs contracts"),
     ("MUL writes RDX before RAX is read", PRODUCTS, "other_factor = 0", "other_factor = 16", "arm64_performs contracts"),
     ("a divisor of 32 bits keeps 64", DIVISION, [(form("Division"), "three_registers 0xD3407C00 17 m 0", "three_registers 0xAA000000 17 31 m"),
-        (lemma("Products"), "from Arm64.Decode use Instr,",
-         "from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_orr\n"
-         "from Arm64.Decode use logic, orr, Instr,"),
         (lemma("Products"), "  sign_goes : (h d : ℕ)",
          "  pub keeps_goes : (d h : ℕ) → (d < 32) × (h < 32)\n"
          "      → HasWord image pc (three_registers 0xAA000000 d 31 h)\n"
@@ -1157,7 +1154,7 @@ WRONG = [
          "      goes (logic orr d 31 h) word (is_orr d 31 h (omega only small)) refl refl is_at is_aligned\n"
          "        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))\n"
          "\n"
-         "  sign_goes : (h d : ℕ)"), (lemma("Products"), "from Prim.Native.Nat use ℕ", "from Prim.Native.Nat use bit_or, ℕ"),
+         "  sign_goes : (h d : ℕ)"),
         (lemma("Division"), "clears_goes", "keeps_goes"),
         (lemma("Division"), "Lemmas.Integers use plain_op", "Lemmas.Integers use plain_op, reg_fits\nfrom native.Bits use zero-bit_or"),
         # The register's value as it is, so that only the upper half can differ.
