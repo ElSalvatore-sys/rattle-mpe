@@ -146,13 +146,13 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | --- | --- | --- |
 | the start's premises (`is_start`, `loaded_start`, `StartPremises`) | as the table above | as there |
 | the premises `source`, `layouts` | our compiler and linker | |
-| the premises `built`, `overflows`, `panics`, `rows`, `exit`, `reports`, `has`, `imports` (the linked program; `linked_but` and `stubs` are had from them) | our compiler and linker | no program is known to meet them |
+| the premises `built`, `overflows`, `panics`, `exit`, `reports`, `has`, `imports` (the linked program; `linked_but` and `stubs` are had from them) | our compiler and linker | no program is known to meet them |
 | the premise `safe` | the user's proof | |
 | the premise `prepared` (at the run's own `main`, given `fits`) | our compiler and linker | proved for `MacLayouts`' layouts: `built_threads_from_dyld` and `built_run_from_dyld` (`Bridged.antt`) take premises on the built program instead, which no program meets yet |
 | the premise `fits` | the reader, of the run's own `main` | NOT met |
 | the premises `word_at`, `is_image`, `none_outside`, `asks`, `calls` | the linker's image and `Chosen.antt` | not applied to a built program |
 | the premise `to_system` | `Reached.calls_reach`, from the program's import stubs | not applied; see `CallsReach` above |
-| the premise `rows` of the run | our compiler | not applied |
+| `rows` of the run of threads | the Mac host's table (`mac_rows`) | shown. Until 27 December it asked for Linux's row of `write`, false of the Mac host, so the theorem about a built program with threads said nothing of any run |
 | the premises `start`, `parts`, `is_wide`, `ram`, `size` and the run `g`, `r`, `is_run`, `has`, `formed`, `allowed` | the run itself, under Arm's model | the theorem is of every one |
 | the premises `start_is`, `same_ram`, `free_is_gone` | whoever takes a run: which run of the words is meant (from `main`'s registers and the process's memory) | met by choosing the run |
 | the premises `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
