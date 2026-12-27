@@ -9,13 +9,12 @@
 
 ghost { from Rattle.macho_image.specs.Guarded use IsGuarded };
 ghost { from RattleLemmas.Results use IsOk };
+ghost { use std.Bool as boolean };
 ghost { use Rattle.macho_image.specs.Guarded as spec };
 
 const DMB: u32 = 0xD503_3BBF;
 /// The words of a stub, in bytes.
 pub const STUB_BYTES: u64 = 36;
-/// `pthread_create` orders less than the three before it, which also need `DMB ISH` after the call.
-const MEMORY_STUBS: usize = 3;
 
 /// The word at `at`, lowest byte first. Zero past the end.
 fn word(text: &[u8], at: u64) -> u32
@@ -27,18 +26,31 @@ fn word(text: &[u8], at: u64) -> u32
     }
     let at = at as usize;
     u32::from(text[at])
-        | u32::from(text[at + 1]) << 8
-        | u32::from(text[at + 2]) << 16
-        | u32::from(text[at + 3]) << 24
+        + 256 * u32::from(text[at + 1])
+        + 65536 * u32::from(text[at + 2])
+        + 16_777_216 * u32::from(text[at + 3])
 }
 
-/// The low `bits` bits of `value`, as a number with a sign, times four: how far a branch goes, in bytes.
-fn distance(value: u32, bits: u32) -> u64
-    ensures { result ≡ spec.distance_of value bits }
+/// The sizes of the fields of branches: `1 << 26` for `B` and `BL`, `1 << 19` and `1 << 14` for the others.
+const WIDE: u64 = 67_108_864;
+const CONDITIONAL: u64 = 524_288;
+const BIT_TEST: u64 = 16_384;
+
+/// `value` modulo `size`, as a number with a sign, times four: how far a branch goes, in bytes.
+fn distance(value: u32, size: u64) -> u64
+    requires { (0 < size) × (size ≤ 4294967296) }
+    ensures { result ≡ spec.distance_of value size }
 {
-    let kept = u64::from(value) & ((1 << bits) - 1);
-    let sign = 1 << (bits - 1);
-    kept.wrapping_sub((kept & sign) << 1).wrapping_mul(4)
+    let kept = u64::from(value) % size;
+    if kept < size / 2 { 4 * kept } else { (4 * kept).wrapping_sub(4 * size) }
+}
+
+/// A number of 32 bits with its sign.
+fn signed(value: u32) -> u64
+    ensures { result ≡ spec.signed value }
+{
+    let value = u64::from(value);
+    if value < 2_147_483_648 { value } else { 0xFFFF_FFFF_0000_0000 + value }
 }
 
 fn is_b(w: u32) -> bool
@@ -80,13 +92,15 @@ fn is_brk(w: u32) -> bool
 
 /// Where the word at `at` branches to, if it is a direct branch: `B`, `BL`, `B.cond`, `CBZ`, `CBNZ`,
 /// `TBZ` or `TBNZ`.
-fn target(w: u32, at: u64) -> Option<u64> {
+fn target(w: u32, at: u64) -> Option<u64>
+    ensures { result ≡ boolean.cond (spec.goes w) (Some (spec.target_of w at)) None }
+{
     let far = if is_b(w) || is_bl(w) {
-        distance(w, 26)
+        distance(w, WIDE)
     } else if w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000 {
-        distance(w >> 5, 19)
+        distance(w >> 5, CONDITIONAL)
     } else if w & 0x7E00_0000 == 0x3600_0000 {
-        distance(w >> 5, 14)
+        distance(w >> 5, BIT_TEST)
     } else {
         return None;
     };
@@ -120,7 +134,7 @@ fn is_barred(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
         return false;
     }
     let w = word(text, at);
-    is_bl(w) && word(text, at - 4) == DMB && is_stub_start(stubs, at.wrapping_add(distance(w, 26)))
+    is_bl(w) && word(text, at - 4) == DMB && is_stub_start(stubs, at.wrapping_add(distance(w, WIDE)))
 }
 
 fn is_protected(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
@@ -153,11 +167,9 @@ fn after_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     if !is_barred(text, stubs, at) {
         return true;
     }
-    let to = at.wrapping_add(distance(word(text, at), 26));
-    let mut memory = false;
-    for index in 0..MEMORY_STUBS {
-        memory = memory || stubs[index] == to;
-    }
+    let to = at.wrapping_add(distance(word(text, at), WIDE));
+    // The first three map or unmap memory; `pthread_create` orders less.
+    let memory = stubs[0] == to || stubs[1] == to || stubs[2] == to;
     !memory || word(text, at.wrapping_add(4)) == DMB
 }
 
@@ -190,7 +202,7 @@ fn far_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
         && word(text, at.wrapping_add(8)) == 0x8B11_0210
         && word(text, at.wrapping_add(12)) == 0xD61F_0200
     {
-        let far = i64::from(word(text, at.wrapping_add(16)) as i32) as u64;
+        let far = signed(word(text, at.wrapping_add(16)));
         return !is_protected(text, stubs, at.wrapping_add(20).wrapping_add(far));
     }
     if w == 0x1000_00D0
@@ -199,7 +211,7 @@ fn far_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
         && word(text, at.wrapping_add(12)) == 0xF81F_8C90
         && word(text, at.wrapping_add(16)) == 0xD63F_0220
     {
-        let far = i64::from(word(text, at.wrapping_add(20)) as i32) as u64;
+        let far = signed(word(text, at.wrapping_add(20)));
         return !is_protected(text, stubs, at.wrapping_add(24).wrapping_add(far))
             && !is_protected(text, stubs, at.wrapping_add(24));
     }
@@ -241,10 +253,17 @@ pub enum Refused {
 pub fn check(text: &[u8], stubs: &[u64; 4]) -> Result<(), Refused>
     ensures { IsOk result → IsGuarded text.now stubs.now }
 {
-    for index in 0..4u8 {
-        if !stub_ok(text, stubs[usize::from(index)]) {
-            return Err(Refused::Stub(index));
-        }
+    if !stub_ok(text, stubs[0]) {
+        return Err(Refused::Stub(0));
+    }
+    if !stub_ok(text, stubs[1]) {
+        return Err(Refused::Stub(1));
+    }
+    if !stub_ok(text, stubs[2]) {
+        return Err(Refused::Stub(2));
+    }
+    if !stub_ok(text, stubs[3]) {
+        return Err(Refused::Stub(3));
     }
     let len = text.len() as u64;
     let mut at = 0;
@@ -263,6 +282,8 @@ pub fn check(text: &[u8], stubs: &[u64; 4]) -> Result<(), Refused>
 
 /// Whether `start`, the offset in the text where a definition other than the four stubs begins, is free
 /// to be jumped to.
-pub fn start_ok(text: &[u8], stubs: &[u64; 4], start: u64) -> bool {
+pub fn start_ok(text: &[u8], stubs: &[u64; 4], start: u64) -> bool
+    ensures { result ≡ boolean.not (spec.is_protected text.now stubs.now start) }
+{
     !is_protected(text, stubs, start)
 }

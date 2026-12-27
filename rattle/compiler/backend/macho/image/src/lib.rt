@@ -13,9 +13,13 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![never_panics]
 
+ghost { from Rattle.macho_image.specs.Guarded use IsChecked };
+ghost { use Rattle.macho_image.specs.Guarded as guarded };
 ghost { from Rattle.macho_image.specs.Image use IsLinked, names_of };
 ghost { from Rattle.macho_image.specs.Writing use AreImports, is_name };
 ghost { from RattleLemmas.Results use IfOk, IsOk };
+ghost { from RattleLemmas.Options use IfSome };
+ghost { from RattleLanguage.Options use all };
 
 mod commands;
 pub mod guard;
@@ -23,7 +27,7 @@ mod plan;
 pub mod sign;
 
 use link::{Layout, MACOS_PAGE_BYTES, Section};
-use object::{Contents, Field, Object, Runtime, Symbol};
+use object::{Contents, Definition, Field, Object, Runtime, Symbol};
 use plan::Plan;
 use pool::Pool;
 
@@ -95,7 +99,11 @@ pub fn write_guarded(
     calls: &[Symbol; 4],
     pool: &Pool,
 ) -> Result<(Vec<u8>, Result<(), Vec<u8>>), Error>
-    ensures { IfOk result (λ made. IsLinked objects.now (names_of imports.now) made.0) }
+    ensures {
+        IfOk result
+          (λ made. (linked : IsLinked objects.now (names_of imports.now) made.0)
+             × (IsOk made.1 → IsChecked objects.now linked.layout made.0 calls.now))
+    }
 {
     let (file, layout) = written(objects, imports, identifier, pool)?;
     let answer = guards(objects, &layout, file.as_slice(), calls);
@@ -110,7 +118,10 @@ fn written<'objects>(
     identifier: &[u8],
     pool: &Pool,
 ) -> Result<(Vec<u8>, Layout<'objects>), Error>
-    ensures { IfOk result (λ made. IsLinked objects.now (names_of imports.now) made.0) }
+    ensures {
+        IfOk result
+          (λ made. (linked : IsLinked objects.now (names_of imports.now) made.0) × (linked.layout ≡ made.1))
+    }
 {
     check_imports(imports)?;
     check_words(objects)?;
@@ -151,19 +162,37 @@ fn written<'objects>(
     Ok((file, layout))
 }
 
-/// Why the check of the text doesn't hold, in words.
-const NOT_A_BRANCH: &[u8] = b"a definition or a reference that isn't a call goes to a stub of mmap, munmap or pthread_create";
+const NOT_A_BRANCH: &[u8] =
+    b"a definition or a reference that isn't a call goes to a stub of mmap, munmap or pthread_create";
 
-fn guards(objects: &[Object], layout: &Layout<'_>, file: &[u8], calls: &[Symbol; 4]) -> Result<(), Vec<u8>> {
-    let start = layout.sizes().start(Section::Text);
-    let size = layout.sizes().size(Section::Text);
+const NOT_PLACED: &[u8] = b"a function of libSystem that orders memory has no stub";
+
+/// Why the check of the text doesn't hold, in words.
+#[partial]
+fn guards(
+    objects: &[Object],
+    layout: &Layout<'_>,
+    file: &[u8],
+    calls: &[Symbol; 4],
+) -> Result<(), Vec<u8>>
+    ensures { IsOk result → IsChecked objects.now layout.now file.now calls.now }
+{
+    let sizes = layout.sizes();
+    let start = sizes.start(Section::Text);
+    let size = sizes.size(Section::Text);
+    if start > file.len() as u64 || size > file.len() as u64 - start {
+        return Err(NOT_PLACED.to_vec());
+    }
     let text = &file[start as usize..(start + size) as usize];
-    let stubs = [
-        layout.address(calls[0]).wrapping_sub(start),
-        layout.address(calls[1]).wrapping_sub(start),
-        layout.address(calls[2]).wrapping_sub(start),
-        layout.address(calls[3]).wrapping_sub(start),
-    ];
+    let (Some(map), Some(unmap), Some(trap), Some(thread)) = (
+        place_of(layout, calls[0]),
+        place_of(layout, calls[1]),
+        place_of(layout, calls[2]),
+        place_of(layout, calls[3]),
+    ) else {
+        return Err(NOT_PLACED.to_vec());
+    };
+    let stubs = [map, unmap, trap, thread];
     match guard::check(text, &stubs) {
         Ok(()) => {}
         Err(guard::Refused::At(at)) => {
@@ -177,25 +206,100 @@ fn guards(objects: &[Object], layout: &Layout<'_>, file: &[u8], calls: &[Symbol;
         }
     }
     for object in objects {
-        for batch in object.batches() {
-            for definition in batch.definitions() {
-                let symbol = definition.symbol();
-                if !calls.contains(&symbol)
-                    && !guard::start_ok(text, &stubs, layout.address(symbol).wrapping_sub(start))
-                {
-                    return Err(NOT_A_BRANCH.to_vec());
-                }
-                for relocation in definition.contents().relocations() {
-                    if relocation.field() != Field::Branch26 && calls.contains(&relocation.target()) {
-                        return Err(NOT_A_BRANCH.to_vec());
-                    }
-                }
-            }
+        if !object_ok(text, &stubs, layout, calls, object) {
+            return Err(NOT_A_BRANCH.to_vec());
         }
     }
     Ok(())
 }
 
+/// The place in the text of what `symbol` names, if the program defines it. What isn't in the text gets a number past its
+/// end.
+fn place_of(layout: &Layout<'_>, symbol: Symbol) -> Option<u64>
+    ensures { IfSome result (λ place. place ≡ guarded.place_of layout.now symbol) }
+{
+    if !matches!(symbol, Symbol::Marker(_)) && !layout.defines(symbol) {
+        return None;
+    }
+    Some(layout.address(symbol).wrapping_sub(layout.sizes().start(Section::Text)))
+}
+
+/// Whether `symbol` is the function `call`.
+fn is_function_of(call: Symbol, symbol: Symbol) -> bool
+    ensures { result ≡ guarded.is_function_of call symbol }
+{
+    match (call, symbol) {
+        (Symbol::Function(a), Symbol::Function(b)) => a.to_bits() == b.to_bits(),
+        _ => false,
+    }
+}
+
+fn object_ok(text: &[u8], stubs: &[u64; 4], layout: &Layout<'_>, calls: &[Symbol; 4], object: &Object) -> bool
+    ensures { result ≡ true → guarded.object_ok text.now stubs.now layout.now calls.now object.now ≡ true }
+{
+    for batch in object.batches() {
+        if !definitions_ok(text, stubs, layout, calls, batch.definitions()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn definitions_ok(
+    text: &[u8],
+    stubs: &[u64; 4],
+    layout: &Layout<'_>,
+    calls: &[Symbol; 4],
+    definitions: &[Definition],
+) -> bool
+    ensures {
+        result ≡ true → all (guarded.definition_ok text.now stubs.now layout.now calls.now) definitions.now ≡ true
+    }
+{
+    for definition in definitions {
+        if !definition_ok(text, stubs, layout, calls, definition) {
+            return false;
+        }
+    }
+    true
+}
+
+fn definition_ok(
+    text: &[u8],
+    stubs: &[u64; 4],
+    layout: &Layout<'_>,
+    calls: &[Symbol; 4],
+    definition: &Definition,
+) -> bool
+    ensures { result ≡ true → guarded.definition_ok text.now stubs.now layout.now calls.now definition.now ≡ true }
+{
+    let symbol = definition.symbol();
+    let is_call = is_function_of(calls[0], symbol)
+        || is_function_of(calls[1], symbol)
+        || is_function_of(calls[2], symbol)
+        || is_function_of(calls[3], symbol);
+    if !is_call {
+        let Some(at) = place_of(layout, symbol) else {
+            return false;
+        };
+        if !guard::start_ok(text, stubs, at) {
+            return false;
+        }
+    }
+    for relocation in definition.contents().relocations() {
+        if !matches!(relocation.field(), Field::Branch26) {
+            let Some(to) = place_of(layout, relocation.target()) else {
+                return false;
+            };
+            if !guard::start_ok(text, stubs, to) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[partial]
 fn push_number(into: &mut Vec<u8>, number: u64) {
     if number >= 10 {
         push_number(into, number / 10);

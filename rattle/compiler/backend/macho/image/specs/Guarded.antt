@@ -15,9 +15,19 @@
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.specs.Internal.Sections use size_in, start_of
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.object.specs.Contents use relocations_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use Branch26, Function, relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.link.types use Text
+from RattleLanguage.Options use all
 from native.List use get_or, length
+from Rattle.core.specs.Sequences.Slice use between
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌, cond
-from std.List use List
+from std.List use List, [], map, ◌∷◌
 from std.Path use ◌≡◌
 
 abbrev pub word_of : (text : List ℕ) → (at : ℕ) → ℕ
@@ -26,12 +36,12 @@ word_of text at =
       (get_or text at 0 + 256 * get_or text (at + 1) 0 + 65536 * get_or text (at + 2) 0
         + 16777216 * get_or text (at + 3) 0)
 
--- The low `bits` bits of `value`, as a number with a sign, times four, modulo 2^64.
-abbrev pub distance_of : (value bits : ℕ) → ℕ
-distance_of value bits =
-    cond (ltb (value % 2 ^ bits) (2 ^ (bits - 1)))
-      (4 * (value % 2 ^ bits))
-      ((2 ^ 64 + 4 * (value % 2 ^ bits)) - 4 * 2 ^ bits)
+-- `value` modulo `size` (a power of two: the field of a branch), as a number with a sign, times four, modulo 2^64.
+abbrev pub distance_of : (value size : ℕ) → ℕ
+distance_of value size =
+    cond (ltb (value % size) (size / 2))
+      (4 * (value % size))
+      ((2 ^ 64 + 4 * (value % size)) - 4 * size)
 
 abbrev pub DMB : ℕ
 DMB = 0xD5033BBF
@@ -74,8 +84,8 @@ goes w = is_b w || is_bl w || is_conditional w || is_bit_test w
 
 abbrev pub target_of : (w at : ℕ) → ℕ
 target_of w at =
-    cond (is_b w || is_bl w) (plus at (distance_of w 26))
-      (cond (is_conditional w) (plus at (distance_of (w / 32) 19)) (plus at (distance_of (w / 32) 14)))
+    cond (is_b w || is_bl w) (plus at (distance_of w 67108864))
+      (cond (is_conditional w) (plus at (distance_of (w / 32) 524288)) (plus at (distance_of (w / 32) 16384)))
 
 -- ## Protected places
 
@@ -94,7 +104,7 @@ in_stubs stubs at =
 abbrev pub is_barred : (text stubs : List ℕ) → (at : ℕ) → Bool
 is_barred text stubs at =
     leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB
-      && is_stub_start stubs (plus at (distance_of (word_of text at) 26))
+      && is_stub_start stubs (plus at (distance_of (word_of text at) 67108864))
 
 abbrev pub is_protected : (text stubs : List ℕ) → (at : ℕ) → Bool
 is_protected text stubs at = in_stubs stubs at || is_barred text stubs at
@@ -110,7 +120,7 @@ branch_ok text stubs at =
 
 abbrev pub after_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 after_ok text stubs at =
-    let to = plus at (distance_of (word_of text at) 26) in
+    let to = plus at (distance_of (word_of text at) 67108864) in
     not (is_barred text stubs at)
       || not (eqb (get_or stubs 0 0) to || eqb (get_or stubs 1 0) to || eqb (get_or stubs 2 0) to)
       || eqb (word_of text (plus at 4)) DMB
@@ -165,3 +175,54 @@ word_ok text stubs at =
 pub record IsGuarded (text stubs : List ℕ) : Type 0 where
   pub stubs_are : (index : ℕ) → index < 4 → stub_ok text (get_or stubs index 0) ≡ true
   pub words_are : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → word_ok text stubs at ≡ true
+
+-- ## The linked program
+--
+-- What `write_guarded` says of the file that it wrote, with the layout that it wrote it with. `calls` are the symbols of
+-- the four stubs.
+
+abbrev pub text_of : (layout : Layout) → (file : Bytes) → Bytes
+text_of layout file =
+    between file (start_of layout.sizes Text) (start_of layout.sizes Text + size_in layout.sizes Text)
+
+-- A symbol's place in the text. What isn't in the text gets a number past its end.
+abbrev pub place_of : (layout : Layout) → (symbol : Symbol) → ℕ
+place_of layout symbol = minus (address_in layout symbol) (start_of layout.sizes Text)
+
+abbrev pub stubs_of : (layout : Layout) → (calls : List Symbol) → List ℕ
+stubs_of layout calls = map (place_of layout) calls
+
+-- Whether `symbol` is the function `call`.
+abbrev pub is_function_of : (call symbol : Symbol) → Bool
+is_function_of (Function a) (Function b) = eqb a b
+is_function_of _ _ = false
+
+abbrev pub is_call : (calls : List Symbol) → (symbol : Symbol) → Bool
+is_call [] _ = false
+is_call (call ∷ rest) symbol = is_function_of call symbol || is_call rest symbol
+
+abbrev pub is_branch_field : Field → Bool
+is_branch_field Branch26 = true
+is_branch_field _ = false
+
+abbrev pub is_branch26 : Relocation Symbol → Bool
+is_branch26 r = is_branch_field r.field
+
+-- A reference that isn't a `BL` or a `B` resolves to no protected place.
+abbrev pub reference_ok : (text stubs : List ℕ) → (layout : Layout) → Relocation Symbol → Bool
+reference_ok text stubs layout r =
+    is_branch26 r || not (is_protected text stubs (place_of layout r.target))
+
+-- A definition that isn't one of the four stubs begins at no protected place.
+abbrev pub definition_ok : (text stubs : List ℕ) → (layout : Layout) → (calls : List Symbol) → Definition → Bool
+definition_ok text stubs layout calls definition =
+    (is_call calls (symbol_of definition)
+      || not (is_protected text stubs (place_of layout (symbol_of definition))))
+    && all (reference_ok text stubs layout) (relocations_of definition.contents)
+
+abbrev pub object_ok : (text stubs : List ℕ) → (layout : Layout) → (calls : List Symbol) → Object → Bool
+object_ok text stubs layout calls object = all (definition_ok text stubs layout calls) object.definitions
+
+pub record IsChecked (objects : List Object) (layout : Layout) (file : Bytes) (calls : List Symbol) : Type 0 where
+  pub guarded : IsGuarded (text_of layout file) (stubs_of layout calls)
+  pub objects_are : all (object_ok (text_of layout file) (stubs_of layout calls) layout calls) objects ≡ true
