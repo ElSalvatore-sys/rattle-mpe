@@ -874,6 +874,22 @@ def wrong_limits(tree, proof):
 
 # The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
 # Each routine's proof names its words, so a row that changes a word changes the name too. What is refused is what the word does.
+# What the calls on a list of buffers are assumed to ask (`Listed.antt`), made wrong: the words that `find` reads.
+def listed_words(call, words, shifted=True):
+    """The edits of one call's line, and of the imports that a shifted word needs."""
+    old = {"writev": "find_vectored (false, at_cursor) word", "readv": "find_vectored (true, at_cursor) word", "sendmsg": "find_message false word"}
+    name = {"writev": "gathering", "readv": "scattering", "sendmsg": "sending"}[call]
+    line = [(f"find_listed {name} word = {old[call]}\n", f"find_listed {name} word = {words}\n")]
+    if not shifted: return line
+    return line + [("from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌", "from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌"),
+                   ("from std.Bool use Bool, false, true", "from std.Bool use Bool, cond, false, true"),
+                   ("from std.List use", "from native.Bool use eqb\nfrom std.List use")]
+
+
+def shifted_word(index, by):
+    return f"(λ i. cond (eqb i {index}) (word i + {by}) (word i))"
+
+
 WRONG_SYSTEM = [
     ("only a comment about a routine", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
     ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]"),
@@ -900,6 +916,13 @@ WRONG_SYSTEM = [
        "(there.image.program.base + 4)\n        (get_or (definitions_of objects) k default)\n")], "MacProgram"),
     ("a stub bound to the next name", "MacProgram",
      [("        (stub_for j (get_or called j name).now)\nstubs_in_process", "        (stub_for j (get_or called (j + 1) name).now)\nstubs_in_process")], "MacProgram"),
+    ("a `writev` of one buffer more than the program lists", "../specs/Listed", listed_words("writev", f"find_vectored (false, at_cursor) {shifted_word(2, 1)}"), "NamedListed"),
+    ("a `writev` of a list that is elsewhere", "../specs/Listed", listed_words("writev", f"find_vectored (false, at_cursor) {shifted_word(1, 16)}"), "NamedListed"),
+    ("a `readv` of one buffer more than the program lists", "../specs/Listed", listed_words("readv", f"find_vectored (true, at_cursor) {shifted_word(2, 1)}"), "NamedListed"),
+    ("a `readv` that stores by a list that is elsewhere", "../specs/Listed", listed_words("readv", f"find_vectored (true, at_cursor) {shifted_word(1, 16)}"), "NamedListed"),
+    ("a `sendmsg` whose header is read 8 bytes further on", "../specs/Listed", listed_words("sendmsg", f"find_message false {shifted_word(1, 8)}"), "NamedListed"),
+    ("a `sendmsg` that stores into the listed buffers", "../specs/Listed", listed_words("sendmsg", "find_message true word", False), "NamedListed"),
+    ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
 ]
 
 
