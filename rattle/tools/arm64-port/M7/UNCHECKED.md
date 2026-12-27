@@ -72,9 +72,9 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
 
 ## The calls that threads make (`CallsReach`)
 
-`arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
-from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, wait, wake and yield, and the mapping call,
-with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
+`arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all nine words that stand for a call of libSystem
+from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `write$NOCANCEL` (the report of a panic),
+the three of wait, wake and yield, and the mapping call, with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
 the build:
 
 - **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives eleven functions
@@ -93,7 +93,7 @@ the build:
   `MacLayouts`; `computes_none` only for a program with no C of its own.
 - `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
   `NamedLinked.named_stub` gives it for the stub of any C function of a linked program, and `CallPlaces.linked_calls_reach`
-  applies it to all eight, which the theorem about threads takes for a built program's words (`words_given.to_system`).
+  applies it to all nine, which the theorem about threads takes for a built program's words (`words_given.to_system`).
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
@@ -431,8 +431,13 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   the cell behind it is libSystem's: no allocation of the program, and no other thread's `errno`. So the store that is left
   out changes no value that a load of the program could read. Of the answer only the low half is taken (`gets_number`):
   the function returns an `int`.
-- `NamesApart` doesn't ask that `OSAtomicAdd32` has another address than the calls of `IsDarwin`. The lemma
-  `CallPlaces.linked_has_words`, which no theorem uses, takes it as a premise (`adds_apart`).
+- **The report of a panic has a word** (`to_report`): a thread goes on past `write$NOCANCEL` to descriptor 2, with the
+  bytes of the message on the trace and, after a failed call, EIO there while the registers hold -1. What the word rests
+  on is what `write`'s word rests on: that the count or -1 comes back and no other memory changes, and that the count is
+  at most the size asked, which is assumed of the answer in the word. That libSystem's `write$NOCANCEL` is such a call is
+  seen on macOS 26.7.2 and no promise; its row is Linux's `report` (`IsReporting`, `specs/Reporting.antt`). That the
+  descriptor is 2 comes from the safety of the source under the stricter kernel (`Strict.right_for`), as the room does.
+  The end theorem about threads takes no premise for it that it didn't take before.
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
