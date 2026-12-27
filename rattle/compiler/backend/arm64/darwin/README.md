@@ -215,8 +215,8 @@ for a large block: every other program is to look in `Sourced.antt`.
   for them on Linux too. Two things are asked in the second case: that the loaded program's statics don't clash
   (as the original's theorem asks), and that the stack is above the program. macOS puts it there, but where it didn't,
   the process would give up before `main`, and for a program with inputs we haven't proved what MIR says of that.
-- No tables are built at the start (`no_holes`), and the start code has no guard page: the compiled code compares with a
-  limit before it uses its stack.
+- The tables that statics point into are built by the start before `main`, on `main`'s own stack, and the pointers are
+  filled in then. The start code has no guard page: the compiled code compares with a limit before it uses its stack.
 
 `Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
 table in a loop that calls `add`, and returns 42. It makes no system call.
