@@ -24,13 +24,15 @@ from Rattle.arm64_order.specs.Lemmas.Stepped use
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Allowed, Code, History, SameBelow, State, and_next, at_first, begins, gave_before, gave_below, gave_here, giving, gives_here, memory_after, or_else, run, slot_here, slot_there, step, then, writes_here
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use
-    MoveKind, asks_then_hears, by_read, by_write, received_of, result_of_transfer, heard_at, says_move, says_nothing, joined_nothing, joined_twice, move_of, move_transfer, move_word, said_at, said_before,
+    MoveKind, heard_for, asks_then_hears, by_read, by_write, received_of, result_of_transfer, heard_at, says_move, says_nothing, joined_nothing, joined_twice, move_of, move_transfer, move_word, said_at, said_before,
     said_at_is, said_before_more, said_before_none, thread_says, turns_say, turns_say_more, turns_say_none
 from RattleDenotation.Platform use Event, replied, requested, map_refused, spawn_refused
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleThreads.Kernel use Transfer, bytes_in, in_ranges, request_for, sent_from
 from native.Bool use eqb, leb, ltb
 from native.Decide use dec_lt, ℕ_discrete
+from native.List use take
+from RattleIntegers.Integer use ℤ, pos, negsuc
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -149,6 +151,69 @@ of_heard word_at i label s memory = elim (heard_cases word_at label s) [
         → of_thread i (asks_then_hears label kind s memory) ≡ cond b (asks_then_hears label kind s memory) no_events
     two _ true is = rw is refl
     two _ false is = rw is refl
+
+-- ## The bytes that were written and read
+
+-- What a `write` to file `fd` wrote: the first `count` of the buffer that the request has, when the answer is that count. Nothing for a
+-- failed one, for another file, and for any call that isn't a transfer of one buffer out.
+abbrev pub written_by : (fd : ℕ) → (arguments : List ℕ) → (sent received : List (List ℕ)) → ℤ → List ℕ
+written_by fd [ file, _ ] [ bytes ] [] (pos count) = cond (eqb file fd) (take count bytes) []
+written_by _ _ _ _ _ = []
+
+-- What a `read` from file `fd` read: the first `count` of the buffer that the reply has.
+abbrev pub read_by_call : (fd : ℕ) → (arguments : List ℕ) → (sent received : List (List ℕ)) → ℤ → List ℕ
+read_by_call fd [ file, _ ] [] [ bytes ] (pos count) = cond (eqb file fd) (take count bytes) []
+read_by_call _ _ _ _ _ = []
+
+-- **What these events wrote to file `fd`**, one call after the other.
+abbrev pub written_to : (fd : ℕ) → List Event → List ℕ
+written_to _ [] = []
+written_to fd (replied _ exchange ∷ events) =
+    written_by fd exchange.request.arguments exchange.request.sent exchange.received exchange.result ++ written_to fd events
+written_to fd (requested _ _ ∷ events) = written_to fd events
+written_to fd (map_refused _ ∷ events) = written_to fd events
+written_to fd (spawn_refused _ ∷ events) = written_to fd events
+
+abbrev pub read_from : (fd : ℕ) → List Event → List ℕ
+read_from _ [] = []
+read_from fd (replied _ exchange ∷ events) =
+    read_by_call fd exchange.request.arguments exchange.request.sent exchange.received exchange.result ++ read_from fd events
+read_from fd (requested _ _ ∷ events) = read_from fd events
+read_from fd (map_refused _ ∷ events) = read_from fd events
+read_from fd (spawn_refused _ ∷ events) = read_from fd events
+
+bytes_nothing : (bytes : List ℕ) → bytes ++ [] ≡ bytes
+bytes_nothing [] = refl
+bytes_nothing (b ∷ rest) = ap (λ r. b ∷ r) (bytes_nothing rest)
+
+-- What a `write` of this thread is in the bytes written: the first `count` of its buffer, to the file it names, if it didn't fail.
+pub write_writes : (label : ℕ) (s : Registers) (memory : ℕ → ℕ) → eqb (moved_count s) (2 ^ 64 - 1) ≡ false
+    → written_to (s.x 0 % 2 ^ 64 % 2 ^ 32) (heard_for label (some by_write) s memory)
+      ≡ take (moved_count s) (bytes_in memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
+write_writes label s memory fine =
+    let fd = s.x 0 % 2 ^ 64 % 2 ^ 32 in
+    let count = moved_count s in
+    let bytes = bytes_in memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64) in
+    let answered : result_of_transfer s ≡ pos count =
+      ap (λ b. cond b (negsuc (moved_error s - 1)) (pos count)) fine in
+    let ours : eqb fd fd ≡ true = grind only in
+    ap (λ r. written_by fd [ fd, s.x 2 % 2 ^ 64 ] [ bytes ] [] r ++ []) answered
+    ∙ ap (λ b. cond b (take count bytes) [] ++ []) ours
+    ∙ bytes_nothing (take count bytes)
+
+-- A call says what its word's kind says of it, which computes.
+pub heard_is : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers) (memory : ℕ → ℕ)
+    → heard_at word_at label s memory ≡ heard_for label (move_of (word_at s.pc)) s memory
+heard_is word_at label s memory = go (move_of (word_at s.pc)) refl
+  where
+    go : (o : Option MoveKind) → move_of (word_at s.pc) ≡ o → heard_at word_at label s memory ≡ heard_for label o s memory
+    go none is = says_nothing word_at label s memory (word_at s.pc) refl is
+    go (some kind) is = sym (says_move word_at label s memory kind (word_of_move (word_at s.pc) kind is))
+
+pub upto_same : (one other : ℕ → List Event) → ((n : ℕ) → one n ≡ other n) → (count : ℕ) → upto one count ≡ upto other count
+upto_same _ _ _ zero = refl
+upto_same one other same (suc count) =
+    ap (λ events. events ++ one count) (upto_same one other same count) ∙ ap (λ events. upto other count ++ events) (same count)
 
 -- ## What the two kinds of call load
 
