@@ -391,7 +391,7 @@ NS = "lemmas/NamedServing.antt"
 wrong |= {
     # A program that may start threads and map pages is taken for one that may not ask.
     "a program of threads with no routines for them": (NS,
-        "asks = false }) (inl o)", "asks = true }) (inl o)", "serves"),
+        "one_thread asks = allows asks false", "one_thread asks = allows true false", "has_named_stubs"),
     # MIR's `read` is said to be what the table's `write` allows.
     "a read taken for a write": (NS,
         'by_row "read" operands values (meaning reading)', 'by_row "read" operands values (meaning writing)', "by_reading"),
@@ -543,8 +543,8 @@ wrong["an overflow trap that isn't the runtime's"] = (NM4, ("(Symbol.Runtime Ove
     ("(Symbol.Runtime Overflow))\n          udf", "first_bytes udf [ udf ])"), "overflow_traps")
 wrong["a panic trap that breaks"] = (NM4, ("(Symbol.Runtime Panic)) 0\n", "first_bytes 0 [])"),
     ("(Symbol.Runtime Panic)) brk\n", "first_bytes brk [])"), "panic_traps")
-wrong["a call's entry at a function of the program"] = (NM4, "≡ some (Symbol.Runtime (call_named (codes name)))\n              entry_of name =",
-    "≡ some (Symbol.Function 0)\n              entry_of name =", "entry_of")
+wrong["a call's entry at a function of the program"] = (NM4, "≡ some (Symbol.Runtime (call_named (codes name)))\n            entry_of name =",
+    "≡ some (Symbol.Function 0)\n            entry_of name =", "entry_of")
 controls["the room above the program by the facts in another order"] = (NM4, ("omega only (it.is_above, it.has_room, it.is_low)",),
     ("omega only (it.is_low, it.has_room, it.is_above)",))
 # accepted: another proof of the same bound, so that the file is checked again and nothing is refused
@@ -571,7 +571,7 @@ wrong["layouts that tell the kernel of no thread"] = (ML,
     ('          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) place.threads (size_ok place) (fits_at place choices.tables.copies) has_tables choices.tables.copies\n\n',
      '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) place.threads (size_ok place) (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
      '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) place.threads (size_ok place) (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
-     '                          (noted_at arguments variables place.floor) (main_end place)\n                          place.threads (size_ok place) (fits_at place choices.tables.copies)\n                          has_tables choices.tables.copies)\n',
+     '                            (noted_at arguments variables place.floor) (main_end place)\n                            place.threads (size_ok place) (fits_at place choices.tables.copies)\n                            has_tables choices.tables.copies)\n',
      '              Placed.told can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) place.threads\n                (size_ok place)\n\n',
      '              Placed.is_finished can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) place.threads\n                (size_ok place) (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
      '              Placed.told_is_prepared can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) place.threads\n                (size_ok place) (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
@@ -583,7 +583,7 @@ wrong["layouts that tell the kernel of no thread"] = (ML,
     ('          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) 0 omega (fits_at place choices.tables.copies) has_tables choices.tables.copies\n\n',
      '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) 0 omega (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
      '          (given_at arguments variables place.floor) (noted_at arguments variables place.floor)\n          (main_end place) 0 omega (fits_at place choices.tables.copies) has_tables choices.tables.copies\n          (place.size - 32)\n',
-     '                          (noted_at arguments variables place.floor) (main_end place)\n                          0 omega (fits_at place choices.tables.copies)\n                          has_tables choices.tables.copies)\n',
+     '                            (noted_at arguments variables place.floor) (main_end place)\n                            0 omega (fits_at place choices.tables.copies)\n                            has_tables choices.tables.copies)\n',
      '              Placed.told can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) 0\n                omega\n\n',
      '              Placed.is_finished can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) 0\n                omega (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
      '              Placed.told_is_prepared can the_image (given_at arguments variables place.floor)\n                (noted_at arguments variables place.floor) (main_end place) 0\n                omega (fits_at place choices.tables.copies) has_tables\n                choices.tables.copies (place.size - 32)\n',
