@@ -4,14 +4,14 @@
 another function that the proofs ask about. That none does is assumed of macOS (`GuardedAlone`).
 
 The names are read from the specs, so that what is asked here is what is assumed: `guarded_texts` and `spoken_texts` in
-lemmas/System.antt, and the runtime's table of functions, which is proved to be that of macOS (NamedRows.antt). Three more
+specs/Spoken.antt, and the runtime's table of functions, which is proved to be that of macOS (NamedRows.antt). Three more
 names of the assumption are places of the model's own inside functions, which libSystem doesn't export, so no Mac can be
 asked about them. One of them is guarded, `mapping_place`, in `_kernelrpc_mach_vm_map_trap`: what can be shown of it is
 that no listed function begins among that function's instructions, up to its `ret`. `--also NAME` adds a name, to see the test fail: `--also __mprotect`."""
 import ctypes, os, re, sys
 
 BACKEND = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
-LIST = f"{BACKEND}/arm64/darwin/lemmas/System.antt"
+LIST = f"{BACKEND}/arm64/darwin/specs/Spoken.antt"
 ROWS = f"{BACKEND}/runtime/specs/NamedRows.antt"
 
 

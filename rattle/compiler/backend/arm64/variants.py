@@ -987,9 +987,9 @@ END_REFUSED = [
         (ITEMS_LEMMA, """      no_fills = λ empty.
           none (no_holders (subst (λ (all : List Hole). AreHolders all holders) empty are_holders));""",
          "      no_fills = λ _. refl;")]),
-    ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts"], [
+    ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
-    ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts"], [
+    ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
     ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
         (MAC_FOLLOWS, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
@@ -1006,9 +1006,9 @@ END_REFUSED = [
 END_CONTROLS = [
     ("control, only a comment in the words of what a Mac build holds", TO_END, [
         (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
-    ("control, only a comment on the check of the table space", ["mac_objects contracts"], [
+    ("control, only a comment on the check of the table space", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "/// The theorem about the program's start is of the default space", "/// The theorem about the program's start holds for the default space")]),
-    ("control, only a comment on the check of the code's size", ["macho_image contracts"], [
+    ("control, only a comment on the check of the code's size", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "/// Whether every branch in a text section", "/// Whether each branch in a text section")]),
     ("control, only a comment on what one build gives", END_ALONE, [
         (MAC_FOLLOWS, "-- ## One build gives all the premises", "-- ## One build gives every premise")]),
