@@ -968,3 +968,50 @@ mod _ (source"""),
            known.contents.ensures.value, known.relocations-relocations.ensures.value,
            known.all_reach.ensures.value, known.if-all_reach.is)))""")]),
 ]
+
+
+# About the end theorem (`mac_program_follows`, `darwin/lemmas/MacFollows.antt`): each premise or clause that is dropped or
+# weakened has to be refused at the claim that needs it, and has a control in the same file.
+MAC_FOLLOWS = "darwin/lemmas/MacFollows.antt"
+MAC_ASSUMED = "darwin/specs/MacAssumed.antt"
+ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
+ITEMS_LEMMA = "../codegen/lemmas/Objects.antt"
+MAC_BUILD = "../build/mac/src/lib.rt"
+IMAGE_WRITER = "../macho/image/src/lib.rt"
+TO_END = ["codegen contracts", "mac_objects contracts", "arm64_darwin contracts"]
+END_ALONE = ["arm64_darwin contracts"]
+END_REFUSED = [
+    # A build whose start runs recipes although no static needs one: `items` needs that it runs none.
+    ("a Mac build that may run recipes with no static to fill in", "complete", TO_END, [
+        (ITEMS_WORDS, "pub no_fills : holes ≡ [] → ids ≡ []", "pub no_fills : holes ≡ [] → ids ≡ ids"),
+        (ITEMS_LEMMA, """      no_fills = λ empty.
+          none (no_holders (subst (λ (all : List Hole). AreHolders all holders) empty are_holders));""",
+         "      no_fills = λ _. refl;")]),
+    ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts"], [
+        (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
+    ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts"], [
+        (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
+    ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
+        (MAC_FOLLOWS, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
+    ("a main stack that may be in the first page", "readable_is_low", END_ALONE, [
+        (MAC_ASSUMED, "pub stack_is_above_first_page : 4096 ≤ process.stack.start",
+         "pub stack_is_above_first_page : 0 ≤ process.stack.start")]),
+    ("a file that leaves out the page of dyld's table", "image_is_there", END_ALONE, [
+        (MAC_FOLLOWS, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
+         "|| false)")]),
+    ("a link that leaves out the first stub", "items", END_ALONE, [
+        (MAC_FOLLOWS, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
+         "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
+]
+END_CONTROLS = [
+    ("control, only a comment in the words of what a Mac build holds", TO_END, [
+        (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
+    ("control, only a comment on the check of the table space", ["mac_objects contracts"], [
+        (MAC_BUILD, "/// The theorem about the program's start is of the default space", "/// The theorem about the program's start holds for the default space")]),
+    ("control, only a comment on the check of the code's size", ["macho_image contracts"], [
+        (IMAGE_WRITER, "/// Whether every branch in a text section", "/// Whether each branch in a text section")]),
+    ("control, only a comment on what one build gives", END_ALONE, [
+        (MAC_FOLLOWS, "-- ## One build gives all the premises", "-- ## One build gives every premise")]),
+    ("control, only a comment on where dyld puts the stack", END_ALONE, [
+        (MAC_ASSUMED, "-- dyld's main stack is above the first page.", "-- The main stack that dyld gives is above the first page.")]),
+]

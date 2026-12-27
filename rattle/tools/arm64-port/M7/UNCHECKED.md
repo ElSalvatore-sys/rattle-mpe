@@ -309,3 +309,7 @@ Assumed of `dyld` (`MacAssumed.file_off_stack`, `mac_program_follows`): the main
 that it maps from the file. That includes the page after the program, which `dyld` fills with libSystem's addresses: the
 argument of the record is the file's items, pointers, cache and thread locals, **and that page** (since 27 December; the
 approved text had the page left out, and then nothing said that the start's pushes don't hit the table).
+
+`mac_program_follows` has a premise on where `dyld` put the program (27 December): its end, and the page after it, are at
+or below 2^46 (`program_is_low`, beside `loaded`; before, a field of `MacAssumed`). Seen on macOS 26.7.2, not proved of
+macOS.
