@@ -416,9 +416,18 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 
 ## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
 
-- **Assumed of the run of the words, in both halves (finite and endless): nobody jumps into the middle of the `spawn`
-  routine.** That is `to_call` (a thread at the stub of `pthread_create` came from the BL of `spawn`) and `to_link`
-  (a thread at that BL came from the `DMB ISH` before it). True of the code that is linked, proved of no run.
+- **The theorem assumes two things of our own code, of the run of the words, in both halves (finite and endless).**
+  Both say that nobody jumps in between a `DMB ISH` and a call of libSystem, or back in after the call:
+  - **The start of a thread (`spawn`):** `to_call` (a thread at the stub of `pthread_create` came from the BL of
+    `spawn`) and `to_link` (a thread at that BL came from the `DMB ISH` before it).
+  - **The calls that map or unmap memory** (`mmap`, `munmap`, the mapping call): `is_fenced_before` and
+    `is_fenced_after`, two fields of the premise `has : HasEvents` (`order/lemmas/OfRun.antt`). Between each access of a
+    thread and such a call of the same thread, earlier or later, the run has a full barrier.
+
+  The words as linked have these barriers (`ThreadBarriers`, and `spawn_barred` in `MacFollows.antt`). What isn't shown
+  is that each run goes through them: no theorem and no check of the image shows that no direct branch, indirect branch
+  or return leads in between. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has` for the
+  guard's schedules, and the theorem doesn't use it to get `has`.
 - A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
   call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
   join reads memory written before that. That the thread is gone isn't said.

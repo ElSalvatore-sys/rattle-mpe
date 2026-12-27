@@ -345,8 +345,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750). It takes
     the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
-    that nobody jumps into the middle of the `spawn` routine is assumed of the run of the words, in both halves (`to_call`,
-    `to_link`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
+    the theorem assumes of our own code, of the run of the words and in both halves, that each run goes through the barriers
+    around the runtime's calls: at the start of a thread (`to_call`, `to_link`), and before and after `mmap`, `munmap` and
+    the mapping call (`is_fenced_before` and `is_fenced_after` in the premise `HasEvents`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
     failed call, so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
     that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
@@ -401,7 +402,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
       `order` from the words as linked). `order`'s premise on a run (`IsCompiled.calls` in [`Fenced.antt`](../compiler/backend/arm64/order/lemmas/Fenced.antt)) is
       asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
-      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). Accepted with stored
+      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). `mac_threads_follow` doesn't get its events
+      from that: it takes `HasEvents` as a premise, whose `is_fenced_before` and `is_fenced_after` assume of the run that
+      there is a barrier on both sides of each such call. Accepted with stored
       results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
