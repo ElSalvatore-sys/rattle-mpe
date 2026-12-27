@@ -77,14 +77,18 @@ from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`,
 with their arguments and the room below SP (`Strict.antt`). What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/lemmas/System.antt`). `dyld` gives ten functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives eleven functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
-  M1, all ten names; macOS 26.7.1 on the M1, with its Python 3.9). **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
+  M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9). **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
   about.
+- **Assumed of macOS: the kernel is asked for nothing at the first instruction of `OSAtomicAdd32`** (`IsNowhere.shows_nothing`
+  with `adds_zero`, `arm64/darwin/specs/MacAssumed.antt`; `MacQuiet`, which only the theorem about threads takes). On macOS
+  26.7.2 the function is `LDADDL`, `ADD`, `RET`: no `SVC`. That is what this macOS does and no promise; `guarded_alone.py`
+  reads its instructions up to the `RET`, so that an update that puts an `SVC` or a branch there is seen.
 - `StandApart` follows from it (`BuiltApart.stand_apart`). `outside` and `computes_none` are proved for the images of
   `MacLayouts`; `computes_none` only for a program with no C of its own.
 - `ImportStub` of each word: `BuiltStubs.antt` proves it of a linked program for the four of a thread's start and end.
