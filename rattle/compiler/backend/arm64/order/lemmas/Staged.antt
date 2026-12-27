@@ -27,14 +27,14 @@ from Rattle.arm64_order.specs.Lemmas.Threads use History, SameBelow
 from Rattle.arm64_order.specs.Lemmas.Needs use
     Needs, Reaches, Spot, TakesFrom, LoadsInto, by_address, by_branch, by_size, by_value, felt, kept, loaded, place_of,
     leaves, stored_at
-from Rattle.arm64_order.specs.Lemmas.Needed use needs_later
+from Rattle.arm64_order.specs.Lemmas.Needed use NeedsIt, needs_later
 from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, size_in
 from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, HasWordsDependencies
 from Rattle.arm64_order.specs.Lemmas.OfRun use got
 from native.Decide use ℕ_discrete, dec_le, dec_lt
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.Option use some
+from std.Option use Option, some
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -691,6 +691,35 @@ mod _ (limit : ℕ) (g : Graph) (is_endless : g.size ≡ endless) (stage : Stage
               | no not ↦ (λ _. thread_out x not, λ _. kind_out x not)
             ]
 
+-- **A stage with more steps has all of one with fewer**: each event that isn't a first value, and each that a load of it reads
+-- from. Those are of both with what `g` has of them.
+mod _ (limit : ℕ) (g : Graph) (is_endless : g.size ≡ endless) (ram : (address : ℕ) → ℕ) (one two : Stage g)
+    (more : (u : ℕ) → one.steps u ≤ two.steps u) where
+  pub stage_keeps : (x : ℕ) → ¬ (g.kind x ≡ initial) → Of limit g is_endless one ram x → Of limit g is_endless two ram x
+  stage_keeps x other it =
+      let done : g.slot x < one.steps (g.thread x) = elim it.1 [ | inl first ↦ absurd (other first) | inr it ↦ it ] in
+      let further : g.slot x < two.steps (g.thread x) =
+        let up = more (g.thread x) in omega only (done, up) in
+      (two.within x other further, inr further)
+
+  pub stage_keeps_source : (l : ℕ) → Loads g l → Of limit g is_endless one ram l
+      → Of limit g is_endless two ram (g.source l)
+  stage_keeps_source l loads it =
+      let other : ¬ (g.kind l ≡ initial) =
+        λ first. elim loads.1 [
+          | inl is ↦ grind only (first, is)
+          | inr rest ↦ elim rest [ | inl is ↦ grind only (first, is) | inr is ↦ grind only (first, is) ]
+        ] in
+      let there = stage_keeps l other it in
+      let done : g.slot l < two.steps (g.thread l) =
+        elim there.1 [ | inl first ↦ absurd (other first) | inr it ↦ it ] in
+      let found = two.sources l loads there.0 done in
+      (found.0,
+        elim (is (g.kind (g.source l)) initial) [
+          | yes first ↦ inl first
+          | no rest ↦ inr (found.1 rest)
+        ])
+
 -- ## The run over it
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
@@ -949,6 +978,59 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     is_fenced_after = λ t call n a ran under calls touched. has.is_fenced_after t call n a ran.0 under calls touched;
   }
 
+-- ## The words' dependencies of a run that may go on for ever
+--
+-- `HasWordsDependencies` asks this of a run with a decision of which of its slots are there. None of what `ByWords` says uses
+-- it, and for a run that goes on for ever there is none to give. So it is said again here without one, and
+-- `by_words_same` shows that the two say the same wherever there is one.
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    {spawns : Registers → Option ℕ} (has : HasEvents (arm64 word_at) start parts g r first spawns) where
+  abbrev pub run_gives : (thread : ℕ) → History
+  run_gives = gave (arm64 word_at) start parts g r
+
+  -- The load reads the thread's own store.
+  abbrev pub RunReadsOwn : (thread store load : ℕ) → Type 0
+  RunReadsOwn t k l =
+      (a : ℕ) × ((code (arm64 word_at) start parts).reads t l (run_gives t) a ≡ true)
+      × (r.store t (parts.number t k) a ≡ g.source (r.load t (parts.number t l) a))
+
+  pub record RunByWords (load store : ℕ) : Type 0 where
+    pub thread : ℕ
+    pub from : ℕ
+    pub to : ℕ
+    pub loaded : ℕ
+    pub stored : ℕ
+    pub is_there : There (arm64 word_at) start parts g r is_run first has thread to
+    pub does_store : r.stores_too thread (parts.number thread to) ≡ true
+    pub is_plain : (code (arm64 word_at) start parts).is_atomic thread to (run_gives thread) ≡ false
+    pub does_read : (code (arm64 word_at) start parts).reads thread from (run_gives thread) loaded ≡ true
+    pub does_cover : (code (arm64 word_at) start parts).covers thread to (run_gives thread) stored ≡ true
+    pub is_load : r.load thread (parts.number thread from) loaded ≡ load
+    pub is_store : r.store thread (parts.number thread to) stored ≡ store
+    pub needs : NeedsIt word_at start parts run_gives RunReadsOwn thread from to
+    pub no_call : (n : ℕ) → parts.number thread from < n → n ≤ parts.number thread to
+        → (arm64 word_at).calls (r.before thread n) ≡ false
+
+  abbrev pub RunHasDependencies : Type 0
+  RunHasDependencies = (load store : ℕ) → RunByWords load store → g.depends load store ≡ true
+
+  pub by_words_same : (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j))
+      (load store : ℕ)
+      → (ByWords word_at start parts g r is_run first has is_known load store → RunByWords load store)
+        × (RunByWords load store → ByWords word_at start parts g r is_run first has is_known load store)
+  by_words_same is_known load store =
+      (λ it. record {
+        thread = it.thread; from = it.from; to = it.to; loaded = it.loaded; stored = it.stored; is_there = it.is_there;
+        does_store = it.does_store; is_plain = it.is_plain; does_read = it.does_read; does_cover = it.does_cover;
+        is_load = it.is_load; is_store = it.is_store; needs = it.needs; no_call = it.no_call;
+      },
+      λ it. record {
+        thread = it.thread; from = it.from; to = it.to; loaded = it.loaded; stored = it.stored; is_there = it.is_there;
+        does_store = it.does_store; is_plain = it.is_plain; does_read = it.does_read; does_cover = it.does_cover;
+        is_load = it.is_load; is_store = it.is_store; needs = it.needs; no_call = it.no_call;
+      })
+
 -- ## What the words make a store depend on
 --
 -- A step past the stage may be given other values than before, but nothing that is asked of a step of the stage looks there.
@@ -1018,7 +1100,7 @@ mod _ (parts : Parts) (t : ℕ) (word word' : ℕ → ℕ) (keeps keeps' : (stor
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
     (stage : Stage g) (ram : (address : ℕ) → ℕ) (r : Run (arm64 word_at) start parts g)
     (is_run : IsRun (arm64 word_at) start parts g r) (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
-    (formed : IsFormed g) (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run ram has t j)) where
+    (formed : IsFormed g) where
   abbrev pub small : Graph
   small = the_graph word_at start parts g is_endless stage ram r is_run has formed
 
@@ -1030,17 +1112,6 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
   abbrev pub small_has : HasEvents (arm64 word_at) start parts small small_run ram (spawns_at word_at)
   small_has = staged_has word_at start parts g is_endless stage ram r is_run has formed
-
-  pub small_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts small small_run small_is_run ram small_has t j)
-  small_known t j =
-      elim (is_known t j) [
-        | yes it ↦
-            elim (dec_lt (parts.number t j) (stage.steps (suc t))) [
-              | yes done ↦ yes (it.0, (it.1, done))
-              | no not_yet ↦ no λ there. not_yet there.1.1
-            ]
-        | no not ↦ no λ there. not (there.0, there.1.0)
-      ]
 
   abbrev old_gives : (thread : ℕ) → History
   old_gives = gave (arm64 word_at) start parts g r
@@ -1100,9 +1171,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       ap (λ s. does_order ((arm64 word_at).does s)) (state_alike t last (parts.number t j) ran low under)
 
   -- **The stage's graph has its words' dependencies** where the whole one has.
-  pub small_depends : HasWordsDependencies word_at start parts g r is_run ram has is_known
-      → HasWordsDependencies word_at start parts small small_run small_is_run ram small_has small_known
-  small_depends deps load store it =
+  pub small_depends : RunHasDependencies word_at start parts g r is_run ram has
+      → (known : (t j : ℕ) → Dec (There (arm64 word_at) start parts small small_run small_is_run ram small_has t j))
+      → HasWordsDependencies word_at start parts small small_run small_is_run ram small_has known
+  small_depends deps known load store it =
       let t = it.thread in
       let last : ℕ = parts.number t it.to in
       let ran = it.is_there.1.0 in
