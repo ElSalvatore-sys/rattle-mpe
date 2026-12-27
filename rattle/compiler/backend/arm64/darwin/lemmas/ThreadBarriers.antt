@@ -1,18 +1,34 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- **The two barriers around the start of a thread are in the routine's words.** `pthread_create_starts` in `order` orders a `DMB ISH`
--- of the caller's before the call with every `DMB ISH` of the new thread. So what the parent did comes before what the new thread does
--- only if the parent has one right before the call, and the new thread one before anything else. A program that has `spawn_itself`'s
--- words has both. That no jump leads in between a barrier and what follows it is asked of a run, not shown here, and no run of threads
--- uses this yet.
+-- **The barriers around the calls of the runtime's words that `order` asks for.**
+--
+-- Around a call that `is_memory_call` counts (`mmap`, the mapping trap, `munmap`) stands `DMB ISH; BL; DMB ISH`: `IsCalled`, which
+-- is the form that `Fenced` asks of such a call. `spawn_itself` has three of them: the `mmap`, the `munmap` of a start that failed,
+-- and the `munmap` with which a thread ends. `map_pages` and `unmap_pages` have one each. So `HasEvents` can hold of a run that
+-- starts a thread, ends one and maps pages.
+--
+-- Around the start of a thread, `pthread_create_starts` in `order` orders a `DMB ISH` of the caller's before the call with every
+-- `DMB ISH` of the new thread. So what the parent did comes before what the new thread does only if the parent has one right
+-- before the call, and the new thread one before anything else.
+--
+-- That no jump leads in between a barrier and what follows it is asked of a run, not shown here.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from Arm64.Decode use decode, richer
+use Arm64.Richer
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌^◌
+from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call
+from Rattle.arm64_order.specs.Lemmas.Fenced use IsCalled
 from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
+from Rattle.arm64_darwin.specs.Lemmas.Mapping use map_words
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
 from Rattle.arm64_darwin.specs.Lemmas.Spawning use spawn_words
 from Rattle.arm64_processor.specs.Chip use HasWord
 from RattleFunction.Processor use Image
-from std.Path use refl, subst, ◌≡◌
+from std.Bool use true, false, false≢true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- `DMB ISH` is word 68, and word 69 is the call of `pthread_create` (`reaches` in `Spawns.antt`).
 pub barrier_before_create : (image : Image) (base : ℕ) → HasRoutine image base spawn_words
@@ -25,3 +41,66 @@ pub barrier_first : (image : Image) (base : ℕ) → HasRoutine image (base + 4 
 barrier_first image base code =
     let same : base + 4 * 88 + 4 * 0 ≡ base + 4 * 88 = omega only tt in
     subst (λ at. HasWord image at 0xD5033BBF) same (code 0 (omega only) refl)
+
+-- `DMB ISH` on both sides of the word `at`, counted in words from `base`.
+abbrev pub IsBetween : (image : Image) (base at : ℕ) → Type 0
+IsBetween image base at =
+    HasWord image (base + 4 * at) 0xD5033BBF × HasWord image (base + 4 * at + 8) 0xD5033BBF
+
+between : (image : Image) (base at after : ℕ) → after ≡ at + 2 → HasWord image (base + 4 * at) 0xD5033BBF
+    → HasWord image (base + 4 * after) 0xD5033BBF → IsBetween image base at
+between image base at after is before behind =
+    let same : base + 4 * after ≡ base + 4 * at + 8 = omega only is in
+    (before, subst (λ place. HasWord image place 0xD5033BBF) same behind)
+
+-- `mmap` is word 39 of `spawn_itself`.
+pub barriers_at_mmap : (image : Image) (base : ℕ) → HasRoutine image base spawn_words → IsBetween image base 38
+barriers_at_mmap image base code = between image base 38 40 refl (code 38 (omega only) refl) (code 40 (omega only) refl)
+
+-- The `munmap` of a start that failed is word 76.
+pub barriers_at_giving_back : (image : Image) (base : ℕ) → HasRoutine image base spawn_words → IsBetween image base 75
+barriers_at_giving_back image base code = between image base 75 77 refl (code 75 (omega only) refl) (code 77 (omega only) refl)
+
+-- The `munmap` of a thread's end is word 40 of the new thread's routine, which begins at word 88.
+pub barriers_at_end : (image : Image) (base : ℕ) → HasRoutine image (base + 4 * 88) child_words
+    → IsBetween image (base + 4 * 88) 39
+barriers_at_end image base code =
+    between image (base + 4 * 88) 39 41 refl (code 39 (omega only) refl) (code 41 (omega only) refl)
+
+-- The mapping trap is word 23 of `map_pages`.
+pub barriers_at_map : (image : Image) (base : ℕ) → HasRoutine image base map_words → IsBetween image base 22
+barriers_at_map image base code = between image base 22 24 refl (code 22 (omega only) refl) (code 24 (omega only) refl)
+
+-- `munmap` is word 29 of `unmap_pages`.
+pub barriers_at_unmap : (image : Image) (base : ℕ) → HasRoutine image base unmap_words → IsBetween image base 28
+barriers_at_unmap image base code = between image base 28 30 refl (code 28 (omega only) refl) (code 30 (omega only) refl)
+
+-- **So the call has the form**, with the `BL` as the linker filled it in, wherever the reader's choice of words puts no stand-in for a
+-- call on the three words (as in `SpawnWords`).
+mod _ (word_at : (address : ℕ) → ℕ) (image : Image)
+    (is_image : (address word : ℕ) → HasWord image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)) where
+  image_word : (address word : ℕ) → HasWord image address word → is_for_call (word_at address) ≡ false → word_at address ≡ word
+  image_word address word has not_call =
+      elim (is_image address word has) [
+      | inl same ↦ same
+      | inr call ↦ absurd (false≢true (sym not_call ∙ call))
+      ]
+
+  pub called : (base at link to : ℕ) → IsBetween image base at → HasWord image (base + 4 * at + 4) link
+      → link < 2 ^ 32 → decode link ≡ some (richer (Richer.call to))
+      → base + 4 * at + 12 < 2 ^ 47
+      → is_for_call (word_at (base + 4 * at)) ≡ false
+      → is_for_call (word_at (base + 4 * at + 4)) ≡ false
+      → is_for_call (word_at (base + 4 * at + 8)) ≡ false
+      → IsCalled word_at (base + 4 * at)
+  called base at link to (before, behind) link_is is_small is_call low one two three =
+      let word : word_at (base + 4 * at + 4) ≡ link = image_word _ _ link_is two in
+      record {
+        is_low = low;
+        has_barrier = image_word _ _ before one;
+        is_word = subst (λ w. w < 2 ^ 32) (sym word) is_small;
+        offset = to;
+        is_call = ap decode word ∙ is_call;
+        has_other = image_word _ _ behind three;
+      }
