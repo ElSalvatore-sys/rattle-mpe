@@ -111,12 +111,12 @@ The latest check, of 2026-12-25, covers the baseline, Quick and O3 generators to
 ### Compared with the original
 
 **On proofs, the original is still ahead.** Anthropic's Rattle proves the way from source to a running program on x86-64 Linux.
-We have that for two small programs on a Mac so far, built with a compiler that isn't the shipped one. The first goal is to match the original.
+We have that for two small hand-made programs on a Mac so far, none that the compiler builds, with a compiler that isn't the shipped one. The first goal is to match the original.
 
 | What is proved | The original, on x86-64 Linux | Rattle MPE, on ARM64 macOS |
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
-| The machine code does what the source says | Yes | Two small programs |
+| The machine code does what the source says | Yes | Two small hand-made programs, none that the compiler builds |
 | Quick and O3 | Yes | Each function, not whole programs |
 | Threads | Yes, with x86's order of memory | Not yet. ARM64 may reorder more, so it needs a proof of its own |
 | Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library, which is one more step to describe |

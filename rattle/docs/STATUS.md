@@ -129,7 +129,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   `built_threads_from_mac_launch`, the theorem for programs with threads, has its stubs from premises on the linked program and
   on macOS. No program is known to meet them.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
-  baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
+  baseline. Native O3, and the Quick that it falls back to, have the proved
+  encoders with or without `--proved-quick`. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
   **A known fault in the release of 23 December,** which has the older encoder: it writes no barrier after a compare-exchange that fails. By Arm's
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
@@ -391,7 +392,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       Four of the 45 wrong variants above are about this: three are refused at the claim, and one only shows that the premise about the
       system is used. Two more, about `Chosen.antt` and macOS's own steps (`Silent.antt`), are refused at the claim too.
     - [ ] **Gap: atomics in C.** The runtime's C code uses them, such as `threads.c`. The C compiler chooses the words, and no theorem of ours covers them.
-    - **An exception, by name: the older encoder.** `--compact`, `--quick-arm64` and O3 without `--proved-quick` use it. It writes the barrier after
+    - **An exception, by name: the older encoder.** `--compact`, `--quick-arm64` and the `--m6-...` options use it. It writes the barrier after
       every compare-exchange, which a test checks, but nothing is proved about it.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
       show only that the proof uses a premise, and 35 show nothing. AnTT alone refused them, with stored results, on copies of the files. The
@@ -527,8 +528,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does
     (EAGAIN is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until
     such a host is defined, the theorem says nothing about a Mac for a program whose calls can fail.
-    **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
-    from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
+    **What is proved of a whole program there is about programs made by hand in the proofs**, with an earlier runtime: their start code
+    and routines aren't the ones that the compiler writes, and no program that the compiler builds today is one of them. So it is with
+    `program_follows`, the theorems of the programs below, `getpid()`'s among them, and the theorems of `arm64/theorems` that rest on
+    `Tabled.antt`. By `program_follows`, the process of such a linked program does only what its source allows,
+    from the file's entry point on, if the source itself allows no fault. Its functions are what our baseline generator compiles, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
     environment and a thread local that is aligned to more than 4 KiB are outside. `threaded_program_follows` says it of a small program that is linked with the routines for pages and
     threads, and `threaded_program_runs` that a file, a process and a system exist that meet every premise. That program starts no
@@ -537,7 +541,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - **With threads it's no claim about a Mac yet.** The model lets threads see each other's stores in the order that x86 promises, and an ARM64
       processor promises less (M7.4).
     - **Of calls to C, only one is covered**, `getpid()`, in a program of its own.
-    - **The compiler doesn't write its programs this way yet.** The programs of the compiler that we ship start and make their system calls through the runtime's C code.
+    - **The compiler doesn't write its programs this way.** It writes the start and the routines from the runtime in Rattle
+      (`runtime/src/macos_arm64.rt`), and links `shim.c` and `threads.c` only into a program that names one of their functions.
+      The `_call_c` of these proofs has a reserve of 4112 bytes where the one written today has 4128, and the `spawn` of
+      `SpawnCode.antt` is not the one written today either. Theorems that are to speak of built programs are M7.5's and M7.8's.
     - **How large a new thread's stack in libSystem is isn't said.** The proof assumes that it has room for the few calls that our routine makes there. C on a thread needs
       more. Next, our routine is to ask for a size with `pthread_attr_setstacksize`, so that the size is something we give and
       not something we assume.
@@ -581,14 +588,29 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and fallback paths preserve behavior.
     **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
     program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
-    so where the verified program is safe, as a verified one is, and as one thread sees it. The specializing pass
-    (`specialized`) isn't checked for ARM64.
-    **Instruction selection.** Each function that Quick or O3 compiles has its generator's theorem, as in M7.2. Those theorems
-    have premises about hidden fields of library types (M7.8).
+    so where the verified program is safe, as a verified one is. What it says of the passes is over the machine with
+    threads; what it says of the code that a generator wrote for a function is about one thread that runs it, which is the
+    form that the original's theorem about threads takes of each function.
+    **Instruction selection.** Each function that Quick or O3 compiles has its generator's theorem, as in M7.2.
     **Fallback.** Each function gets O3's, Quick's or the baseline's code, in that order. A build that fails is made again with
     fewer optimizations, as for Linux. The statement about the objects holds for whichever try succeeded; which one that was is
-    only printed, and no test in CI makes a try fail.
-    Accepted with a store of earlier results, on our Mac, not from nothing.
+    only printed. No small program is known to make a try fail, so a test does it with `RATTLE_TEST_ONLY_FAILED_TRIES=1`, `2`
+    or `3`, which counts that many of the first tries as failed and says so in a note. It only takes optimizations away.
+    The case `o3` of [`prove.sh`](../tests/rattle-mac/prove.sh) checks that the program that is then made has its verdict and
+    runs as before, and that `--no-fallback`, or no try left, gives no program; CI's `arm64-darwin` runs it.
+    Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027) on `8fcff14c9`, by the
+    full check. What came after it was accepted with a store of earlier results.
+    **Premises that nobody has met on ARM64.** The theorems of the compiler's crates, `mac_objects`' own among them, have
+    premises about hidden fields of the compiler's own library types: how the private fields of a `Vec` or a `HashMap` are
+    read, and proofs that this agrees with what the type owns. They are about the compiler, so they are the same for every
+    program that it builds. Each is proved in the theorem of the crate that owns the type (in that run the library's were
+    checked for `aarch64-macos`, but for the modules that are listed as unproved, and the compiler's others
+    for x86-64, from the same sources), and nobody has put these parts
+    together on ARM64 yet (M7.8).
+    **Left out.** Quick's own build of a program, the one that specializes it (`specializing`, `specialized`, `backend`): none
+    of the three is checked for ARM64, and a verdict for a Mac takes `--baseline` or `-O3` only, so Quick is in a proved Mac
+    build only where O3 declines a function. The `-O3` verdict doesn't use `specialized`; its specialized copies are
+    `mir_optimizer`'s.
     Open: that `arm64_implements` applies to the objects, as its statement takes Linux's table of calls, and so the way from the
     functions' code to the process of a whole Mac program; the order that other threads see (M7.4); and the file, the runtime's
     routines in C and the claim about the start, as in M7.5 and M7.6.
@@ -602,7 +624,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.8 — End-to-end proof.** Compose these results from the exact MIR accepted
     by the verifier to the linked bytes and their execution. State the trusted assumptions
     and identify which backends the theorem covers.
-    [Two small programs](../compiler/backend/arm64/darwin/README.md) are proved whole, with our baseline generator
+    [Two small programs made by hand](../compiler/backend/arm64/darwin/README.md) are proved whole, with our baseline generator
     and roscopeco's encoder:
     from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
     No Mac file that `rattle-prove` builds is covered: `link_macho_executable`, which has no theorem, writes it, and not
@@ -617,8 +639,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     original proves of it for an executable [isn't shown for ARM64](../compiler/backend/arm64/README.md#what-isnt-shown).
     In all, [17 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only. Of the passes over
     MIR, `specialized` is one of them, and `inlined`, `recurred`, `pruned`, `one_thread` and `rewrite_theory` are checked in part.
-    Open too: the theorems of the compiler's crates have premises about hidden fields of library types, which a verdict of the compiler
-    would supply. None is made for ARM64. And those theorems are about the sources as for `x86_64-linux`, while the compiler for Macs is
+    Open too: the theorems of the compiler's crates, `mac_objects`' among them, have premises about hidden fields of the
+    compiler's own library types. Each is proved in its owner's theorem, and a verdict of the compiler would put them together.
+    None is made for ARM64. The original makes it on Linux: its filegroup `//compiler:verdicts` holds the compiler
+    (`//compiler/cli/rattle:rattle`), and its README gives `bazel test //compiler:proved //compiler:verdicts` for the
+    compiler's proofs. `rattle_verdict_test` itself is tagged manual and the original's public repository has no CI
+    configuration, so whether the original's own CI runs it isn't known. The compiler's theorems
+    are also about the sources as for `x86_64-linux`, while the compiler for Macs is
     built [for `aarch64-macos`](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
 
 ### Before calling the Apple Silicon port complete

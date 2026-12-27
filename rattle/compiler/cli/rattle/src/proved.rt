@@ -105,10 +105,10 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
     disk::write(arguments.output, &file)
 }
 
-/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source. With --baseline, `mac_objects`: the objects
-/// that it hands to the writer hold the verified crates, and the baseline generator writes the code. With -O3,
-/// `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's, Quick's or the baseline's code, in that
-/// order. A failure is tried again with less, as `Config::give_up` says, like a build for Linux. With no `--native-object`
+/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source. With --baseline, `mac_objects`: the baseline
+/// generator writes the code. With -O3, `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's,
+/// Quick's or the baseline's code, in that order. The theorems of both say what the objects that they return hold. No contract
+/// connects those objects to the file: the writer drops unused stubs, adds one and writes them. A failure is tried again with less, as `Config::give_up` says, like a build for Linux. With no `--native-object`
 /// the writer is `macho_image`, which proves what the file holds; no theorem says yet that the process does as the MIR says,
 /// so that is trusted.
 #[never_panics]
@@ -175,25 +175,31 @@ fn optimized_objects(
     let profile = Worker::profile_of(&workers);
     let mut backends = Chosen::several(workers);
     let mut retries = Vec::new();
+    let fails = test_only_failed_tries();
     let (outcome, before) = loop {
         let before = counts_of(&backends);
         let Some(optimizer) = config.optimizer_mut() else {
             return Err(String::from("error: -O3 has no MIR optimizer"));
         };
-        let outcome = mac_optimized::optimized_mac_objects(
-            verdict.crates(),
-            hints,
-            verdict.main(),
-            verdict.limits(),
-            sizes,
-            matches!(optimizer.scope, Scope::WholeProgram),
-            optimizer.rewrites,
-            &mut optimizer.removes_atomics,
-            &profile,
-            &mut backends,
-            covered,
-            pool,
-        );
+        let outcome = if retries.len() < fails {
+            // For a test: this try counts as failed without being made. Any error will do here, and the notes show this one.
+            Err(BuildError::NoNamedCalls)
+        } else {
+            mac_optimized::optimized_mac_objects(
+                verdict.crates(),
+                hints,
+                verdict.main(),
+                verdict.limits(),
+                sizes,
+                matches!(optimizer.scope, Scope::WholeProgram),
+                optimizer.rewrites,
+                &mut optimizer.removes_atomics,
+                &profile,
+                &mut backends,
+                covered,
+                pool,
+            )
+        };
         match outcome {
             Ok(it) => break (Ok(it), before),
             Err(error) => match config.give_up(&error) {
@@ -218,6 +224,23 @@ fn optimized_objects(
         }
     }
     Ok(outcome.map(|it| it.objects))
+}
+
+/// Only for tests (tests/rattle-mac/prove.sh, case `o3`): no small program makes a try of a Mac's -O3 build fail. With
+/// RATTLE_TEST_ONLY_FAILED_TRIES=1, 2 or 3 in the environment, that many of the first tries count as failed, so that the
+/// build is made again with fewer optimizations. It only takes optimizations away: the objects that a later try
+/// returns come from the same checked function, with the same contract. A note says so in each such build.
+#[never_panics]
+#[unconfined]
+fn test_only_failed_tries() -> usize {
+    let tries = match std::env::var("RATTLE_TEST_ONLY_FAILED_TRIES").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        Ok("3") => 3,
+        _ => return 0,
+    };
+    let _ = disk::note("test: RATTLE_TEST_ONLY_FAILED_TRIES is set, so the first tries count as failed");
+    tries
 }
 
 #[never_panics]
