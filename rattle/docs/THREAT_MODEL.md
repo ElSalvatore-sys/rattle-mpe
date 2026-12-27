@@ -52,6 +52,14 @@ The theorems about ARM64 programs with threads ([what isn't checked](../tools/ar
 
 The old text didn't say this of a thread that loads and stores nothing before it starts another. That let the model have runs that no machine has: a thread reads a value that only a later thread writes, and that later thread is started only because the value was read.
 
+### Assumed of the processor and macOS: dependencies across a call (the ARM64 port)
+
+A premise about the run that the model is asked of (`HasCrossingDependencies` in `compiler/backend/arm64/order/lemmas/Crossing.antt`). No theorem takes it yet.
+
+- **Old:** a dependency from a load to a later store was recorded only where no call that maps or unmaps lies between them, since the program has a barrier on each side of such a call.
+- **New:** also, where what the load gives decides a branch, an address or a size, with no such call between the load and that, the load comes before every later store of the thread, the kernel's own included.
+- **Why:** a run may have jumped past the barriers, and the model then let a thread read a value that another thread writes only because of what the first did later. [What isn't checked](../tools/arm64-port/M7/UNCHECKED.md) has the reasons and what is assumed of the kernel.
+
 ## With foreign code
 
 Each foreign function's contract becomes an axiom, and one false axiom voids every guarantee, including memory safety. Verifying a program prints these axioms and writes them to `NAME.verdict.axioms`, which is where to look after an up-to-date rebuild. You should read them carefully since [a clause can assume more than it appears to](THREAT_MODEL_DETAILS.md#with-foreign-code). These programs are only verified down to MIR, so we also trust the backend's handling of them, the linker, libc and everything else in the executable.

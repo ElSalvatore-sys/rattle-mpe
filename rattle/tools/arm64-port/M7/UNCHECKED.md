@@ -88,6 +88,34 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
   a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
   because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.
 
+## Assumed of the processor and of macOS: dependencies across a call (added 28 December)
+
+`HasCrossingDependencies` in `arm64/order/lemmas/Crossing.antt`, asked of the graph beside `HasWordsDependencies`. No theorem takes it
+yet: the one that no run jumps past our barriers will.
+
+- **Old:** the graph has a dependency from a load to a later plain store of its thread where the words carry it there, and no call that
+  maps or unmaps lies between the two (`ByWords`). Across such a call the program's barriers order them.
+- **New:** also, where what the load gives decides the way that the thread takes, an address or a size, with no such call between the load
+  and that, the graph has a dependency from the load to every store of the thread from there on: the program's and the kernel's own,
+  plain or atomic. Nothing that a call computes carries a dependency, and a stored value none but as before.
+- **Why it had to change:** a run that jumps into the stub of the mapping call, past its `DMB ISH`, had no order from the load that sent
+  it there to what it stores afterwards. So a second thread could store the stub's address only because it saw that store, the kernel's
+  own included, and the first thread could load it and jump there: no run in turns has it, and Arm forbids it. An address does the same
+  as a branch: a load decides where a store goes, and the thread reads that place back and jumps by what it finds.
+- **Why it's true of the processor:** Arm's `ctrl; [Exp & W]` and `addr; [Exp & M]; po; [Exp & W]` (`aarch64hwreqs.cat`, `dob`) hold for
+  every store later in program order, whatever stands between.
+- **Assumed of the kernel's own stores:** the exception entry is later in program order on the same thread, and a thread that moves to
+  another core does so under the kernel's locks.
+- **Assumed of a new page's zeros,** which may have been written beforehand on another core: nobody *sees* them at the new address before
+  the way or the address is settled, since the page table's entry that shows them is written after that. Nothing is said of when the bytes
+  were written.
+- **Assumed of a size** that a call takes from a register, for which Arm has no rule: the kernel branches on it, or forms addresses from
+  it, before it stores. The same is assumed of the address of a call that touches no byte.
+- **A compare-exchange** that finds another value may store nothing, and `Needs` doesn't follow that. Nothing more is assumed for it: the
+  word after `CASAL` is `DMB ISHLD`, which orders every earlier load before all that is later.
+- **A run that keeps its barriers stays allowed** (`fenced_call_allowed` in `order/lemmas/Example.antt`), and so do runs in turns, whose
+  graphs have every dependency. That without the order it is refused is what `never_from_nothing` and `circle_with_one` there show.
+
 ## The calls that threads make (`CallsReach`)
 
 `arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem
