@@ -227,3 +227,12 @@ calls is macOS's in it.
 | Target | the fix is an `aarch64_macos` target through the backend's proofs, which rewrite the target to `x86_64` in many places (237 by roscopeco's count). Not done |
 | Loader | nothing `linux_loader` says is false of macOS's data, but the claim it makes about the start is proved for Linux's start. On a Mac a reader has to trust the start, which this verdict doesn't cover: a `macos_loader` of its own isn't written |
 | Executable | the theorem is about MIR. The executable comes from the runtime and, per function, from the baseline generator or, with `-O3`, from O3, Quick or the baseline |
+
+## The end form: the config comes from the run (`Bridged.built_run_from_mac_launch`, `built_threads_from_mac_launch`)
+
+- The config's stack size is what this run's start stored. Nothing ties it to the answers of `getrlimit` and `sysconf`.
+- It is from 16384 to 2^40. It isn't said to be a multiple of the page: the start doesn't round, and nothing is assumed of macOS
+  for that.
+- Running out of stack is an allowed end of the source, so the theorems don't promise that a program has enough stack.
+- `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
+  aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.
