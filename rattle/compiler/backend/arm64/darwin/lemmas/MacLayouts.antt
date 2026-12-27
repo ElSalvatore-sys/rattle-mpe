@@ -11,7 +11,7 @@ from Prim.Native.Nat use suc, zero
 from Rattle.arm64_darwin.specs.Lemmas.Placed use with_size
 from Rattle.arm64_darwin.specs.Lemmas.Start use told_ram
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use bounds_range
-from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use each_at
+from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use each_at, each_fails
 from Rattle.object.types use FirstLocal
 from RattleInstances.Behavior use as_loaded
 from Rattle.assembler.specs.Machine use stored
@@ -24,7 +24,8 @@ from Rattle.runtime_theory.specs.Lemmas.Starting use AreStarted
 from RattleThreads.Loaded use
     IsLoaded
 from RattleThreads.Build use
-    in_slots, locals_in
+    in_region, in_slots, locals_in, setting_of
+from RattleThreads.Proofs.Guards use lowered_is, past_is_sum
 from RattleThreads.Buffers use
     Holds
 from RattleThreads.Stubs use
@@ -94,7 +95,7 @@ from RattleBehavior.Behavior use
 from RattleDenotation.Operations use
     call
 from RattleFunction.Agreement use
-    Encodes, has_byte
+    Encodes, has_byte, is_outside_mir
 from RattleFunction.Cache use
     no_updates
 from RattleFunction.Function use
@@ -744,6 +745,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                   mapped_size (asked_or (space_at place).stack_size asked)
                       (locals_size (linked_of (there_at place)))
                     - 16384;
+              -- What a new thread keeps below its stack comes out of its region too.
+              least_region_size = it.least_region_size + cond spawns 16 0;
             }
 
         -- Where the items are, at every place.
@@ -1166,8 +1169,16 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               let it =
                 is_laid_out (there_at place) (space_at place) (symbol_at place) (kernel_at place)
                   source (is_space_at place) in
+              let shared =
+                build_of (there_at place) (space_at place) (symbol_at place) (kernel_at place)
+                  source in
               record {
-                has_locals = it.has_locals;
+                has_locals =
+                    (it.has_locals.0, it.has_locals.1.0,
+                      omega only (it.has_locals.1.1,
+                        past_is_sum (build_at place) (build_at place).host.below
+                          (build_at place).locals_size,
+                        past_is_sum shared shared.host.below shared.locals_size));
                 has_align = it.has_align;
                 locals_fit = it.locals_fit;
                 locals_are_apart = it.locals_are_apart;
@@ -1295,9 +1306,18 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
             → IsLoaded
                 (build_of (there_at place) (space_at place) (symbol_at place) (kernel_at place) source)
                 region statics tables ram
+            -- What a thread keeps below its stack is, for `main`, real stack that the original's build does not name.
+            → ((address : ℕ)
+              → (region.stack.start - (build_at place).host.below ≤ address)
+                × (address < region.stack.start)
+              → ((build_at place).host.is_loaded_writable address ≡ true)
+                × (is_outside_mir (setting_of (build_at place) region) address
+                    || any (has_byte address) statics
+                  ≡ false)
+                × (in_slots (build_at place) address ≡ false))
             → IsLoaded (build_at place) region statics tables ram
         unfolding fits_at
-        loaded_at place it = record {
+        loaded_at place it extras = record {
           has_bytes = it.has_bytes;
           has_image = it.has_image;
           has_cache = it.has_cache;
@@ -1324,15 +1344,50 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                     rw fixed loaded));
           is_region = record {
             has_stack = it.is_region.has_stack;
-            has_room = it.is_region.has_room;
+            has_room =
+                let ours = lowered_is (build_at place) (build_at place).host.below
+                    (range region.stack.start
+                      (region.stack.size + (build_at place).locals_size)) in
+                omega only (it.is_region.has_room, ours);
             has_locals = it.is_region.has_locals;
             has_first_local = it.is_region.has_first_local;
             are_apart = it.is_region.are_apart;
           };
           main_has_region = λ address inside.
-              let had = it.main_has_region address inside in
-              (written_is_loaded place address had.0, had.1);
-          slots_are_empty = it.slots_are_empty;
+              let shared =
+                build_of (there_at place) (space_at place) (symbol_at place) (kernel_at place)
+                  source in
+              by_test (in_region shared region address)
+                (λ old.
+                  let had = it.main_has_region address old in
+                  (written_is_loaded place address had.0, had.1))
+                λ outside.
+                  let lowered = lowered_is (build_at place) (build_at place).host.below
+                      (range region.stack.start (region.stack.size + 1)) in
+                  let free =
+                    extras address (grind_qf only (inside, outside, lowered)) in
+                  (free.1, free.2.0);
+          slots_are_empty = λ address inside.
+              let had = it.slots_are_empty address inside in
+              let shared =
+                build_of (there_at place) (space_at place) (symbol_at place) (kernel_at place)
+                  source in
+              (had.0,
+                by_test (in_region (build_at place) region address
+                    || any (has_byte address) statics)
+                  (λ now.
+                    by_test (in_region shared region address)
+                      (λ old. absurd (grind_qf only (old, had.1)))
+                      λ outside.
+                        by_test (any (has_byte address) statics)
+                          (λ found. absurd (grind_qf only (found, had.1)))
+                          λ missing.
+                            let lowered = lowered_is (build_at place) (build_at place).host.below
+                                (range region.stack.start (region.stack.size + 1)) in
+                            let free = extras address
+                                (grind_qf only (now, missing, outside, lowered)) in
+                            absurd (grind_qf only (inside, free.2.1)))
+                  λ not_now. not_now);
           main_locals_are_zero = it.main_locals_are_zero;
         }
 
@@ -1895,6 +1950,66 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                         is_in_item there (λ _. true) (owns_slots there address inside) refl in
                       grind_qf only (in_item))
                     (λ address inside. grind_qf only (inside)))
+                  λ address below.
+                    let is_start : here.stack.start ≡ place.floor - place.size + 16 =
+                      omega only (places) in
+                    let copies = choices.tables.copies in
+                    let wider =
+                      Placed.is_space can (given_image place copies)
+                        (given_at arguments variables place.floor)
+                        (noted_at arguments variables place.floor) (main_end place) place.threads
+                        (size_ok place) (fits_at place copies) has_tables copies (place.size - 16)
+                        (omega only (place.is_stack.is_above, place.is_stack.has_room), omega only) in
+                    let bounds : (place.floor - place.size ≤ address)
+                        × (address < place.floor - place.size + 16) =
+                      omega only (below, is_start, places) in
+                    let absent : is_present there address ≡ false =
+                      wider.is_apart address
+                        (grind_qf only (bounds, place.is_stack.has_room)) in
+                    let in_pages : in_range (pages_at place) address ≡ true =
+                      grind_qf only (bounds, place.is_stack.has_room) in
+                    let not_static =
+                      each_fails (IsResident there) (has_byte address)
+                        (λ block resident.
+                          let never : ¬ (has_byte address block ≡ true) = λ has.
+                            let present : is_present there address ≡ true =
+                              elim resident [
+                                | inl ours ↦
+                                    let in_item =
+                                      is_in_item there (λ _. true)
+                                        (item_owns there ours address has) refl in
+                                    grind_qf only (in_item)
+                                | inr strings ↦ grind_qf only (has, strings.is_inside)
+                              ] in
+                            grind_qf only (present, absent) in
+                          grind_qf only never)
+                        first_memory.0 first_memory.2.are_resident in
+                    let image_none : is_some ((image_at place).bytes address) ≡ false =
+                      by_test (is_some ((image_at place).bytes address))
+                        (λ found.
+                          absurd (grind_qf only (
+                            image_is_present there here symbols address found, absent)))
+                        λ none. none in
+                    let no_cache : in_cache (image_at place) address ≡ false =
+                      by_test (in_cache (image_at place) address)
+                        (λ inside.
+                          let owned : in_range (range here.start here.table_size) address ≡ true
+                              → in_an_item there (λ _. true) address ≡ true =
+                            λ in_tables.
+                              is_in_item there (λ _. true)
+                                (tables_are_owned there here (is_space_at place) address in_tables).0
+                                refl in
+                          absurd (grind_qf only (inside, owned, absent)))
+                        λ none. none in
+                    let no_slot : in_slots (build_at place) address ≡ false =
+                      by_test (in_slots (build_at place) address)
+                        (λ inside.
+                          let in_item =
+                            is_in_item there (λ _. true) (owns_slots there address inside) refl in
+                          absurd (grind_qf only (in_item, absent)))
+                        λ none. none in
+                    (grind_qf only (in_pages), grind_qf only (image_none, no_cache, not_static),
+                      no_slot)
 
             pub prepared : IsPreparedWith Good the_host
                 (layouts_at library_is_past) (pages_at place) cpu
