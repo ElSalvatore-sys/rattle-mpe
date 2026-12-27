@@ -203,7 +203,7 @@ its fields these are used: `serves_map`, `serves_mapping`, `is_mapped` (`task_se
 host `guard = 16384` and `freed = freed_on_darwin`, and room on the stack for libSystem (`HasRoom`).
 
 Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
-answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
+answers as `IsReportServed` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
