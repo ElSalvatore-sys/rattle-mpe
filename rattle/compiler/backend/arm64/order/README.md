@@ -137,7 +137,7 @@ the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 | `asked_for` in `FromRun` | a granted `pthread_create` starts a thread that runs the routine in X2 with the argument in X3 | `pthread_create(3)` |
 | `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
 | `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
-| `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
+| `all_started` | no thread runs the program's words except the first and those that a granted `pthread_create` of the run started | an assumption about macOS and the program |
 | `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from a safe source, by the theorem below |
 
 That no two calls give the same number follows from `HasEvents` (`one_call_per_number` in `GatedRun`), so it is taken there, and is
@@ -170,9 +170,11 @@ before its function. So today it says something useful only of hand-written code
 compiled program's threads are covered. We read this off the code; no theorem states it.
 
 **Not covered:**
-- A run without an end, such as a server's. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
+- A run without an end has only the promise of [`EndlessRun.antt`](../darwin/lemmas/EndlessRun.antt), for each finite part of it. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
   that the events have an order (`ordered`), but it takes that no thread is started.
-- A thread that isn't made by a call of the run, such as one that C code makes and that calls back into Rattle: `all_started` rules it out.
+- A program whose own C code, or a C library it links, starts threads that call back into Rattle, gives libdispatch a callback into it,
+  or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step, which the thread model hasn't):
+  `all_started` rules them out.
 - A thread's end, and so a join.
 - That the call that starts a thread has the form that `FromRun` asks in the words of a whole program.
 

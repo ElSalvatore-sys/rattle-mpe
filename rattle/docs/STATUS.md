@@ -332,10 +332,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
       ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
       start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
-    - [ ] **Premise: what a call that closes pages stores.** `never_race_on_macos` and `source_theorem` take `ClosesKeep`
-      ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)): what a call of `mprotect` stores is what memory holds at that
-      piece of the store, in turns in which each thread runs after its start (`source_theorem`; `StartsAsAsked` is asked of the same turns). The store is one that we add to the run, and we choose its value, so it says nothing more about macOS. Who meets it:
-      `closes_nothing`, but only for an image with no word for a closing. No concrete run with `mprotect` is shown to meet it yet.
+    - [x] **Pages that a call has closed.** What memory holds there is what was there before, and the turns have what the words of the
+      closing store. The theorems say nothing of the bytes out of use (`IsOut` in [`Landed.antt`](../compiler/backend/arm64/theorems/lemmas/Landed.antt):
+      not loaded, not mapped, no thread has them), so no premise says what `mprotect` stores. No thread sees the difference: a new grant,
+      which zeros such a byte, is the only way back to it. Instead `to_system` says that the way to a call maps no closed page and makes
+      none of its bytes stable. Accepted with stored results only.
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
       The theorem above takes a program that does this: the process's calls and the kernel's table are joined (`Tabled.antt`, `InProcess.antt`). Accepted
@@ -380,11 +381,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       thread begins as `pthread_create` was asked to begin it (`StartsAsAsked`). Where the turns begin it asks only where the program's first
       thread stands (`IsBegun`); before that it asked it of every thread, which no program whose new thread takes a step could meet. **No program is yet shown to meet every premise at
       once**, and M7.4 stays open for it. Premises that only the Mac's theorem has, because it has words apart from the process, and that are
-      still left to whoever uses it: parts of `to_system`, `asked : FromRun`, `all_started`, `starts_as`, `ClosesKeep`, `as_origin`, and how
+      still left to whoever uses it: parts of `to_system`, `asked : FromRun`, `all_started`, `starts_as`, `as_origin`, and how
       the run is cut into accesses. Those about the run of the words and `StartsAsAsked` are met by the small run
       ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
-      process aren't. Not proved: a thread's end and a join; runs without an end, and that a part of such a run that was cut off
-      anywhere is still one that the rules allow; threads that C code starts.
+      process aren't. Not proved: a thread's end and a join.
+      **A run without an end** (`endless_theorem` in [`EndlessRun.antt`](../compiler/backend/arm64/darwin/lemmas/EndlessRun.antt)): each
+      finite part of what a server has done is allowed by its source. Not claimed: that the whole endless run is one endless run of the
+      source; the turns of a larger part needn't begin with those of a smaller one. Nothing is said of progress or of fairness.
+      Assumed (`all_started`): no thread runs the program's words except the first and those that a granted `pthread_create` of the
+      run started. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
+      libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
+      which the thread model hasn't).
       **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, and the calls
       that show nothing (such as `pthread_self`, `pthread_detach` and `__error`). Its run stops at any other call of libSystem. We read this
       off the words; no theorem states it, and no compiled program's threads are shown to meet the premises.
