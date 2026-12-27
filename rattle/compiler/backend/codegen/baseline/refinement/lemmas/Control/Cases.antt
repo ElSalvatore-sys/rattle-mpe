@@ -3,9 +3,12 @@
 
 -- The jump on the value of a `switch` goes to the first case that has the value.
 
+from RattleFunction.Processor use Image
+from Rattle.assembler.specs.Instructions use JumpIndirect, Jump, Relative, Rax
+from Rattle.assembler.specs.Follows use Lands, OwnLands, HasCode
 from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
-    ForEach, Label, Placement, RefersToLabel, TableJump, label_address
+    ForEach, Label, Placement, RefersToLabel, TableJump, label_address, Is
 from Rattle.assembler.specs.Lemmas.Running use AreWords, end_is_low
 from Rattle.assembler.specs.Lemmas.Symbols use table_jump, table_jump_size
 from Rattle.assembler.specs.Loaded use IsUserAddress, displace
@@ -80,6 +83,31 @@ mod _ (at : Placement) (labels : ℕ → Label) (from : ℕ) where
               (subst (λ start. TableJump (labels last) at start to)
                 (entries_size last code.middle code.first) code.rest)))
         λ differs. entry_at entry last code.middle code.first (grind_qf only (differs, is_below))
+
+-- No entry of a jump table is a protected place.
+entry_lands : {at : Placement} (image : Image) (labels : ℕ → Label)
+    → OwnLands image at.image → HasCode image at.image
+    → (before from to entry count : ℕ)
+    → Is (JumpIndirect Rax) at before from
+    → ForEach count (λ own. TableJump (labels own)) at from to
+    → entry < count
+    → Lands image (from + jump_bytes * entry)
+entry_lands {at} image labels lands has_code before from to entry count br code is_below =
+    by_test (eqb entry 0)
+      (λ is_first.
+        let (end, jump) = entry_at at labels from 0 count to code (omega only is_below) in
+        let same : from + jump_bytes * entry ≡ from = grind_qf only is_first in
+        rw same (lands.table at before from end jump.0 has_code br
+          (subst (λ start. Is (Relative Jump jump.0) at start end) (omega only) jump.1)))
+      λ is_later.
+        let last = entry - 1 in
+        let (end, jump) = entry_at at labels from last count to code
+              (grind_qf only (is_later, is_below)) in
+        let (next_end, next) = entry_at at labels from entry count to code is_below in
+        let same : end ≡ from + jump_bytes * entry =
+          grind_qf only (is_later, (jump_size jump).0) in
+        rw same (lands.slot at (from + jump_bytes * last) end next_end jump.0 next.0 has_code jump.1
+          (subst (λ start. Is (Relative Jump next.0) at start next_end) (sym same) next.1))
 
 long_at_least : (key bits low high : ℕ)
     → (low ≡ word_at bits 0) × (high ≡ word_at bits 8)
@@ -232,9 +260,11 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Com
       → JumpToEntry at from to
       → s.register Rax ≡ entry
       → IsUserAddress (to + jump_bytes * entry)
+      → ((before : ℕ) → Is (JumpIndirect Rax) at before to
+          → Lands this.host.setting.image (to + jump_bytes * entry))
       → ((t : Core) → kept t ≡ kept s → At aim tree h (to + jump_bytes * entry) t)
       → At aim tree h from s
-  run_jump_to_entry _ to entry s labeled has_entry is_low rest =
+  run_jump_to_entry _ to entry s labeled has_entry is_low may_land rest =
       let code = labeled.code in
       let (distance, loads, lands) = code.first in
       let binds = code.rest.rest.rest.rest in
@@ -244,7 +274,12 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Com
       go loads tt tt refl (
         go code.rest.first tt tt refl (
           go code.rest.rest.first tt tt refl (
-            go code.rest.rest.rest.first (subst⁻¹ IsUserAddress arrives is_low) tt refl
+            let br = subst (λ end. Is (JumpIndirect Rax) at code.rest.rest.middle end)
+                  (sym binds.0) code.rest.rest.rest.first in
+            go code.rest.rest.rest.first
+              (subst⁻¹ IsUserAddress arrives is_low,
+                subst⁻¹ (Lands this.host.setting.image) arrives (may_land _ br))
+              tt refl
               (at_address (sym arrives) (rest _ refl)))))
 
   run_table :
@@ -286,6 +321,10 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Com
                     at_address {other = tests.middle} (rw is_inside) (
                       run_jump_to_entry _ middle entry v tests.rest has_entry
                         (omega only (jump_size jumps))
+                        (λ before br.
+                          entry_lands this.host.setting.image (λ own. target (first + own))
+                            this.host.is_linked.lands this.host.is_linked.has_code before middle to
+                            entry count br entries is_entry)
                         λ w last. go_jump _ (table_jump jumps) (
                           at_address (ap (λ value. label_address at (target value)) (sym is_value))
                             (rest w (last ∙ keeps))))
