@@ -1467,8 +1467,8 @@ WRONG_MACOS = [
     # What a thread asked of the system, call by call (`thread_heard`), and what two threads of a schedule wrote (`Written`).
     ("a step past those that ran is counted", "darwin/lemmas/Sourced.antt", [
         ("((n : ℕ) → n < count → r.ran t n)", "((n : ℕ) → n ≤ count → r.ran t n)")], "Sourced"),
-    ("a thread's last step isn't told", "darwin/lemmas/Sourced.antt", [
-        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (count - 1))")], "Sourced"),
+    ("a thread is told one step more than is counted", "darwin/lemmas/Sourced.antt", [
+        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (suc count))")], "Sourced"),
     ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
         ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
     ("a write wrote all of its buffer", "darwin/lemmas/RunSaid.antt", [

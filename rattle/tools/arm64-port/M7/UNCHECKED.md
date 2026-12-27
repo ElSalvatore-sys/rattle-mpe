@@ -108,6 +108,25 @@ run started. Not covered: a program whose own C code (or a C library it links) s
 libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
 which the thread model hasn't).
 
+**What the theorem says of the run's output** (`InSource.thread_heard`, `unnamed_silent` and `others_silent` in
+`arm64/darwin/lemmas/Sourced.antt`). For each thread that the source has a number for, the trace of that number has, in the
+thread's order, the calls of `write` and `read` that the thread made in the run: the file, address and size of the registers at the
+call, the bytes that the call's own loads read, and the run's answer. A thread without a number asks for no byte. That every
+load of those calls read what the turns have there follows from the premises that were there (`no_race`); nothing is added.
+`arm64/darwin/lemmas/Written.antt` shows what that promise computes to on a schedule of two threads that write, one in part;
+that the theorem's premises can be met by a built program is `guard_turns`', which is not instantiated on that file.
+
+- **Assumed of the word:** that macOS returned that count, and read exactly those bytes (and, of `read`, stored the bytes
+  that the process received).
+- A call that has begun but isn't finished when the run ends is no step that ran: it isn't counted and isn't on the trace,
+  though the system may have written some of its bytes. Of the steps that ran, only calls of length 0 after a thread's last
+  turn are left out.
+- Not said: the order in which the calls of different threads reach the kernel; anything of the exit status; of a program
+  with threads that reports, or calls `writev` and the like, nothing (they have no word of this kind).
+- What is shown of the run's accesses is that every load reads what it read in the real run. The ABA case (a byte written
+  twice with the same value between), Arm's order among atomic operations and the kernel's real order between threads are
+  not shown.
+
 `StartsAsAsked` is asked only of turns in which each thread runs after the call that starts it (`Starts`, as `no_race` is). Until
 2026-12-26 it was asked of every `Allowed` turns, and those let a thread run before its start. What holds of every turns holds of
 the gated ones (`starts_gated`), so no program that met the old premise is lost.

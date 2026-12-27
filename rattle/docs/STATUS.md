@@ -348,7 +348,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     that nobody jumps into the middle of the `spawn` routine is assumed of the run of the words, in both halves (`to_call`,
     `to_link`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
     failed call, so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
-    that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
+    that, and that the thread is gone isn't said; of what is written, it says each followed thread's own calls of `write` and `read`
+    (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads or of the exit status (M7.8); and no
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
     inside the conclusion, and no run of one is shown with a page unmapped. A guard (`guard_turns`) shows that the premises
     of the finite part can be met: by each schedule of turns that meets its conditions, two of them over the runtime's words
@@ -742,7 +743,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     are also about the sources as for `x86_64-linux`, while the compiler for Macs is
     built [for `aarch64-macos`](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
     Moved here from M7.4:
-    - [ ] What a program with threads writes, and its exit status (`mac_threads_follow` says nothing of either).
+    - [ ] What a program with threads writes, and its exit status. `mac_threads_follow` says, of each followed thread, the calls of
+      `write` and `read` that it made in the real run, in its order, with their bytes and answers (`thread_heard`; every load reads
+      what it read in the real run). Open: the order in which different threads' calls reach the kernel, and the exit status.
+      Accepted with stored results only.
 
 ### Before calling the Apple Silicon port complete
 
