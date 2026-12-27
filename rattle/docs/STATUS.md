@@ -336,6 +336,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     Mac runtime have no lock of their own: their atomic words are the three `STLR` with which a start hands its words over and the
     `SWPAL` that enters `main`. A lock in Rattle code is MIR code of the program, covered in the same way.
     Loads, stores and bounds checks of one thread are part of each generator's own theorem (M7.1 and M7.2).
+    **Of a built Mac program** there is a theorem about threads: `mac_threads_follow` in
+    [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted with stored results only. It takes
+    the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
+    Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
+    that nobody jumps into the middle of the `spawn` routine is assumed of the run of the words, in both halves (`to_call`,
+    `to_link`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
+    failed call, so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
+    that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
+    lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
+    inside the conclusion, and no run is shown with a page unmapped in it.
     **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
     is one in which the threads take turns, if no such run has a race. For x86 the original proves that a safe source never races
     (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
