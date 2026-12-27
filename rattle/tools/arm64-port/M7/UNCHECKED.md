@@ -301,9 +301,17 @@ calls is macOS's in it.
 
 ## libSystem's stack (`mac_program_follows`, 27 December; unfinished)
 
-Assumed of Apple's code, through the choice `may_call := stack_may_call process.stack`: each function of libSystem that the
-runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack below SP.
-No instruction of a program writes SP, so the room is the same at every call. Not measured on a Mac.
+Assumed of Apple's code, through the choice `may_call := threads_may_call process.stack stack_of`: each function of libSystem
+that the runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack
+below SP, on the main stack or on the stack of the thread that calls it. No instruction of a program writes SP, so the room is
+the same at every call. Not measured on a Mac.
+
+`stack_of` says which range holds the stack that an SP is on. It is a parameter of the theorem that its reader chooses, and
+nothing proves it of a run: meant is the range that macOS gave the thread (`pthread_get_stackaddr_np`,
+`pthread_get_stacksize_np`), and an empty range for an SP on no thread's stack. A wrong choice makes a premise false of
+macOS, and then the theorem says nothing. The empty range everywhere makes the clauses speak of the main stack only, which
+goes only with a kernel that gives no new thread. With the main stack alone, as it was until 27 December, the premise
+`new_stack_has_room` said that every new thread's stack is inside the main one, which is false of macOS.
 
 Assumed of `dyld` (`MacAssumed.file_off_stack`, `mac_program_follows`): the main stack that it gives holds no byte of a page
 that it maps from the file. That includes the page after the program, which `dyld` fills with libSystem's addresses: the
@@ -313,3 +321,31 @@ approved text had the page left out, and then nothing said that the start's push
 `mac_program_follows` has a premise on where `dyld` put the program (27 December): its end, and the page after it, are at
 or below 2^46 (`program_is_low`, beside `loaded`; before, a field of `MacAssumed`). Seen on macOS 26.7.2, not proved of
 macOS.
+
+## What `mac_program_follows`'s conclusion doesn't say (27 December)
+
+In one sentence, the hole that is left: a program whose own code does nothing but what the start does when it gives up
+(or comes back to where it began) is not told apart from a start that hasn't finished, so for such a run the theorem says
+nothing about the source.
+
+- **That the start gets to `main`.** A run may be in the start for ever, inside the `write` of a refusal (the fair form).
+- **That a run which hasn't got to `main` is away from `main`'s instructions.** The two outcomes for such a run
+  (`still_starting`, `gave_up_starting`; in the fair form `ran_out` and `refusing`) say that every state of it is one that
+  the start's judgement goes on from, to `main`'s first instruction or to giving up (`Early.InStart`), with nothing shown
+  but a beginning of one of three fixed texts. The judgement says what every run from a state does, not where its
+  instructions are. So a program whose `main` behaves as a refusing start does also meets them: one that, whatever the
+  kernel answers, comes in finitely many steps to the runtime's trap having shown at most such a text, or back to a state
+  that looks like `main`'s first instruction (a `main` that is `b .` is one). A `main` that runs silently in a loop of its
+  own isn't one (`lemmas/Looping.antt`). To exclude the rest takes three steps: (a) facts of the linker that `main`'s entry
+  is outside the start's code, its stubs and the trap of an overflow; (b) that condition in the judgement (`Early.Judged`),
+  proved of the start; (c) the condition carried to the outcomes. On the list after M7.5.
+- **That the thread stack size is any particular number.** It is what this run's start stored, from 16384 to 2^40, tied
+  neither to `getrlimit` and `sysconf`'s answers in the statement nor to the source's configured size, and running out of
+  stack is an allowed end.
+- **Which error a failed `report` had.** The runs are of the kernel `as_reported address_of macos`, which tells `EIO` for
+  every failure of `report`.
+- **Anything about a Mac's page or data layout.** The source is verified for `x86_64`: 64-bit pointers, little endian, and
+  pages of 4096 bytes where a Mac has 16384 (see "What a macOS verdict says that isn't macOS").
+- **That the file on disk is the program of the statement.** Trusted: that the command line tool hands the linker exactly
+  the program's objects and the runtime's stubs (`written_is`, see "What the Mac's cli does"), and that what is on disk
+  and started is the `file` of the statement.

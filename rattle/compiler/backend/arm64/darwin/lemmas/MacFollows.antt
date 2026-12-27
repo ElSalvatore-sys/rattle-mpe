@@ -151,7 +151,7 @@ from Rattle.runtime_theory.specs.Sizes use locals_size
 from Rattle.arm64_darwin.specs.Lemmas.Reported use
     reported_assumed, reported_behaves, reported_closes, reported_darwin, reported_started, reported_threads
 from Rattle.arm64_darwin.specs.Reporting use IsReportServed
-from Rattle.arm64_darwin.specs.MacAssumed use MacAssumed, MacThreads, stack_may_call
+from Rattle.arm64_darwin.specs.MacAssumed use MacAssumed, MacThreads, threads_may_call
 from Rattle.arm64_darwin.specs.Lemmas.FromFile use is_in_process
 from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
 from Rattle.arm64_darwin.specs.Lemmas.NamedCovered use covered_called, covered_keeps, covered_no_listed, covered_no_pread
@@ -224,7 +224,9 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
     (program_is_low : address_in (is_in_process linked_file loaded).image (Marker LocalsEnd) + 4096 ≤ 2 ^ 46)
     (launch : Launch) (given : c_strings.may_give (inputs_of launch) ≡ true)
     (arguments_given : process.arguments ≡ (inputs_of launch).arguments)
-    (environment_given : process.environment ≡ (inputs_of launch).environment) where
+    (environment_given : process.environment ≡ (inputs_of launch).environment)
+    -- Which range holds the stack that an SP is on, for the threads' stacks (`MacAssumed.threads_may_call`).
+    (stack_of : (sp : ℕ) → Range) where
 
   -- ## What the premises give
 
@@ -253,9 +255,9 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
   abbrev pub address_of : Name → ℕ
   address_of = process.address_of
 
-  -- The smallest choice that `may_room` allows (`stack_may_call`, where the assumption about libSystem is said).
+  -- Room on the main stack or on the thread's own (`threads_may_call`, where the assumption about libSystem is said).
   abbrev pub may_call : Name → (sp : ℕ) → Bool
-  may_call = stack_may_call process.stack
+  may_call = threads_may_call process.stack stack_of
 
   -- The program calls no C function of its own.
   abbrev pub called : List Called
@@ -591,7 +593,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
       abbrev pub it : StartPremises quiet main_symbol linked load_address start config.stack_size start_tables
           stack_reserve is_start loaded_start (abi_of_place at_start) the_host
       it = premises_of quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve
-          is_start loaded_start start_facts may_call assumed_of_macos.may (λ _ _ room. room)
+          is_start loaded_start start_facts may_call assumed_of_macos.may assumed_of_macos.may_room
           (darwin_of_host at_start)
           (reported_started (reporting at_start) process.registers.sp room assumed_of_macos.is_started)
           (reported_closes assumed_of_macos.closes_pages)
@@ -839,18 +841,29 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
 
       -- ## The theorem
       --
-      -- Every run from `dyld`'s state is still in the start, or the start refused with its fixed text and ended
-      -- `overflowed` before `main`, or it got to `main` with 16384 <= page <= 2^40, and from there the process does only
-      -- what the verified source allows with the launch's inputs and a thread stack of `page` bytes (running out of
-      -- stack or of the tables is an allowed end). It says nothing of whether the start gets to `main`.
+      -- Every run from `dyld`'s state has got to `main` with 16384 <= page <= 2^40, and from there the process does
+      -- only what the verified source allows with the launch's inputs and a thread stack of `page` bytes (running out of
+      -- stack or of the tables is an allowed end); or it hasn't got to `main`, and every state of it is one that the
+      -- start's judgement goes on from, to `main`'s first instruction or to giving up (`Early.InStart`): running, or
+      -- ended `overflowed`, with nothing shown but a beginning of one of the start's three fixed texts. It says nothing
+      -- of whether the start gets to `main`.
+      --
+      -- **What the second case doesn't exclude.** The judgement says what every run from a state does, not where its
+      -- instructions are. So a program whose `main` behaves as a refusing start does meets it too: one that, whatever
+      -- the kernel answers, comes in finitely many steps to the runtime's trap having shown at most such a text, or back
+      -- to a state that looks like `main`'s first instruction (a `main` that is `b .` is one). A `main` that runs
+      -- silently in a loop of its own, waits for input and goes on, or ends in the ordinary way is no such program
+      -- (`Lemmas.Looping`). To exclude the rest, the judgement would have to say that the start's states are away from
+      -- `main`'s entry: the linker's facts that the entry is outside the start's code, its stubs and the trap; that
+      -- condition in the judgement, proved of the start; and carried to here.
       pub mac_program_follows :
           {first last : Real quiet main_symbol linked load_address start config.stack_size start_tables
             stack_reserve is_start loaded_start (abi_of_place at_start) the_host it}
           → {labels : List Label}
           → IsFresh quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve
               is_start loaded_start (abi_of_place at_start) the_host it first
-          → ProcessSteps (start_host quiet main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start (abi_of_place at_start) the_host it) first labels last
+          → (steps : ProcessSteps (start_host quiet main_symbol linked load_address start config.stack_size start_tables
+              stack_reserve is_start loaded_start (abi_of_place at_start) the_host it) first labels last)
           → FromDyld quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve
               is_start loaded_start (abi_of_place at_start) the_host it
               (λ now booted. (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)
@@ -864,7 +877,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                     no_bounds launch_gives main_id refl finds_main.0 finds_main.1 locals_size_ booted.at_main.page)
                     (main_process quiet main_symbol linked load_address start config.stack_size start_tables
                       stack_reserve is_start loaded_start (abi_of_place at_start) the_host it booted))
-              first last
+              first last labels steps
       mac_program_follows fresh steps =
           Bridged.built_run_from_mac_launch can image arguments variables source has_tables choices address_of may_call
               called most fits code statics ids fills foreign has_addresses base macos readable readable
@@ -881,7 +894,9 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
               behaves_of_host (at_place place.at)) (λ _ _ place. assumed_of_host (at_place place.at))
               when_asks declared_safe fresh steps
 
-      -- And a whole fair run from `dyld` is refused by the start, or the source allows all that it shows.
+      -- And of a whole fair run from `dyld`: the source allows all that it shows, or it never gets to `main`, every state
+      -- of it up to a time being the start's as above, and there it has given up, or is inside the `write` of a
+      -- refusal. A run that goes on for ever is not the first of these two. The same is not excluded as above.
       pub mac_fair_program_follows : {may_hang : HangingCalls}
           → (run : FairRun (start_host quiet main_symbol linked load_address start config.stack_size start_tables
               stack_reserve is_start loaded_start (abi_of_place at_start) the_host it) may_hang)
