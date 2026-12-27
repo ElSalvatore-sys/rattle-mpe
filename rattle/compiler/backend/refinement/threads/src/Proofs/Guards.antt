@@ -6,10 +6,10 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
 from RattleFunction.Processor use Processor
 from RattleLanguage.Bytes use Range, in_range, range
-from RattleThreads.Build use Build, past_guard, guarded_by
+from RattleThreads.Build use Build, Region, aligned_up, in_region, past_guard, guarded_by, locals_in, pages_under, raised_by, region_in
 from RattleThreads.Kernel use whole_pages
 from std.Bool use false, true, ◌||◌
-from std.Path use ap, refl, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ {processor : Processor} (build : Build processor) where
   pub guards_none : (guard : ℕ) (pages : Range) → guard ≡ 0 → guarded_by build guard pages ≡ pages
@@ -49,3 +49,102 @@ mod _ {processor : Processor} (build : Build processor) where
   guard_is_apart guard pages whole low address inside =
       let own : (guard + 4095) / 4096 * 4096 ≡ guard = omega whole in
       grind_qf only (own, low, inside)
+
+  pub past_is_sum : (guard address : ℕ) → past_guard build guard address ≡ address + guard
+  past_is_sum zero _ = omega
+  past_is_sum (suc _) _ = refl
+
+  -- What a region keeps below its stack comes off the bottom.
+  pub raised_is : (below : ℕ) (pages : Range)
+      → (raised_by build below pages).start ≡ pages.start + below
+        × (raised_by build below pages).size ≡ pages.size - below
+  raised_is zero _ = (omega, omega)
+  raised_is (suc _) _ = (refl, refl)
+
+  pub lowered_is : (below : ℕ) (pages : Range)
+      → (guarded_by build below pages).start ≡ pages.start - below
+        × (guarded_by build below pages).size ≡ below + pages.size
+  lowered_is zero _ = (omega, omega)
+  lowered_is (suc _) _ = (refl, refl)
+
+  -- A region that was made of these pages: where its stack lies, and which pages give it back.
+  pub made_of : (part : Range)
+      → past_guard build build.host.below build.locals_size ≤ part.size
+      → (region_in build part).stack.start ≡ part.start + build.host.below
+        × (region_in build part).stack.size ≡ part.size - build.host.below - build.locals_size
+        × (pages_under build (region_in build part)).start ≡ part.start
+        × (pages_under build (region_in build part)).size ≡ part.size
+  made_of part fits =
+      let room = past_is_sum build.host.below build.locals_size in
+      let up = raised_is build.host.below part in
+      let down = lowered_is build.host.below
+          (range (region_in build part).stack.start
+            ((region_in build part).stack.size + build.locals_size)) in
+      let low : (region_in build part).stack.start ≡ part.start + build.host.below = up.0 in
+      let high : (region_in build part).stack.size ≡ part.size - build.host.below - build.locals_size =
+          ap (λ it. it - build.locals_size) up.1 in
+      (low, high, down.0 ∙ omega only (low), down.1 ∙ omega only (high, fits, room))
+
+  pub gives_back_pages : (part : Range)
+      → past_guard build build.host.below build.locals_size ≤ part.size
+      → pages_under build (region_in build part) ≡ part
+  gives_back_pages part fits =
+      let it = made_of part fits in
+      λ i. range (it.2 i) (it.3 i)
+
+
+  pub pages_start : (region : Region)
+      → (pages_under build region).start ≡ region.stack.start - build.host.below
+  pages_start region =
+      (lowered_is build.host.below
+        (range region.stack.start (region.stack.size + build.locals_size))).0
+
+  pub start_again : (pages : Range)
+      → (region_in build pages).stack.start - build.host.below ≡ pages.start
+  start_again pages =
+      let up : (region_in build pages).stack.start ≡ pages.start + build.host.below =
+          (raised_is build.host.below pages).0 in
+      omega only (up)
+
+  -- For a host that keeps nothing below a new thread's stack, as Linux does, each of the four places that
+  -- mention what is kept says what it said before it was there.
+  pub without_below : build.host.below ≡ 0 → (pages : Range) (region : Region) (address : ℕ)
+      → (region_in build pages
+          ≡ record {
+              stack = range pages.start (pages.size - build.locals_size);
+              locals = pages.start + (pages.size - build.locals_size);
+              first_local =
+                  aligned_up (pages.start + (pages.size - build.locals_size)) build.locals_align;
+            })
+        × (pages_under build region
+            ≡ range region.stack.start (region.stack.size + build.locals_size))
+        × (in_region build region address
+            ≡ (in_range (range region.stack.start (region.stack.size + 1)) address
+                || in_range (locals_in build region) address))
+        × past_guard build build.host.below build.locals_size ≡ build.locals_size
+  without_below none pages region address =
+      subst
+        (λ below.
+          (record {
+              stack = range (raised_by build below pages).start
+                  ((raised_by build below pages).size - build.locals_size);
+              locals = pages.start + (pages.size - build.locals_size);
+              first_local =
+                  aligned_up (pages.start + (pages.size - build.locals_size)) build.locals_align;
+            }
+            ≡ record {
+                stack = range pages.start (pages.size - build.locals_size);
+                locals = pages.start + (pages.size - build.locals_size);
+                first_local =
+                    aligned_up (pages.start + (pages.size - build.locals_size)) build.locals_align;
+              })
+          × (guarded_by build below
+              (range region.stack.start (region.stack.size + build.locals_size))
+              ≡ range region.stack.start (region.stack.size + build.locals_size))
+          × ((in_range (guarded_by build below (range region.stack.start (region.stack.size + 1)))
+                address
+              || in_range (locals_in build region) address)
+              ≡ (in_range (range region.stack.start (region.stack.size + 1)) address
+                  || in_range (locals_in build region) address))
+          × past_guard build below build.locals_size ≡ build.locals_size)
+        (sym none) (refl, refl, refl, refl)
