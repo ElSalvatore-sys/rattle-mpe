@@ -50,6 +50,11 @@ as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's ca
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
 
+`named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
+is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
+is defined, the theorem says nothing about a Mac for a program whose calls can fail.
+
 Left out too:
 
 - Which error a failed `report` had: MIR is told `EIO` for every one.

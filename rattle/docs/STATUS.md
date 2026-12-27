@@ -485,6 +485,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [premises that no theorem about a built program meets yet](../compiler/backend/arm64/darwin/lemmas/NamedProgram.antt):
     one thread. A panic with a message of `core`'s is covered, and a failed one is told as `EIO` whatever macOS
     answered.
+    `named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+    assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does
+    (EAGAIN is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until
+    such a host is defined, the theorem says nothing about a Mac for a program whose calls can fail.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the

@@ -584,6 +584,11 @@ theorem about a built program meets all of them yet. `core`, which every program
 panics, which `lemmas/NamedReport.antt` proves for the 37 words of the runtime's routine. `tests/witness` is the program
 that is to meet them all; `tests/witness/run.sh` builds it with no verdict and runs it.
 
+`named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
+assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN
+is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until such a host
+is defined, the theorem says nothing about a Mac for a program whose calls can fail.
+
 ## Checking
 
 `../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.
