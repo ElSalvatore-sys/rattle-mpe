@@ -345,7 +345,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     failed call, so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
     that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
-    inside the conclusion, and no run is shown with a page unmapped in it.
+    inside the conclusion, and no run of one is shown with a page unmapped. A guard (`guard_turns`) shows that the premises
+    of the finite part can be met: by each schedule of turns that meets its conditions, two of them over the runtime's words
+    as data. No schedule of a built program with at least one step is shown to meet them.
     Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
     not from Apple's promise, that the mapping call writes its address after it has mapped.
     **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
