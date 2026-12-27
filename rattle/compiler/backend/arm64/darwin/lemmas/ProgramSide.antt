@@ -82,6 +82,12 @@ from RattleDenotation.Operations use call
 from RattleFunction.Function use routine_of
 from RattleFunction.Processor use Cpu, Image as Image_, plain
 from RattleInstances.Program use initial_memory
+from RattleInstances.Machine use no_steps
+from RattleBehavior.Behavior use Shows, Status
+from RattleDenotation.Platform use Event
+from RattleMachine.Machine use faulted, halted, start
+from std.HLevel use ⊥_prop
+from std.Logic use ∥∥₁_elim
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use end_of, in_range, range
 from RattleLanguage.Options use is_some
@@ -176,7 +182,7 @@ from Rattle.runtime.specs.Stubs use stub_for
 from Rattle.codegen.specs.Internal.Entry use entry_of
 from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
 from Rattle.x64_refinement.specs.Linking use Linking
-from Rattle.arm64_darwin.specs.Lemmas.MacVerdict use launched_is_safe, launched_is_safe_here, verified_gives
+from Rattle.arm64_darwin.specs.Lemmas.MacVerdict use launched_is_safe, launched_is_safe_here
 from Rattle.codegen.specs.Internal.Covered use HasNoInput, IsNotInput
 from RattleInstances.Program use Instances, no_instances
 from RattleInstances.Declaring use plain_source
@@ -287,6 +293,60 @@ are_texts (string ∷ rest) second every =
     let (of_first, of_second) = are_texts rest second of_rest in
     ((is_text string of_string, of_first), of_second)
 
+-- ## A safe program has a first memory
+
+-- Nothing is shown of a fault, so no run of a safe program starts by one: a start without a first memory would.
+never_shows : {status : Status} {shown : List Event} → Shows (halted faulted []) status shown → ⊥
+never_shows (Shows.is_deadlocked never) = never
+
+pub safe_gives : (source : Source) → IsSafe source
+    → (placement : Placement source.program.declarations.target)
+    → ¬ (initial_memory
+          (record source.program { statics = all_statics source.config.inputs source.program.statics; })
+          placement
+        ≡ undefined)
+safe_gives source safe placement bad =
+    ∥∥₁_elim (safe faulted [] (halted faulted [], (placement, ap (start source.main) bad), no_steps _))
+        ⊥_prop λ (_, _, shows). never_shows shows
+
+-- The program at a launch's inputs.
+abbrev pub launched_source : (limits : CompilationConfig) (config : RuntimeConfig) (crates : List Crate) (main_id : ℕ)
+    (launch : Launch) → Behavior.Source
+launched_source limits config crates main_id launch = record {
+    program = link x86_64 limits macos_calls (map code_of crates);
+    main = main_call main_id;
+    config = record config { inputs = some (inputs_of launch) };
+  }
+
+mod _ (limits : CompilationConfig) (config : RuntimeConfig) (crates : List Crate) (main_id : ℕ)
+    (launch : Launch) (given : linux_loader.may_give (inputs_of launch) ≡ true) where
+
+  abbrev at_launch : Behavior.Source
+  at_launch = launched_source limits config crates main_id launch
+
+  pub launch_gives : (copies : Instances) → IsSafe (declaring at_launch copies)
+      → (at_launch.config.inputs ≡ none)
+        ⊎ ((at_launch.config.inputs
+              ≡ some (record {
+                  arguments = (inputs_of launch).arguments; environment = (inputs_of launch).environment;
+                }))
+          × (AreTexts (inputs_of launch).arguments × AreTexts (inputs_of launch).environment)
+          × ((placement : Placement at_launch.program.declarations.target)
+            → ¬ (initial_memory
+                  (record (declaring at_launch copies).program {
+                    statics = all_statics (some (record {
+                        arguments = (inputs_of launch).arguments; environment = (inputs_of launch).environment;
+                      })) at_launch.program.statics;
+                  })
+                  placement
+                ≡ undefined)))
+  launch_gives copies safe =
+      inr (refl,
+        are_texts (inputs_of launch).arguments (inputs_of launch).environment
+            (both_hold (all is_string ((inputs_of launch).arguments ++ (inputs_of launch).environment))
+                (ltb (length (input_bytes (inputs_of launch))) (2 ^ 31)) given).0,
+        λ placement bad. safe_gives (declaring at_launch copies) safe placement bad)
+
 mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate} {main_id : ℕ}
     {claim : Inputs → Claim {0, 0}}
     (verified : IsVerified x86_64 limits macos_calls linux_loader (map code_of crates) main_id claim)
@@ -300,32 +360,7 @@ mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate
   }
 
   abbrev source : Behavior.Source
-  source = record verified_source {
-    config = record config { inputs = some (inputs_of launch) };
-  }
-
-  pub launch_gives : (copies : Instances)
-      → (source.config.inputs ≡ none)
-        ⊎ ((source.config.inputs
-              ≡ some (record {
-                  arguments = (inputs_of launch).arguments; environment = (inputs_of launch).environment;
-                }))
-          × (AreTexts (inputs_of launch).arguments × AreTexts (inputs_of launch).environment)
-          × ((placement : Placement source.program.declarations.target)
-            → ¬ (initial_memory
-                  (record (declaring source copies).program {
-                    statics = all_statics (some (record {
-                        arguments = (inputs_of launch).arguments; environment = (inputs_of launch).environment;
-                      })) source.program.statics;
-                  })
-                  placement
-                ≡ undefined)))
-  launch_gives _ =
-      inr (refl,
-        are_texts (inputs_of launch).arguments (inputs_of launch).environment
-            (both_hold (all is_string ((inputs_of launch).arguments ++ (inputs_of launch).environment))
-                (ltb (length (input_bytes (inputs_of launch))) (2 ^ 31)) given).0,
-        λ placement bad. verified_gives verified launch 0 config given placement bad)
+  source = launched_source limits config crates main_id launch
 
   -- ## The verdict at the launched config (`declared_safe`)
 
@@ -344,6 +379,16 @@ mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate
         launched_is_safe_here (launched launch 0 verified_source)
             (launched_is_safe verified launch 0 config given) in
       subst⁻¹ (λ (these : Instances). IsSafe (declaring source these)) (has_no_instances instances listed) plain
+
+none_listed : (all : List FunctionId) → ((id : FunctionId) → IsIn id all → ⊥) → all ≡ []
+none_listed [] _ = refl
+none_listed (head ∷ _) never = absurd (never head (inl refl))
+
+-- Where no copy is listed, any two ways of saying which instances there are agree.
+pub same_instances : (first second : Instances) → AreListed [] first → AreListed [] second → first ≡ second
+same_instances first second one other i callee =
+    (none_listed (first callee) (λ id inside. (one callee id inside).1)
+      ∙ sym (none_listed (second callee) (λ id inside. (other callee id inside).1))) i
 
 -- ## The entry that the start calls is `main`, or its thunk (`finds_main`)
 

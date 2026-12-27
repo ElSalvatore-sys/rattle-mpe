@@ -976,6 +976,9 @@ mod _ (source"""),
 # About the end theorem (`mac_program_follows`, `darwin/lemmas/MacFollows.antt`): each premise or clause that is dropped or
 # weakened has to be refused at the claim that needs it, and has a control in the same file.
 MAC_FOLLOWS = "darwin/lemmas/MacFollows.antt"
+# The theorem is proved here, over "the program is closed" and "the launched program is safe", which `MacFollows.antt`
+# gives of a verified program.
+MAC_CLOSED = "darwin/lemmas/MacClosed.antt"
 MAC_ASSUMED = "darwin/specs/MacAssumed.antt"
 ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
@@ -992,16 +995,15 @@ END_REFUSED = [
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
     ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
-        (MAC_FOLLOWS, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
+        (MAC_CLOSED, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
     ("a main stack that may be in the first page", "readable_is_low", END_ALONE, [
         (MAC_ASSUMED, "pub stack_is_above_first_page : 4096 ≤ process.stack.start",
          "pub stack_is_above_first_page : 0 ≤ process.stack.start")]),
     ("a file that leaves out the page of dyld's table", "image_is_there", END_ALONE, [
-        (MAC_FOLLOWS, "\n              source choices address_of may_call called base) address\n              "
-         "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
-         "\n              source choices address_of may_call called base) address\n              || false)")]),
+        (MAC_CLOSED, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
+         "|| false)")]),
     ("a link that leaves out the first stub", "items", END_ALONE, [
-        (MAC_FOLLOWS, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
+        (MAC_CLOSED, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
 ]
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
@@ -1059,6 +1061,8 @@ END_CONTROLS = [
         (IMAGE_WRITER, "/// Whether every branch in a text section", "/// Whether each branch in a text section")]),
     ("control, only a comment on what one build gives", END_ALONE, [
         (MAC_FOLLOWS, "-- ## One build gives all the premises", "-- ## One build gives every premise")]),
+    ("control, only a comment on what the theorem takes in place of the verdict", END_ALONE, [
+        (MAC_CLOSED, "-- ## What the premises give", "-- ## What the premises give one")]),
     ("control, only a comment on where dyld puts the stack", END_ALONE, [
         (MAC_ASSUMED, "-- dyld's main stack is above the first page.", "-- The main stack that dyld gives is above the first page.")]),
     ("control, only a comment on what is asked of the start's calls", END_ALONE, [
