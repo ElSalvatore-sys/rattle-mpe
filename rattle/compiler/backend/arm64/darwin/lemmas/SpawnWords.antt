@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`FromRun`'s barrier before a thread's start, from the words of the linked `spawn`.** The routine has `DMB ISH` as its word 66
+-- and BL (to the stub of `pthread_create`, its word 142) as its word 67. So `FromRun.barrier_at` and `is_form` (`GatedRun` in
+-- `order`) follow from the linker's image, and whoever reads the theorem gives instead that the `word_at` of their choice has no
+-- stand-in for a call at these two words (`no_stand_in_at_barrier`, `no_stand_in_at_call`). `is_image` alone leaves that open.
+-- `FromRunBuilt` is what is left of `FromRun`. Its `to_call` and `to_link` name the two places of the routine.
+
+from Arm64.Decode use decode, richer
+use Arm64.Richer
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use words_are
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use is_linked, linked_fit, linked_words, spawn_code
+from Rattle.arm64_order.specs.Graph use up_to, Graph, IsFormed
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_call, to_create
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall
+from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
+from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at, arm64
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
+from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Encoding use code_bytes as code_bytes_of
+from Rattle.object.specs.Code use little_endian
+from Rattle.object.types use Runtime, Spawn, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, address_of as address_in, image_of, items
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from std.Bool use true, false, false≢true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from native.List use length
+
+-- The routine's words where the linker placed it.
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (has : Routed.HasRoutine (items mapped) (Runtime Spawn) spawn_code) where
+  is_long : length (code_bytes_of (linked_words mapped.program.offset (mapped.program.offset (Runtime Spawn))))
+      ≡ 4 * length (linked_words mapped.program.offset (mapped.program.offset (Runtime Spawn)))
+  unfolding code_bytes_of little_endian
+  is_long = refl
+
+  pub routine_words : HasWords (image_of mapped space symbol_for) (address_in mapped (Runtime Spawn))
+      (linked_words mapped.program.offset (mapped.program.offset (Runtime Spawn)))
+  routine_words =
+      words_are mapped space symbol_for spawn_code (linked_words mapped.program.offset (mapped.program.offset (Runtime Spawn)))
+        has (is_linked mapped.program.offset (mapped.program.offset (Runtime Spawn)))
+        (linked_fit mapped.program.offset (mapped.program.offset (Runtime Spawn))) is_long
+
+mod _ (word_at : (address : ℕ) → ℕ) (image : Image)
+    (is_image : (address word : ℕ) → HasWord image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (offset : Symbol → ℕ) (at base : ℕ) (words : HasWords image base (linked_words offset at))
+    -- The reader's own choice of words puts no stand-in for a call on the barrier or on the BL after it.
+    (no_stand_in_at_barrier : is_for_call (word_at (base + 4 * 66)) ≡ false)
+    (no_stand_in_at_call : is_for_call (word_at (base + 4 * 67)) ≡ false) where
+  image_word : (address word : ℕ) → HasWord image address word → is_for_call (word_at address) ≡ false → word_at address ≡ word
+  image_word address word has not_call =
+      elim (is_image address word has) [
+      | inl same ↦ same
+      | inr call ↦ absurd (false≢true (sym not_call ∙ call))
+      ]
+
+  barrier_word : word_at (base + 4 * 66) ≡ 0xD5033BBF
+  barrier_word = image_word _ _ (word_of words 66 (omega only)) no_stand_in_at_barrier
+
+  call_word : word_at (base + 4 * 67) ≡ 0x9400004B
+  call_word = image_word _ _ (word_of words 67 (omega only)) no_stand_in_at_call
+
+  pub barred : IsBarredCall word_at (base + 4 * 66)
+  unfolding decode Arm64.Decode.decode_more Richer.decode_richer
+  barred =
+      let next : base + 4 * 66 + 4 ≡ base + 4 * 67 = omega only tt in
+      let word : word_at (base + 4 * 66 + 4) ≡ 0x9400004B = ap word_at next ∙ call_word in
+      record {
+        has_barrier = barrier_word;
+        is_word = subst (λ w. w < 2 ^ 32) (sym word) (omega only);
+        offset = 75;
+        is_call = ap decode word ∙ refl;
+      }
+
+  mod _ (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+      (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+      (has : HasEvents (arm64 word_at) start parts g r first (spawns_at word_at)) (formed : IsFormed g)
+      (size : ℕ) (is_size : g.size ≡ up_to size) where
+    pub record FromRunBuilt : Type 0 where
+      -- As `FromRun.asked_for`.
+      pub asked_for : (t n k : ℕ) → r.ran t n → spawns_at word_at (r.before t n) ≡ some k
+          → asks_to_start (r.before t n) (start k) ≡ true
+      -- A thread comes to a place that stands for the call over the routine's `DMB ISH` and BL.
+      pub to_call : (place : ℕ) → word_at place ≡ to_create
+          → ComesFrom {word_at = word_at} r is_run place (base + 4 * 67)
+      pub to_link : (place : ℕ) → word_at place ≡ to_create
+          → ComesFrom {word_at = word_at} r is_run (base + 4 * 67) (base + 4 * 66)
+
+    pub from_run_built : FromRunBuilt → FromRun word_at start parts g r is_run first has formed size is_size
+    from_run_built asked =
+        let next : base + 4 * 66 + 4 ≡ base + 4 * 67 = omega only tt in
+        record {
+          asked_for = asked.asked_for;
+          barrier_at = λ _. base + 4 * 66;
+          is_form = λ _ _. barred;
+          to_call = λ place word.
+              subst (λ from. ComesFrom {word_at = word_at} r is_run place from) (sym next) (asked.to_call place word);
+          to_link = λ place word.
+              subst (λ to. ComesFrom {word_at = word_at} r is_run to (base + 4 * 66)) (sym next) (asked.to_link place word);
+        }
