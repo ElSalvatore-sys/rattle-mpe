@@ -110,6 +110,13 @@ def left_out(names, of_all=None):
     return [f"{c}: {n}" for c, n in wanted(THEOREMS if of_all is None else of_all) if not any(is_it(m, c, n) for m in names)]
 
 
+def strays(names, of_all=None):
+    """The crates' theorems in a list whose terms this run doesn't read, since another list has that crate now: antt-core
+    would say only that there is no definition of that name."""
+    of_all = THEOREMS if of_all is None else of_all
+    return [n for n in names if "-crate-link." in n and crate_of(n) not in of_all]
+
+
 def full_name(crate, name):
     """A theorem's name in AnTT. In a crate of many pieces the last one has the crate's theorem."""
     if name != "theorem": return f"Rattle-{crate}-{name}"
@@ -262,6 +269,8 @@ def main():
             rows.update({f: "" for c, n in wanted(its) if not any(is_it(m, c, n) for m in rows) for f in full_names(c, n)})
     if gone := left_out(shared, SHARED): raise prove.Surprise(f"performs/statements.tsv lacks {', '.join(gone)}")
     if gone := left_out(listed, THEOREMS): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
+    if old := strays([*listed, *shared], {**THEOREMS, **SHARED}):
+        raise prove.Surprise(f"statements.tsv lists a crate's theorem that this run doesn't read, so take the row out: {', '.join(old)}")
     start = time.time()
     code, said = core(inputs([*THEOREMS, *SHARED]), [*listed, *shared], "--hashes")
     open(f"{prove.OUT}/recheck{OF and '-' + OF}.txt", "w").write(said)

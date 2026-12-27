@@ -321,8 +321,7 @@ wrong |= {
     "a wake that is a wait": (TX, "at_function wake_symbol 0x1000001", "at_function wait_symbol 0x1000001", "wakes_one_there"),
     # The build of a linked program that spawns.
     "a build with two words for the thread": (HO, "cond spawns 3 0", "cond spawns 2 0", "has_spawn"),
-    "a build with a guard of 32 KiB": (HO, "cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0",
-        "cond spawns 32768 0;\n            guard_is_pages = elim spawns as (λ b. cond b 32768 0", "has_spawn"),
+    "a build with a guard of 32 KiB": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 16384 0)", "            guard = cond spawns 32768 0;\n            guard_is_pages = elim spawns as (λ b. cond b 32768 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 32768 0)", "has_spawn"),
 }
 # `map_pages`: the rule for its request, and the routine's words.
 MP, CH = "lemmas/Mapping.antt", "specs/Chip.antt"
@@ -337,7 +336,7 @@ wrong |= {
     "a start read before the call": (MP, "0x2A0003E8, 0xD2800000,\n    0xB5000048, 0xF85F8260,", "0x2A0003E8, 0xF85F8260,\n    0xB5000048, 0xD2800000,", "reads_answer"),
     # Threads in a program's theorem.
     "a check that lets threads through without their routines": (QU, "  asks = uses.threads;", "  asks = true;", "serves"),
-    "a host that closes no page below a thread": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];", "            guard = cond spawns 0 0;\n            guard_is_pages = elim spawns as (λ b. cond b 0 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];", "has_spawn"),
+    "a host that closes no page below a thread": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 16 0;\n            below_fits = elim spawns as (λ b. cond b 16 0 ≤ cond b 16384 0)", "            guard = cond spawns 0 0;\n            guard_is_pages = elim spawns as (λ b. cond b 0 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];\n            below = cond spawns 0 0;\n            below_fits = elim spawns as (λ b. cond b 0 0 ≤ cond b 0 0)", "has_spawn"),
     "a new thread that is handed two words": (HO, "            handed = cond spawns 3 0;", "            handed = cond spawns 2 0;", "has_spawn"),
     # The table's place 10 is what `map_pages` calls for the mapping. That it's this function is said by itself here.
     "the two mapping functions in each other's places": (CO, ("mapping_symbol, task_symbol ]", "to_map = at 10 omega;"),
@@ -429,12 +428,14 @@ wrong |= {
     "a wait that is given 0 for the value": ("lemmas/Sleeping.antt lemmas/ShortCode.antt",
         ("0x2A0603E2", "lsl 0 2 31 6)}", "(word_moved _ _ c.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0)"),
         ("0x2A1F03E2", "lsl 0 2 31 31)}", "(grind_qf only c.has)"), "waits_for"),
-    "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnInline.antt",
+    "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnInline.antt lemmas/SpawnCode.antt",
         ("0xD5033BBF, 0xD2800000, 0 ]", "fixed 0x94000019, fixed 0xD5033BBF, fixed 0xD2800000,",
+         "fixed 0xD5033BBF, fixed 0xD2800000, call 131 ]",
          "leaves_one (movz 0 0 0) (word_at at (code 42 omega refl)) (rw at (omega only is_aligned)) refl\n                refl tt\n"),
         ("0xD5033BBF, 0xF8400260, 0 ]", "fixed 0x94000019, fixed 0xD5033BBF, fixed 0xF8400260,",
+         "fixed 0xD5033BBF, fixed 0xF8400260, call 131 ]",
          "leaves_one (ldr bits64 unscaled 0 19 0) (word_at at (code 42 omega refl)) (rw at (omega only is_aligned)) refl\n"
-         "                refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves"),
+         "                refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves_after"),
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
     "a start that asks to write only the first byte of its message": ("lemmas/Early.antt",
         'record { name = "write"; arguments = [ 2, length text ]; sent = [ text ] }',

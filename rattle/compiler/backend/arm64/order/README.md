@@ -163,11 +163,12 @@ X2 and the argument in X3 (`asked_for` in `FromRun`, which `pthread_create(3)` p
 `Handed` ([`HandedStarts.antt`](../darwin/lemmas/HandedStarts.antt)). **No program is yet shown to meet every premise of
 `source_theorem` at once:** what it takes of a source program that starts a thread, and of its process, is met by none.
 
-**It doesn't yet cover a real program's started thread.** `source_theorem` speaks of a run only up to each thread's first call of
-libSystem other than `mmap`, `munmap`, the futex and yield calls and `pthread_create`: at any other call the thread stops in the model.
-A compiled program calls `sigaction` before `main`, and every thread that our runtime starts calls `pthread_self` and `pthread_detach`
-before its function. So today it says something useful only of hand-written code that keeps to those calls, as in `Handed`, and no
-compiled program's threads are covered. We read this off the code; no theorem states it.
+**What a thread is followed through.** A call of libSystem has a word, and the thread goes on after it, where it is `mmap`,
+`munmap`, the mapping trap, `mprotect`, `pthread_create`, `read`, `write`, the futex and yield calls, or one of those that show
+nothing: `__error`, `pthread_self`, `pthread_detach` and `task_self_trap` (`Silent.gave_at` and `CallPlaces` in
+`arm64/darwin`). At any other call, such as `sigaction` or `pthread_exit`, the thread stops in the model. So a started thread
+isn't stopped by the two calls with which it detaches itself. **It isn't shown that any compiled program's threads are covered:**
+no theorem says which programs keep to these calls. We read the list off the words.
 
 **Not covered:**
 - A run without an end has only the promise of [`EndlessRun.antt`](../darwin/lemmas/EndlessRun.antt), for each finite part of it. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise

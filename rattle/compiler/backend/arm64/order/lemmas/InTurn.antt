@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A graph whose events are numbered in the order of time is allowed.** In a run that goes by turns, one step after another in one
+-- memory, every edge of `Ob` goes from a lower number to a higher one: a load reads the last store before it, the stores to a word come in
+-- the order that they are made, a thread's steps in theirs, and a new thread's after the call that started it. So `IsAllowed` holds,
+-- whatever the barriers and the acquire and release forms. `IsInTurn` is what a numbering has to meet for that.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Apart, Before, Graph, In, IsAllowed, Loads, Misses, Ob, Overwrites, Pair, ReadsFrom, Stores, after_acquire, after_fence,
+    after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one, in_the_call, missed,
+    overwritten, pthread_create_starts, release_acquire, same_place, seen, swaps, then_ob
+from native.Decide use ℕ_discrete
+from Prim use Dec
+from std.Bool use true
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (g : Graph) where
+  pub record IsInTurn : Type 0 where
+    -- A thread's steps come in order, and of one step the load before the store.
+    pub steps_rise : (x y : ℕ) → Before g x y → x < y
+    pub loads_first : (r w : ℕ) → Loads g r → Stores g w → g.thread r ≡ g.thread w → g.slot r ≡ g.slot w → r < w
+    -- A load reads a store that was made before it, and no later store had been made by then.
+    pub reads_earlier : (w r : ℕ) → ReadsFrom g w r → w < r
+    pub reads_latest : (r w : ℕ) → Misses g r w → r < w
+    pub versions_rise : (v w : ℕ) → Overwrites g v w → v < w
+    -- What is one with an access has no event of another thread to the same word between.
+    pub one_together : (x y z : ℕ) → x < y → Apart g x y → g.location x ≡ g.location y → In z g.size → g.is_one y z ≡ true
+        → x < z
+    pub pair_rises : (r w : ℕ) → Pair g r w → r < w
+    -- Between the two halves of an update there is no store to its word.
+    pub none_between : (r v w : ℕ) → Pair g r w → r < v → v < w → Stores g v → g.location v ≡ g.location w → ⊥
+    -- A new thread's events come after what its parent did before the call.
+    pub born_later : (x own : ℕ) → In x g.size → g.thread x ≡ g.started_by (g.thread own)
+        → g.slot x < g.started_at (g.thread own) → In own g.size → x < own
+
+  mod _ (turns : IsInTurn) where
+    pub ob_rises : {x y : ℕ} → Ob g x y → x < y
+    ob_rises (seen from apart) = turns.reads_earlier _ _ from
+    ob_rises (missed misses apart) = turns.reads_latest _ _ misses
+    ob_rises (overwritten over apart) = turns.versions_rise _ _ over
+    ob_rises (in_one {x} {y} {z} observed inside one) =
+        let (which, apart) = observed in
+        let below : x < y = elim which [
+          | inl from ↦ turns.reads_earlier _ _ from
+          | inr other ↦ elim other [
+            | inl misses ↦ turns.reads_latest _ _ misses
+            | inr over ↦ turns.versions_rise _ _ over
+          ]
+        ] in
+        let at_word : g.location x ≡ g.location y = elim which [
+          | inl from ↦ let (_, _, _, same) = from in same
+          | inr other ↦ elim other [
+            | inl misses ↦
+                let (source_at, over) = misses in
+                let (_, _, is_source, same) = source_at in
+                let (_, _, older, _) = over in
+                sym same ∙ older
+            | inr over ↦ let (_, _, same, _) = over in same
+          ]
+        ] in
+        turns.one_together x y z below apart at_word inside one
+    ob_rises (same_place access before store same one two) = turns.steps_rise _ _ before
+    ob_rises (swaps pair) = turns.pair_rises _ _ pair
+    ob_rises (before_release access before releases) = turns.steps_rise _ _ before
+    ob_rises (after_acquire acquires before access) = turns.steps_rise _ _ before
+    ob_rises (release_acquire inside kind before acquires) = turns.steps_rise _ _ before
+    ob_rises (after_swap pair words before access) = turns.steps_rise _ _ before
+    ob_rises (before_fence access before fences) = turns.steps_rise _ _ before
+    ob_rises (after_fence fences before access) = turns.steps_rise _ _ before
+    ob_rises (before_load_fence loads before fences) = turns.steps_rise _ _ before
+    ob_rises (after_load_fence fences before access) = turns.steps_rise _ _ before
+    ob_rises (depended loads store before depends) = turns.steps_rise _ _ before
+    ob_rises (then_ob first second) = omega only (ob_rises first, ob_rises second)
+    ob_rises (pthread_create_starts inside is_parent early own) = turns.born_later _ _ inside is_parent early own
+    ob_rises (in_the_call {x} {y} call) =
+        let (stored_first, stored_then, by_one, by_other, same, apart) = call in
+        turns.steps_rise x y (same, elim apart [
+          | inl it ↦ omega only (it.0)
+          | inr it ↦ omega only (it.0)
+        ])
+
+    pub allowed_in_turn : IsAllowed g
+    allowed_in_turn = record {
+      external = λ x cycle. absurd (omega only (ob_rises cycle));
+      not_later = λ r w from same later.
+          let (stored, loaded, source_is, at_word) = from in
+          absurd (elim (ℕ_discrete (g.slot r) (g.slot w)) [
+            | yes one ↦ omega only (turns.reads_earlier w r from,
+                turns.loads_first r w loaded stored same one)
+            | no two ↦ omega only (turns.reads_earlier w r from, turns.steps_rise r w (same, omega only (later, two)))
+          ]);
+      not_missed = λ w r before misses. absurd (omega only (turns.steps_rise w r before, turns.reads_latest r w misses));
+      not_reversed = λ v w before over. absurd (omega only (turns.steps_rise v w before, turns.versions_rise w v over));
+      atomic = λ r v w pair misses over none.
+          let first = turns.reads_latest r v misses in
+          let second = turns.versions_rise v w over in
+          let (stored, stored_new, at_word, newer) = over in
+          turns.none_between r v w pair first second stored at_word;
+    }

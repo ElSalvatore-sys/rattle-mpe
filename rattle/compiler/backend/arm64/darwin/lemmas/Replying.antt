@@ -8,7 +8,7 @@
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.ByName use Answered, long_answer
-from Rattle.arm64_darwin.specs.Lemmas.Served use are_their_own, read_row, write_row
+from Rattle.arm64_darwin.specs.Lemmas.Served use read_row, write_row
 from Rattle.arm64_darwin.specs.LastError use error_number
 from Rattle.arm64_darwin.specs.System use Returns, is_kept, moves_bytes, tells
 from Rattle.arm64_order.specs.Lemmas.Calls use answer, kept_byte, moved_back, moved_count, moved_error, to_read, to_write
@@ -22,7 +22,10 @@ from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Value use fits
 from RattleLanguage.Syntax use i64
 from RattleLinux.Proofs use call_of
-from RattleLinux.SystemCalls use linux_calls
+from RattleMacos.Calls use rows
+from RattleMacos.SystemCalls use call_answering, macos_calls
+from RattleLinux.Translation use Kind
+from RattleCallTable.Linux.External.Signature use Extent, Result
 from RattleThreads.Kernel use Service, Transfer, bytes_in, finds_transfer, request_for, sent_from
 from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
 from RattleThreads.Machine use Host
@@ -33,18 +36,27 @@ from std.List use List, [], ◌∷◌
 from std.Option use Option, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
--- The rows that the run's host has for `read` and `write`, asked only where a word for the call is. **This is about the program's table and
--- not about macOS**: the rows are the source program's (`IsLinked.same_calls`), the theorems take any source, and a table with a narrower row
--- would allow fewer answers. A compiled program has Linux's (`linux_rows`; `Program.antt` has `system_calls = linux_calls`, and
--- `has_system_calls` by `refl`).
+-- macOS's rows for `read` and `write` (`macos_calls`): as Linux's, and no success is 2^64-1.
+abbrev pub mac_write : SystemCall
+mac_write = call_answering (λ _. true) Result.wide [ Kind.narrow, Kind.input (Extent.items 2 1) true, Kind.wide ]
+
+abbrev pub mac_read : SystemCall
+mac_read = call_answering (λ _. true) Result.wide [ Kind.narrow, Kind.output (Extent.items 2 1) true, Kind.wide ]
+
+pub mac_has_rows : (macos_calls "write" ≡ some mac_write) × (macos_calls "read" ≡ some mac_read)
+unfolding rows
+mac_has_rows = (refl, refl)
+
+-- The rows that the run's host has for `read` and `write`, asked only where a word for the call is. The host of a program on
+-- macOS has macOS's table (`mac_rows`).
 abbrev pub HasMoveRows : (word_at : (address : ℕ) → ℕ) (system_calls : (name : String) → Option SystemCall) → Type 0
 HasMoveRows word_at system_calls =
-    ((address : ℕ) → word_at address ≡ to_write → system_calls "write" ≡ some (call_of write_row))
-    × ((address : ℕ) → word_at address ≡ to_read → system_calls "read" ≡ some (call_of read_row))
+    ((address : ℕ) → word_at address ≡ to_write → system_calls "write" ≡ some mac_write)
+    × ((address : ℕ) → word_at address ≡ to_read → system_calls "read" ≡ some mac_read)
 
-pub linux_rows : (word_at : (address : ℕ) → ℕ) (system_calls : (name : String) → Option SystemCall)
-    → ((name : String) → system_calls name ≡ linux_calls name) → HasMoveRows word_at system_calls
-linux_rows _ _ linux = (λ _ _. linux "write" ∙ are_their_own.1, λ _ _. linux "read" ∙ are_their_own.0)
+pub mac_rows : (word_at : (address : ℕ) → ℕ) (system_calls : (name : String) → Option SystemCall)
+    → ((name : String) → system_calls name ≡ macos_calls name) → HasMoveRows word_at system_calls
+mac_rows _ _ mac = (λ _ _. mac "write" ∙ mac_has_rows.0, λ _ _. mac "read" ∙ mac_has_rows.1)
 
 -- **What the words leave**: a count within the buffer, or -1 and a number for the error, as Linux's rows bound it.
 pub data IsAnswer (s : Registers) : Type 0 where
@@ -165,14 +177,14 @@ result_fits s may = go may
           ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) did in
         subst⁻¹ (λ result. fits i64 result ≡ true) is (grind_qf only (one, most))
 
--- What Linux's rows allow: asked of each trace and memory, as `MayReply` asks, and neither is looked at.
+-- What macOS's rows allow: asked of each trace and memory, as `MayReply` asks, and neither is looked at.
 write_allowed : (s : Registers) → IsAnswer s → (trace : List Event) (memory : ℕ → ℕ)
-    → (call_of write_row).allows trace
+    → mac_write.allows trace
         record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
                  result = result_of_transfer s } ≡ true
 write_allowed s may trace memory = go may
   where
-    go : IsAnswer s → (call_of write_row).allows trace
+    go : IsAnswer s → mac_write.allows trace
         record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
                  result = result_of_transfer s } ≡ true
     go (moved_some within low) =
@@ -181,7 +193,7 @@ write_allowed s may trace memory = go may
           ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) not_failed in
         let enough : leb (moved_count s * 1) (length (bytes_in memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))) ≡ true =
           subst⁻¹ (λ n. leb (moved_count s * 1) n ≡ true) (length_of memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) (grind_qf only within) in
-        rw (is, enough) refl
+        rw (is, not_failed, enough) refl
     go (failed_with failed one most) =
         let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
         let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
@@ -190,12 +202,12 @@ write_allowed s may trace memory = go may
         rw (is, small) refl
 
 read_allowed : (s : Registers) → IsAnswer s → (trace : List Event) (memory : ℕ → ℕ)
-    → (call_of read_row).allows trace
+    → mac_read.allows trace
         record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
                  result = result_of_transfer s } ≡ true
 read_allowed s may trace memory = go may
   where
-    go : IsAnswer s → (call_of read_row).allows trace
+    go : IsAnswer s → mac_read.allows trace
         record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
                  result = result_of_transfer s } ≡ true
     go (moved_some within low) =
@@ -205,7 +217,7 @@ read_allowed s may trace memory = go may
         let from : ℕ = s.x 1 % 2 ^ 64 in
         let enough : leb (moved_count s * 1) (length (bytes_in (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64))) ≡ true =
           subst⁻¹ (λ n. leb (moved_count s * 1) n ≡ true) (length_of (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64)) (grind_qf only within) in
-        rw (is, enough) refl
+        rw (is, not_failed, enough) refl
     go (failed_with failed one most) =
         let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
         let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
@@ -237,18 +249,18 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     (resumes : IsBounded (finds_transfer find) (result_of_transfer s)
         → Returns (finds_transfer find) asker (result_of_transfer s) (moved_back s)
         → host.kernel.Resumes asker (result_of_transfer s) (moved_back s)) where
-  pub may_write : host.system_calls "write" ≡ some (call_of write_row) → MayReply more abi host asker s (writes_of s)
+  pub may_write : host.system_calls "write" ≡ some mac_write → MayReply more abi host asker s (writes_of s)
   may_write has = record {
-    row = call_of write_row;
+    row = mac_write;
     has_row = has;
     allows = write_allowed s (answered s);
     fits = result_fits s (answered s);
     resumes = resumes (transfer_bounded s find) (has_form s asker same (answered s) find);
   }
 
-  pub may_read : host.system_calls "read" ≡ some (call_of read_row) → MayReply more abi host asker s (reads_of s)
+  pub may_read : host.system_calls "read" ≡ some mac_read → MayReply more abi host asker s (reads_of s)
   may_read has = record {
-    row = call_of read_row;
+    row = mac_read;
     has_row = has;
     allows = read_allowed s (answered s);
     fits = result_fits s (answered s);

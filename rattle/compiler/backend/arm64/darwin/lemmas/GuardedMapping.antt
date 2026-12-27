@@ -1,0 +1,226 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The guard isn't empty for a run that maps heap pages** (see `Guarded`). One schedule of the words of `map_pages`: the first
+-- thread asks which task it is, goes over `DMB ISH` to the BL of the mapping call, takes its three steps (the table, the zeros,
+-- the address), and takes a step after the barrier that follows. The run has events, which no run of these words had while each
+-- of the three steps was a call of its own.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌/◌, ◌^◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Turns, conf, run, is_run, events, threads_start, parts, graph, state_at, step_turn
+from Rattle.arm64_order.specs.Lemmas.Calls use silent_word, to_map, to_map_start, to_map_zeros
+from Rattle.arm64_order.specs.Lemmas.Concrete use all_from, and_left, and_right, asked_of, comes, nth, one_of_all, turns_of, walk
+from Rattle.arm64_order.specs.Lemmas.Fenced use IsCalled, IsCompiled, InMapping, ComesFrom, Begins, a_mapping, a_small_mapping, a_small_unmapping, an_unmapping, came_by_call
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, is_memory_call, spawns_at
+from Rattle.arm64_darwin.specs.Lemmas.Chosen use quiet_word
+from Rattle.arm64_darwin.specs.Lemmas.Guarded use begins, bl_to, either, pick, put
+from Rattle.arm64_darwin.specs.Lemmas.Mapping use map_words
+from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_gave
+from Rattle.arm64_darwin.specs.Chip use tells_task
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, ◌≡◌
+
+-- **The words of `map_pages` as the linker leaves them**, at 0, with the BLs to `task_self_trap` and to the mapping call.
+abbrev pub linked_map : List ℕ
+linked_map = put (put map_words 12 (bl_to 48 65552)) 23 (bl_to 92 65536)
+
+-- The stubs. `task_self_trap` has the word that the process has there: that of a call that shows nothing.
+abbrev pub stub_at : (pc : ℕ) → ℕ
+stub_at pc =
+    cond (eqb pc 65536) to_map
+      (cond (eqb pc (65536 + 2 ^ 64)) to_map_zeros
+      (cond (eqb pc (65536 + 2 ^ 64 + 2 ^ 64)) to_map_start
+      (cond (eqb pc 65552) (quiet_word (silent_gave tells_task)) 0)))
+
+abbrev pub word_at : (pc : ℕ) → ℕ
+word_at pc = cond (ltb pc 65536) (pick linked_map (pc / 4)) (stub_at pc)
+
+-- One page is asked for: X7 is 0, so the routine asks for 1. The kernel answers that there is room at 262144.
+abbrev pub main_registers : Registers
+main_registers = record {
+  x = λ n. cond (eqb n 4) 4096 (cond (eqb n 128) 262144 0);
+  sp = 8192;
+  pc = 0;
+  n = false;
+  z = false;
+  c = false;
+  v = false;
+  q = λ _. 0;
+}
+
+abbrev pub ready : (thread : ℕ) → Registers
+ready _ = main_registers
+
+abbrev pub memory : (address : ℕ) → ℕ
+memory _ = 0
+
+abbrev pub who : (turn : ℕ) → ℕ
+who _ = 0
+
+abbrev pub total : ℕ
+total = 30
+
+abbrev pub limit : ℕ
+limit = 2 ^ 65 + 2 ^ 33
+
+abbrev pub arrivals : List (ℕ × ℕ)
+arrivals = [ (65536, 92), (92, 88), (65536 + 2 ^ 64, 65536), (65536 + 2 ^ 64 + 2 ^ 64, 65536 + 2 ^ 64) ]
+
+abbrev pub place_ok : (pc : ℕ) → Bool
+place_ok pc =
+    cond (begins (word_at pc)) false true
+      && (cond (eqb (word_at pc) to_map) (eqb pc 65536) true
+      && (ltb (word_at pc) (2 ^ 32) || cond (is_memory_call (word_at pc)) false true
+          || eqb pc 65536 || eqb pc (65536 + 2 ^ 64) || eqb pc (65536 + 2 ^ 64 + 2 ^ 64)))
+
+abbrev pub asked : (s : Registers) (count next : ℕ) → Bool
+asked s count next = place_ok s.pc && all_from arrivals s count next
+
+checked : walk word_at who total main_registers ready memory limit asked total 0
+    (conf word_at who total main_registers ready memory limit 0) ≡ true
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+  Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+checked = refl
+
+pub turns : Turns word_at who total main_registers ready memory limit
+turns = turns_of word_at who total main_registers ready memory limit asked checked
+
+-- The three steps of the mapping call are turns 25, 26 and 27, and the last turn is past the barrier after it.
+pub does_what : ((state_at word_at who total main_registers ready memory limit 25).pc ≡ 65536)
+    × ((state_at word_at who total main_registers ready memory limit 27).pc ≡ 65536 + 2 ^ 64 + 2 ^ 64)
+    × ((state_at word_at who total main_registers ready memory limit 29).pc ≡ 100)
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+  Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+does_what = (refl, refl, refl)
+
+asked_parts : (s : Registers) (count next : ℕ) → asked s count next ≡ true
+    → (place_ok s.pc ≡ true) × (all_from arrivals s count next ≡ true)
+asked_parts s count next it =
+    (and_left (place_ok s.pc) (all_from arrivals s count next) it,
+      and_right (place_ok s.pc) (all_from arrivals s count next) it)
+
+pub arrives : (i to from : ℕ) → nth arrivals i ≡ std.Option.some (to, from)
+    → ComesFrom {word_at = word_at} (run word_at who total main_registers ready memory limit turns)
+        (is_run word_at who total main_registers ready memory limit turns) to from
+arrives i to from found =
+    comes word_at who total main_registers ready memory limit asked checked turns to from
+      (λ s count next it. one_of_all arrivals i to from found s count next (asked_parts s count next it).1)
+
+reached : (pc : ℕ) (t n : ℕ) → (run word_at who total main_registers ready memory limit turns).ran t n
+    → ((run word_at who total main_registers ready memory limit turns).before t n).pc ≡ pc
+    → place_ok pc ≡ true
+reached pc t n ran is =
+    let s = (run word_at who total main_registers ready memory limit turns).before t n in
+    let next = ((conf word_at who total main_registers ready memory limit
+        (Prim.Native.Nat.suc (step_turn word_at who total main_registers ready memory limit turns t n))).regs t).pc in
+    let all_ : asked s n next ≡ true =
+      asked_of word_at who total main_registers ready memory limit asked checked turns t n ran in
+    subst (λ p. place_ok p ≡ true) is (asked_parts s n next all_).0
+
+mapping_is_called : IsCalled word_at 88
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+mapping_is_called = record {
+  is_low = omega;
+  has_barrier = refl;
+  is_word = omega;
+  offset = 16361;
+  is_call = refl;
+  has_other = refl;
+}
+
+abbrev InMapping_ : (pc : ℕ) → Type 0
+InMapping_ pc = InMapping {word_at = word_at}
+    (run word_at who total main_registers ready memory limit turns)
+    (is_run word_at who total main_registers ready memory limit turns) pc
+
+abbrev Allowed_ : (pc : ℕ) → Type 0
+Allowed_ pc = (word_at pc < 2 ^ 32) ⊎ (Begins (word_at pc)
+    ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × Begins (word_at first) × (word_at pc ≡ suc (word_at first))
+        × ComesFrom {word_at = word_at} (run word_at who total main_registers ready memory limit turns)
+            (is_run word_at who total main_registers ready memory limit turns) pc first)
+      ⊎ ((is_memory_call (word_at pc) ≡ false) ⊎ InMapping_ pc)))
+
+not_both_ : (word : ℕ) → cond (begins word) false true ≡ true → Begins word → ⊥
+not_both_ _ it a_mapping = grind only it
+not_both_ _ it an_unmapping = grind only it
+not_both_ _ it a_small_mapping = grind only it
+not_both_ _ it a_small_unmapping = grind only it
+
+pub compiled : IsCompiled {word_at = word_at} (run word_at who total main_registers ready memory limit turns)
+    (is_run word_at who total main_registers ready memory limit turns)
+compiled = record {
+  calls = λ t n ran is.
+      let pc = ((run word_at who total main_registers ready memory limit turns).before t n).pc in
+      let fine = reached pc t n ran refl in
+      absurd (not_both_ (word_at pc) (and_left _ _ fine) is);
+  mappings = λ t n ran is.
+      let r = run word_at who total main_registers ready memory limit turns in
+      let pc = (r.before t n).pc in
+      let fine = reached pc t n ran refl in
+      let here : cond (eqb (word_at pc) to_map) (eqb pc 65536) true ≡ true = and_left _ _ (and_right _ _ fine) in
+      let same : eqb (word_at pc) to_map ≡ true = grind_qf only is in
+      let one : eqb pc 65536 ≡ true = subst (λ b. cond b (eqb pc 65536) true ≡ true) same here in
+      let at : pc ≡ 65536 = grind_qf only one in
+      let (k, is_k, at_link) = arrives 0 65536 92 refl t n ran at in
+      (came_by_call {word_at = word_at} r (is_run word_at who total main_registers ready memory limit turns) 88 t n k ran
+          mapping_is_called is_k at_link (arrives 1 92 88 refl),
+        subst⁻¹ (λ p. word_at (p + 2 ^ 64) ≡ to_map_zeros) at refl,
+        subst⁻¹ (λ p. word_at (p + 2 ^ 64 + 2 ^ 64) ≡ to_map_start) at refl);
+  are_words = λ pc (t, n, ran, is).
+      let fine = reached pc t n ran is in
+      words_at pc (and_right _ _ (and_right _ _ fine));
+}
+  where
+    words_at : (pc : ℕ)
+        → ltb (word_at pc) (2 ^ 32) || cond (is_memory_call (word_at pc)) false true
+          || eqb pc 65536 || eqb pc (65536 + 2 ^ 64) || eqb pc (65536 + 2 ^ 64 + 2 ^ 64) ≡ true
+        → Allowed_ pc
+    words_at pc it = small (ltb (word_at pc) (2 ^ 32)) refl
+      where
+        small : (b : Bool) → ltb (word_at pc) (2 ^ 32) ≡ b → Allowed_ pc
+        small true is = inl (grind_qf only is)
+        small false is = quiet_one (is_memory_call (word_at pc)) refl
+          where
+            quiet_one : (b : Bool) → is_memory_call (word_at pc) ≡ b → Allowed_ pc
+            quiet_one false none = inr (inr (inr (inl none)))
+            quiet_one true does =
+                let rest : eqb pc 65536 || eqb pc (65536 + 2 ^ 64) || eqb pc (65536 + 2 ^ 64 + 2 ^ 64) ≡ true =
+                  grind only (is, does, it) in
+                let m1 : Type 0 = Allowed_ pc in
+                let first_ : eqb pc 65536 ≡ true → m1 = λ one.
+                  let at : pc ≡ 65536 = grind_qf only one in
+                  inr (inr (inr (inr (inl (ap word_at at))))) in
+                let second_ : eqb pc (65536 + 2 ^ 64) ≡ true → m1 = λ two.
+                  let at : pc ≡ 65536 + 2 ^ 64 = grind_qf only two in
+                  inr (inr (inr (inr (inr (inl (65536, at, refl, ap word_at at,
+                    subst⁻¹ (λ p. ComesFrom {word_at = word_at}
+                        (run word_at who total main_registers ready memory limit turns)
+                        (is_run word_at who total main_registers ready memory limit turns) p 65536) at
+                      (arrives 2 (65536 + 2 ^ 64) 65536 refl))))))) in
+                let third_ : eqb pc (65536 + 2 ^ 64 + 2 ^ 64) ≡ true → m1 = λ three.
+                  let at : pc ≡ 65536 + 2 ^ 64 + 2 ^ 64 = grind_qf only three in
+                  inr (inr (inr (inr (inr (inr (65536, at, refl, ap word_at at,
+                    subst⁻¹ (λ p. ComesFrom {word_at = word_at}
+                        (run word_at who total main_registers ready memory limit turns)
+                        (is_run word_at who total main_registers ready memory limit turns) p (65536 + 2 ^ 64)) at
+                      (arrives 3 (65536 + 2 ^ 64 + 2 ^ 64) (65536 + 2 ^ 64) refl),
+                    arrives 2 (65536 + 2 ^ 64) 65536 refl)))))) in
+                elim (either (eqb pc 65536 || eqb pc (65536 + 2 ^ 64)) (eqb pc (65536 + 2 ^ 64 + 2 ^ 64)) rest) [
+                  | inl two_of ↦ elim (either (eqb pc 65536) (eqb pc (65536 + 2 ^ 64)) two_of) [
+                    | inl it_is ↦ first_ it_is
+                    | inr it_is ↦ second_ it_is
+                  ]
+                  | inr it_is ↦ third_ it_is
+                ]
+
+-- **So the run has events**: among them, the barriers that `HasEvents` asks around the mapping call's accesses.
+pub has_events : HasEvents (arm64 word_at) (threads_start word_at who total main_registers ready memory limit turns)
+    (parts word_at who total main_registers ready memory limit turns)
+    (graph word_at who total main_registers ready memory limit)
+    (run word_at who total main_registers ready memory limit turns) memory (spawns_at word_at)
+has_events = events word_at who total main_registers ready memory limit turns compiled

@@ -30,6 +30,9 @@ TO_MOVED = TO_MOVES + ["codegen contracts", "mir_library contracts", "lanes cont
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [
+    # The graph of a schedule (`order/lemmas/ByTurns.antt`): each load reads from a store, so no value that was never written.
+    ("a schedule's graph in which a load reads from itself", "has_source", ["arm64_order contracts"], [
+        ("order/lemmas/ByTurns.antt", "source = λ x. (conf (turn_of x)).last (location_of x (role x));", "source = λ x. x;")]),
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
     ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
@@ -1006,6 +1009,13 @@ END_REFUSED = [
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.
 END_REFUSED += [
+    # The guard of the theorem about threads (`darwin/lemmas/Guarded.antt`, `GuardedMapping.antt`): its schedules ask for the barriers.
+    ("no barrier after the mapping call, in the guard's schedule of `map_pages`", "mapping_is_called", END_ALONE, [
+        ("darwin/lemmas/GuardedMapping.antt", "linked_map = put (put map_words 12 (bl_to 48 65552)) 23 (bl_to 92 65536)",
+         "linked_map = put (put (put map_words 12 (bl_to 48 65552)) 23 (bl_to 92 65536)) 24 0xD503201F")]),
+    ("no barrier before `pthread_create`, in the guard's schedule of `spawn`", "create_is_barred", END_ALONE, [
+        ("darwin/lemmas/Guarded.antt", "linked_spawn =\n    put (", "linked_spawn =\n    put (put ("),
+        ("darwin/lemmas/Guarded.antt", "69 (bl_to 276 65568)", "69 (bl_to 276 65568)) 68 0xD503201F")]),
     # A thread's stack lies outside the main one, so no thread has room on both.
     ("a call of libSystem that needs room on the main stack and on the thread's", "assumed_holds", END_ALONE, [
         (MAC_ASSUMED, "from std.Bool use Bool, false, true, ◌||◌", "from std.Bool use Bool, false, true, ◌&&◌, ◌||◌"),

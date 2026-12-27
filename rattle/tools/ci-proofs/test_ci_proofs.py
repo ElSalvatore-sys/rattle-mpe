@@ -1164,15 +1164,18 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertEqual(preflight.faults, [f"{script}:6: there is no rattle/compiler/runtime", f"{script}:7: there is no rattle/compiler/runtime/encode.rt", f"{script}:12: there is no rattle/logic/gone.antt"])
 
     def test_recheck_lists_every_theorem(self):
-        """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""
+        """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems, or has
+        the theorem of a crate whose terms that run doesn't read."""
         ask = """import os, sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none", *sys.argv[1:]]
-import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck.LIST) if not l.startswith("#")]), sep=", ")"""
+import recheck
+names = [l.split("\\t")[0] for l in open(recheck.LIST) if not l.startswith("#")]
+print(*recheck.left_out(names), *recheck.strays(names, {**recheck.THEOREMS, **recheck.SHARED}), sep=", ")"""
         env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
         for of in ("", "performs", "quick"):  # a generator gets its list when someone has read its statements
             if of and not os.path.exists(f"{ci_proofs.ARM64}/{of}/statements.tsv"): continue
             words = [sys.executable, "-B", "-c", ask, *(["--of", of] if of else [])]
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
-            self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these")
+            self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these, or has these to take out")
 
     def test_recheck_writes_no_moved_statement_unasked(self):
         """A new row gets its hash, and a row with another hash is printed and stops the writing."""
@@ -1232,7 +1235,9 @@ for name, row in [*its["controls"].items(), *its["wrong"].items()]:
         """`recheck` looks at the listed theorems' statements and no others. So a theorem of a whole program that our
         documents name is in prove.py's THEOREMS and has a row, and so are the Mac's end theorems, what gives their premise
         about calls and what shows that their premises hold together."""
-        named = {"mac_program_follows", "mac_fair_program_follows", "theorem_applies", "covered_keeps"}
+        named = {"mac_program_follows", "mac_fair_program_follows", "theorem_applies", "covered_keeps",
+                 "mac_threads_follow", "spawn_from_run", "guard_turns", "threads_theorem_applies",
+                 "words_are", "fair_theorem_applies"}
         for at in ("README.md", "rattle/docs/STATUS.md", "rattle/tools/arm64-port/M7/UNCHECKED.md"):
             with open(f"{ci_proofs.REPO}/{at}") as f:
                 for quoted in re.findall(r"`([^`\n]*)`", f.read()):
