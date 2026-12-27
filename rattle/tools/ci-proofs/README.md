@@ -35,7 +35,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
 | `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
-| `darwin-wrong` 1 to 6 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch takes a row from an earlier run by the same compiler if the key of `arm64_darwin`'s contracts, the files of `darwin/` and `macho/`, the row and the lines that judge it are the same. A run from nothing tries all | `arm64-ground` |
+| `darwin-wrong` 1 to 6 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
@@ -151,9 +151,49 @@ The key covers the compiler, which has AnTT in it, the options, the logic, the i
 the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
-- the wrong variants, but for the rows of part `darwin`, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
+- the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`). The wrong variants are
+  taken [row by row](#the-rows-of-wrong-variants),
 - such a run says `ACCEPTED, N OF M STEPS REUSED from runs ...` and `full: no`, never that it was a full check. The verdict refuses reused
   steps in any other run.
+
+### The rows of wrong variants
+
+The jobs `arm64-wrong`, `darwin-wrong`, `o3-wrong` and `quick-wrong` were more than half of a run's machine hours. A row is one wrong
+variant, or one of `prove.py`'s functions that try several. It is taken from an earlier run, under the same rules as a proof step (a finished
+job of our own, the same compiler, no run from nothing), if its key is the same. The key (`rows.py`) has
+
+- a version number, the runner image's name and version, the sums of `rattle`, `antt` and `antt-core`, and the `RATTLE_` and `ANTT_` variables,
+- the code that runs and judges it: `refused.py`, `parts.py`, `layers.py`, `rows.py`, `rattle-store.py`, `one_step.py`, and of `ci_proofs.py`
+  and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables,
+- the row: its edits, what is expected, and its kind,
+- every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
+  project, the other tools, `statements.tsv`), and the files of crates that none of the row's commands names, not even as one below. The
+  scripts count by their code, as above. Nothing lists what a row reads, so a file that nobody thought of is in the key.
+
+What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
+start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder), and
+during each command of a row the files of the other crates are moved aside. A command that needs one of them fails. Only the commands are
+held to this: what the scripts themselves read of another crate, to choose a command's words, isn't checked.
+
+The changed text is that text, the row and the code, so an equal key means the very same check. **Never stored:** a row that failed or shows
+nothing, one that changes a file of a crate which none of its commands read, a row of a job that didn't run in a copy, and any row of a job
+that left the tree changed. A missing or unreadable entry means that the row runs, and so does one that last ran more than 30 days ago.
+
+**The check on this.** About 1 in 20 of the rows that could be taken, and at least one of each list, run all the same, chosen from the
+run's number. If verdict, claim or place differ from what was stored, the job fails and names the row, and later runs don't take it. The
+verdict says how many rows were taken, how old the oldest is and from which run, and a run with one is no full check.
+
+**The jobs' shares.** The ground job reads the earlier results, and gives each job its rows by what each took last time, a row that will
+be taken counting as next to nothing. A job checks each key itself, so the shares decide only who does what. The verdict asks that each
+row is in some job of its list.
+
+### The library's proofs
+
+`library` builds its own compiler and proves from nothing. Where an earlier run did that with the very same input, its whole result is
+taken, and the log says from which run. The input is `tools.py`'s `library_inputs`: the compiler's sources, ARM64's too, but no proof of the
+compiler, AnTT, the logic, the library, the program, the scripts, the seed and the image. `mac-library.sh` takes every other file out of the
+two copies that it works in, the one that the compiler is built in and the one that `rattle-prove` reads, and reads nothing else of the
+checkout, so a step can't rest on a file that isn't in the key.
 
 **What the run says about it.** The summary counts the steps that were taken and those that ran, with the runs and commits that first proved the taken ones, and
 whether those were from nothing. Its list has each taken step with its key, and for each other step the inputs that have changed since the earlier run. A taken step is
@@ -249,7 +289,8 @@ verdict names each file that a check's answer may rest on and that differs from 
   all four grounds green, and no other job red but those with wrong variants and second checks, each named in `red` as below. `guard` asks
   GitHub. To move it, set `run`, `commit` and the three sums of `daily` to those of that run. The checker is kept for 90 days, and each daily
   run keeps it again.
-- Rows of part `darwin` are taken as in the ordinary mode: their key has the contracts of `arm64_darwin`, and the files of `darwin/` and `macho/`.
+- Wrong variants and the library are taken as in the ordinary mode. A row's key has the files that it can read and the checker's bytes, so here
+  too an edit of the compiler runs the rows that can read the edited file.
 
 ## When it is a pass
 
@@ -360,6 +401,8 @@ proof. It sees that
 - a daily run stops for AnTT, the bootstrap and the logic that the compiler holds, refuses a checker from a run that didn't accept it, and says in its first line that the pinned compiler accepts,
 - a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,
 - `statements.tsv` has a row for every theorem of `prove.py`,
+- a row of wrong variants runs again when a source below it, the row, the judge, the compiler or the image changes, when it failed, and when its
+  entry is old, missing or damaged, and is taken when something else changes,
 - [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
   theorem in the lists of the three scripts on ARM64. A name that no longer belongs there is a fault too.
 
