@@ -12,6 +12,7 @@ from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Early use Judged, Keeps, Within, cpu_in, instruction_there, runs_one, view
 from Rattle.arm64_darwin.specs.Lemmas.Following use followed, sp_kept
+from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running
 from Rattle.arm64_darwin.specs.Turning use starting_chip
 use Arm64.Execute
 use Arm64.RicherRuns
@@ -26,22 +27,29 @@ from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
 from Rattle.assembler.specs.Assembler use
     Fragment, Is, Placement, RefersToSymbol, form, from_far, from_near, ◌▹◌
 from Rattle.assembler.specs.Follows use AllPass, Allows, HasCode, Runs, Shows, advances, arrives
+from Rattle.assembler.specs.Follows use core_of
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use ends_low, processor_of, starts_low
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked, displace
 from Rattle.assembler.specs.Machine use Core, load as word_at, push, set_register, stored
-from Rattle.assembler.types use Relative, Rsp
+from Rattle.assembler.types use R14, R15, Rbp, Rbx, Relative, Rsp
 from Rattle.object.types use symbol-Symbol as Symbols
-from Rattle.runtime.specs.Routines use StartsItem, StartsItems
+from Rattle.runtime.specs.Routines use FillsHoles, Hole, StartsItem, StartsItems
 use Rattle.runtime_theory.specs.Lemmas.Runs
 from Rattle.runtime_theory.specs.Lemmas.Runs use
     Performs, Site, Task, goes_on, loads_far, stops, symbol_is_low, takes_address, ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Bytes use Changes
-from Rattle.runtime_theory.specs.Lemmas.Showing use At
+from Rattle.runtime_theory.specs.Lemmas.Showing use At, shows_itself
 from Rattle.runtime_theory.specs.Lemmas.Starting use
     AreStarted, AreTableRights, HasTables, IsSafeForTables, is_scratch, starts_item_to,
     still_well_formed
+from Rattle.runtime_theory.specs.Lemmas.Memory.Holes use HoleFits, entry_for, fills_holes
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, cache_range, is_present, linked_of, may_be_written
+from Rattle.runtime_theory.specs.Lemmas.Memory.Loads use writable_is_present
+from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
+from Rattle.runtime_theory.specs.Lemmas.Start use Entry, filled_in
 from Rattle.x64_refinement.specs.Convention use callee_saved, reserved_stack
 from Rattle.x64_refinement.specs.Instructions use Call, LoadAddress, Rdi, Rsi
 from Rattle.x64_refinement.specs.Internal.Generic use starting
@@ -67,7 +75,8 @@ from RattleTables.View use Extends, View
 from RattleThreads.Kernel use ends_process
 from RattleThreads.Machine use Host, Process, code_bytes
 from native.Bool use eqb
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from native.List use get_or
 from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
@@ -575,3 +584,195 @@ mod _ {linked : Linked} (linking : Linking) (setting : Setting)
                 ])
                 (last_top ∙ still_top) (last_kept ∙ kept)
                 last λ address. grind_qf only (changes address, more address)
+
+-- ## The phase as a whole: the tables, then the statics that hold pointers into them
+
+-- What `main`'s state keeps of the start's tables: the tables that the calls made, the memory after the calls, and that
+-- the memory at the end of the phase is that with every hole filled.
+pub record IsMade (Holds : Tables → (bytes : ℕ → ℕ) → Type 0) (Started : Tables → Type 0) (scratch : ℕ → Bool)
+    (late : Tables → List Entry) (early ram : ℕ → ℕ) : Type 0 where
+  pub tables : Tables
+  pub after_tables : ℕ → ℕ
+  pub holds : Holds tables after_tables
+  pub started : Started tables
+  pub changes : Changes scratch early after_tables
+  pub filled : ram ≡ filled_in 0 (late tables) after_tables
+
+mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
+    (abi : Running.Abi (starting_chip moves_sp quiet))
+    (host : Host (processor_of (starting_chip moves_sp quiet) abi))
+    (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+    (mapped : ℕ → Bool) (sp : ℕ)
+    {linked : Linked} (linking : Linking) (setting : Setting)
+    (has_code : HasCode setting.image linked)
+    (runtime : HasTableRuntime linked arm64_chip arm64_follows linking setting has_code)
+    (has_same_code : code_bytes setting.image ≡ code_bytes host.image)
+    (may_run : (rights : Rights) (cpu : Cpu Registers)
+        → arm64_chip.MayRun setting.image rights cpu
+        → arm64_chip.MayRun host.image rights cpu)
+    (stepped_back : (rights : Rights) (before after : Cpu Registers)
+        → arm64_chip.Step host.image rights before after
+        → arm64_chip.Step setting.image rights before after)
+    (overflows : (registers : Registers)
+        → setting.image.entry Processor.overflow ≡ some (registers.pc)
+        → host.kernel.service_at registers ≡ some (ends_process overflowed))
+    (can_read : (address : ℕ)
+        → (in_range setting.stack address || is_some (setting.image.bytes address)
+            || in_cache setting.image address) ≡ true
+        → (host.is_loaded address || mapped address) ≡ true)
+    (can_write : (address : ℕ)
+        → (in_range setting.stack address || in_cache setting.image address) ≡ true
+        → (host.is_loaded_writable address || mapped address) ≡ true)
+    (image_bytes : (address n : ℕ) → setting.image.bytes address ≡ some n → n < 256)
+    (room : (setting.stack.start + reserved_stack setting.program + 16 ≤ end_of setting.stack)
+      × IsUserAddress (end_of setting.stack))
+    -- The statics' side: the description of memory that the holes are filled in, and what the image has to be to it.
+    (described : Mapped) (is_linked : linked_of described ≡ linked)
+    (host_code : HasCode host.image linked)
+    (holes : List Hole) (fits : Each (HoleFits described) holes)
+    (in_tables : (address : ℕ)
+        → in_range (cache_range described) address ≡ true
+        → in_cache setting.image address ≡ true)
+    (host_bytes : (address n : ℕ) → host.image.bytes address ≡ some n → n < 256)
+    (host_read : (address n : ℕ) → host.image.bytes address ≡ some n
+        → is_present described address ≡ true)
+    (code_read : (address : ℕ) → is_some (code_bytes host.image address) ≡ true
+        → is_present described address ≡ true)
+    (host_fixed : (address n : ℕ) → host.image.bytes address ≡ some n
+        → may_be_written described address ≡ false)
+    (host_apart : (address n : ℕ) → host.image.bytes address ≡ some n
+        → is_scratch setting address ≡ false)
+    (present_read : (address : ℕ) → is_present described address ≡ true
+        → (host.is_loaded address || mapped address) ≡ true)
+    (statics_written : (address : ℕ) → may_be_written described address ≡ true
+        → (host.is_loaded_writable address || mapped address) ≡ true)
+    where
+  -- What the holes are filled with, from the tables that the calls made.
+  abbrev pub late_of : Tables → List Entry
+  late_of tables = map (entry_for described ((cache_of linking).bytes tables)) holes
+
+  abbrev pub Made : (early ram : ℕ → ℕ) → (ids : List ℕ) → Type 0
+  Made early ram ids =
+      IsMade
+        (HasTables (table_runner linked arm64_chip arm64_follows linking setting has_code))
+        (λ tables. AreStarted linking.executable linked tables.view ids)
+        (is_scratch setting)
+        late_of
+        early
+        ram
+
+  pub phase : (ids : List ℕ)
+      → ((id : ℕ) → IsIn id ids → IsStartup linking.executable linked id)
+      → (at : Placement) → at.image ≡ linked
+      → {from middle to : ℕ} → StartsItems ids at from middle → FillsHoles holes at middle to
+      → (cpu : Cpu Registers)
+      → cpu.registers.pc ≡ from
+      → cpu.registers.sp ≡ sp
+      → arm64_chip.register cpu.registers Rsp ≡ end_of setting.stack
+      → HasTables (table_runner linked arm64_chip arm64_follows linking setting has_code)
+          (cache_of linking).empty cpu.bytes
+      → ((address n : ℕ) → host.image.bytes address ≡ some n → cpu.bytes address ≡ n)
+      → (now : Process (processor_of (starting_chip moves_sp quiet) abi))
+      → now.mapped ≡ mapped
+      → view host now ≡ cpu.bytes
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi)) (last : Cpu Registers)
+          → next.mapped ≡ mapped
+          → view host next ≡ last.bytes
+          → last.registers.pc ≡ to
+          → last.registers.sp ≡ sp
+          → (arm64_chip.register last.registers Rsp ≡ arm64_chip.register cpu.registers Rsp)
+            × (arm64_chip.register last.registers R14 ≡ arm64_chip.register cpu.registers R14)
+            × (arm64_chip.register last.registers R15 ≡ arm64_chip.register cpu.registers R15)
+          → Made cpu.bytes last.bytes ids
+          → ((address n : ℕ) → host.image.bytes address ≡ some n → last.bytes address ≡ n)
+          → ((address : ℕ) → last.bytes address < 256)
+          → Judged host Arrived true false next last.registers)
+      → Judged host Arrived true false now cpu.registers
+  phase ids each at is_ours {from} {middle} {to} starts fill cpu is_at has_sp on_top holds image_at now same_mapped
+        seen goes =
+      let is_safe =
+        judged_is_safe quiet moves_sp abi host Arrived true false mapped sp linking setting has_code
+          runtime has_same_code may_run stepped_back overflows can_read can_write in
+      let s = core_of arm64_chip cpu in
+      starts_items linking setting has_code runtime
+        (IsJudged quiet moves_sp abi host Arrived true false mapped sp) is_safe image_bytes room at is_ours
+        ids starts each (cache_of linking).empty s on_top holds
+        (λ later t _ started still_top kept holds_later changed registers shows still_sp next same_next seen_next.
+          let site : Site = record {
+            image = host.image;
+            at = at;
+            has_code = rw is_ours host_code;
+          } in
+          let runs =
+            fills_holes described site (is_ours ∙ sym is_linked) ((cache_of linking).bytes later) holes
+              fits t fill λ address inside. holds_later.holds_tables address (in_tables address inside) in
+          let has_image : (address n : ℕ) → host.image.bytes address ≡ some n → t.bytes address ≡ n =
+            λ address n found.
+              elim (changed address) [
+                | inl same ↦ same ∙ image_at address n found
+                | inr written ↦
+                    let never : false ≡ true = sym (host_apart address n found) ∙ written.0 in
+                    absurd (false≢true never)
+              ] in
+          let Goal : Cpu Registers → Type 0 =
+            λ last.
+              (last.registers.pc ≡ to)
+              × (last.registers.sp ≡ sp)
+              × (map (arm64_chip.register last.registers) [ Rbx, Rsp, Rbp, R14, R15 ]
+                  ≡ map t.register [ Rbx, Rsp, Rbp, R14, R15 ])
+              × (Changes (may_be_written described) t.bytes last.bytes)
+              × (last.bytes ≡ filled_in 0 (late_of later) t.bytes) in
+          let ran : Runs arm64_chip host.image
+                (plain (is_present described) (may_be_written described)) Goal
+                (record { registers = registers; bytes = t.bytes }) =
+            followed host.image (is_present described) (may_be_written described) host_bytes host_read
+              host_fixed Goal (may_be_written described) (λ _ holds_it. holds_it) runs shows
+              holds_later.well_formed.has_bytes has_image
+              λ end last there done shows_there sp_same written.
+                arrives (shows_there.is_at ∙ done.0, sp_same ∙ still_sp,
+                  ap (λ words. map words [ Rbx, Rsp, Rbp, R14, R15 ]) shows_there.register ∙ done.2,
+                  written, done.1) in
+          let within : Within host next.mapped
+                (plain (is_present described) (may_be_written described)) = record {
+            reads = λ address holds_it.
+                subst⁻¹ (λ (pages : ℕ → Bool). (host.is_loaded address || pages address) ≡ true)
+                  same_next (present_read address holds_it);
+            writes = λ address holds_it.
+                subst⁻¹
+                  (λ (pages : ℕ → Bool). (host.is_loaded_writable address || pages address) ≡ true)
+                  same_next (statics_written address holds_it);
+            reads_enough = λ address _ holds_it.
+                grind_qf only (holds_it, writable_is_present described address, code_read address);
+          } in
+          running quiet moves_sp abi host Arrived {readable = is_present described}
+            {writable = may_be_written described} {Then = Goal} {set = true} {heard = false} {now = next}
+            {cpu = record { registers = registers; bytes = t.bytes }} within seen_next ran
+            λ last done after same_after seen_after.
+              let regs = done.2 in
+              goes after last (same_after ∙ same_next) seen_after done.0 done.1
+                (ap (λ words. get_or words 1 0) regs ∙ still_top,
+                  ap (λ words. get_or words 3 0) regs ∙ ap (λ words. get_or words 4 0) kept,
+                  ap (λ words. get_or words 4 0) regs ∙ ap (λ words. get_or words 5 0) kept)
+                (record {
+                  tables = later;
+                  after_tables = t.bytes;
+                  holds = holds_later;
+                  started = started;
+                  changes = changed;
+                  filled = done.4;
+                })
+                (λ address n found.
+                  elim (done.3 address) [
+                    | inl same ↦ same ∙ has_image address n found
+                    | inr written ↦
+                        let never : false ≡ true = sym (host_fixed address n found) ∙ written.0 in
+                        absurd (false≢true never)
+                  ])
+                (λ address.
+                  elim (done.3 address) [
+                    | inl same ↦ rw same (holds_later.well_formed.has_bytes address)
+                    | inr written ↦ written.1
+                  ]))
+        cpu.registers
+        (subst (λ at_pc. Shows arm64_chip cpu.registers at_pc s) is_at (shows_itself arm64_follows cpu))
+        has_sp now same_mapped seen
