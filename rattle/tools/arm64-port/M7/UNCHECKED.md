@@ -161,6 +161,16 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | `starts_as`, `closes_keep` (asked only of turns in which each thread runs after its start) | macOS and the runtime's words | no general lemma |
 | `as_origin` | the process at `main` | no general lemma |
 
+## What the Mac's cli does between the objects and the writer (27 December)
+
+`write_mach_image` (`cli/src/steps.rt`, `#[unconfined]`) hands `macho_image::write` the program's objects and then one object
+with the stubs of `runtime::stubs::linked`, and passes the same names to the table. The theorem about a Mac program takes this as a
+premise (`written_is`): `linked` has a contract for the stubs and their names, but nothing says that the cli passes exactly these.
+It is trusted until `write_mach_image` has a contract (for M7.5's box).
+
+The covered line also says "no" for a static with a pointer that has to be filled in at the start, for a static with the number of the
+input's and for a space for tables other than the default: the theorem of the start is of those programs only.
+
 ## The start of a Mac program
 
 This isn't a crate without a theorem but a case that the theorem of the start leaves out: a program with thread-locals in its own Mach-O
