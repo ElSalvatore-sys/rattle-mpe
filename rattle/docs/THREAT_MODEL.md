@@ -46,6 +46,7 @@ The theorems about ARM64 programs with threads ([what isn't checked](../tools/ar
 
 - **Old:** what the caller did before a granted call is ordered before everything that the new thread does.
 - **New:** it is ordered before everything that the new thread does, and everything that the threads do that the new one starts, and so on. Also, no thread has started itself through any number of others (`starts_end`).
+- **It's assumed of macOS alone, for every granted call however the thread came to it.** macOS hands the new thread over through locks in libpthread and the kernel, and what a thread did before it releases a lock is ordered before what the one that acquires it does afterwards. The runtime's `DMB ISH` before the call is no part of the reason, since the proofs use this of runs that may have jumped past it.
 - **Why it's true:** C11 and POSIX say that starting a thread synchronizes with the start of the new one, and C11's happens-before is transitive. So what comes before a start also comes before the starts that the new thread makes, whatever it does in between. A thread is created before it runs, and only so.
 
 The old text didn't say this of a thread that loads and stores nothing before it starts another. That let the model have runs that no machine has: a value read from a thread that exists only because that value was read.
