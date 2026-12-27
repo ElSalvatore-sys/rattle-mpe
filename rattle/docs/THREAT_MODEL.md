@@ -40,6 +40,16 @@ We assume an x86-64-v3 processor that our model covers and a kernel that behaves
 
 The model is known to miss some rare executions, and our theorems say nothing about those. We test its Lean version and assume that the AnTT version is equivalent. See [the details](THREAT_MODEL_DETAILS.md#the-machine) and `x86-model/x86-user/docs/CLAIM.md` for the rest.
 
+### Assumed of macOS (the ARM64 port)
+
+The theorems about ARM64 programs with threads ([what isn't checked](../tools/arm64-port/M7/UNCHECKED.md)) assume this of `pthread_create` in the trusted model (`pthread_create_starts` in `compiler/backend/arm64/order/specs/Graph.antt`). It isn't a rule of Arm's. It was widened on 27 December 2026.
+
+- **Old:** what the caller did before a granted call is ordered before everything that the new thread does.
+- **New:** it is ordered before everything that the new thread does, and everything that the threads do that the new one starts, and so on. Also, no thread has started itself through any number of others (`starts_end`).
+- **Why it's true:** C11 and POSIX say that starting a thread synchronizes with the start of the new one, and C11's happens-before is transitive. So what comes before a start also comes before the starts that the new thread makes, whatever it does in between. A thread is created before it runs, and only so.
+
+The old text didn't say this of a thread that loads and stores nothing before it starts another. That let the model have runs that no machine has: a value read from a thread that exists only because that value was read.
+
 ## With foreign code
 
 Each foreign function's contract becomes an axiom, and one false axiom voids every guarantee, including memory safety. Verifying a program prints these axioms and writes them to `NAME.verdict.axioms`, which is where to look after an up-to-date rebuild. You should read them carefully since [a clause can assume more than it appears to](THREAT_MODEL_DETAILS.md#with-foreign-code). These programs are only verified down to MIR, so we also trust the backend's handling of them, the linker, libc and everything else in the executable.

@@ -70,6 +70,19 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## Assumed of macOS: what a start orders (widened 27 December)
+
+`pthread_create_starts` in `arm64/order/specs/Graph.antt`, which every theorem about threads rests on.
+
+- **Old:** what the caller did before a granted `pthread_create` is ordered before everything that the new thread does.
+- **New:** and before everything that the threads do that the new one starts, and so on (`Descends`). And no thread started itself
+  through others (`IsFormed.starts_end`).
+- **Why it's true:** `pthread_create` synchronizes with the new thread's start (POSIX.1-2017 XBD 4.12, C11 7.26.5.1), and C11's
+  happens-before is transitive (5.1.2.4). A thread is created before it runs.
+- **Why it had to change:** a thread that started another with no access of its own before (one that jumped past the `DMB ISH` of
+  a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
+  because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.
+
 ## The calls that threads make (`CallsReach`)
 
 `arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all eight words that stand for a call of libSystem

@@ -526,7 +526,8 @@ are of aligned words.
   a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
   to do that.
 - **How a thread starts.** `pthread_create_starts` in `Graph` orders what the caller did before a granted call before everything
-  that the new thread does. It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
+  that the new thread does, and before what the threads do that it starts, and so on: also through a thread that loads and stores
+  nothing before it starts another. No thread started itself through others (`starts_end`). It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
   [darwin](../darwin/README.md#what-is-assumed)). Nothing is assumed of what the caller does after the call: the theorem takes that
   from the runtime's own `DMB ISH` before it (`barrier_at`). It asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
