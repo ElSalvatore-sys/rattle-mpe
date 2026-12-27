@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+"""routine_words.py PROGRAM...: compares the routines that lemmas of arm64/darwin write out, as lists of words, with what
+is in the built programs. A lemma about a routine's words says nothing of a program in which they aren't, and nothing
+else notices: the lemma stays accepted.
+
+Every list of three or more words in a file of darwin/lemmas has to be in one of the three tables below, so that a new one
+can't go unnoticed. An entry of a list that isn't a number or `move` (0, a name) matches any word: the linker or the
+caller fills it in."""
+import glob, os, re, struct, sys
+
+LEMMAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../compiler/backend/arm64/darwin/lemmas")
+
+
+def table(text):
+    return {(file, name) for file, *names in (line.split() for line in text.strip().splitlines()) for name in names}
+
+
+# In a built program, word for word.
+BUILT = table("""
+Entered entry_words goes_words again_words back_words
+Invoking calls_words
+Launching page_words measure_words
+Library keep_words back_words
+Mapping map_words
+Named front
+NamedReport report_front report_back
+Pointing turn_words
+Refusing signal_words number_words stack_words
+Remapping remap_words
+Setting name_words entry_words compare_words found_words digit_words
+Sizing limit_words count_words choose_words cap_words
+Sleeping wake_words wait_words
+SpawnCode pieces
+Stacking sum_words page_words ask_words guard_words above_words top_words last_words
+Unmapping unmap_words
+""")
+
+# Said of built programs, but the compiler writes other words today.
+STALE = table("""
+CallingOut out_words
+Child child_words
+Copying copying_words
+Spawning spawn_words
+""")
+
+# The runtime of the programs that are made by hand in AnTT (Tabled, Correct, ...), which no compiler builds.
+HAND_MADE = table("""
+Failing telling_words
+Routed table_words empty_table_words
+ShortCode wake_front unmap_front wait_front map_front
+Transferring front_words empty_front_words
+""")
+
+
+def split(body):
+    out, depth, current = [], 0, ""
+    for ch in body:
+        depth += ch in "([{"
+        depth -= ch in ")]}"
+        if ch == "," and not depth:
+            out.append(current)
+            current = ""
+        else:
+            current += ch
+    return [t for t in (t.strip() for t in out + [current]) if t]
+
+
+def value(item):
+    item = item.lstrip("(").rstrip(")").removeprefix("fixed ").strip()
+    move = re.fullmatch(r"move (\d+) (\d+)", item)
+    if move:
+        return 0xAA0003E0 + 65536 * int(move[2]) + int(move[1])
+    return int(item, 16) if re.fullmatch(r"0x[0-9A-Fa-f]{6,8}", item) else None
+
+
+def lists():
+    for path in sorted(glob.glob(os.path.join(LEMMAS, "*.antt"))):
+        with open(path, encoding="utf-8") as file:
+            text = re.sub(r"--[^\n]*", "", file.read())
+        head = r"^[ \t]*(?:abbrev )?(?:pub )?(\w+)\s*:\s*List (?:ℕ|Piece)\s*\n[ \t]*\1\b[^=\n]*=\s*\["
+        for start in re.finditer(head, text, re.M):
+            depth, end = 1, start.end()
+            while depth:
+                depth += (text[end] == "[") - (text[end] == "]")
+                end += 1
+            known = [(k, v) for k, v in enumerate(map(value, split(text[start.end() : end - 1]))) if v]
+            if len(known) >= 3:
+                yield (os.path.basename(path)[:-5], start[1]), known
+
+
+def found(known, programs):
+    """Whether some program has these words at these distances."""
+    anchor, first = known[0]
+    for words, places in programs:
+        for at in places.get(first, []):
+            start = at - anchor
+            if start >= 0 and all(start + k < len(words) and words[start + k] == v for k, v in known):
+                return True
+    return False
+
+
+def main(paths):
+    programs = []
+    for path in paths:
+        with open(path, "rb") as file:
+            data = file.read()
+        words = struct.unpack("<%dI" % (len(data) // 4), data[: len(data) // 4 * 4])
+        places = {}
+        for at, word in enumerate(words):
+            places.setdefault(word, []).append(at)
+        programs.append((words, places))
+    wrong, seen = [], set()
+    for key, known in lists():
+        seen.add(key)
+        label = "%s.%s" % key
+        here = found(known, programs)
+        if key in BUILT:
+            print("same " if here else "DIFFERS ", label)
+            if not here:
+                wrong.append(f"{label}: the compiler doesn't write these words")
+        elif key in STALE or key in HAND_MADE:
+            print("stale" if key in STALE else "hand-made", label)
+            if here:
+                wrong.append(f"{label}: now in a built program. Move it to BUILT")
+        else:
+            wrong.append(f"{label}: a list of words that routine_words.py doesn't know. Add it to one of its tables")
+    for a, b in sorted((BUILT | STALE | HAND_MADE) - seen):
+        print(f"note: {a}.{b} is in a table, but there is no such list")
+    for line in wrong:
+        print("FAIL:", line, file=sys.stderr)
+    print(f"routine words: {len(seen)} lists, {len(seen & BUILT)} as built, {len(seen & STALE)} stale, {len(seen & HAND_MADE)} hand-made"
+          + (": FAILED" if wrong else ""))
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
