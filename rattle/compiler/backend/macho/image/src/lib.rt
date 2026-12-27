@@ -15,13 +15,13 @@
 
 ghost { from Rattle.macho_image.specs.Image use IsLinked, names_of };
 ghost { from Rattle.macho_image.specs.Writing use AreImports, is_name };
-ghost { from RattleLemmas.Results use IfOk };
+ghost { from RattleLemmas.Results use IfOk, IsOk };
 
 mod commands;
 mod plan;
 pub mod sign;
 
-use link::{Layout, MACOS_PAGE_BYTES};
+use link::{Layout, MACOS_PAGE_BYTES, Section};
 use object::{Contents, Object, Runtime, Symbol};
 use plan::Plan;
 use pool::Pool;
@@ -38,6 +38,10 @@ const MAX_NAME_BYTES: usize = 1023;
 /// is left of one page holds 4096 bytes.
 pub const MAX_LOCALS_BYTES: u64 = 4096;
 
+/// The most bytes of machine code that the theorem covers. A `BL` or a `B` reaches 128 MiB back and 128 MiB less one
+/// instruction ahead, so in a text section of at most this size every one reaches every other place of it.
+pub const MAX_CODE_BYTES: u64 = 1 << 27;
+
 #[derive(Debug, Drop)]
 pub enum Error {
     /// `link` refuses the program.
@@ -46,6 +50,8 @@ pub enum Error {
     TooAligned,
     /// The thread locals take this many bytes, more than `MAX_LOCALS_BYTES`.
     ThreadLocals(u64),
+    /// The program has this many bytes of machine code, more than `MAX_CODE_BYTES`.
+    TooMuchCode(u64),
     /// A static holds a pointer that the program's start doesn't fill in. The file would need it rebased by `dyld`,
     /// which this writer has no fixups for.
     Pointers,
@@ -87,6 +93,7 @@ pub fn write(
     if layout.sizes().thread_locals() > MAX_LOCALS_BYTES {
         return Err(Error::ThreadLocals(layout.sizes().thread_locals()));
     }
+    check_code(layout.sizes().size(Section::Text))?;
     let body = match link::body(objects, &layout, pool) {
         Ok(body) => body,
         Err(error) => return Err(Error::Link(error)),
@@ -108,6 +115,16 @@ pub fn write(
     signature.resize(plan.signature_size as usize, 0);
     file.extend_from_slice(signature.as_slice());
     Ok(file)
+}
+
+/// Whether every branch in a text section of this many bytes reaches. `write` asks it of the layout's.
+pub fn check_code(size: u64) -> Result<(), Error>
+    ensures within { IsOk result ↔ (size ≤ 134217728) }
+{
+    if size > MAX_CODE_BYTES {
+        return Err(Error::TooMuchCode(size));
+    }
+    Ok(())
 }
 
 /// Refuses a relocation that doesn't find an instruction of its kind, before anything is filled in.

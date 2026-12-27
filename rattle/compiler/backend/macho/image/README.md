@@ -10,6 +10,9 @@ objects. It reaches libSystem by a table of pointers, which `dyld` fills in when
 - `link`'s layout of the objects has pages of 16 KiB, and no item is aligned to more than that.
 - `body` holds each section as that layout has it, and the plan's sizes and entry point are the layout's.
 - Each ARM64 branch reaches its target in that layout, and `write` refuses a program with one that doesn't (`can_join`).
+- The text section, which has all the code, is at most 128 MiB, so a `BL` or `B` from any of it reaches any other place
+  of it (`has_near_code`). `write` refuses a larger program (`TooMuchCode`), and the compiler then writes it with its other
+  writer, which has no theorem.
 - `IsWritten plan body file` (`specs/Writing.antt`): the headers, which ask for a stack of 16 MiB, the body, the table and the names are at their
   places in the file, byte for byte.
 

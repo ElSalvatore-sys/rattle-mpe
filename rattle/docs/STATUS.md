@@ -530,7 +530,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     entry of its own. So a verdict is about the MIR and about what the objects hold, not about the file.
     Without such an object, the compiler writes a program without C with `macho_image`, but not every program:
     `macho_image` writes no rebase fixups, so it can't write a program with a pointer in a static other than the slots
-    that the start fills, and every program on `std` has one. Our linker or Apple's `ld` writes such a program,
+    that the start fills, and every program on `std` has one. It also refuses a program with more than 128 MiB of
+    machine code: its theorem asks that every branch in the code reaches every other place in it, which the theorem of
+    the start needs for the start's calls. Our linker or Apple's `ld` writes such a program,
     **verified or not, and that step isn't proved.**
     - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
       drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
