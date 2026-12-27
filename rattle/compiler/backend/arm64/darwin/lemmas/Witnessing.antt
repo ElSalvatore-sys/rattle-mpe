@@ -1,0 +1,203 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A process for a witness: the example process of `Imaging.antt`, but with memory that leaves room for `mmap`, and on
+-- a host with macOS's table of calls. `Imaging`'s process may read every address, so there the host counts every address
+-- as loaded and `mmap` has nothing to give, and its host has no `write`. It meets every premise of the start at once,
+-- and it is a process as `dyld` leaves it. Its `main` is `b .`, a program that runs for ever: a run that gets there
+-- doesn't end.
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.arm64_darwin.specs.Dyld use Process
+use Rattle.arm64_darwin.specs.Dyld as Dyld
+from Rattle.arm64_darwin.specs.Writing use IsWritten, file_of, first_address, macho_of, segments_of
+from Rattle.arm64_darwin.specs.Lemmas.Composed use IsFresh, Real, StartPremises
+from Rattle.arm64_darwin.specs.Lemmas.Example use example_chip, example_stack
+from Rattle.arm64_darwin.specs.Lemmas.Imaging use
+    code_at, file_bytes, code_is_low, code_means, image_is_low, image_outside, image_threads, in_variables, linking, not_in_image, settings_at, loaded_of, in_code, in_table, plan_of, start_code, the_found, first_finds_base, premise_finds_start, premise_finds_end, table_at, the_image,
+    the_is_start, the_linked, the_main, the_process, the_quiet, the_host, the_kernel, written_of,
+    body_of, loaded_start
+from Rattle.arm64_darwin.specs.Lemmas.Joining use closes_of_threads
+from Rattle.arm64_darwin.specs.Lemmas.StartExample use keeps_darwin, keeps_started, keeps_threads
+from Rattle.arm64_darwin.specs.System use on_stack
+from RattleLanguage.Options use is_some
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.arm64_darwin.specs.Dyld use slid
+from Rattle.arm64_darwin.specs.MachO use MachO, Segment
+from Rattle.arm64_darwin.specs.Lemmas.Parsing use parses
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use in_range, range
+from native.List use get_or, length
+from std.Logic use inl, inr, ◌⊎◌
+from RattleMacos.SystemCalls use macos_calls
+from RattleThreads.Buffers use assigned
+from RattleThreads.Machine use Host, absent, ready
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, false, ◌||◌
+from std.List use []
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub witness_reads : (address : ℕ) → Bool
+witness_reads address = ltb address (2 ^ 40) || in_range the_process.stack address
+
+abbrev pub witness_process : Process
+witness_process = record the_process { may_read = witness_reads }
+
+pub witness_loaded : Dyld.IsLoaded (file_of file_bytes) witness_process
+witness_loaded = record {
+  macho = loaded_of.macho;
+  parses = loaded_of.parses;
+  slides = loaded_of.slides;
+  is_low = loaded_of.is_low;
+  are_bytes = loaded_of.are_bytes;
+  has_bytes = loaded_of.has_bytes;
+  has_rights = λ default index address inside own.
+      let old = loaded_of.has_rights default index address inside own in
+      let same : loaded_of.macho ≡ macho_of plan_of =
+          some-injective _ _ (sym loaded_of.parses ∙ parses plan_of body_of file_bytes written_of) in
+      let low : address < 2 ^ 40 =
+        in_segment default index address
+          (subst (λ (m : MachO). index < length m.segments) same inside)
+          (subst (λ (m : MachO). in_range (slid 0 (get_or m.segments index default)) address ≡ true)
+            same own) in
+      (grind_qf only (low), old.1, old.2);
+  has_library = loaded_of.has_library;
+  starts = loaded_of.starts;
+  has_stack = loaded_of.has_stack;
+  stack_is_apart = loaded_of.stack_is_apart;
+  stack_is_writable = λ address inside.
+      let old = loaded_of.stack_is_writable address inside in
+      (grind_qf only (inside), old.1);
+  has_arguments = loaded_of.has_arguments;
+}
+  where
+    -- Every segment is low.
+    in_segment : (default : Segment) (index address : ℕ) → index < 6
+        → in_range (slid 0 (get_or (segments_of plan_of) index default)) address ≡ true
+        → address < 2 ^ 40
+    in_segment default zero address _ own =
+        grind_qf only (own, written_of.fits.are_in_order, written_of.fits.has_links)
+    in_segment default (suc zero) address _ own =
+        grind_qf only (own, written_of.fits.are_in_order, written_of.fits.has_links)
+    in_segment default (suc (suc zero)) address _ own =
+        grind_qf only (own, written_of.fits.are_in_order, written_of.fits.has_links)
+    in_segment default (suc (suc (suc zero))) address _ own =
+        grind_qf only (own, written_of.fits.are_in_order, written_of.fits.has_links)
+    in_segment default (suc (suc (suc (suc zero)))) address _ own =
+        grind_qf only (own, written_of.fits.are_in_order, written_of.fits.has_links)
+    in_segment default (suc (suc (suc (suc (suc zero))))) address _ own =
+        grind_qf only (own, written_of.fits.are_in_order, written_of.fits.has_links)
+    in_segment _ (suc (suc (suc (suc (suc (suc _)))))) _ never _ = absurd (omega only never)
+
+mod _ (abi : Running.Abi example_chip) where
+  -- The host of `Imaging.antt`, counting as loaded only what is in this process, and with macOS's calls.
+  abbrev pub witness_host : Host (processor_of example_chip abi)
+  witness_host = record (the_host abi) {
+    system_calls = macos_calls;
+    is_loaded = Dyld.counting_stack witness_process witness_process.may_read;
+  }
+
+  -- What `mmap` may give isn't loaded here.
+  pub leaves_room : (address : ℕ) → 2 ^ 41 ≤ address → address < 2 ^ 45
+      → witness_host.is_loaded address ≡ false
+  leaves_room address low high = grind_qf only (low, high)
+
+  pub witness_premises : StartPremises the_quiet the_main the_linked code_at start_code (2 ^ 23) (2 ^ 28) 65536
+      the_is_start loaded_start abi witness_host
+  witness_premises = record {
+    file = file_of file_bytes;
+    process = witness_process;
+    loaded = witness_loaded;
+    memory = witness_reads;
+    writable_memory = the_process.may_write;
+    counts = refl;
+    counts_writable = refl;
+    writable_is_read = λ address may.
+        let low : address < 2 ^ 40 ⊎ in_range the_process.stack address ≡ true =
+          by_test (in_range the_process.stack address)
+            (λ yes. inr yes)
+            (λ no. inl (grind_qf only (may, no, written_of.fits.are_in_order, written_of.fits.has_links))) in
+        elim low [
+          | inl it ↦ grind_qf only (it)
+          | inr it ↦ grind_qf only (it)
+        ];
+    sizes_fit = (omega only [], omega only []);
+    linking = linking abi;
+    pointers = record {
+      entries = [];
+      finds_base = first_finds_base _ (the_found abi).meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first.0;
+      finds_start = premise_finds_start _ (the_found abi).meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first.0;
+      finds_end = premise_finds_end _ (the_found abi).meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first.0;
+      listed = refl;
+      end_is_low = omega only [];
+      list_is_apart = λ address low high. absurd (omega only (low, high));
+      spares = λ _ _ _. refl;
+    };
+    image_is_there = λ address n is.
+        let found = image_is_low abi address n is in
+        let low : address < 2 ^ 40 =
+          by_test (in_code address || in_table address)
+            (λ yes. grind_qf only (yes))
+            (λ no. absurd (none-ne-some _ (sym (ap (λ (t : Bool). cond t (some (the_process.bytes address)) none) no) ∙ is))) in
+        (found.0, grind_qf only (low), grind_qf only (found.1));
+    settings_are_writable = λ address is.
+        let low : settings_at ≤ address = grind_qf only (is) in
+        let high : address < table_at = grind_qf only (is) in
+        let out = not_in_image abi address low high in
+        (in_variables abi address low high, out.0, out.1);
+    bounds_are_writable = λ address is.
+        let low : settings_at ≤ address = grind_qf only (is) in
+        let high : address < table_at = grind_qf only (is) in
+        (in_variables abi address low high, (not_in_image abi address low high).0);
+    enters = refl;
+    code_is_fixed = λ address is.
+        let here : in_code address ≡ true =
+          elim (in_code address) as (λ t. cond t (the_image.bytes address) none ≡ cond t (the_image.bytes address) none
+              → is_some (cond t (the_image.bytes address) none) ≡ true → t ≡ true) [
+            | true ↦ λ _ _. refl
+            | false ↦ λ _ never. absurd (cc only never)
+          ] refl is in
+        let range_of = code_means address here in
+        (grind_qf only (range_of), grind_qf only (range_of));
+    may_call = on_stack example_stack;
+    may = record { of_call = λ _. refl; quietly = refl; fits = omega only [] };
+    may_room = λ _ _ is. is;
+    is_darwin = keeps_darwin abi the_image (image_outside abi) (image_threads abi) (code_is_low abi);
+    is_started = keeps_started abi the_image (image_outside abi) (image_threads abi) (code_is_low abi);
+    closes_pages = closes_of_threads the_quiet the_main the_linked code_at start_code (2 ^ 23) (2 ^ 28) 65536 the_is_start
+        loaded_start (keeps_threads abi the_image (image_outside abi) (image_threads abi) (code_is_low abi));
+  }
+
+  -- The process as `dyld` leaves it, in the model: one thread at the entry point, nothing mapped, nothing shown.
+  abbrev pub witness_first : Real the_quiet the_main the_linked code_at start_code (2 ^ 23) (2 ^ 28) 65536 the_is_start loaded_start abi witness_host witness_premises
+  witness_first = record {
+    tasks = assigned (λ _. absent) 0 (ready the_process.registers);
+    task_count = 1;
+    memory = record { ram = the_process.bytes; buffers = λ _. []; };
+    mapped = λ _. false;
+    leaving = λ _. false;
+    stable = λ _ _. false;
+    trace = [];
+    ledger = record { asked = λ _. 0; refused_maps = λ _. 0; refused_threads = 0; };
+    is_set_up = false;
+    has_stack = false;
+    main_stack = range 0 0;
+    ended = none;
+  }
+
+  pub witness_is_fresh : IsFresh the_quiet the_main the_linked code_at start_code (2 ^ 23) (2 ^ 28) 65536 the_is_start loaded_start abi witness_host witness_premises witness_first
+  unfolding witness_premises
+  witness_is_fresh = record {
+    sees = refl;
+    is_ready = refl;
+    one_task = refl;
+    no_others = λ n.
+        let off : eqb (suc n) 0 ≡ false = grind_qf only (tt) in
+        ap (λ (b : Bool). cond b (ready the_process.registers) absent) off;
+    no_other_stores = λ _. refl;
+    no_stores = refl;
+    is_running = refl;
+    no_trace = refl;
+    nothing_mapped = λ _. refl;
+  }
