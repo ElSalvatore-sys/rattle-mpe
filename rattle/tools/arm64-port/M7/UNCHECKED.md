@@ -167,7 +167,7 @@ with the stubs of `runtime::stubs::linked`, and passes the same names to the tab
 premise (`written_is`): `linked` has a contract for the stubs and their names, but nothing says that the cli passes exactly these.
 It is trusted until `write_mach_image` has a contract (for M7.5's box).
 
-The covered line also says "no" for a static with a pointer that has to be filled in at the start, for a static with the number of the
+The covered line also says "no" for a static with the number of the
 input's and for a space for tables other than the default: the theorem of the start is of those programs only.
 
 ## The start of a Mac program

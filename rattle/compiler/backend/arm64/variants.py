@@ -1020,7 +1020,26 @@ END_REFUSED += [
     ("a first state that already has every page mapped", "is_fresh", END_ALONE, [
         ("darwin/lemmas/ProcessExists.antt", "mapped = λ _. false;", "mapped = λ _. true;")]),
 ]
+# The tables that statics point into are built by the start, and the pointers are filled in then. A recipe that isn't
+# run, or a pointer filled in from the wrong place, is refused where the words are said; and a start that builds the
+# tables above `main`'s stack, as it did before, is refused by the theorem about the program.
+FILLS = "../runtime/src/fills.rt"
+END_REFUSED += [
+    ("a start that doesn't run a recipe", "start", RUNTIME, [
+        (FILLS, "    asm.refer(Call, Symbol::Runtime(Runtime::Table(START)));\n", "")]),
+    ("a pointer in a static filled in from the wrong table", "fill", RUNTIME, [
+        (FILLS, "asm.emit(Mov(Rcx, Mem(at(Rsi, slot))));", "asm.emit(Mov(Rcx, Mem(at(Rsi, offset))));")]),
+    ("a start that builds the tables above main's stack", "recording", END_ALONE, [
+        ("../runtime/specs/Begin.antt", "finish (put (sub_imm 4 4 16) (fill_in_pointers fresh))",
+         "finish (fill_in_pointers fresh)"),
+        ("../runtime/specs/Begin.antt", "put (sub_imm 4 4 8) made", "put (sub_imm 4 4 24) made")]),
+]
 END_CONTROLS = [
+    ("control, only a comment on what the start fills in", RUNTIME, [
+        (FILLS, "/// The tables to make before `main`.", "/// The tables that are made before `main`.")]),
+    ("control, only a comment on where main's stack ends", END_ALONE, [
+        ("../runtime/specs/Begin.antt", "-- Our own writer's file leaves the pointers in statics to the start.",
+         "-- Our writer's file leaves the pointers in statics to the start.")]),
     ("control, only a comment in the words of what a Mac build holds", TO_END, [
         (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
     ("control, only a comment on the check of the table space", ["mac_objects contracts", "mac_objects theorem"], [
