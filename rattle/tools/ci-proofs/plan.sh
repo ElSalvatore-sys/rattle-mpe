@@ -15,7 +15,7 @@ check() {
 if [ -n "$(git status --porcelain)" ]; then echo "FAILED: the tree has changes that no commit has, so this would say nothing about one"; exit 1; fi
 echo "commit $(git rev-parse HEAD), parts $parts"
 check "every reference to a result, a text or a name holds" python3 -B $own/preflight.py
-if [ "${PUT_TOGETHER:-no}" = yes ]; then check "the pinned checker is still the one to check this commit with" python3 -B $own/pin.py guard; fi
+if [ "${PUT_TOGETHER:-no}" = yes ] || [ "${DAILY:-no}" = yes ]; then check "the pinned checker is still the one to check this commit with" python3 -B $own/pin.py guard; fi
 check "every step that has to have a result" python3 -B $own/ci_proofs.py expected "$parts"
 check "the list of crates that depend on the target is right" python3 -B rattle/compiler/backend/arm64/targets.py
 # The workflow runs these tests in a job of their own, `tool-tests`, beside the builds, and the verdict needs it. Here they are still part of the plan.

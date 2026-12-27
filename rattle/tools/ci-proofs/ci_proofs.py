@@ -232,6 +232,9 @@ def run_library(result, out, words=None):
         result.step(f"library {c} theorem", "accepted" if done else "refused")
 
 
+LIBRARY_RAN = "from nothing, by a compiler that its job builds from this commit for that target"  # what told_library says of a run that proved them
+
+
 def told_library(parts):
     """What the verdict says about the library's theorems for macOS."""
     if "library" not in parts: return ["**The library's theorems for aarch64-macos weren't checked here**: that is part `library`."]
@@ -239,8 +242,8 @@ def told_library(parts):
     for c in library_crates():
         with open(f"{REPO}/rattle/library/{c}/BUILD.bazel") as f: rules = f.read()
         if it := attribute(rules, "unproved"): left.append(f"{c} ({', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', it)[::2])})")
-    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, from nothing, "
-            "by a compiler that its job builds from this commit for that target. **std's own macOS layer isn't read by it**: with that feature std makes "
+    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, "
+            f"{LIBRARY_RAN}. **std's own macOS layer isn't read by it**: with that feature std makes "
             "Linux's system calls, which the runtime's shim, in C and not proved, carries out."
             + (f" Modules that the build files list as unproved are left out: {'; '.join(left)}." if left else "")]
 
@@ -1082,7 +1085,9 @@ class Rows:
     def declared(self, row):
         """The crates that a row reads, if no command of it names them. All other files are in every row's key."""
         if self.kind == "darwin-wrong": return self.closure("arm64_darwin")
-        if row.startswith("threads ") or row == "several order": return [["repo", "rattle"]]  # no crate, so only those of all rows
+        if row.startswith("threads "): return [["repo", "rattle"]]  # no crate, so only those of all rows
+        # order/'s own script has AnTT read its crate's files, with no command of the compiler that would name the crate.
+        if row == "several order": return [["tree", "rattle/" + self.prove.CRATES["arm64_order"][0]]]
         return []
 
     def closure(self, crate):
@@ -1420,32 +1425,45 @@ def earlier_rows(kind, folder):
     """What earlier runs with this very compiler stored of a list's rows, and what each row took. Rows move between the jobs, so
     all of their results are read. A row that a later run found stale isn't taken."""
     import tools
-    entries, times, stale = {}, {}, {}
+    entries, times, stale, unread = {}, {}, {}, {}
+    def read(run, name):
+        """A result of the job `name` of an earlier run, or None. Its times and what it found stale are noted."""
+        try:
+            if TOGETHER and run != pin.pin()["run"] and not on_main(run, repo): return None
+            shutil.rmtree(folder, ignore_errors=True)
+            tools.download(run, f"result-{name}", folder + "/said", repo)
+            with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+            if (said["job"], said["run"]) != (name, run): return None
+            its = said.get("rows", {})
+            for row, seconds in its.get("seconds", {}).items():
+                if int(run) >= times.get(row, (0, 0))[0]: times[row] = (int(run), seconds)
+            for row in its.get("stale", []): stale[row] = max(int(run), stale.get(row, 0))
+            return said
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+            print(f"  run {run} has no result to read any more: {e}")
     try:
         repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
         for i in range(GROUPS[kind]):
             name = f"{kind}-{i + 1}"
             first = [pin.pin()["run"]] if TOGETHER else []
             own_run = [pin.pin()["daily"]["run"]] if DAILY else []  # the run that a daily checker is from, as in `earlier`
-            for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo), *own_run]):
-                if run == os.environ["RUN"]: continue
+            runs = [run for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo), *own_run]) if run != os.environ["RUN"]]
+            for at, run in enumerate(runs):
                 try:
-                    if TOGETHER and run not in first and not on_main(run, repo): continue
-                    shutil.rmtree(folder, ignore_errors=True)
-                    tools.download(run, f"result-{name}", folder + "/said", repo)
-                    with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
-                    if (said["job"], said["run"]) != (name, run): continue
-                    its = said.get("rows", {})
-                    for row, seconds in its.get("seconds", {}).items():
-                        if int(run) >= times.get(row, (0, 0))[0]: times[row] = (int(run), seconds)
-                    for row in its.get("stale", []): stale[row] = max(int(run), stale.get(row, 0))
                     # What a run found stale counts above whatever its tests say, as that only makes rows run.
-                    if said["used"].get("rattle") != own or not said.get("finished") or not tested(run, repo): continue
-                    for row, entry in its.get("kept", {}).items():
+                    if not (said := read(run, name)) or said["used"].get("rattle") != own or not said.get("finished") or not tested(run, repo): continue
+                    for row, entry in said.get("rows", {}).get("kept", {}).items():
                         if int(run) >= entries.get(row, (0, None))[0]: entries[row] = (int(run), entry)
+                    unread[name] = runs[at + 1:]
                     break
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
                     print(f"  run {run} has no result to read any more: {e}")
+        # A job's newest good run may be newer than the one that another job's entry is from, and a run between the two may have
+        # found that row stale: rows move between the jobs. So what is newer than the oldest entry is read for that too.
+        oldest = min((run for run, _ in entries.values()), default=0)
+        for name, runs in unread.items():
+            for run in runs:
+                if int(run) > oldest: read(run, name)
     except (Exception, SystemExit) as e: print(f"::warning::{kind}: earlier runs couldn't be read, so rows run: {e}")
     shutil.rmtree(folder, ignore_errors=True)
     entries = {row: entry for row, (run, entry) in entries.items() if run > stale.get(row, 0)}
@@ -1487,7 +1505,8 @@ def rows_told(results, now=None):
     oldest = min(taken, key=lambda it: it["date"])
     checked = sum(v == "same" for r in said for v in r["checked"].values())
     return (f"{len(taken)} of {total} wrong variants taken from earlier runs, the oldest last run {int(((now or time.time()) - oldest['date']) // 86400)} days ago, "
-            f"in run {oldest['run']}. {checked} more that could be taken ran again, and said the same."), found
+            f"in run {oldest['run']}. {checked} more that could be taken ran again, and said the same."
+            + (f" The taken ones are from runs {', '.join(runs)}." if len(runs := sorted({it['run'] for it in taken})) > 1 else "")), found
 
 
 # ---------------------------------------------------------------------------------------------------- the library's key
@@ -1944,7 +1963,7 @@ def verdict(parts, folder, needs):
     if DAILY:
         by = (f"**This doesn't say that the commit's own compiler accepts these sources, or its own.** The proofs were checked by the `rattle` for x86-64 Linux with the sum {daily['rattle']}, "
               f"with its AnTT and `antt-core`, built from commit {daily['commit']}. This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
-              "A run from nothing says it: the weekly one, and the one before a release. The part `library`, if it ran, built and used its own.\n\n"
+              "A run from nothing says it: the weekly one, and the one before a release. The part `library` uses a compiler of its own, not the pinned one.\n\n"
               + (f"{len(differ)} files that a check's answer may rest on differ from the pinned compiler's commit:\n\n" + "".join(f"- `{n}`\n" for n in differ[:100])
                  + (f"- and {len(differ) - 100} more\n" if len(differ) > 100 else "") if differ else "No file that a check's answer may rest on differs from the pinned compiler's commit.") + "\n\n")
     # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
@@ -1963,7 +1982,7 @@ def verdict(parts, folder, needs):
         said += ["Wrong changes that no theorem here catches. The scripts list them, and ask that they are accepted:", "", *(f"- {s.replace(' wrong one accepted', '')}" for s in unseen), ""]
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
-    said += [*told_library(parts), ""]
+    said += [*(l.replace(LIBRARY_RAN, f"as run {', '.join(whole)} proved them from the same input, and not again here") if whole else l for l in told_library(parts)), ""]
     if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     if of_rows: said += [of_rows, ""]
