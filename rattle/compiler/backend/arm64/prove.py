@@ -198,6 +198,7 @@ def take_out(tree):
         for m, c in zip(modules, camel):
             for f in (f"src/{m}.rt", f"proofs/Answers/{c}.antt", f"proofs/Invariants/{c}.antt"):
                 if os.path.lexists(f"{at}/{f}"): os.remove(f"{at}/{f}")
+            shutil.rmtree(f"{at}/proofs/Answers/{c}", ignore_errors=True)
         names = "|".join(modules)
         lines = re.compile(rf"^(mod ({names});|pub use ({names})::.*|pub mod ({'|'.join(camel)})"
                            rf"|pub from \S*\.({'|'.join(camel)}) .*)\n", re.M)
