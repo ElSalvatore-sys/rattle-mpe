@@ -203,7 +203,7 @@ its fields these are used: `serves_map`, `serves_mapping`, `is_mapped` (`task_se
 host `guard = 16384` and `freed = freed_on_darwin`, and room on the stack for libSystem (`HasRoom`).
 
 Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
-answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
+answers as `IsReportServed` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
@@ -298,3 +298,9 @@ calls is macOS's in it.
   threads was not affected. The counts are bounded now (`IsBounded`).
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
   aren't asked). By reading, none of that is false of macOS, since a failure (-1) is allowed: a larger count fails there.
+
+## libSystem's stack (`mac_program_follows`, 27 December; unfinished)
+
+Assumed of Apple's code, through the choice `may_call := stack_may_call process.stack`: each function of libSystem that the
+runtime or the program calls (`runtime_names` and what the rows of `macos_calls` name) needs at most 64 KiB of stack below SP.
+No instruction of a program writes SP, so the room is the same at every call. Not measured on a Mac.

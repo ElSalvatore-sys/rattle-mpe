@@ -529,6 +529,23 @@ wrong["two calls given one place"] = (CP, 'is_read a = eqb a (stub_of (codes "re
     "stands_read")
 wrong["a thread's start at the stub of a detach"] = (CP, 'is_create a = eqb a (stub_of (codes "pthread_create"))',
     'is_create a = eqb a (stub_of (codes "pthread_detach"))', "stands_create")
+# The by-name host and what is assumed of macOS (`specs/Reporting.antt`, `lemmas/Reported.antt`, `lemmas/Clash.antt`).
+# counts: the claim is about which number a register holds, or about what the host's results are
+RP = "specs/Reporting.antt"
+wrong["a clash of the told and the own at EIO, which both number 5"] = ("lemmas/Clash.antt",
+    ("negsuc 34", "minus (cond b empty_number linux_number 35)", "negsuc 10"),
+    ("negsuc 4", "minus (cond b empty_number linux_number 5)", "negsuc 4"), "clash")
+wrong["every result at the report's address told as the report's"] = (RP,
+    "eqb before.pc (address_of report_symbol) && eqb (argument before 0 % 2 ^ 32) 2",
+    "eqb before.pc (address_of report_symbol) && true", "asks_it not_asked")
+wrong["every result on descriptor 2 told as the report's"] = (RP,
+    "eqb before.pc (address_of report_symbol) && eqb (argument before 0 % 2 ^ 32) 2",
+    "true && eqb (argument before 0 % 2 ^ 32) 2", "asks_it not_asked")
+wrong["a host that tells a failed report with macOS's number"] = (RP,
+    "said true own = reported own", "said true own = own", "reported_assumed")
+controls["the descriptor written out"] = (RP, "eqb (argument before 0 % 2 ^ 32) 2",
+    "eqb (before.x 0 % 2 ^ 64 % 2 ^ 32) 2", "")
+
 # The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
 # counts, all three: what is claimed to be in memory isn't
 NF, NM4, NB = "lemmas/LinkerFacts.antt", "lemmas/NamedMade.antt", "lemmas/NamedBuilt.antt"

@@ -12,14 +12,14 @@
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
-from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedOfMacos
 from Rattle.arm64_darwin.specs.Behaves use Behaves, may_ask_row, row_named, row_of, service_of_row, symbol_of_row
 from Rattle.arm64_darwin.specs.ByName use Answered, RowReturns, long_answer
 from Rattle.arm64_darwin.specs.Called use calling
 from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, darwin_chip, mapping_place, own_task, silent_symbol,
     adds_zero, asks_error, closes_map, detaches_itself, opens_map, tells_id, tells_self, tells_task
 use Rattle.arm64_darwin.specs.Dyld as Dyld
-from Rattle.arm64_darwin.specs.Lemmas.Behaved use address, kernel, is_darwin_too, is_reporting, behaves
+from Rattle.arm64_darwin.specs.Lemmas.Behaved use address, kernel, is_darwin_too, is_reporting, behaves, serves_report
 from Rattle.arm64_darwin.specs.Lemmas.Example use example_image, example_stack
 from Rattle.arm64_darwin.specs.Lemmas.System use all_calls
 from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use closes_pages, creates, maps_aligned, sleeps_there, thread_call_at, thread_service, wakes_there
@@ -28,7 +28,7 @@ from Rattle.arm64_darwin.specs.Listed use
 from Rattle.arm64_darwin.specs.MacAssumed use
     ClosesPages, IsAsked, MacAssumed, MacThreads, NamesApart
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.Reporting use IsReporting, report_symbol
+from Rattle.arm64_darwin.specs.Reporting use IsReportServed, report_symbol
 from Rattle.arm64_darwin.specs.StartCalls use IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, MayCall, Returns, argument, exits, gives_way, maps_pages, on_stack, reads_file, reads_nothing,
@@ -369,10 +369,18 @@ mod _ (abi : the_abi) where
   abbrev Bounded : ℤ → Type 0
   Bounded result = (k : ℕ) → result ≡ pos k → k < 2 ^ 63
 
+  -- At the report's function the answer is the function's own (`IsReportServed`). `Behaved` gives MIR's word there, which
+  -- is the same but at a failure, so the report fails only with `EIO` here.
+  abbrev Raw : (before : Registers) → Service → (result : ℤ) → (after : Registers) → Type 0
+  Raw before s result after =
+      before.pc ≡ address report_symbol
+      → Returns s before result after × Answered long_answer result (after.x 0)
+
   abbrev By : (before : Registers) → Service → (result : ℤ) → (after : Registers) → Type 0
   By before s result after =
       ((is_own before ≡ true) × (k : ℕ) × (result ≡ pos k) × Returns s before result after)
-      ⊎ ((is_own before ≡ false) × behaved.Resumes before result after × Bounded result)
+      ⊎ ((is_own before ≡ false) × behaved.Resumes before result after × Bounded result
+        × Raw before s result after)
 
   -- **A call of `IsDarwin`'s that the runtime doesn't come back from, a call by name and the report of a panic may fail**,
   -- as `Behaved` lets them, with any number. The start's calls and the threads' only succeed here.
@@ -579,8 +587,6 @@ mod _ (abi : the_abi) where
       sorted _ (λ is. in_code cpu.registers is) λ which at. at_silent cpu.registers which at
 
   -- ## The records, for a kernel that answers as this one does
-  --
-  -- Its results may be told otherwise (`as_told`), since every one here is a success.
 
   abbrev K : Kernel (processor_of (darwin_chip (calling address (on_stack example_stack) [])) abi)
   K = witness_kernel
@@ -1009,7 +1015,7 @@ mod _ (abi : the_abi) where
           listed_not_two scattering_at = (refl, refl)
           listed_not_two receiving = (refl, refl)
 
-    reporting : IsReporting {quiet = the_quiet} abi K address the_may
+    reporting : IsReportServed {quiet = the_quiet} abi K address the_may
     reporting = record {
       serves = λ registers found at room asks.
           at_elsewhere registers (report_elsewhere registers at)
@@ -1017,9 +1023,19 @@ mod _ (abi : the_abi) where
       resumes = λ before after found result at asks has.
           let (no_create, no_map) =
             not_the_two before report_symbol report_asked at refl refl in
-          let run =
-            (behaved_returns before after result has no_create no_map (report_elsewhere before at)).0 in
-          (is_reporting abi).resumes before after found result at asks run;
+          let (s, served, by) = third before after result has no_create no_map in
+          let had : Returns s before result after × Answered long_answer result (after.x 0) =
+            elim by [
+              | inl it ↦ absurd (false≢true (sym (report_elsewhere before at) ∙ it.0))
+              | inr it ↦ it.3 at
+            ] in
+          let (returns, long) = had in
+          let asked : behaved.service_at before ≡ some found =
+            serves_report abi before found at asks in
+          let same : s ≡ found =
+            some-injective _ _
+              (sym served ∙ at_elsewhere before (report_elsewhere before at) ∙ asked) in
+          (subst (λ one. Returns one before result after) same returns, long);
     }
 
     -- `_read` and `_write` answer with a count below 2^63.
@@ -1043,7 +1059,7 @@ mod _ (abi : the_abi) where
     as_long _ _ (pos k) _ (returns, small) = (returns.gives, small k refl)
     as_long _ _ (negsuc _) _ (returns, _) = returns.gives
 
-    assumed : IsAssumedBeyond {quiet = the_quiet} abi K address the_may
+    assumed : IsAssumedOfMacos {quiet = the_quiet} abi K address the_may
     assumed = record {
       reporting = reporting;
       read_answers = λ before after result at has.
@@ -1109,6 +1125,8 @@ mod _ (abi : the_abi) where
     file_off_stack = λ a is. grind_qf only (is);
     may = record { of_call = λ _. refl; quietly = refl; fits = omega only [] };
     may_room = λ _ _ is. is;
+    stack_is_above_first_page = omega only [];
+    program_is_low = omega only [];
     is_darwin = λ _. calls abi tt;
     behaves = λ _. by_name abi tt called;
     assumed = λ _. assumed abi tt;
@@ -1150,8 +1168,8 @@ names_apart called = record {
 --
 -- The clauses about what a call comes back with would all hold of a kernel that never answered. This one does: each call of
 -- the start's and the threads' can come back, a thread can be started and pages mapped, a `read` can fail with macOS's
--- `EAGAIN` (35, which Linux numbers 11) and so can a call by name. A kernel of which one says that X0 holds Linux's number
--- is none that this one is (`as_told`).
+-- `EAGAIN` (35, which Linux numbers 11) and so can a call by name. The number is macOS's own, as every assumption over
+-- this kernel says it (`lemmas/Clash.antt` has why none is said of a kernel that tells otherwise).
 
 abbrev comes_with : Registers → (word number : ℕ) → Registers
 comes_with registers word number = record registers {
@@ -1320,7 +1338,8 @@ mod _ (abi : the_abi) where
         (λ there. absurd (apart _ _ (call_asked reads_file) (own_in_asked mapping_place own_mapping_place)
             refl there)),
         found, refl,
-        inr (refl, (found, refl, (again, returns, refl, λ _. refl)), λ _ never. absurd (cc only never))))
+        inr (refl, (found, refl, (again, returns, refl, λ _. refl)), λ _ never. absurd (cc only never),
+          λ there. absurd (apart _ _ (call_asked reads_file) report_asked refl there))))
 
   pwrite_asked : (95 ∷ codes "pwrite") ∈ asked
   pwrite_asked = row_asked (get_or every_row 3 (record { name = ""; symbol = ""; fixed = none; result = Result.wide;
@@ -1345,4 +1364,5 @@ mod _ (abi : the_abi) where
         } in
       inr (inr ((λ there. absurd (apart _ _ pwrite_asked (own_in_asked create_symbol own_create_symbol) refl there)),
         (λ there. absurd (apart _ _ pwrite_asked (own_in_asked mapping_place own_mapping_place) refl there)), found, refl, inr (refl, (found, refl, returns),
-        λ _ never. absurd (cc only never))))
+        λ _ never. absurd (cc only never),
+          λ there. absurd (apart _ _ pwrite_asked report_asked refl there))))
