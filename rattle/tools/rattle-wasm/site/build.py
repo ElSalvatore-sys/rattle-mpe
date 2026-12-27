@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""build.py --out FOLDER [--work FOLDER] [--jobs N]: writes the static page that runs Rattle programs as
+"""build.py --out FOLDER [--compiler FOLDER] [--work FOLDER] [--jobs N]: writes the static page that runs Rattle programs as
 WebAssembly. Experimental, not verified.
 
 It builds the examples and every program test that expected.tsv lists as `same` with rattle-wasm, and writes
 the folder that a web server can serve from any path. RATTLE_BIN and RATTLE_WASM_CACHE are those of
 rattle-wasm. The folder is removed first if it has an index.html.
+
+--compiler names a folder with the compiler as a module, as ../browser/build.py writes it: then the page also
+compiles what is typed into it.
 
 The programs are built with paths relative to the tree, so that no path of this machine gets into a module.
 """
@@ -14,6 +17,7 @@ import base64
 import concurrent.futures
 import getpass
 import gzip
+import hashlib
 import html
 import importlib.machinery
 import importlib.util
@@ -44,6 +48,27 @@ EXAMPLES = [
      "tools/rattle-wasm/site/examples/greet.rt", "Ada Grace",
      "The quick brown fox\njumps over the extraordinarily lazy dog.\n"),
 ]
+
+OWN = """fn is_prime(n: u32) -> bool {
+    let mut d = 2;
+    while d * d <= n {
+        if n % d == 0 {
+            return false;
+        }
+        d += 1;
+    }
+    n > 1
+}
+
+fn main() {
+    let found: Vec<u32> = (0..50).filter(|n| is_prime(*n)).collect();
+    println!("{found:?}");
+    println!("They add up to {}", found.iter().sum::<u32>());
+}
+"""
+COMPILER_FILES = ["rattlec.wasm", "gen.wasm"] + [
+    "lib/%s" % n for n in ("core.rti", "core.rtc", "std.rti", "std.rtc", "core.mir", "os.mir", "access.mir",
+                           "global.mir", "alloc.mir", "heap.mir", "std.mir")]
 
 LICENSES = [
     ("LICENSE.txt", os.path.join(TREE, "LICENSE")),
@@ -121,6 +146,62 @@ def example_section(identifier, title, what, source, arguments, data):
 """.format(id=identifier, title=html.escape(title), what=html.escape(what), code=html.escape(code), fields=fields)
 
 
+def without_names(module):
+    """The module without its `name` section, which only names functions in stack traces."""
+    def number(at):
+        value = shift = 0
+        while True:
+            byte = module[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value, at
+
+    kept, at = [module[:8]], 8
+    while at < len(module):
+        size, start = number(at + 1)
+        name = b""
+        if module[at] == 0:
+            length, text = number(start)
+            name = module[text:text + length]
+        if name != b"name":
+            kept.append(module[at:start + size])
+        at = start + size
+    return b"".join(kept)
+
+
+def compile_section(folder, out):
+    """Copies the compiler into the page's folder, and gives the section where one writes a program."""
+    contents = []
+    for name in COMPILER_FILES:
+        with open(os.path.join(folder, name), "rb") as f:
+            data = f.read()
+        contents.append((name, gzip.compress(without_names(data) if name.endswith(".wasm") else data, 9, mtime=0)))
+    # Named by what is in it, so that a browser never mixes the files of two versions.
+    at = "compiler/" + hashlib.sha256(b"".join(data for _, data in contents)).hexdigest()[:12]
+    for name, data in contents:
+        path = os.path.join(out, at, name + ".gz")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    files = [[name, len(data)] for name, data in contents]
+    return """<section class="card example" id="own" aria-labelledby="own-title">
+<h2 id="own-title">Your own program</h2>
+<p>The compiler itself runs here, as WebAssembly. The first time, your browser fetches it: {megabytes:.0f} MB. What you write stays in your browser.</p>
+<label>Program
+<textarea class="own" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" data-folder="{at}" data-files="{files}">{code}</textarea></label>
+<button type="button" class="run" disabled>Compile and run</button>
+<button type="button" class="stop" disabled>Stop</button>
+<progress value="0" max="1" hidden aria-label="The compiler, fetched"></progress>
+<p class="status" role="status"></p>
+<pre class="output" tabindex="0" role="region" aria-label="Output of your program"></pre>
+<p>It is compiled in Rattle's Rust dialect, as a <code>.rs</code> file. Nothing is proved: an overflow or an index out of bounds stops the program with a message. Threads, sockets, signals and the word <code>unsafe</code> are refused.</p>
+</section>
+""".format(megabytes=sum(size for _, size in files) / 1e6, at=at, code=html.escape(OWN),
+           files=html.escape(json.dumps(files, separators=(",", ":"))))
+
+
 def test_entry(test, package, a):
     """What the self-test holds one module against, as test.py does."""
     status, data, _, arguments, output = test.declared(package, a)
@@ -163,6 +244,7 @@ def leaks(folder):
 def main():
     parser = argparse.ArgumentParser(description="Writes the static page. Experimental, not verified.")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--compiler")
     parser.add_argument("--work")
     parser.add_argument("--jobs", type=int, default=2)
     options = parser.parse_args()
@@ -205,11 +287,22 @@ def main():
 
     for name in ("host.mjs", "files.mjs", "streams.mjs"):
         shutil.copyfile(os.path.join(GENERATOR, "host", name), os.path.join(out, "host", name))
-    for name in ("app.js", "worker.js", "style.css"):
+    for name in ("app.js", "worker.js", "run.mjs", "style.css"):
         shutil.copyfile(os.path.join(SITE, name), os.path.join(out, name))
     for name, path in LICENSES:
         shutil.copyfile(path, os.path.join(out, "licenses", name))
     open(os.path.join(out, ".nojekyll"), "w").close()
+
+    own = ""
+    if options.compiler:
+        own = compile_section(options.compiler, out)
+        shutil.copyfile(os.path.join(SITE, "compile-worker.js"), os.path.join(out, "compile-worker.js"))
+        shutil.copyfile(os.path.join(HERE, "browser", "compile.mjs"), os.path.join(out, "compile.mjs"))
+        with open(os.path.join(HERE, "browser", "tool.mjs"), encoding="utf-8") as f:
+            tool = f.read().replace("../../../third_party/rattle-wasm/host/", "./host/")
+        with open(os.path.join(out, "tool.mjs"), "w", encoding="utf-8") as f:
+            f.write(tool)
+    most = MOST_FOLDER_BYTES + (size_of(os.path.join(out, "compiler")) if own else 0)
 
     def page(included):
         total, text = left_out(test, included)
@@ -217,6 +310,9 @@ def main():
             result = f.read()
         result = result.replace("{{INCLUDED}}", str(included)).replace("{{TOTAL}}", str(total))
         result = result.replace("{{LEFT_OUT}}", html.escape(text, quote=False))
+        result = result.replace("{{OWN_CODE}}", "You can compile your own code below, but nothing is proved about it."
+                                if own else "You can't compile your own code on this page.")
+        result = result.replace("{{COMPILE}}", own)
         result = result.replace("{{EXAMPLES}}", "".join(example_section(*e) for e in EXAMPLES))
         with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
             f.write(result)
@@ -227,7 +323,7 @@ def main():
     entries.sort(key=lambda e: os.path.getsize(os.path.join(out, e["module"])))
     included = len(entries)
     page(included)
-    while size_of(out) > MOST_FOLDER_BYTES and included:
+    while size_of(out) > most and included:
         included -= 1
         os.remove(os.path.join(out, entries[included]["module"]))
         entries.pop()

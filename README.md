@@ -79,8 +79,8 @@ under Node or in a browser page. Experimental, not verified. No threads or socke
 The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
 repository writes now comes from a proved encoder, and so does every one that Quick and native O3 write in a build with `--proved-quick`.
 In our tests O3's programs are [as fast as the released Quick's, or faster](rattle/docs/STATUS.md). The proved Quick's are up to a third slower,
-and both are larger. **That isn't yet a proof of a finished program**: the runtime, macOS linking, threads and calls to the system are still trusted. That
-is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
+and both are larger. **That isn't yet a proof of every finished program**: for a program with one thread that the baseline builds and that links in no C there is
+one, from the source to the running process ([limits](rattle/docs/STATUS.md)); for the others it is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
 barrier after a compare-exchange, so code without it is refused. The order between threads is M7.4: a theorem about a program with
 threads that the baseline builds, with [limits](rattle/docs/STATUS.md).
 
@@ -94,7 +94,7 @@ threads that the baseline builds, with [limits](rattle/docs/STATUS.md).
   - [x] **M7.2** From MIR to code: each function's code, not yet a whole program ([what the tick covers](rattle/docs/STATUS.md))
   - [x] **M7.3** Registers and calls between compiled functions; calls to and from C are M7.6
   - [ ] **M7.4** Memory and threads
-  - [ ] **M7.5** Linking
+  - [x] **M7.5** Linking: the file that the compiler writes itself, and how macOS loads it ([what the tick covers](rattle/docs/STATUS.md)); linking in C is M7.6
   - [ ] **M7.6** macOS and C, linking in C included
   - [ ] **M7.7** Quick and O3 optimizations
   - [ ] **M7.8** The whole chain, in one theorem
