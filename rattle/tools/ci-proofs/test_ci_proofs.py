@@ -768,7 +768,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertEqual(which(["4", "3", "2"]), ["3"])
             self.assertEqual(which(["2"]), ["1"])  # the pin's own is on a branch here, and pin.json names it
             red.update({"3": "failure"})
-            self.assertEqual(which(["4", "3", "2"]), ["4"])  # a run whose tools failed their tests gives nothing
+            self.assertEqual(which(["4", "3", "2"]), ["1"])  # a run whose tools failed their tests gives nothing, so the pin's own is left
             # The ordinary mode, and a daily run, which also looks at the run that its checker is from.
             def ordinary(runs, **more):
                 with unittest.mock.patch.multiple(ci_proofs, TOGETHER=False, **more): return which_in(runs)
@@ -963,7 +963,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 def download(run, name, folder, repo):
                     os.makedirs(folder)
                     put(f"{folder}/{'j.json' if name.startswith('result-') else 'j.tar.zst'}", json.dumps({"job": "j", "run": run, "commit": "c", "used": {"rattle": own}, "kept": {"a": {}}, "made": {"j.tar.zst": "s"}, "finished": finished}))
-                with unittest.mock.patch.multiple(tools, runs_with=lambda *_: ["7"], download=download), unittest.mock.patch.object(ci_proofs, "unpack", lambda *_: None), \
+                with unittest.mock.patch.multiple(tools, runs_with=lambda *_: ["7"], download=download, gh=lambda *_: '{"jobs": []}'), unittest.mock.patch.object(ci_proofs, "unpack", lambda *_: None), \
                         unittest.mock.patch.dict(os.environ, GITHUB_REPOSITORY="a/b", RATTLE=at + "/rattle"), contextlib.redirect_stdout(io.StringIO()) as heard:
                     ci_proofs.earlier("j", at + "/earlier")
                 self.assertEqual(os.path.exists(at + "/earlier"), finished)
