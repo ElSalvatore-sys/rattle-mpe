@@ -55,6 +55,27 @@ Limits:
 - The page of `--html` has no standard input and no terminal, can't sleep, and starts with no arguments. It runs on the
   page's own thread, so a long program freezes the page until it ends.
 
+## The compiler in a browser
+
+[The page](https://punnerud.github.io/rattle-mpe/) also compiles what is typed into it. **Experimental, not verified.**
+[`browser/`](browser) builds the compiler and the generator as modules. The compiler is the single-threaded
+`compiler/cli/bootstrap`. Its copy of `compiler/pool` starts no threads; nothing else differs. From this folder:
+
+```sh
+(cd ../../../antt && cargo build --release -p antt)   # prints one of the compiler's crates
+ANTT=$PWD/../../../antt/target/release/antt python3 browser/build.py COMPILER
+python3 site/build.py --compiler COMPILER --out SITE
+node site/test.mjs SITE WORK chrome firefox webkit
+```
+
+- The browser fetches the compiler, about 10 MB, when one first presses the button.
+- What is typed is compiled as a `.rs` file, the Rust dialect, so an overflow or an index out of bounds stops the program:
+  in a `.rt` file they are proof obligations, and nothing in the page proves anything.
+- The page refuses the word `unsafe` wherever it stands. Threads, sockets and signals are refused by the generator.
+
+The job `page` of [the workflow](../../../.github/workflows/rattle-wasm.yml) builds the published folder and tries it in
+Chrome and Firefox. `browser/node.mjs` compiles and runs one program with the same modules under Node.
+
 ## How it is tested
 
 `test.py` builds every `program_test` of `tests/first_programs` and `tests/programs` with the command, runs each
