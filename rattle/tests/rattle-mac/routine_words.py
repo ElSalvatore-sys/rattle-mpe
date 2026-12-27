@@ -4,8 +4,8 @@ is in the built programs. A lemma about a routine's words says nothing of a prog
 else notices: the lemma stays accepted.
 
 Every list of three or more words in a file of darwin/lemmas has to be in one of the three tables below, so that a new one
-can't go unnoticed. An entry of a list that isn't a number or `move` (0, a name) matches any word: the linker or the
-caller fills it in."""
+can't go unnoticed. An entry of a list that isn't a number or `move` (0, a name) matches any word, as does a branch
+that isn't filled in: the linker or the caller does that."""
 import glob, os, re, struct, sys
 
 LEMMAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../compiler/backend/arm64/darwin/lemmas")
@@ -17,6 +17,8 @@ def table(text):
 
 # In a built program, word for word.
 BUILT = table("""
+CallingOut out_words
+Copying copying_words
 Entered entry_words goes_words again_words back_words
 Child child_words
 Invoking calls_words
@@ -39,8 +41,6 @@ Unmapping unmap_words
 
 # Said of built programs, but the compiler writes other words today.
 STALE = table("""
-CallingOut out_words
-Copying copying_words
 """)
 
 # The runtime of the programs that are made by hand in AnTT (Tabled, Correct, ...), which no compiler builds.
@@ -51,6 +51,10 @@ SpawnInline pieces
 ShortCode wake_front unmap_front wait_front map_front
 Transferring front_words empty_front_words
 """)
+
+
+# A branch that the linker fills in: B and BL to nowhere.
+BLANK = {0x14000000, 0x94000000}
 
 
 def split(body):
@@ -84,7 +88,7 @@ def lists():
             while depth:
                 depth += (text[end] == "[") - (text[end] == "]")
                 end += 1
-            known = [(k, v) for k, v in enumerate(map(value, split(text[start.end() : end - 1]))) if v]
+            known = [(k, v) for k, v in enumerate(map(value, split(text[start.end() : end - 1]))) if v and v not in BLANK]
             if len(known) >= 3:
                 yield (os.path.basename(path)[:-5], start[1]), known
 
