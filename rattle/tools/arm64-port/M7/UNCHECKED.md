@@ -14,6 +14,29 @@ about the compiler, not about the program that it compiles. Each is proved in th
 nobody has put these parts together on ARM64 yet: the original's verdict for the compiler does, and none is made for ARM64.
 It is M7.8's work.
 
+## Threads and Quick's and O3's code: no step of its own is missing
+
+Read from the statements, not run. A pass's `Refinement` (`codegen/optimizing/run/specs/Run.antt`) is one sequential run, with
+memory equal at calls. It is a middle step, not what is claimed of a function.
+
+- The refinement is applied under the rights that MIR has so far. `held_at`
+  (`codegen/common/interface/specs/Lowered.antt`) makes an address writable where `is_writable memory touched` holds, readable
+  where `may_read` does, and otherwise unmapped, and `explains` in `codegen/common/refinement/lemmas/Following.antt` holds for
+  any rights that include these.
+- `touched` is what MIR has accessed since it last synchronized: at a call, an atomic, a fence, a thread local or a cast from an
+  integer to a pointer. `is_writable` is the thread's own memory, or bytes that MIR has written since then, and `is_readable`
+  adds those that it has accessed, read-only blocks and the image (`refinement/function/src/Operations.antt`).
+- So the code may add a load only of a byte that MIR has accessed, and add and undo a store only where MIR has written. Another
+  thread that conflicted would race, and a verified program has no race (`refinement/function/src/Simulation.antt`).
+- The result for a function is `Simulation`, which is what `Implements` asks, for O3 and for Quick
+  (`codegen/quick/stages/specs/Stages.antt`, `RunsDirectly`). The original's `ThreadsAreCorrect`
+  (`refinement/threads/src/Theorem.antt`) takes `Implements` of each function and a safe source.
+- On ARM64 the chain is `arm64_implements` and `follows` (`compiler/backend/arm64/theorems`), then
+  `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
+
+What is missing for a Mac program is the same for all three generators: its objects are stated with macOS's table of calls and
+`arm64_implements` takes Linux's (M7.5, M7.8), and M7.4's open items.
+
 ## Passes on MIR. These come first, as they change every program
 
 | Crate | What isn't known |
