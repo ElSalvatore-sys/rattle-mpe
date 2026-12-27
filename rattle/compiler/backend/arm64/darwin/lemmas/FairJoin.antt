@@ -1,0 +1,736 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A whole fair run from the process that `dyld` gives.** `FairStart.fair_from_dyld` says that such a run gets to
+-- `main`'s first instruction or is refused by the start. `fair_joined` puts the program's theorem (`follows`) on top: of
+-- a run that gets to `main`, the source allows everything that the run shows, from `dyld`'s state on.
+--
+-- A behaviour is what an onlooker could have seen at each time (`LooksLike`: the status, the requests and replies of
+-- system calls, what has been asked and refused). **The start's own request for the main stack isn't the source's, so it
+-- isn't laid to the source's account**: of what has been asked of the system, a behaviour may claim only what was asked
+-- after `main`. Before `main` that is nothing. `some_behavior` says that there are such behaviours.
+--
+-- `of` and `follows` are parameters: who the source is and why `main`'s process follows it is the caller's.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, suc
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Composed use
+    AtMainNow, IsFresh, Real, StartPremises, extra, landed_at, main_process, may_start, stack_at_main, start_abi,
+    start_host, start_moves_of
+from Rattle.arm64_darwin.specs.Lemmas.FairStart use FairFromDyld, fair_from_dyld
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    HasArrived, IsDoing, IsStarting, Outcome, Refusal, Shown, gave_up, on_the_way, passed, walks
+from Rattle.arm64_darwin.specs.Lemmas.Joining use has_booted, runs_from_start
+from Rattle.arm64_darwin.specs.Lemmas.Landed use allowed_from_main, is_dressed, landed_dressing, landed_shadow
+from Rattle.arm64_darwin.specs.Lemmas.Progressing use
+    IsInWrite, joins, keeps_shown_on, stays_ended, waiting_run, write_of
+from Rattle.arm64_darwin.specs.Lemmas.Shadow use Dressing, dress, shadow_run, shown, up
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime.specs.Made use IsStart
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleDenotation.Platform use Event, calls_in
+from RattleBehavior.Behavior use
+    Behavior, HangingCalls, MayAsk, Shows, Snapshot, Status, at_most, crashed, deadlocked, exited, is_deadlocked, is_running, overflowed,
+    panicked, refusals_in, running, takes_at_most
+from RattleBehavior.Budget use Resource
+from RattleFunction.Processor use Cpu, Processor
+from RattleFunction.Proofs.Blocks use by_test
+from RattleInstances.Behavior use Allows, Explains, Explanation, Source, StartsIn
+from RattleInstances.Budget use usage
+from RattleInstances.Fairness use Run
+from RattleInstances.Program use initial_memory
+from RattleMachine.Machine use State, faulted, start, trace_of
+from RattleInstances.Machine use Step, pauses, schedules, wakes_up
+from RattleMachine.World use World
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done, impossible, undefined
+from RattleThreads.Kernel use
+    Service, advises, claims_stack, closes, discards, ends_process, ends_thread, finds_transfer, maps, reads_size,
+    remaps, sets_up, starts_thread, transfers, unmaps, waits, wakes, yields
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Phase, Process, ProcessStep, Task, UserStep, absent, asleep, by_kernel, by_user, executing,
+    flushes, flushes_early, in_kernel, ready, abandoned, answered, asking, asleep, copying, entered, holding,
+    withdrawn, working
+from RattleThreads.Proofs.Solo.Ranks use Bound
+from RattleThreads.Runs use FairRun, FollowsSource, HasStatus, LooksLike, ProcessSteps, is_stuck, stays, then_steps
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ∥∥₁_map, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} {host : Host processor} where
+  -- What has been asked of the system only grows.
+  user_keeps : {now : Process processor} {id : ℕ} {task : Task processor} {label : Label}
+      {after : Process processor}
+      → UserStep host now id task label after
+      → after.ledger ≡ now.ledger
+  user_keeps (UserStep.begins _) = refl
+  user_keeps (UserStep.acts _ _ _) = refl
+  user_keeps (UserStep.retires _ _ _ _) = refl
+  user_keeps (UserStep.enters _) = refl
+  user_keeps (UserStep.resumes _) = refl
+  user_keeps UserStep.leaves = refl
+
+  kernel_grows : {now : Process processor} {id : ℕ} {registers : processor.Registers} {service : Service}
+      {phase next : Phase} {after : Process processor}
+      → KernelStep host now id registers service phase next after
+      → (resource : Resource) → now.ledger.asked resource ≤ after.ledger.asked resource
+  kernel_grows KernelStep.reserves_pages _ = omega only
+  kernel_grows (KernelStep.grants_pages _ _ _ _ _) _ = omega only
+  kernel_grows (KernelStep.refuses_pages _) _ = omega only
+  kernel_grows (KernelStep.removes_pages _ _) _ = omega only
+  kernel_grows (KernelStep.keeps_pages _ _) _ = omega only
+  kernel_grows (KernelStep.moves_pages _ _ _ _ _) _ = omega only
+  kernel_grows (KernelStep.refuses_move _) _ = omega only
+  kernel_grows KernelStep.takes_advice _ = omega only
+  kernel_grows (KernelStep.has_advised _) _ = omega only
+  kernel_grows (KernelStep.starts_discard _) _ = omega only
+  kernel_grows (KernelStep.has_discarded _) _ = omega only
+  kernel_grows (KernelStep.starts_closing _) _ = omega only
+  kernel_grows (KernelStep.has_closed _) _ = omega only
+  kernel_grows (KernelStep.refuses_closing _) _ = omega only
+  kernel_grows (KernelStep.grants_thread _ _ _ _) _ = omega only
+  kernel_grows (KernelStep.refuses_thread _) _ = omega only
+  kernel_grows KernelStep.set_up _ = omega only
+  kernel_grows (KernelStep.has_set_up _) _ = omega only
+  kernel_grows (KernelStep.tells_size _ _) _ = omega only
+  kernel_grows (KernelStep.has_told _) _ = omega only
+  kernel_grows (KernelStep.grants_stack _ _) _ = omega only
+  kernel_grows KernelStep.refuses_stack _ = omega only
+  kernel_grows KernelStep.ends _ = omega only
+  kernel_grows (KernelStep.sleeps _ _) _ = omega only
+  kernel_grows KernelStep.retries _ = omega only
+  kernel_grows KernelStep.settles _ = omega only
+  kernel_grows (KernelStep.skips_sleep _) _ = omega only
+  kernel_grows (KernelStep.stops_sleeping _) _ = omega only
+  kernel_grows (KernelStep.has_yielded _) _ = omega only
+  kernel_grows (KernelStep.wakes_some _ _ _ _ _) _ = omega only
+  kernel_grows KernelStep.gathers _ = omega only
+  kernel_grows (KernelStep.uses_stack _ _ _) _ = omega only
+  kernel_grows KernelStep.sends _ = omega only
+  kernel_grows (KernelStep.replies _ _ _ _ _ _ _ _ _) _ = omega only
+  kernel_grows (KernelStep.copies _ _ _) _ = omega only
+  kernel_grows (KernelStep.has_copied _) _ = omega only
+  kernel_grows KernelStep.abandons _ = omega only
+  kernel_grows (KernelStep.clobbers _ _ _) _ = omega only
+  kernel_grows KernelStep.withdraws _ = omega only
+  kernel_grows (KernelStep.clobbers_early _ _ _) _ = omega only
+
+  step_grows : {now : Process processor} {id : ℕ} {label : Label} {after : Process processor}
+      → ProcessStep host now id label after
+      → (resource : Resource) → now.ledger.asked resource ≤ after.ledger.asked resource
+  step_grows {now = now} (ProcessStep.by_user _ move) resource =
+      let same = ap (λ (ledger : _). ledger.asked resource) (user_keeps move) in
+      omega only (same)
+  step_grows (ProcessStep.by_kernel _ move) resource = kernel_grows move resource
+  step_grows (ProcessStep.flushes _ _ _) _ = omega only
+  step_grows (ProcessStep.flushes_early _ _ _ _ _ _) _ = omega only
+
+  pub asked_grows : {now last : Process processor} {labels : List Label}
+      → ProcessSteps host now labels last
+      → (resource : Resource) → now.ledger.asked resource ≤ last.ledger.asked resource
+  asked_grows stays _ = omega only
+  asked_grows (then_steps _ _ move rest) resource =
+      let first = step_grows move resource in
+      let more = asked_grows rest resource in
+      omega only (first, more)
+
+  -- A state in which the main thread isn't stuck and nothing has ended shows itself as running.
+  still_running : {now : Process processor} (status : Status)
+      → now.ended ≡ none
+      → is_stuck (now.tasks 0) ≡ false
+      → HasStatus now status
+      → status ≡ running
+  still_running running _ _ _ = refl
+  still_running deadlocked _ free it = absurd (false≢true (sym free ∙ it.1 0))
+  still_running panicked goes _ it = absurd (none-ne-some _ (sym goes ∙ it))
+  still_running overflowed goes _ it = absurd (none-ne-some _ (sym goes ∙ it))
+  still_running (exited _) goes _ it = absurd (none-ne-some _ (sym goes ∙ it))
+  still_running crashed goes _ it = absurd (none-ne-some _ (sym goes ∙ it))
+
+-- The source's run: what it takes for a later explanation to begin at time 0.
+mod _ (source : Source) (run : Run source.program) where
+  stays_halted : (outcome : _) (trace : List Event) → run.state 0 ≡ State.halted outcome trace
+      → (time : ℕ) → run.state time ≡ State.halted outcome trace
+  stays_halted outcome trace at_first zero = at_first
+  stays_halted outcome trace at_first (suc time) =
+      from_halted (run.step time) (stays_halted outcome trace at_first time)
+    where
+      from_halted : {before after : State} → Step source.program before after
+          → before ≡ State.halted outcome trace → after ≡ State.halted outcome trace
+      from_halted (schedules _ _ _ _ _ _ _) is = absurd (cc only is)
+      from_halted (wakes_up _ _ _ _) is = absurd (cc only is)
+      from_halted (pauses _) is = is
+
+  first_state : (state : State) (memory : Result Memory)
+      → start source.main memory ≡ some state
+      → ((threads : List _) × (world : World) × (state ≡ State.running threads world) × (world.trace ≡ []))
+        ⊎ (state ≡ State.halted faulted [])
+  first_state _ (done _) is = inl (_, _, sym (some-injective _ _ is), refl)
+  first_state _ undefined is = inr (sym (some-injective _ _ is))
+  first_state _ impossible is = absurd (none-ne-some _ is)
+
+  faulted_shows_nothing : (status : Status) (trace : List Event)
+      → Shows (State.halted faulted []) status trace → ⊥
+  faulted_shows_nothing _ _ (Shows.is_deadlocked stuck) = stuck
+
+  clock_grows : (clock : ℕ → ℕ) → ((time : ℕ) → clock time ≤ clock (suc time))
+      → (from gap : ℕ) → clock from ≤ clock (from + gap)
+  clock_grows clock grows from zero =
+      let same : from ≡ from + 0 = omega in
+      subst (λ (to : ℕ). clock from ≤ clock to) same (omega only)
+  clock_grows clock grows from (suc gap) =
+      let sofar = clock_grows clock grows from gap in
+      let step = grows (from + gap) in
+      let same : suc (from + gap) ≡ from + suc gap = omega in
+      subst (λ (to : ℕ). clock from ≤ clock to) same (omega only (sofar, step))
+
+  -- The source's run begins with a state that has shown nothing, unless it shows nothing ever.
+  explains_beginning : (threads : List _) (world : World)
+      → run.state 0 ≡ State.running threads world
+      → world.trace ≡ []
+      → (seen : Snapshot)
+      → seen.status ≡ Status.running
+      → seen.trace ≡ []
+      → ((resource : _) → seen.ledger.asked resource ≡ 0)
+      → Explains source run 0 seen
+  explains_beginning threads world is_first nothing seen status quiet asks_nothing =
+      let no_trace : trace_of (run.state 0) ≡ [] = ap trace_of is_first ∙ nothing in
+      let shows : Shows (State.running threads world) Status.running (calls_in world.trace) =
+        Shows.is_running in
+      let same_trace : calls_in world.trace ≡ seen.trace = ap calls_in nothing ∙ sym quiet in
+      (subst (λ (state : State). Shows state seen.status seen.trace) (sym is_first)
+          (subst (λ (it : Status). Shows (State.running threads world) it seen.trace) (sym status)
+            (subst (λ (trace : List Event). Shows (State.running threads world) Status.running trace)
+              same_trace shows)),
+        subst (λ (state : State). MayAsk source.config state (usage source.config run 0) seen.ledger.asked)
+          (sym is_first)
+          (λ resource. omega only (asks_nothing resource)),
+        λ has_size.
+          subst (λ (trace : List Event). refusals_in has_size (λ _. false) trace ≤ seen.ledger.refused_maps has_size)
+            (sym no_trace) (omega only),
+        λ most.
+          subst
+            (λ (trace : List Event).
+              refusals_in (at_most most) (takes_at_most source.config most) trace
+                ≤ seen.ledger.refused_maps (at_most most) + seen.ledger.refused_threads)
+            (sym no_trace) (omega only))
+
+mod _ (source : Source) {may_hang : HangingCalls} (time : ℕ) (behavior from_main : Behavior)
+    -- Until `time` the behaviour shows nothing, and after it the two are one.
+    (quiet_before : (now : ℕ) → now ≤ time
+      → ((behavior now).status ≡ Status.running) × ((behavior now).trace ≡ [])
+        × ((resource : _) → (behavior now).ledger.asked resource ≡ 0))
+    (begins_quiet : ((from_main 0).status ≡ Status.running) × ((from_main 0).trace ≡ []))
+    (same_after : (now : ℕ) → leb now time ≡ false → from_main now ≡ behavior now)
+    (it : Explanation source may_hang from_main) where
+  abbrev clock : ℕ → ℕ
+  clock now = cond (leb now time) 0 (it.clock now)
+
+  -- Its run isn't the one that has faulted before it began: that one shows nothing as running.
+  starts_running : (threads : List _) × (world : World) × (it.run.state 0 ≡ State.running threads world)
+      × (world.trace ≡ [])
+  starts_running =
+      let (placement, is) = it.starts in
+      elim (first_state source it.run (it.run.state 0) _ is) [
+        | inl found ↦ found
+        | inr halted ↦
+            let stays_there = stays_halted source it.run faulted [] halted (it.clock 0) in
+            let shows = (it.explains 0).0 in
+            absurd (faulted_shows_nothing source it.run _ _
+              (subst (λ (state : State). Shows state (from_main 0).status (from_main 0).trace) stays_there shows))
+      ]
+
+  pub quiet_then : Explanation source may_hang behavior
+  quiet_then = record {
+    run = it.run;
+    starts = it.starts;
+    is_fair = it.is_fair;
+    clock = clock;
+    never_goes_back = λ now.
+        by_test (leb now time)
+          (λ early.
+            let none : clock now ≡ 0 = ap (λ (x : Bool). cond x 0 (it.clock now)) early in
+            omega only (none))
+          λ late.
+            let late_next : leb (suc now) time ≡ false = grind_qf only (late) in
+            let here : clock now ≡ it.clock now = ap (λ (x : Bool). cond x 0 (it.clock now)) late in
+            let there : clock (suc now) ≡ it.clock (suc now) =
+              ap (λ (x : Bool). cond x 0 (it.clock (suc now))) late_next in
+            let grows = it.never_goes_back now in
+            omega only (here, there, grows);
+    never_stops = λ target.
+        let (found, reached) = it.never_stops target in
+        let later = found + suc time in
+        let late : leb later time ≡ false = grind_qf only in
+        let here : clock later ≡ it.clock later = ap (λ (x : Bool). cond x 0 (it.clock later)) late in
+        let grows = clock_grows source it.run it.clock it.never_goes_back found (suc time) in
+        (later, omega only (reached, grows, here));
+    explains = λ now.
+        by_test (leb now time)
+          (λ early.
+            let none : clock now ≡ 0 = ap (λ (x : Bool). cond x 0 (it.clock now)) early in
+            let (status, silent, asks_nothing) = quiet_before now (grind_qf only (early)) in
+            let (threads, world, is_first, nothing) = starts_running in
+            subst (λ (at : ℕ). Explains source it.run at (behavior now)) (sym none)
+              (explains_beginning source it.run threads world is_first nothing (behavior now) status silent
+                asks_nothing))
+          λ late.
+            let here : clock now ≡ it.clock now = ap (λ (x : Bool). cond x 0 (it.clock now)) late in
+            subst (λ (at : ℕ). Explains source it.run at (behavior now)) (sym here)
+              (subst (λ (seen : Snapshot). Explains source it.run (it.clock now) seen) (same_after now late)
+                (it.explains now));
+  }
+
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start) where
+  mod _ (interface : Interface)
+      (host : Host (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+      (it : StartPremises quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host) where
+    mod _
+        -- The source of the run, and what the theorem about `main` on gives of it. Both may depend on what the start stored.
+        (of : (now : _)
+            → (booted : AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+            → Source)
+        (follows : (now : _)
+            → (booted : AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+            → FollowsSource host (of now booted)
+                (main_process quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))
+        where
+      mod _ {may_hang : HangingCalls}
+          (run : FairRun (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) may_hang)
+          where
+        abbrev pub RunsOut : Type 0
+        RunsOut = (time : ℕ) × ((run.state time).ended ≡ some overflowed)
+
+        pub data FairJoined : Type 0 where
+          -- The run gets to `main`, having shown nothing, and the source allows all that it shows.
+          allowed : (time : ℕ) (before after : List Label) (middle : _)
+              → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state time) before middle
+              → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) middle after (run.state (suc time))
+              → (booted : AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it middle)
+              → ((earlier : ℕ) → earlier ≤ time → (run.state earlier).trace ≡ [])
+              -- What has been asked of the system is counted from `main`: the start's own requests are taken off.
+              → ((behavior : Behavior)
+                  → ((now : ℕ)
+                      → LooksLike (run.state now) (behavior now)
+                        × ((resource : Resource)
+                            → (behavior now).ledger.asked resource
+                              ≤ (run.state now).ledger.asked resource - middle.ledger.asked resource))
+                  → Allows (of middle booted) may_hang behavior)
+              → FairJoined
+          -- The start refuses, as in `FairStart.fair_from_dyld`.
+          ran_out : (time : ℕ) → (run.state time).ended ≡ some overflowed → Shown (run.state time).trace
+              → FairJoined
+          refusing : (time : ℕ) (write : IsInWrite {host = start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it} (run.state time))
+              → (words : List ℕ) (count : ℕ) → Refusal words count → write_of {host = start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it} words count may_hang ≡ true
+              → Shown (run.state time).trace
+              → ((later gap : ℕ) → time + gap ≡ later → IsInWrite {host = start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it} (run.state later) ⊎ RunsOut)
+              → (((words : List ℕ) (count : ℕ) → Refusal words count → write_of {host = start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it} words count may_hang ≡ false)
+                  → RunsOut)
+              → FairJoined
+
+
+        -- A state of the run that isn't past the start: nothing has ended, and the main thread isn't waiting for ever.
+        abbrev pub StartState : (now : ℕ) → Type 0
+        StartState now = ((run.state now).ended ≡ none) × (is_stuck ((run.state now).tasks 0) ≡ false)
+
+        -- Where the run gets to `main`, and what is known of the run until then.
+        data Arrival : Type 0 where
+          arrival : (time : ℕ) (before after : List Label) (middle : _)
+              → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state time) before middle
+              → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) middle after (run.state (suc time))
+              → AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it middle
+              → ((earlier : ℕ) → earlier ≤ time → StartState earlier)
+              → Arrival
+
+        -- The start never waits, so while the run is in it the main thread isn't stuck.
+        not_stuck : {Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0} {now : _}
+            {bound : Bound (Outcome (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it))}
+            → IsStarting (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived now bound
+            → is_stuck (now.tasks 0) ≡ false
+        not_stuck {Arrived = Arrived} {now = now} {bound = bound} holds = of_task (now.tasks 0) refl
+          where
+            of_task : (task : _) → now.tasks 0 ≡ task → is_stuck task ≡ false
+            of_task (ready _) _ = refl
+            of_task (executing _ _) _ = refl
+            of_task absent is_task =
+                absurd (subst (λ (task : _). IsDoing (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived bound now task) is_task holds.is_doing)
+            of_task (in_kernel _ (maps _) _) _ = refl
+            of_task (in_kernel _ (unmaps _) _) _ = refl
+            of_task (in_kernel _ (remaps _ _) _) _ = refl
+            of_task (in_kernel _ (advises _) _) _ = refl
+            of_task (in_kernel _ (discards _) _) _ = refl
+            of_task (in_kernel _ (closes _) _) _ = refl
+            of_task (in_kernel _ starts_thread _) _ = refl
+            of_task (in_kernel _ ends_thread _) _ = refl
+            of_task (in_kernel _ (ends_process _) _) _ = refl
+            of_task (in_kernel _ (wakes _ _) _) _ = refl
+            of_task (in_kernel _ yields _) _ = refl
+            of_task (in_kernel _ (transfers _) _) _ = refl
+            of_task (in_kernel _ (finds_transfer _) _) _ = refl
+            of_task (in_kernel _ (sets_up _) _) _ = refl
+            of_task (in_kernel _ (reads_size _ _) _) _ = refl
+            of_task (in_kernel _ (claims_stack _) _) _ = refl
+            of_task (in_kernel registers (waits address expected timeout) phase) is_task =
+                of_wait timeout phase (subst (λ (task : _). IsDoing (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived bound now task) is_task holds.is_doing)
+              where
+                -- The judgment of the start has no thread asleep in a wait.
+                of_wait : (timeout : _) (phase : Phase)
+                    → IsDoing (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived bound now (in_kernel registers (waits address expected timeout) phase)
+                    → is_stuck {processor = (processor_of (starting_chip (start_moves_of quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) quiet) (start_abi quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it))} (in_kernel registers (waits address expected timeout) phase) ≡ false
+                of_wait (some _) _ _ = refl
+                of_wait none entered _ = refl
+                of_wait none working _ = refl
+                of_wait none (asleep true) _ = refl
+                of_wait none (asleep false) (inl (_, _, _, _, _, reachable, _, _)) = absurd reachable
+                of_wait none (asleep false) (inr (_, at)) = absurd (cc only at)
+                of_wait none (holding _) _ = refl
+                of_wait none (asking _) _ = refl
+                of_wait none (copying _ _) _ = refl
+                of_wait none abandoned _ = refl
+                of_wait none withdrawn _ = refl
+                of_wait none (answered _) _ = refl
+
+        -- The steps from one time to a later one.
+        path : (from gap : ℕ)
+            → (labels : List Label) × ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state from) labels (run.state (from + gap))
+        path from zero =
+            let same : from ≡ from + 0 = omega in
+            ([], subst (λ (to : ℕ). ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state from) [] (run.state to)) same stays)
+        path from (suc gap) =
+            let (before, sofar) = path from gap in
+            let same : suc (from + gap) ≡ from + suc gap = omega in
+            (before ++ run.labels (from + gap),
+              subst (λ (to : ℕ). ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state from) (before ++ run.labels (from + gap)) (run.state to))
+                same (joins sofar (run.steps (from + gap))))
+
+        path_to : (from to : ℕ) → from ≤ to
+            → (labels : List Label) × ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state from) labels (run.state to)
+        path_to from to le =
+            let same : from + (to - from) ≡ to = omega only (le) in
+            let (labels, steps) = path from (to - from) in
+            (labels, subst (λ (at : ℕ). ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state from) labels (run.state at)) same steps)
+
+        -- Walking the run from the start to the time `last`, at which it gets to `main`: it gets there then, or sooner.
+        search : {Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0}
+            → ((now : _) (bound : Bound (Outcome (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it))) → IsStarting (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived now bound
+              → HasArrived (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived now → AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+            → (last : ℕ) (before after : List Label) (middle : _)
+            → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state last) before middle
+            → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) middle after (run.state (suc last))
+            → AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it middle
+            → (gap time : ℕ) → time + gap ≡ last
+            → {bound : Bound (Outcome (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it))} → IsStarting (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived (run.state time) bound
+            → ((earlier : ℕ) → earlier < time → StartState earlier)
+            → Arrival
+        search {Arrived = Arrived} arrive last before after middle first second booted gap time same holds earlier_are =
+            go gap time same holds earlier_are
+          where
+            up_to : {bound : Bound (Outcome (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it))} (time : ℕ) → IsStarting (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived (run.state time) bound
+                → ((earlier : ℕ) → earlier < time → StartState earlier)
+                → (earlier : ℕ) → earlier ≤ time → StartState earlier
+            up_to time holds earlier_are earlier le =
+                by_test (eqb earlier time)
+                  (λ is.
+                    let equal : earlier ≡ time = grind_qf only (is) in
+                    subst (λ (at : ℕ). StartState at) (sym equal) (holds.is_running, not_stuck holds))
+                  λ isnt. earlier_are earlier (grind_qf only (isnt, le))
+
+            go : (gap time : ℕ) → time + gap ≡ last
+                → {bound : Bound (Outcome (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it))} → IsStarting (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived (run.state time) bound
+                → ((earlier : ℕ) → earlier < time → StartState earlier)
+                → Arrival
+            go zero time same holds earlier_are =
+                let is_last : time ≡ last = omega only (same) in
+                let starts_first = subst (λ (at : ℕ). ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state at) before middle) (sym is_last) first in
+                let ends_second = subst (λ (at : ℕ). ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) middle after (run.state (suc at))) (sym is_last) second in
+                let all = up_to time holds earlier_are in
+                elim (walks (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived starts_first holds) [
+                  | passed sooner more there bound' one two holds' arrived ↦
+                      arrival time sooner (more ++ after) there one (joins two ends_second) (arrive _ _ holds' arrived) all
+                  | on_the_way _ _ ↦ arrival time before after middle starts_first ends_second booted all
+                  | gave_up ended _ ↦ absurd (none-ne-some _ (sym booted.is_running ∙ ended))
+                ]
+            go (suc gap) time same holds earlier_are =
+                let all = up_to time holds earlier_are in
+                elim (walks (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) Arrived (run.steps time) holds) [
+                  | passed sooner more there bound' one two holds' arrived ↦
+                      arrival time sooner more there one two (arrive _ _ holds' arrived) all
+                  | on_the_way _ next ↦
+                      go gap (suc time) (omega only (same)) next (λ earlier less. all earlier (omega only (less)))
+                  | gave_up ended _ ↦
+                      let le : suc time ≤ last = omega only (same) in
+                      let (_, onwards) = path_to (suc time) last le in
+                      let stayed = stays_ended (joins onwards first) ended in
+                      absurd (none-ne-some _
+                        (sym booted.is_running ∙ subst (λ (state : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it). state.ended ≡ some overflowed) stayed ended))
+                ]
+
+        -- What `main`'s state shows, with none of the start's requests.
+        abbrev pub at_first : (now : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) → Snapshot
+        at_first now = record {
+          status = Status.running;
+          trace = [];
+          ledger = record {
+            asked = λ _. 0;
+            refused_maps = now.ledger.refused_maps;
+            refused_threads = now.ledger.refused_threads;
+          };
+        }
+
+        -- A process that shows its shadow, dressed, shows what the shadow does, if nothing that was asked before is claimed.
+        unlooks : {over : Dressing (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host} {shadow : _} {seen : Snapshot}
+            → LooksLike (dress (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host over shadow) seen
+            → ((resource : Resource) → seen.ledger.asked resource + over.base resource
+              ≤ (dress (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host over shadow).ledger.asked resource)
+            → LooksLike shadow seen
+        unlooks {over = over} {shadow = shadow} {seen = seen} dressed bound = record {
+          status = status_of seen.status dressed.status;
+          trace = dressed.trace;
+          asked = λ resource.
+              let less = bound resource in
+              let whole : (dress (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host over shadow).ledger.asked resource
+                  ≡ over.base resource + shadow.ledger.asked resource = refl in
+              omega only (less, whole);
+          refused_maps = dressed.refused_maps;
+          refused_threads = dressed.refused_threads;
+        }
+          where
+            stuck_same : (task : _) → is_stuck (up (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host task) ≡ is_stuck task
+            stuck_same (ready _) = refl
+            stuck_same (executing _ _) = refl
+            stuck_same absent = refl
+            stuck_same (in_kernel _ (waits _ _ none) (asleep false)) = refl
+            stuck_same (in_kernel _ _ _) = refl
+            status_of : (status : Status) → HasStatus (dress (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host over shadow) status → HasStatus shadow status
+            status_of running it = it
+            status_of deadlocked it = (it.0, λ id. sym (stuck_same (shadow.tasks id)) ∙ it.1 id)
+            status_of panicked it = it
+            status_of overflowed it = it
+            status_of (exited _) it = it
+            status_of crashed it = it
+
+        pub fair_joined : IsFresh quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it (run.state 0) → FairJoined
+        fair_joined fresh =
+            elim (fair_from_dyld quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it run fresh) [
+              | FairFromDyld.reaches_main time before after middle first second _ booted _ _ _ ↦
+                  joined_at (from_dyld time before after middle first second booted)
+              | FairFromDyld.ran_out time ended shown ↦ FairJoined.ran_out time ended shown
+              | FairFromDyld.refusing time write words count which asked shown stays_there ends ↦
+                  FairJoined.refusing time write words count which asked shown stays_there ends
+            ]
+          where
+            -- The first time at which the run gets to `main`, at or before the given one.
+            from_dyld : (last : ℕ) (before after : List Label) (middle : _)
+                → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state last) before middle
+                → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) middle after (run.state (suc last))
+                → AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it middle
+                → Arrival
+            from_dyld last before after middle first second booted =
+                let walked =
+                  runs_from_start quiet main linked base start stack tables reserve is_start loaded_start (start_abi quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (abi_for (darwin_chip quiet) interface) host.kernel it.file it.process it.loaded (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) refl it.memory
+                    it.writable_memory it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+                    it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read it.sizes_fit it.may
+                    it.may_room it.pointers
+                    (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) fresh.sees fresh.is_ready fresh.one_task fresh.no_others fresh.no_other_stores
+                    fresh.no_stores fresh.is_running fresh.no_trace fresh.nothing_mapped stays in
+                elim walked [
+                  | on_the_way _ holds ↦
+                      search (λ _ _ holds arrived. (has_booted quiet main linked base start stack tables reserve is_start loaded_start (start_abi quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (abi_for (darwin_chip quiet) interface) host.kernel it.file it.process it.loaded (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) refl it.memory
+                it.writable_memory it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+                it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read it.sizes_fit it.may
+                it.may_room it.pointers (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) holds arrived))
+                        last before after middle first second booted last 0 (omega only) holds
+                        (λ earlier less. absurd (omega only (less)))
+                  | gave_up ended _ ↦ absurd (none-ne-some _ (sym fresh.is_running ∙ ended))
+                  | passed sooner more there _ one two holds arrived ↦
+                      arrival 0 sooner (more ++ run.labels 0) there one (joins two (run.steps 0)) (has_booted quiet main linked base start stack tables reserve is_start loaded_start (start_abi quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (abi_for (darwin_chip quiet) interface) host.kernel it.file it.process it.loaded (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) refl it.memory
+                it.writable_memory it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+                it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read it.sizes_fit it.may
+                it.may_room it.pointers (may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) holds arrived)
+                        λ earlier le.
+                          let same : earlier ≡ 0 = omega only (le) in
+                          subst (λ (at : ℕ). StartState at) (sym same)
+                            (fresh.is_running,
+                              subst (λ (task : _). is_stuck task ≡ false) (sym fresh.is_ready) refl)
+                ]
+
+            joined_at : Arrival → FairJoined
+            joined_at (arrival time before after middle first second booted starting) =
+                allowed time before after middle first second booted quiet_before allows
+              where
+                to_middle : (earlier : ℕ) → earlier ≤ time
+                    → (labels : List Label) × ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (run.state earlier) labels middle
+                to_middle earlier le =
+                    let (_, onwards) = path_to earlier time le in
+                    (_, joins onwards first)
+
+                from_middle : (now : ℕ) → time < now
+                    → (labels : List Label) × ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) middle labels (run.state now)
+                from_middle now less =
+                    let le : suc time ≤ now = omega only (less) in
+                    let (_, onwards) = path_to (suc time) now le in
+                    (_, joins second onwards)
+
+                quiet_before : (earlier : ℕ) → earlier ≤ time → (run.state earlier).trace ≡ []
+                quiet_before earlier le =
+                    empty (run.state earlier).trace (keeps_shown_on (to_middle earlier le).1)
+                  where
+                    empty : (trace : List Event) → (¬ (trace ≡ []) → ¬ (middle.trace ≡ [])) → trace ≡ []
+                    empty [] _ = refl
+                    empty (_ ∷ _) shows = absurd (shows (λ never. absurd (cc only never)) booted.no_trace)
+
+                allows : (behavior : Behavior)
+                    → ((now : ℕ)
+                        → LooksLike (run.state now) (behavior now)
+                          × ((resource : Resource)
+                              → (behavior now).ledger.asked resource
+                                ≤ (run.state now).ledger.asked resource - middle.ledger.asked resource))
+                    → Allows (of middle booted) may_hang behavior
+                allows behavior like =
+                    let tail = waiting_run run time middle after second in
+                    let begins : tail.state 0 ≡ middle =
+                      let early : leb 0 time ≡ true = grind_qf only in
+                      ap (λ (x : Bool). cond x middle (run.state 0)) early in
+                    let shadowed = λ (now : ℕ). cond (leb now time) (at_first middle) (behavior now) in
+                    let tail_like : (now : ℕ)
+                          → LooksLike (tail.state now) (shadowed now)
+                            × ((resource : Resource)
+                              → (shadowed now).ledger.asked resource + middle.ledger.asked resource
+                                ≤ (tail.state now).ledger.asked resource) =
+                      λ now.
+                        by_test (leb now time)
+                          (λ early.
+                            let state_is : tail.state now ≡ middle = ap (λ (x : Bool). cond x middle (run.state now)) early in
+                            let seen_is : shadowed now ≡ at_first middle = ap (λ (x : Bool). cond x (at_first middle) (behavior now)) early in
+                            subst
+                              (λ (state : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it). LooksLike state (shadowed now)
+                                × ((resource : Resource)
+                                  → (shadowed now).ledger.asked resource + middle.ledger.asked resource ≤ state.ledger.asked resource))
+                              (sym state_is)
+                              (subst
+                                (λ (seen : Snapshot). LooksLike middle seen
+                                  × ((resource : Resource)
+                                    → seen.ledger.asked resource + middle.ledger.asked resource ≤ middle.ledger.asked resource))
+                                (sym seen_is)
+                                (record {
+                                    status = booted.is_running;
+                                    trace = booted.no_trace;
+                                    asked = λ _. omega only;
+                                    refused_maps = λ _. omega only;
+                                    refused_threads = omega only;
+                                  },
+                                  λ _. omega only)))
+                          λ late.
+                            let state_is : tail.state now ≡ run.state now = ap (λ (x : Bool). cond x middle (run.state now)) late in
+                            let seen_is : shadowed now ≡ behavior now = ap (λ (x : Bool). cond x (at_first middle) (behavior now)) late in
+                            let past : time < now = grind_qf only (late) in
+                            subst
+                              (λ (state : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it). LooksLike state (shadowed now)
+                                × ((resource : Resource)
+                                  → (shadowed now).ledger.asked resource + middle.ledger.asked resource ≤ state.ledger.asked resource))
+                              (sym state_is)
+                              (subst
+                                (λ (seen : Snapshot). LooksLike (run.state now) seen
+                                  × ((resource : Resource)
+                                    → seen.ledger.asked resource + middle.ledger.asked resource
+                                      ≤ (run.state now).ledger.asked resource))
+                                (sym seen_is)
+                                ((like now).0, λ resource.
+                                  let claimed = (like now).1 resource in
+                                  let grown = asked_grows (from_middle now past).1 resource in
+                                  omega only (claimed, grown))) in
+                    let starts = begins ∙ (is_dressed (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) in
+                    let shadow_like : (now : ℕ)
+                          → LooksLike ((shadow_run (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host (landed_dressing (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) (landed_shadow (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) tail starts).state now) (shadowed now) =
+                      λ now.
+                        let there = shown (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host (landed_dressing (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) (landed_shadow (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) tail starts now in
+                        let facts = tail_like now in
+                        unlooks {over = there.0}
+                          (subst (λ (state : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it). LooksLike state (shadowed now)) there.1 facts.0)
+                          λ resource.
+                            let claimed = facts.1 resource in
+                            let based : there.0.base resource ≡ middle.ledger.asked resource =
+                              ap (λ (base : Resource → ℕ). base resource) there.2 in
+                            let whole : (tail.state now).ledger.asked resource
+                                ≡ (dress (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host there.0 ((shadow_run (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host (landed_dressing (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) (landed_shadow (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host middle booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)) tail starts).state now)).ledger.asked resource =
+                              ap (λ (state : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it). state.ledger.asked resource) there.1 in
+                            omega only (claimed, based, whole) in
+                    let allowed_shadow =
+                      (allowed_from_main (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (follows middle booted) tail begins shadowed shadow_like).0 in
+                    ∥∥₁_map allowed_shadow λ explanation.
+                      quiet_then (of middle booted) time behavior shadowed
+                        (λ now early.
+                          let started = starting now early in
+                          let looks = (like now).0 in
+                          let none_claimed : (resource : Resource) → (behavior now).ledger.asked resource ≡ 0 =
+                            λ resource.
+                              let claimed = (like now).1 resource in
+                              let grown = asked_grows (to_middle now early).1 resource in
+                              omega only (claimed, grown) in
+                          (still_running {host = start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it} {now = run.state now} (behavior now).status started.0 started.1 looks.status,
+                            sym looks.trace ∙ quiet_before now early,
+                            none_claimed))
+                        (let early : leb 0 time ≡ true = grind_qf only in
+                          (ap (λ (x : Bool). (cond x (at_first middle) (behavior 0)).status) early,
+                            ap (λ (x : Bool). (cond x (at_first middle) (behavior 0)).trace) early))
+                        (λ now late. ap (λ (x : Bool). cond x (at_first middle) (behavior now)) late)
+                        explanation
+
+        -- **The premise of `allowed` can be met**, so `allowed` says something: every run has a behaviour that looks like it
+        -- at every time and claims nothing as asked. The one condition is that the process never ends as `running` or
+        -- `deadlocked`: of such an end no behaviour can speak, as `LooksLike` reads these two as not having ended.
+        pub some_behavior :
+            ((time : ℕ) (status : Status) → (run.state time).ended ≡ some status
+              → ¬ ((status ≡ Status.running) ⊎ (status ≡ Status.deadlocked)))
+            → (middle : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
+            → (behavior : Behavior) × ((now : ℕ)
+                → LooksLike (run.state now) (behavior now)
+                  × ((resource : Resource)
+                      → (behavior now).ledger.asked resource
+                        ≤ (run.state now).ledger.asked resource - middle.ledger.asked resource))
+        some_behavior proper middle =
+            (seen, λ now.
+              (record {
+                  status = has (run.state now) (run.state now).ended refl (proper now);
+                  trace = refl;
+                  asked = λ _. omega only;
+                  refused_maps = λ _. omega only;
+                  refused_threads = omega only;
+                },
+                λ _. omega only))
+          where
+            status_from : Option Status → Status
+            status_from none = Status.running
+            status_from (some status) = status
+
+            seen : Behavior
+            seen now = record {
+              status = status_from (run.state now).ended;
+              trace = (run.state now).trace;
+              ledger = record {
+                asked = λ _. 0;
+                refused_maps = (run.state now).ledger.refused_maps;
+                refused_threads = (run.state now).ledger.refused_threads;
+              };
+            }
+
+            has : (now : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) (ended : Option Status) → now.ended ≡ ended
+                → ((status : Status) → ended ≡ some status
+                  → ¬ ((status ≡ Status.running) ⊎ (status ≡ Status.deadlocked)))
+                → HasStatus now (status_from ended)
+            has _ none is _ = is
+            has _ (some running) _ proper = absurd (proper _ refl (inl refl))
+            has _ (some deadlocked) _ proper = absurd (proper _ refl (inr refl))
+            has _ (some panicked) is _ = is
+            has _ (some overflowed) is _ = is
+            has _ (some (exited _)) is _ = is
+            has _ (some crashed) is _ = is
