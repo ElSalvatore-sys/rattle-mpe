@@ -329,9 +329,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), each access that the proofs count
     as atomic is SWPAL, LDADDAL, CASAL, LDAR or STLR: the processor's model lets no other word make one, nor an update whose
     result goes to XZR. LLVM's O3 isn't covered. The order that those give is assumed as a part
-    of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
-    in order, and the runtime's locks. No theorem names either. The theorem from a safe source below takes every access of a run and
-    has no premise about tables or locks; that this covers both we have only by reading.
+    of the CPU model, which itself runs one thread. **That a thread sees the fixed words of a shared table in order** is covered by
+    the theorem from a safe source below, under its premises: it takes every access of a run and has no premise about tables, and each
+    load gets what turns of the threads give (`gets` and `written` of `InSource` in
+    [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt); `runs_in_turns_from` in
+    [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt) for runs in which no thread is started). The routines of the
+    Mac runtime have no lock of their own: their atomic words are the three `STLR` with which a start hands its words over and the
+    `SWPAL` that enters `main`. A lock in Rattle code is MIR code of the program, covered in the same way.
     Loads, stores and bounds checks of one thread are part of each generator's own theorem (M7.1 and M7.2).
     **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
     is one in which the threads take turns, if no such run has a race. For x86 the original proves that a safe source never races
@@ -364,8 +368,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       the function with the same request (`to_system`), from the import's stubs and an assumption about macOS (`GuardedAlone`: `dyld` gives ten
       functions addresses of their own). `built_calls_reach` in [`CallPlaces.antt`](../compiler/backend/arm64/darwin/lemmas/CallPlaces.antt)
       has it for all of them of a linked and loaded program. The theorem of threads isn't yet applied to that. `order` asks for a barrier
-      on both sides of an `munmap`, and the runtime's words have one only before it at a thread's end and at a start that fails. So, by
-      reading, a run that comes to either isn't covered. Accepted with stored results only. What is left is listed in
+      on both sides of each call that maps or unmaps pages, and the runtime's words have both: `mmap` and both `munmap` of
+      `spawn_itself`, the mapping call of `map_pages` and the `munmap` of `unmap_pages`
+      ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
+      `order` from the words as linked). The two `munmap` of `spawn_itself` go to one stub, and `order` asks of a run that one `BL` leads
+      there; so, by reading, a run in which both a start fails and a thread ends doesn't meet that premise. Accepted with stored
+      results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
       ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
@@ -389,10 +397,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       whatever was there before. The program's own barriers aren't enough without that, and it isn't enough without them, which is shown (`Reused.antt`).
       The lock's acquire and release are what we found for it. We haven't followed every path there, and Apple promises none of it.
       The original likewise takes from Linux what its `mmap` and `munmap` do.
-    - [ ] The memory that the allocator hands from one thread to another without a call. [Listed](../compiler/backend/arm64/order/HANDOVERS.md)
-      with the word that should order each, by reading only. The list is older than the theorem from a safe source. The allocator is MIR
-      code of the program, so by our reading that theorem covers its handovers as it covers all other code. No theorem or proof names
-      them.
+    - [x] The memory that the allocator hands from one thread to another without a call. The allocator is MIR code of the program, so
+      the theorem from a safe source covers each handover as it covers all other code, under its premises: `source_theorem`
+      (`gets` and `written` of `InSource` in [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt)), and
+      `runs_in_turns_from` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt) where no thread is started. No premise
+      tells one address from another. It isn't about a built program yet, as "Thread starts" below says. The older
+      [list](../compiler/backend/arm64/order/HANDOVERS.md) of the handovers, read off the source, isn't needed for this. Accepted with
+      stored results only.
     - [x] What the assembler writes for each atomic instruction gives just the acquire, release or swap that the order proof uses
       ([`Ordering.antt`](../compiler/backend/arm64/theorems/lemmas/Ordering.antt)). Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802).
     - [x] **The barrier after a compare-exchange.** `DMB ISHLD` is the next word after every `CASAL` that the baseline, Quick and O3 write, and
@@ -435,7 +446,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       still left to whoever uses it: parts of `to_system`, `asked : FromRun`, `all_started`, `starts_ready`, `as_origin`, and how
       the run is cut into accesses. Those about the run of the words and its starts are met by the small run
       ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
-      process aren't. Not proved: a thread's end and a join.
+      process aren't. Not proved: that a thread's end and a join do what std's `join` specifies. That what a thread wrote before an atomic
+      store is found by the thread that reads that store, as `join` does with `is_done`, is `finds_later` and `gets_written` in
+      [`Joined.antt`](../compiler/backend/arm64/order/lemmas/Joined.antt), about turns (accepted with stored results).
       **A run without an end** (`endless_theorem` in [`EndlessRun.antt`](../compiler/backend/arm64/darwin/lemmas/EndlessRun.antt)): each
       finite part of what a server has done is allowed by its source. It assumes of an endless run that only finitely much has been done at any
       moment (`finitely`), which Arm's rules alone don't say. Accepted with stored results only. Not claimed: that the whole endless run is one endless run of the
