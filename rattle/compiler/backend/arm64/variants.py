@@ -983,6 +983,10 @@ IMAGE_WRITER = "../macho/image/src/lib.rt"
 TO_END = ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 END_ALONE = ["arm64_darwin contracts"]
 END_REFUSED = [
+    # That a build with no static to fill in runs no recipe (`no_fills`) was asked by `items` until the end theorem took
+    # programs with tables and holes. `mac_objects` still ensures it of a build, and no theorem above asks it, so a row
+    # that weakens it shows nothing. What the start runs is guarded below: "a start that doesn't run a recipe" (`start`)
+    # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
