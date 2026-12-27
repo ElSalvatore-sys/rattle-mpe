@@ -11,7 +11,8 @@
 -- under `host` is a step under `stricter`: the two have the same runs.
 
 from Arm64.State use Registers
-from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond, IsAssumedOfMacos
+from Rattle.arm64_darwin.specs.MacAssumed use ClosesPages
 from Rattle.arm64_darwin.specs.Behaves use Behaves, row_named, symbol_of_row
 from Rattle.arm64_darwin.specs.Listed use
     Listed, gathering, gathering_at, receiving, scattering, scattering_at, sending, symbol_of_listed
@@ -138,16 +139,19 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
   abbrev pub wrong_answer : Service
   wrong_answer = finds_transfer λ _. some wrong_transfer
 
+  -- **The stricter kernel**, of a kernel by itself: what a theorem assumes of macOS's kernel is had for this one too (below).
+  abbrev pub stricter_kernel : (more : More) → (abi : Abi (wider more)) → Kernel (processor_of (wider more) abi)
+      → Kernel (processor_of (wider more) abi)
+  stricter_kernel _ _ kernel = record kernel {
+    service_at = λ s. cond (is_wrong s) (some wrong_answer) (kernel.service_at s);
+  }
+
   mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) where
     abbrev The : Type 0
     The = Process (processor_of (wider more) abi)
 
     abbrev pub stricter : Host (processor_of (wider more) abi)
-    stricter = record host {
-      kernel = record host.kernel {
-        service_at = λ s. cond (is_wrong s) (some wrong_answer) (host.kernel.service_at s);
-      };
-    }
+    stricter = record host { kernel = stricter_kernel more abi host.kernel; }
 
     abbrev Right : The → Type 0
     Right now = (t : ThreadId) (s : Registers) → now.tasks t ≡ ready s → is_wrong s ≡ false
@@ -603,33 +607,33 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
         → is_wrong s ≡ false
     at_other s name spoken is differ = at_name s name spoken is (λ member. absurd (unguarded name differ member))
 
-    mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) where
+    mod _ (more : More) (abi : Abi (wider more)) (kernel : Kernel (processor_of (wider more) abi)) where
       abbrev new : Kernel (processor_of (wider more) abi)
-      new = (stricter more abi host).kernel
+      new = stricter_kernel more abi kernel
 
       -- Where the call isn't wrong, the answer is the host's.
-      unchanged : (s : Registers) → is_wrong s ≡ false → new.service_at s ≡ host.kernel.service_at s
-      unchanged s right = ap (λ b. cond b (some wrong_answer) (host.kernel.service_at s)) right
+      unchanged : (s : Registers) → is_wrong s ≡ false → new.service_at s ≡ kernel.service_at s
+      unchanged s right = ap (λ b. cond b (some wrong_answer) (kernel.service_at s)) right
 
       -- A service that isn't a transfer is the host's.
       was_host's : (s : Registers) (service : Service) → is_transfer service ≡ false → new.service_at s ≡ some service
-          → (is_wrong s ≡ false) × (host.kernel.service_at s ≡ some service)
+          → (is_wrong s ≡ false) × (kernel.service_at s ≡ some service)
       was_host's s service plain asks = by (is_wrong s) refl
         where
-          by : (b : Bool) → is_wrong s ≡ b → (is_wrong s ≡ false) × (host.kernel.service_at s ≡ some service)
+          by : (b : Bool) → is_wrong s ≡ b → (is_wrong s ≡ false) × (kernel.service_at s ≡ some service)
           by false right = (right, sym (unchanged s right) ∙ asks)
           by true wrong =
               let answered : some wrong_answer ≡ some service =
-                sym (ap (λ b. cond b (some wrong_answer) (host.kernel.service_at s)) wrong) ∙ asks in
+                sym (ap (λ b. cond b (some wrong_answer) (kernel.service_at s)) wrong) ∙ asks in
               let same : wrong_answer ≡ service = some-injective _ _ answered in
               let transfer : is_transfer service ≡ true = sym (ap is_transfer same) in
               absurd (false≢true (sym plain ∙ transfer))
 
 
   mod _ {quiet : Quiet} (image : Image) (apart : StandApart {quiet = quiet} image)
-      (abi : Abi (wider (silent_steps quiet))) (host : Host (processor_of (wider (silent_steps quiet)) abi)) where
+      (abi : Abi (wider (silent_steps quiet))) (kernel : Kernel (processor_of (wider (silent_steps quiet)) abi)) where
     abbrev the_new : Kernel (processor_of (wider (silent_steps quiet)) abi)
-    the_new = (stricter (silent_steps quiet) abi host).kernel
+    the_new = stricter_kernel (silent_steps quiet) abi kernel
 
     call_is_right : (s : Registers) (call : Call) (service : Service) → may_call (symbol_of call) s.sp ≡ true
         → service_for image call (argument s) ≡ some service → symbol_of call ∈ guarded
@@ -646,72 +650,84 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
     call_is_right _ wakes_all _ _ _ member = absurd (unguarded (symbol_of wakes_all) refl member)
     call_is_right _ sets_action _ _ _ member = absurd (unguarded (symbol_of sets_action) refl member)
 
-    pub still_darwin : IsDarwin abi host.kernel image address_of may_call
-        → IsDarwin abi (stricter (silent_steps quiet) abi host).kernel image address_of may_call
+    pub still_darwin : IsDarwin abi kernel image address_of may_call
+        → IsDarwin abi (stricter_kernel (silent_steps quiet) abi kernel) image address_of may_call
     still_darwin it = record {
       is_quiet = it.is_quiet;
       asks_room = it.asks_room;
       finds_error = it.finds_error;
       is_not_run = λ moves rights cpu runs.
-          unchanged image apart (silent_steps quiet) abi host cpu.registers
+          unchanged image apart (silent_steps quiet) abi kernel cpu.registers
             (runs_right image apart cpu.registers (apart.not_run moves rights cpu runs)) ∙ it.is_not_run moves rights cpu runs;
       panics = λ registers word.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (elsewhere image apart registers (apart.no_code _ _ word)) ∙ it.panics registers word;
       overflows = λ registers word.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (elsewhere image apart registers (apart.no_code _ _ word)) ∙ it.overflows registers word;
       serves = λ registers call service is room found.
           let right : is_wrong registers ≡ false =
             at_name image apart registers (symbol_of call) (spoken_call call) is
               (call_is_right registers call service room found) in
-          unchanged image apart (silent_steps quiet) abi host registers right ∙ it.serves registers call service is room found;
+          unchanged image apart (silent_steps quiet) abi kernel registers right ∙ it.serves registers call service is room found;
       resumes = it.resumes;
       keeps_stack = it.keeps_stack;
       new_stack_has_room = it.new_stack_has_room;
     }
 
-    pub still_has_threads : HasThreads {quiet = quiet} abi host.kernel address_of may_call
-        → HasThreads {quiet = quiet} abi (stricter (silent_steps quiet) abi host).kernel address_of may_call
+    pub still_closes : ClosesPages abi kernel address_of may_call
+        → ClosesPages abi (stricter_kernel (silent_steps quiet) abi kernel) address_of may_call
+    still_closes it = record {
+      serves_close = λ registers is room asks.
+          unchanged image apart (silent_steps quiet) abi kernel registers
+            (at_name image apart registers close_symbol (IsSpoken.listed "mprotect" refl) is (λ _. both room asks))
+              ∙ it.serves_close registers is room asks;
+      comes_back = λ before after bytes result is room asks resumes.
+          it.comes_back before after bytes result is room
+            (was_host's image apart (silent_steps quiet) abi kernel before _ refl asks).1 resumes;
+    }
+
+    pub still_has_threads : HasThreads {quiet = quiet} abi kernel address_of may_call
+        → HasThreads {quiet = quiet} abi (stricter_kernel (silent_steps quiet) abi kernel) address_of may_call
     still_has_threads it = record {
       serves_wait = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers wait_symbol (IsSpoken.listed "__ulock_wait2" refl) is (λ _. both room asks)) ∙ it.serves_wait registers is room asks;
       serves_wake_one = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers wake_symbol (IsSpoken.listed "__ulock_wake" refl) is (λ _. both room (ap (λ (b : Bool). b || UlockWake.asks UlockWake.wakes_all (argument registers 0) (argument registers 2)) asks))) ∙ it.serves_wake_one registers is room asks;
       serves_wake_all = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers wake_symbol (IsSpoken.listed "__ulock_wake" refl) is (λ _. both room (ap (λ (b : Bool). UlockWake.asks UlockWake.wakes_one (argument registers 0) (argument registers 2) || b) asks ∙ or_true _))) ∙ it.serves_wake_all registers is room asks;
       serves_create = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers create_symbol (IsSpoken.listed "pthread_create" refl) is (λ _. both room asks)) ∙ it.serves_create registers is room asks;
       is_created = λ before after result is room asks resumes.
-          it.is_created before after result is room (was_host's image apart (silent_steps quiet) abi host before starts_thread refl asks).1 resumes;
+          it.is_created before after result is room (was_host's image apart (silent_steps quiet) abi kernel before starts_thread refl asks).1 resumes;
       serves_map = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers map_symbol (IsSpoken.listed "mmap" refl) is (λ _. both room asks)) ∙ it.serves_map registers is room asks;
       serves_mapping = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers mapping_place IsSpoken.asking_map (is ∙ apart.mapping_named) (λ _. both room asks))
               ∙ it.serves_mapping registers is room asks;
       is_mapped = λ before after result is room asks resumes.
-          it.is_mapped before after result is room (was_host's image apart (silent_steps quiet) abi host before _ refl asks).1 resumes;
+          it.is_mapped before after result is room (was_host's image apart (silent_steps quiet) abi kernel before _ refl asks).1 resumes;
       serves_close = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers close_symbol (IsSpoken.listed "mprotect" refl) is (λ _. both room asks)) ∙ it.serves_close registers is room asks;
       serves_exit = λ registers is room.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_other image apart registers exit_symbol (IsSpoken.listed "pthread_exit" refl) is refl) ∙ it.serves_exit registers is room;
       serves_yield = λ registers is room.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers yield_symbol (IsSpoken.listed "sched_yield" refl) is (λ _. both room refl)) ∙ it.serves_yield registers is room;
       serves_unmap = λ registers is room asks.
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
             (at_name image apart registers unmap_symbol (IsSpoken.listed "munmap" refl) is (λ _. both room asks)) ∙ it.serves_unmap registers is room asks;
       returns = λ before after service result {symbol} comes is_plain is room asks resumes.
           it.returns before after service result {symbol = symbol} comes is_plain is room
-            (was_host's image apart (silent_steps quiet) abi host before service is_plain asks).1 resumes;
+            (was_host's image apart (silent_steps quiet) abi kernel before service is_plain asks).1 resumes;
       keeps_stack = it.keeps_stack;
       new_stack_has_room = it.new_stack_has_room;
       begins = it.begins;
@@ -779,26 +795,38 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
           ◌∈◌.tail (later (sym (ap (λ b. cond b (some first) (row_named name rest)) isnt) ∙ found))
 
   mod _ {quiet : Quiet} (image : Image) (apart : StandApart {quiet = quiet} image)
-      (abi : Abi (wider (silent_steps quiet))) (host : Host (processor_of (wider (silent_steps quiet)) abi)) where
+      (abi : Abi (wider (silent_steps quiet))) (kernel : Kernel (processor_of (wider (silent_steps quiet)) abi)) where
     abbrev other : Kernel (processor_of (darwin_chip quiet) abi)
-    other = (stricter (silent_steps quiet) abi host).kernel
+    other = stricter_kernel (silent_steps quiet) abi kernel
 
     -- **The kernels agree at every function with a name of its own that isn't guarded.**
     pub agrees : (name : Name) → IsSpoken name → is_guarded name ≡ false → (s : Registers) → s.pc ≡ address_of name
-        → other.service_at s ≡ host.kernel.service_at s
+        → other.service_at s ≡ kernel.service_at s
     agrees name spoken differ s is =
-        unchanged image apart (silent_steps quiet) abi host s (at_other image apart s name spoken is differ)
+        unchanged image apart (silent_steps quiet) abi kernel s (at_other image apart s name spoken is differ)
 
-    pub still_reports : IsReporting abi host.kernel address_of may_call → IsReporting abi other address_of may_call
+    pub still_reports : IsReporting abi kernel address_of may_call → IsReporting abi other address_of may_call
     still_reports it = record {
       serves = λ registers service is room found.
           agrees report_symbol (IsSpoken.listed "write$NOCANCEL" refl) refl registers is ∙ it.serves registers service is room found;
       resumes = it.resumes;
     }
 
-    pub still_assumed : IsAssumedBeyond abi host.kernel address_of may_call → IsAssumedBeyond abi other address_of may_call
+    pub still_assumed : IsAssumedBeyond abi kernel address_of may_call → IsAssumedBeyond abi other address_of may_call
     still_assumed it = record {
       reporting = still_reports it.reporting;
+      read_answers = it.read_answers;
+      write_answers = it.write_answers;
+    }
+
+    pub still_assumed_of_macos : IsAssumedOfMacos abi kernel address_of may_call → IsAssumedOfMacos abi other address_of may_call
+    still_assumed_of_macos it = record {
+      reporting = record {
+        serves = λ registers service is room found.
+            agrees report_symbol (IsSpoken.listed "write$NOCANCEL" refl) refl registers is
+              ∙ it.reporting.serves registers service is room found;
+        resumes = it.reporting.resumes;
+      };
       read_answers = it.read_answers;
       write_answers = it.write_answers;
     }
@@ -832,14 +860,14 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
     plain_listed scattering_at = refl
     plain_listed receiving = refl
 
-    pub still_behaves : (called : String → Bool) → Behaves called abi host.kernel address_of may_call
+    pub still_behaves : (called : String → Bool) → Behaves called abi kernel address_of may_call
         → Behaves called abi other address_of may_call
     still_behaves called it = record {
       serves = λ name row is_called found registers covered is room service asks.
           let member = named_among name every_row row found in
           let right : right_for (symbol_of_row row) registers ≡ true =
             rows_right registers (symbol_of_row row) (one_of _ row every_row rows_apart member) in
-          unchanged image apart (silent_steps quiet) abi host registers
+          unchanged image apart (silent_steps quiet) abi kernel registers
               (at_name image apart registers (symbol_of_row row) (IsSpoken.of_row row member) is
                 (λ _. both
                   (subst⁻¹ (λ (n : Name). may_call n registers.sp ≡ true) (rows_room _ (one_of _ row every_row rows_apart member)) room) right))
@@ -853,7 +881,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
       };
     }
 
-    pub still_started : IsStarted abi host.kernel address_of may_call → IsStarted abi other address_of may_call
+    pub still_started : IsStarted abi kernel address_of may_call → IsStarted abi other address_of may_call
     still_started it = record {
       serves_limits = λ registers is room asked.
           agrees limits_symbol (IsSpoken.listed "getrlimit" refl) refl registers is ∙ it.serves_limits registers is room asked;
@@ -874,6 +902,6 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) wher
             → ((symbol ≡ limits_symbol) × (argument s 0 % 2 ^ 32 ≡ 3))
               ⊎ ((symbol ≡ count_symbol) × (argument s 0 % 2 ^ 32 ≡ 200))
             → s.pc ≡ address_of symbol
-            → other.service_at s ≡ host.kernel.service_at s
+            → other.service_at s ≡ kernel.service_at s
         back s _ (inl which) is = agrees limits_symbol (IsSpoken.listed "getrlimit" refl) refl s (is ∙ ap address_of which.0)
         back s _ (inr which) is = agrees count_symbol (IsSpoken.listed "sysconf" refl) refl s (is ∙ ap address_of which.0)
