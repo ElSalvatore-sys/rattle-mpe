@@ -58,6 +58,8 @@ from Rattle.object.types use symbol-Marker as Markers, symbol-Runtime as Runtime
 from Rattle.runtime.specs.Inputs use bounds_symbol
 from Rattle.runtime_theory.specs.Lemmas.Start use filled_in
 from Rattle.runtime.specs.Made use IsStart
+from Rattle.runtime.specs.Routines use Hole
+from Rattle.runtime_theory.specs.Starting use Entry
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleBehavior.Behavior use Behavior, HangingCalls, overflowed
 from RattleDenotation.Operations use Builtin
@@ -84,8 +86,40 @@ from std.Option use none, some
 from std.Path use refl, subst⁻¹, ◌∙◌, ◌≡◌
 
 mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
-    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    {ids : List ℕ} {holes : List Hole} (stack tables reserve : ℕ) (is_start : IsStart ids holes main stack tables reserve start)
     (loaded_start : IsLoaded linked base start) where
+  -- The start's processor is the program's with the start's moves of SP, and its kernel is the same.
+  abbrev pub start_abi_of : (darwin_abi : Abi (darwin_chip quiet))
+      → Abi (starting_chip (moves quiet main linked base start stack tables reserve is_start loaded_start) quiet)
+  start_abi_of darwin_abi = record {
+    Tables = darwin_abi.Tables;
+    Passes = darwin_abi.Passes;
+    Returns = darwin_abi.Returns;
+    frame_top = darwin_abi.frame_top;
+    is_lent = darwin_abi.is_lent;
+    cache = darwin_abi.cache;
+  }
+
+  abbrev pub start_host_of : (darwin_abi : Abi (darwin_chip quiet))
+      (host : Host (processor_of (darwin_chip quiet) darwin_abi))
+      → Host (processor_of
+          (starting_chip (moves quiet main linked base start stack tables reserve is_start loaded_start) quiet)
+          (start_abi_of darwin_abi))
+  start_host_of darwin_abi host = record {
+    kernel = carried quiet main linked base start stack tables reserve is_start loaded_start (start_abi_of darwin_abi) darwin_abi host.kernel;
+    image = host.image;
+    system_calls = host.system_calls;
+    is_loaded = host.is_loaded;
+    is_loaded_writable = host.is_loaded_writable;
+    stack_limit = host.stack_limit;
+    stack_room = host.stack_room;
+    freed = host.freed;
+    freed_is_inside = host.freed_is_inside;
+    handed = host.handed;
+    guard = host.guard;
+    guard_is_pages = host.guard_is_pages;
+  }
+
   -- What the start's theorem asks, besides the start's words (`is_start`, the runtime crate) and that they are linked
   -- and loaded (`loaded_start`, the linker).
   pub record StartPremises (darwin_abi : Abi (darwin_chip quiet))
@@ -126,6 +160,10 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
     pub is_darwin : IsDarwin darwin_abi host.kernel host.image process.address_of may_call
     pub is_started : IsStarted darwin_abi host.kernel process.address_of may_call
     pub closes_pages : ClosesPages darwin_abi host.kernel process.address_of may_call
+    -- The start's tables and holes, between the loop over the pointers and the call of `main`: how the memory that `main`
+    -- finds came from the memory before them, and that the words for them get there.
+    pub Made : (page new floor_size : ℕ) (early ram : ℕ → ℕ) → Type 0
+    pub runs_tables : RunsTables quiet main linked base start stack tables reserve is_start loaded_start (start_abi_of darwin_abi) darwin_abi host.kernel Made (start_host_of darwin_abi host) process pointers.entries
 
   -- `StartPremises` without what is chosen (`may_call`) and what is assumed of macOS: what a built program's linking and
   -- loading give, for a process that `dyld` has left.
@@ -160,15 +198,17 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
 
   -- The start's premises from them. The fields of the same names in `specs/MacAssumed.antt` give the five that are macOS's.
   abbrev pub premises_of : {darwin_abi : Abi (darwin_chip quiet)} → {host : Host (processor_of (darwin_chip quiet) darwin_abi)}
-      → {process : Dyld.Process} → StartFacts darwin_abi host process
+      → {process : Dyld.Process} → (facts : StartFacts darwin_abi host process)
       → (may_call : Name → (sp : ℕ) → Bool)
       → MayCall quiet may_call process.registers.sp
       → ((name : Name) (at : ℕ) → has_library_room process.stack name at ≡ true → may_call name at ≡ true)
       → IsDarwin darwin_abi host.kernel host.image process.address_of may_call
       → IsStarted darwin_abi host.kernel process.address_of may_call
       → ClosesPages darwin_abi host.kernel process.address_of may_call
+      → (Made : (page new floor_size : ℕ) (early ram : ℕ → ℕ) → Type 0)
+      → RunsTables quiet main linked base start stack tables reserve is_start loaded_start (start_abi_of darwin_abi) darwin_abi host.kernel Made (start_host_of darwin_abi host) process facts.pointers.entries
       → StartPremises darwin_abi host
-  premises_of {process = process} facts may_call may may_room is_darwin is_started closes_pages = record {
+  premises_of {process = process} facts may_call may may_room is_darwin is_started closes_pages Made runs_tables = record {
     process = process;
     file = facts.file;
     loaded = facts.loaded;
@@ -191,6 +231,8 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
     is_darwin = is_darwin;
     is_started = is_started;
     closes_pages = closes_pages;
+    Made = Made;
+    runs_tables = runs_tables;
   }
 
   mod _ (darwin_abi : Abi (darwin_chip quiet)) (host : Host (processor_of (darwin_chip quiet) darwin_abi))
@@ -198,46 +240,20 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
     abbrev pub start_moves_of : (address from to : ℕ) → Bool
     start_moves_of = moves quiet main linked base start stack tables reserve is_start loaded_start
 
-    -- The start's processor is the program's with the start's moves of SP, and its kernel is the same.
     abbrev pub start_abi : Abi (starting_chip start_moves_of quiet)
-    start_abi = record {
-      Tables = darwin_abi.Tables;
-      Passes = darwin_abi.Passes;
-      Returns = darwin_abi.Returns;
-      frame_top = darwin_abi.frame_top;
-      is_lent = darwin_abi.is_lent;
-      cache = darwin_abi.cache;
-    }
+    start_abi = start_abi_of darwin_abi
 
     abbrev pub start_host : Host (processor_of (starting_chip start_moves_of quiet) start_abi)
-    start_host = record {
-      kernel = carried quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel;
-      image = host.image;
-      system_calls = host.system_calls;
-      is_loaded = host.is_loaded;
-      is_loaded_writable = host.is_loaded_writable;
-      stack_limit = host.stack_limit;
-      stack_room = host.stack_room;
-      freed = host.freed;
-      freed_is_inside = host.freed_is_inside;
-      handed = host.handed;
-      guard = host.guard;
-      guard_is_pages = host.guard_is_pages;
-    }
+    start_host = start_host_of darwin_abi host
 
     abbrev pub Real : Type 0
     Real = Process (processor_of (starting_chip start_moves_of quiet) start_abi)
 
-    -- This start has no words for tables or holes, so `main` finds the memory as the loop over the pointers left it.
-    abbrev pub made_of : (early ram : ℕ → ℕ) → Type 0
-    made_of = SameMemory quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel
+    abbrev pub made_of : (page new floor_size : ℕ) (early ram : ℕ → ℕ) → Type 0
+    made_of = it.Made
 
-    abbrev pub run_of : RunsTables quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel made_of start_host it.process
-          (filled_in (linked.address (Symbol.Marker Markers.LoadAddress)) it.pointers.entries it.process.bytes)
-    run_of =
-        runs_nothing quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel
-          (no_words_between quiet main linked base start stack tables reserve is_start loaded_start) start_host it.process
-          (filled_in (linked.address (Symbol.Marker Markers.LoadAddress)) it.pointers.entries it.process.bytes)
+    abbrev pub run_of : RunsTables quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel made_of start_host it.process it.pointers.entries
+    run_of = it.runs_tables
 
     -- The process as `dyld` leaves it. That nothing is mapped is how a run is read; the rest is assumed of `dyld`.
     pub record IsFresh (first : Real) : Type 0 where
@@ -351,7 +367,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         ]
 
 mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
-    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    {ids : List ℕ} {holes : List Hole} (stack tables reserve : ℕ) (is_start : IsStart ids holes main stack tables reserve start)
     (loaded_start : IsLoaded linked base start)
     -- The program's host, as `named_program_follows_at_main` has it, and what it is built of.
     (interface : Interface)
@@ -477,3 +493,30 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
       allowed_from_main (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host
         (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (main_follows booted fits)
         run starts behavior like
+
+-- Where the start has no words for tables or holes, nothing runs, and `main` finds the memory as the loop over the
+-- pointers left it.
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start) where
+  abbrev pub same_memory : (darwin_abi : Abi (darwin_chip quiet))
+      (host : Host (processor_of (darwin_chip quiet) darwin_abi)) (page new floor_size : ℕ) (early ram : ℕ → ℕ) → Type 0
+  same_memory darwin_abi host =
+      SameMemory quiet main linked base start stack tables reserve is_start loaded_start
+        (start_abi_of quiet main linked base start stack tables reserve is_start loaded_start darwin_abi)
+        darwin_abi host.kernel
+
+  abbrev pub runs_none : (darwin_abi : Abi (darwin_chip quiet))
+      (host : Host (processor_of (darwin_chip quiet) darwin_abi)) (process : Dyld.Process) (entries : List Entry)
+      → RunsTables quiet main linked base start stack tables reserve is_start loaded_start
+          (start_abi_of quiet main linked base start stack tables reserve is_start loaded_start darwin_abi)
+          darwin_abi host.kernel (same_memory darwin_abi host)
+          (start_host_of quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host)
+          process entries
+  runs_none darwin_abi host process entries =
+      runs_nothing quiet main linked base start stack tables reserve is_start loaded_start
+        (start_abi_of quiet main linked base start stack tables reserve is_start loaded_start darwin_abi)
+        darwin_abi host.kernel
+        (no_words_between quiet main linked base start stack tables reserve is_start loaded_start)
+        (start_host_of quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host)
+        process entries
