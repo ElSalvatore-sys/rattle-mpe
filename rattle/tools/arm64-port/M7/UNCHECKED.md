@@ -48,7 +48,9 @@ program and not shown. Proved, for the routines that call by name: `report` (`Na
 answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
-(`program_follows`) is about a start and routines that the compiler doesn't build.
+(`program_follows`) is about a start and routines that the compiler doesn't build. So are the theorems of the programs that
+are linked with them in `arm64/darwin/lemmas` (`*Whole.antt`) and those of `arm64/theorems` that rest on `Tabled.antt`: they
+speak of programs made by hand, with an earlier runtime, and no program that the compiler builds today is one of them.
 
 `named_program_follows` takes what is assumed of macOS over its host's kernel, and no theorem gives such a host. The
 assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does (EAGAIN

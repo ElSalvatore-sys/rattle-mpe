@@ -489,8 +489,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     assumptions are false of macOS for a host that tells failures with Linux's numbers, as `program_follows`'s does
     (EAGAIN is 35 on macOS and 11 there). `IsReporting` also needs a host that tells every failed report as `EIO`. Until
     such a host is defined, the theorem says nothing about a Mac for a program whose calls can fail.
-    **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
-    from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
+    **What is proved of a whole program there is about programs made by hand in the proofs**, with an earlier runtime: their start code
+    and routines aren't the ones that the compiler writes, and no program that the compiler builds today is one of them. So it is with
+    `program_follows`, the theorems of the programs below, `getpid()`'s among them, and the theorems of `arm64/theorems` that rest on
+    `Tabled.antt`. By `program_follows`, the process of such a linked program does only what its source allows,
+    from the file's entry point on, if the source itself allows no fault. Its functions are what our baseline generator compiles, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
     environment and a thread local that is aligned to more than 4 KiB are outside. `threaded_program_follows` says it of a small program that is linked with the routines for pages and
     threads, and `threaded_program_runs` that a file, a process and a system exist that meet every premise. That program starts no
@@ -499,7 +502,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - **With threads it's no claim about a Mac yet.** The model lets threads see each other's stores in the order that x86 promises, and an ARM64
       processor promises less (M7.4).
     - **Of calls to C, only one is covered**, `getpid()`, in a program of its own.
-    - **The compiler doesn't write its programs this way yet.** The programs of the compiler that we ship start and make their system calls through the runtime's C code.
+    - **The compiler doesn't write its programs this way.** It writes the start and the routines from the runtime in Rattle
+      (`runtime/src/macos_arm64.rt`), and links `shim.c` and `threads.c` only into a program that names one of their functions.
+      The `_call_c` of these proofs has a reserve of 4112 bytes where the one written today has 4128, and the `spawn` of
+      `SpawnCode.antt` is not the one written today either. Theorems that are to speak of built programs are M7.5's and M7.8's.
     - **How large a new thread's stack in libSystem is isn't said.** The proof assumes that it has room for the few calls that our routine makes there. C on a thread needs
       more. Next, our routine is to ask for a size with `pthread_attr_setstacksize`, so that the size is something we give and
       not something we assume.
@@ -562,7 +568,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.8 — End-to-end proof.** Compose these results from the exact MIR accepted
     by the verifier to the linked bytes and their execution. State the trusted assumptions
     and identify which backends the theorem covers.
-    [Two small programs](../compiler/backend/arm64/darwin/README.md) are proved whole, with our baseline generator
+    [Two small programs made by hand](../compiler/backend/arm64/darwin/README.md) are proved whole, with our baseline generator
     and roscopeco's encoder:
     from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
     No Mac file that `rattle-prove` builds is covered: `link_macho_executable`, which has no theorem, writes it, and not
