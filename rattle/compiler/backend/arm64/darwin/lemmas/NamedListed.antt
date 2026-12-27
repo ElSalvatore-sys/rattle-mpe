@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- `writev` and `readv` of macOS's table, by the routine that calls by name (`Named.antt`): `BehavesListed` says what
--- the function asks, and `list_is_named` of the runtime's theory, which is for Linux's calls, that memory has the list.
+-- `writev`, `readv` and `sendmsg` of macOS's table, by the routine that calls by name (`Named.antt`): `BehavesListed`
+-- says what the function asks, and `list_is_named` and `message_is_named_with` of the runtime's theory, which are for
+-- Linux's calls, that memory has the list and the header.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
@@ -12,12 +13,13 @@ from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Carried use carried
 from Rattle.arm64_darwin.specs.Lemmas.Named use HasNamed, runs_serving
 from Rattle.arm64_darwin.specs.Listed use
-    BehavesListed, Listed, gathering, name_of, row_for, scattering, symbol_of_listed
+    BehavesListed, Listed, gathering, name_of, row_for, scattering, sending, symbol_of_listed
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use FindsError, MayCall, argument
 from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
 from Rattle.assembler.specs.Lemmas.Running use processor_of
-from Rattle.linux.specs.Lemmas.Listed use find_vectored
+from Rattle.linux.specs.Lemmas.Listed use find_message, find_vectored
+from Rattle.runtime_theory.specs.Lemmas.Messages use header_is_shared, message_is_named_with, own_list_is_shared
 from Rattle.runtime_theory.specs.Lemmas.Vectored use list_is_named, list_is_shared
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Processor use Cpu, Routine
@@ -25,7 +27,10 @@ from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, uninit
 from RattleLinux.Proofs use vectored_row
 from RattleLinux.Translation use no_load
+from RattleLinux.Messages use message
+from RattleLinux.Proofs use by_header
 from RattleLinux.Vectored use at_cursor, vectored
+from RattleMacos.SystemCalls use sending_flags
 from RattleThreads.Buffers use Holds
 from RattleThreads.Build use Build, IsRegion, Region, setting_of
 from RattleThreads.Kernel use Transfer, finds_transfer
@@ -61,6 +66,12 @@ pub row_has_name : (fills : Bool)
     → (vectored_row (fills, at_cursor)).name ≡ name_of (vectored_name fills)
 row_has_name true = refl
 row_has_name false = refl
+
+pub by_three_words_sent : (own held : ℕ → ℕ)
+    → own 0 ≡ held 0 → own 1 ≡ held 1 → own 2 ≡ held 2
+    → find_message false own ≡ find_message false held
+by_three_words_sent own held first second third =
+    λ i. find_message false (three (first i) (second i) (third i))
 
 mod _ {quiet : Quiet} {interface : Interface}
     (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
@@ -152,3 +163,56 @@ mod _ {quiet : Quiet} {interface : Interface}
           listed.resumes scattering is_called before after result at refl resumes
       resumes_vectored false is_called before after result at resumes =
           listed.resumes gathering is_called before after result at refl resumes
+
+  pub does_named_send : called (name_of sending) ≡ true
+      → may_call (symbol_of_listed sending) start.registers.sp ≡ true
+      → (operands values : List Value)
+      → take 6 values ≡ take 6 operands
+      → {base : ℕ} → build.host.image.entry (Routine.system_call (name_of sending)) ≡ some base
+      → base % 4 ≡ 0
+      → base + 4480 < 2 ^ 47
+      → ((ram : ℕ → ℕ)
+          → Holds ram build.host.image.bytes
+          → HasNamed long_answer build.host.image ram base
+              (address_of (symbol_of_listed sending)) quiet.finds_error quiet.adds)
+      → IsCalledAs (Routine.system_call (name_of sending)) values
+      → DoesCall build region known
+          (Routine.system_call (name_of sending))
+          values start (name_of sending) operands
+          (message false sending_flags)
+  does_named_send is_called room operands values same {base} entry aligned low code called_as =
+      let routine = Routine.system_call (name_of sending) in
+      let holds = holds_operands (name_of sending) operands values same called_as in
+      let Describes =
+        ((processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)).cache
+          build.source.program build.host.image).Describes known.tables in
+      let find : (ℕ → ℕ) → Option Transfer = find_message false held in
+      (header_is_shared Describes known.memory held (by_header false) operands holds,
+        λ header stored_header if_empty.
+          (own_list_is_shared Describes known.memory held header start.bytes (by_header false)
+              operands holds stored_header if_empty,
+            λ contents footprint stored found.
+              let named =
+                message_is_named_with Describes known.memory held header start.bytes false
+                  sending_flags operands contents footprint holds found stored_header stored in
+              let shared = named.0 in
+              inr (refl, shared.0, shared.1, none, λ _ never. cc only never, [], λ _. 0,
+                λ _ never. absurd (cc only never), find,
+                λ bytes _ header_now list_now _.
+                  (message_is_named_with Describes known.memory held header bytes false
+                    sending_flags operands contents footprint holds found header_now list_now).2,
+                runs_serving {quiet = quiet} {interface = interface} build region known routine
+                  values start (has_whole_frame (name_of sending) values called_as) is_for_x86
+                  darwin_finds has_room.quietly base aligned low (row_for sending)
+                  address_of may_call room
+                  (some-injective _ _ (sym called_as.0 ∙ entry)) find
+                  (λ registers holding at has.
+                    let (x0, x1, x2, x3, x4, x5) = holding in
+                    listed.serves sending is_called registers at has
+                      (rw x2 named.1)
+                    ∙ ap (λ it. some (finds_transfer it))
+                        (by_three_words_sent (argument registers) held x0 x1 x2))
+                  (λ before after result holding at resumes.
+                    let (x0, x1, x2, x3, x4, x5) = holding in
+                    listed.resumes sending is_called before after result at (rw x2 named.1) resumes)
+                  (passings_of values) code)))

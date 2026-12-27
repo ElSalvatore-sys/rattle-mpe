@@ -1,0 +1,100 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the runtime's routine for a call on a header or a list asks of Linux. It is apart from `Messages.antt`, which
+-- is about memory alone, for another processor to use.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.linux.specs.Lemmas.Listed use
+    find_attribute, find_indirect, has_known_flags, list_service, word_from
+from Rattle.runtime_theory.specs.Lemmas.Simple use cleared
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use by_bool
+from Rattle.runtime_theory.specs.Linux use Means, to_use_list
+from RattleLinux.Proofs use
+    Indirect, Row, by_attribute, by_header, by_list, indirect_call, indirect_calls, indirect_row
+from RattleLinux.Row use narrow_bits
+from RattleLinux.Vectored use at_cursor, at_offset, with_flags
+from RattleThreads.Kernel use Service, finds_transfer
+from X86.Init use ◌∈◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, take
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, ◌≡◌
+
+mod _ (word : ℕ → ℕ) where
+  abbrev passed_for : Indirect → List ℕ
+  passed_for call =
+      let bits = narrow_bits (indirect_row call).params in
+      cleared bits (word 0) ∷ map (λ i. cleared (bits / 2 ^ i) (word i)) [ 1, 2, 3, 4, 5 ]
+
+  is_low : (i : ℕ) → ltb (word i % 2 ^ 32) (2 ^ 32) ≡ true
+  is_low _ = grind_qf
+
+  stays_low : (i : ℕ) → word i % 2 ^ 32 % 2 ^ 32 ≡ word i % 2 ^ 32
+  stays_low _ = omega
+
+  abbrev narrowed : (index : ℕ) → ℕ
+  narrowed index = get_or [ word 0 % 2 ^ 32, word 1, word 2 % 2 ^ 32, word 3, word 4 ] index 16
+
+  same_attribute : (fills : Bool) → find_attribute narrowed fills ≡ find_attribute word fills
+  same_attribute true = rw (stays_low 0, stays_low 2)
+  same_attribute false = fun_ext λ bytes.
+      by_bool (eqb (word_from bytes (word 4)) 0) (λ is_null. rw (is_null, stays_low 0, stays_low 2))
+        λ not_null. rw (not_null, stays_low 0, stays_low 2)
+
+  has_size : eqb (word 5) 16 ≡ true → word 5 % 2 ^ 32 ≡ 16
+  has_size known = grind_qf only known
+
+  -- The routine clears the upper halves, which the call ignores.
+  is_its_service : (call : Indirect)
+      → has_known_flags call word ≡ true
+      → list_service call (λ i. get_or (take 5 (passed_for call)) i (get_or (passed_for call) 5 0))
+        ≡ some (finds_transfer (find_indirect call word))
+  is_its_service (by_list (true, with_flags)) _ = rw (is_low 0, stays_low 0, is_low 5, stays_low 5)
+  is_its_service (by_list (false, with_flags)) known =
+      rw (is_low 0, stays_low 0, is_low 5, stays_low 5, known)
+  is_its_service (by_header _) known = rw (is_low 0, stays_low 0, is_low 2, stays_low 2, known)
+  is_its_service (by_attribute true) known =
+      rw (is_low 0, is_low 2, has_size known)
+        (ap {B = Option Service} (λ it. some (finds_transfer it)) (same_attribute true))
+  is_its_service (by_attribute false) known =
+      rw (is_low 0, is_low 2, has_size known)
+        (ap {B = Option Service} (λ it. some (finds_transfer it)) (same_attribute false))
+  is_its_service _ _ = rw (is_low 0, stays_low 0)
+
+  pub uses_list : (call : Indirect)
+      → has_known_flags call word ≡ true
+      → Means
+          ((indirect_row call).number ∷ passed_for call)
+          (finds_transfer (find_indirect call word))
+  uses_list call known = to_use_list call (is_its_service call known)
+
+pub never_exits : (call : Indirect) → (indirect_call call).exits ≡ false
+never_exits (by_list _) = refl
+never_exits _ = refl
+
+pub in_front : {row : Row} (front back : List Row) → row ∈ front → row ∈ (front ++ back)
+in_front _ _ ◌∈◌.head = ◌∈◌.head
+in_front (_ ∷ rest) back (◌∈◌.tail member) = ◌∈◌.tail (in_front rest back member)
+
+is_at : {row : Row} (among : List Row) (index : ℕ) → get_elem? among index ≡ some row → row ∈ among
+is_at {row} [] _ never = absurd (none-ne-some row never)
+is_at {row} (first ∷ rest) zero same =
+    subst (◌∈ (first ∷ rest)) (some-injective first row same) ◌∈◌.head
+is_at (_ ∷ rest) (suc index) same = ◌∈◌.tail (is_at rest index same)
+
+pub at_back : (front : List Row) (call : Indirect)
+    → indirect_row call ∈ (front ++ map indirect_row indirect_calls)
+at_back [] (by_list (true, at_cursor)) = is_at _ 0 refl
+at_back [] (by_list (false, at_cursor)) = is_at _ 1 refl
+at_back [] (by_list (true, at_offset)) = is_at _ 2 refl
+at_back [] (by_list (false, at_offset)) = is_at _ 3 refl
+at_back [] (by_list (true, with_flags)) = is_at _ 4 refl
+at_back [] (by_list (false, with_flags)) = is_at _ 5 refl
+at_back [] (by_header true) = is_at _ 6 refl
+at_back [] (by_header false) = is_at _ 7 refl
+at_back [] (by_attribute true) = is_at _ 8 refl
+at_back [] (by_attribute false) = is_at _ 9 refl
+at_back (_ ∷ rest) call = ◌∈◌.tail (at_back rest call)
