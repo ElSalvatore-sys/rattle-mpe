@@ -1455,13 +1455,13 @@ WRONG_MACOS = [
         ("let size : size_asked (sized s) ≡ argument asker 2 = sym (same_argument there.as_before 2 omega) in", "let size : size_asked (sized s) ≡ argument asker 3 = sym (same_argument there.as_before 3 omega) in")], "Reached"),
     ("thread's calls: the write's stub is `read`'s", "darwin/lemmas/Reached.antt", [
         ("→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of writes_file)))", "→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of reads_file)))")], "Reached"),
-    ("thread's calls: only a comment in `System`", "darwin/lemmas/System.antt", [
+    ("thread's calls: only a comment in `Spoken`", "darwin/specs/Spoken.antt", [
         ("-- ## The functions that the proofs need to have alone\n", "-- ## The functions that the proofs need to have alone\n-- .\n")], None),
     ("thread's calls: only a comment in `SpawnCode`", "darwin/lemmas/SpawnCode.antt", [
         ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
-    ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/lemmas/System.antt", [
+    ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/specs/Spoken.antt", [
         ('"getrlimit", "sysconf", "exit", "signal",', '"getrlimit", "exit", "signal",')], "Strict"),
-    ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/lemmas/System.antt", [
+    ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/specs/Spoken.antt", [
         ('"__error", "OSAtomicAdd32",', '"OSAtomicAdd32",')], "BuiltApart"),
     ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/NamedLinked.antt", [
         ('(codes "pthread_create") has_create', '(codes "mprotect") has_close')], "NamedLinked"),
