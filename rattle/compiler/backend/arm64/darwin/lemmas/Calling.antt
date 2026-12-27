@@ -7,14 +7,16 @@
 -- code needs. After `main_begins` in `runtime/theory/lemmas/Threads.antt`.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows, stack_size
 from Rattle.arm64_darwin.specs.Lemmas.Word use holds_u8, read_u8
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Machine use load, stored
-from Rattle.x64_refinement.specs.Linking use Linking, abi_of
+from Rattle.x64_refinement.specs.Convention use Passing, Signature, in_word
+from Rattle.x64_refinement.specs.Interface use Interface, signature_for
+from Rattle.x64_refinement.specs.Linking use Linking, abi_of, interface_of
 from RattleDenotation.Operations use call
 from RattleFunction.Cache use no_updates
 from RattleFunction.Frames use call_frame
@@ -33,7 +35,7 @@ from RattleMachine.Thread use at_node
 from RattleTrees.Node use ret
 from native.Bool use eqb
 from native.List use get_or
-from std.Bool use cond
+from std.Bool use Bool, cond, false, true
 from std.List use [], ◌∷◌
 from std.Option use none-ne-some, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -41,14 +43,26 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 abbrev pub status : Concrete
 status = scalar (Ty.int u8)
 
-abbrev pub call_of : FunctionId → CallSite
-call_of id = record {
+abbrev pub call_of : FunctionId → (way : ℕ) → CallSite
+call_of id way = record {
   callee = record { id = id; generic_args = [] };
   arguments = [];
   result_type = status;
-  way = 0;
+  way = way;
   callers = [];
 }
+
+same_both : (test : Bool) (passing : Passing) → cond test passing passing ≡ passing
+same_both true _ = refl
+same_both false _ = refl
+
+-- `main` takes nothing and gives a byte, whichever way it is called.
+pub main_signature : (interface : Interface) (setting : Setting) (id : FunctionId) (way : ℕ)
+    → signature_for interface setting (routine_of (call_of id way)) []
+      ≡ record { parameters = []; result = in_word }
+main_signature _ _ _ zero = refl
+main_signature interface _ _ (suc _) =
+    ap (λ it. record { parameters = []; result = it }) (same_both interface.returns_by_size _)
 
 mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
   abbrev pub processor : Processor
@@ -70,8 +84,8 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
     instructions = 0;
   }
 
-  mod _ (main room pointer sp leave back : ℕ) (ram : ℕ → ℕ)
-      (has_main : setting.image.entry (routine_of (call_of id)) ≡ some main)
+  mod _ (way : ℕ) (main room pointer sp leave back : ℕ) (ram : ℕ → ℕ)
+      (has_main : setting.image.entry (routine_of (call_of id way)) ≡ some main)
       (has_stack : setting.stack ≡ range room stack_size)
       (has_pointer : setting.thread_pointer % 2 ^ 64 ≡ pointer) (room_is_whole : room % 16 ≡ 0)
       (room_is_low : room + 65536 < 2 ^ 47) (back_is_low : back < 2 ^ 47) where
@@ -87,7 +101,7 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
     returns_there = load-stored 8 top back ram ∙ omega only back_is_low
 
     pub is_entry :
-        (cpu : Cpu Registers) → Given cpu → IsEntry processor setting (call_of id) (begun cpu)
+        (cpu : Cpu Registers) → Given cpu → IsEntry processor setting (call_of id way) (begun cpu)
     is_entry cpu given =
         let returns : load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ back =
           rw (given.has.0, given.has_ram) returns_there in
@@ -97,11 +111,15 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
             is_at = has_main ∙ ap some (sym given.at);
             in_sync = λ _ _ _ never _. absurd (none-ne-some _ never);
             passes = record {
-              has_arguments = tt;
+              has_arguments = rw (main_signature (interface_of linking) setting id way) tt;
               has_descriptor = λ _ never. absurd (omega only never);
               has_result_place = record {
-                is_above = rw (has_stack, given.has.0) (omega only, omega only);
-                each = λ _ never. grind_qf only never;
+                is_above =
+                    rw (main_signature (interface_of linking) setting id way)
+                      (rw (has_stack, given.has.0) (omega only, omega only));
+                each =
+                    rw (main_signature (interface_of linking) setting id way)
+                      (λ _ never. grind_qf only never);
               };
               can_return = rw returns back_is_low;
               is_aligned = rw given.has.0 (omega only room_is_whole);
@@ -123,7 +141,7 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
     pub has_ended :
         (is_for_x86 : setting.program.declarations.target ≡ x86_64) (cpu : Cpu Registers)
         (given : Given cpu) (last : State processor)
-        (exit : IsExit processor setting (call_of id) (begun cpu) last) (code : ℕ)
+        (exit : IsExit processor setting (call_of id way) (begun cpu) last) (code : ℕ)
         → exit.result ≡ int u8 (pos code)
         → HasEnded code last.cpu
     has_ended is_for_x86 cpu given last exit code is_code =
@@ -136,7 +154,7 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
           has_status = grind_qf only (
               read_u8 ((the_cache processor setting).Describes last.tables) last.memory
                 setting.program.declarations is_for_x86 code (last.cpu.registers.x 0 % 2 ^ 64)
-                returned.has_result);
+                (rw (main_signature (interface_of linking) setting id way) at returned.has_result));
           keeps = (same 2 ∙ given.has.1.1.1.1.0, same 3 ∙ given.has.1.1.1.0);
         }
 
@@ -162,7 +180,7 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
         (is_for_x86 : setting.program.declarations.target ≡ x86_64) (cpu : Cpu Registers)
         (given : Given cpu) (code : ℕ)
         → code < 256
-        → (exit : IsExit processor setting (call_of id) (begun cpu) (ended code cpu)) × (exit.result
+        → (exit : IsExit processor setting (call_of id way) (begun cpu) (ended code cpu)) × (exit.result
             ≡ int u8 (pos code))
     can_end is_for_x86 cpu given code fits =
         let returns : load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ back =
@@ -174,8 +192,9 @@ mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
             in_sync = λ _ _ _ never _. absurd (none-ne-some _ never);
             returns = record {
               has_result =
-                  holds_u8 ((the_cache processor setting).Describes (begun cpu).tables) []
-                    setting.program.declarations is_for_x86 code fits;
+                  rw (main_signature (interface_of linking) setting id way)
+                    (holds_u8 ((the_cache processor setting).Describes (begun cpu).tables) []
+                    setting.program.declarations is_for_x86 code fits);
               is_back = (sym returns, rw given.has.0 (omega only room_is_low));
               keeps_registers = refl;
             };

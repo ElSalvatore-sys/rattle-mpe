@@ -8,11 +8,15 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![never_panics]
 
+ghost { from Rattle.codegen.specs.Internal.Covered use HaveNoInputStatic };
 ghost { from Rattle.mac_objects.specs.Program use IsMacProgramOf };
+ghost { from Rattle.x64_linking.specs.Fills use holes_of };
+ghost { from Rattle.link.specs.Link use definitions_of };
 ghost { from RattleLemmas.Results use IfOk, is_ok };
+ghost { from std.Bool use true };
 
 use base::ItemId;
-use codegen::{BuildError, ProvedBackend, Unit, check_covered, code_beside};
+use codegen::{BuildError, ProvedBackend, Unit, check_covered, check_none, code_beside, has_no_input_static};
 use lanes::context;
 use limits::CompilationConfig;
 use object::Object;
@@ -43,7 +47,8 @@ const COVERED: &[&[u8]] = &[
 /// code without MIR.
 ///
 /// `covered` says whether the program asks the system for nothing but calls of the covered names, pages, waiting and
-/// waking, and starts no thread; if not, what it asks for first, in words. It refuses nothing.
+/// waking, and starts no thread, whether its statics hold no pointer that has to be filled in at the start and whether
+/// none has the number of the input's; if not, the first of these, in words. It refuses nothing.
 pub fn mac_objects<level l, B: ProvedBackend + Send + Drop>(
     crates: &[Unit],
     main: ItemId,
@@ -60,6 +65,11 @@ where
     ensures {
         IfOk result (λ objects.
           IsMacProgramOf limits config crates.now main objects (is_ok covered.new))
+    }
+    ensures {
+        IfOk result (λ objects.
+          is_ok covered.new ≡ true
+          → (holes_of (definitions_of objects) ≡ []) × HaveNoInputStatic crates.now)
     }
 {
     let parts = lanes::parts_of(crates);
@@ -78,5 +88,29 @@ where
         pool,
     )?;
     *covered = check_covered(crates, COVERED);
-    unlinked.with_macos_runtime(crates, limits, config)
+    let objects = unlinked.with_macos_runtime(crates, limits, config)?;
+    note_holes(objects.as_slice(), covered);
+    note_input(crates, covered);
+    Ok(objects)
+}
+
+/// Apart from the next, since this goes away once the start fills such pointers in.
+#[never_panics]
+fn note_holes(objects: &[Object], covered: &mut Result<(), Vec<u8>>)
+    ensures { is_ok covered.new ≡ true → is_ok covered.old ≡ true }
+    ensures { is_ok covered.new ≡ true → holes_of (definitions_of objects.now) ≡ [] }
+{
+    if covered.is_ok() && check_none(objects).is_err() {
+        *covered = Err(b"a static holds a pointer that has to be filled in at the start".to_vec());
+    }
+}
+
+#[never_panics]
+fn note_input(crates: &[Unit], covered: &mut Result<(), Vec<u8>>)
+    ensures { is_ok covered.new ≡ true → is_ok covered.old ≡ true }
+    ensures { is_ok covered.new ≡ true → HaveNoInputStatic crates.now }
+{
+    if covered.is_ok() && !has_no_input_static(crates) {
+        *covered = Err(b"a static has the number that the program's input uses".to_vec());
+    }
 }
