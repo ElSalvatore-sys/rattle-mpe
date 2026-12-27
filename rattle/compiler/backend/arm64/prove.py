@@ -631,8 +631,19 @@ def counts(tree, name, said, claim=None):
     print(f"    {it.place}, {it.claim}: {it.reason}", flush=True)
 
 
+def unproved_bodies(edits, steps):
+    """What is wrong with steps that don't prove the functions of a changed .rt file: `contracts` proves none, so a change to a body or a clause
+    passes it, and a control would show nothing."""
+    for file, *_ in edits:
+        if not file.endswith(".rt"): continue
+        path = os.path.normpath(file.removeprefix("over/") if file.startswith("over/") else A + file)
+        crate = next((c for c, its in CRATES.items() if path.startswith(its[0] + "/")), None)
+        if f"{crate} theorem" not in steps: return f"{file} is changed, and `{crate} theorem` isn't among the steps: {', '.join(steps)}"
+
+
 def try_steps(tree, proof, edits, steps, then):
     """Runs the steps on a copy of what was accepted, with the changes, up to the first that is refused. `then` gets that step, or None, and what was said."""
+    if said := unproved_bodies(edits, steps): raise Surprise(said)
     keep, by_file = OUT + "/wrong", {}
     shutil.rmtree(keep, ignore_errors=True)
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
@@ -1455,13 +1466,13 @@ WRONG_MACOS = [
         ("let size : size_asked (sized s) ≡ argument asker 2 = sym (same_argument there.as_before 2 omega) in", "let size : size_asked (sized s) ≡ argument asker 3 = sym (same_argument there.as_before 3 omega) in")], "Reached"),
     ("thread's calls: the write's stub is `read`'s", "darwin/lemmas/Reached.antt", [
         ("→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of writes_file)))", "→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of reads_file)))")], "Reached"),
-    ("thread's calls: only a comment in `System`", "darwin/lemmas/System.antt", [
+    ("thread's calls: only a comment in `Spoken`", "darwin/specs/Spoken.antt", [
         ("-- ## The functions that the proofs need to have alone\n", "-- ## The functions that the proofs need to have alone\n-- .\n")], None),
     ("thread's calls: only a comment in `BuiltStubs`", "darwin/lemmas/BuiltStubs.antt", [
         ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
-    ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/lemmas/System.antt", [
+    ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/specs/Spoken.antt", [
         ('"getrlimit", "sysconf", "exit", "signal",', '"getrlimit", "exit", "signal",')], "Strict"),
-    ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/lemmas/System.antt", [
+    ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/specs/Spoken.antt", [
         ('"__error", "OSAtomicAdd32",', '"OSAtomicAdd32",')], "BuiltApart"),
     ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/BuiltStubs.antt", [
         ("(base + 4 * 142) (address_of create_symbol)", "(base + 4 * 135) (address_of create_symbol)")], "BuiltStubs"),
