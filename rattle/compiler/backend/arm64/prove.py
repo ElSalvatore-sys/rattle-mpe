@@ -1468,14 +1468,14 @@ WRONG_MACOS = [
         ("→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of writes_file)))", "→ ImportStub (silent_steps quiet) abi host origin unasked a (address_of (symbol_of reads_file)))")], "Reached"),
     ("thread's calls: only a comment in `Spoken`", "darwin/specs/Spoken.antt", [
         ("-- ## The functions that the proofs need to have alone\n", "-- ## The functions that the proofs need to have alone\n-- .\n")], None),
-    ("thread's calls: only a comment in `BuiltStubs`", "darwin/lemmas/BuiltStubs.antt", [
+    ("thread's calls: only a comment in `SpawnCode`", "darwin/lemmas/SpawnCode.antt", [
         ("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("thread's calls: `GuardedAlone` doesn't speak of `sysconf`", "darwin/specs/Spoken.antt", [
         ('"getrlimit", "sysconf", "exit", "signal",', '"getrlimit", "exit", "signal",')], "Strict"),
     ("thread's calls: `GuardedAlone` doesn't speak of `__error`", "darwin/specs/Spoken.antt", [
         ('"__error", "OSAtomicAdd32",', '"OSAtomicAdd32",')], "BuiltApart"),
-    ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/BuiltStubs.antt", [
-        ("(base + 4 * 142) (address_of create_symbol)", "(base + 4 * 135) (address_of create_symbol)")], "BuiltStubs"),
+    ("thread's calls: the creating call's stub where `mprotect`'s stands", "darwin/lemmas/NamedLinked.antt", [
+        ('(codes "pthread_create") has_create', '(codes "mprotect") has_close')], "NamedLinked"),
     # The kernel of the old `AtStart`, with three kinds of call: no waiting thread is at one of them.
     ("thread's calls: a waiting thread isn't one that the kernel is asked about", "darwin/lemmas/Starting.antt", [
         ("(AtClose service s ⊎ AtUlock service s))\n", "(AtClose service s ⊎ ⊥))\n")], "Starting"),
