@@ -13,11 +13,17 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 key() { echo "compiler_source $1 antt $(git -C "$repo" rev-parse HEAD:antt)"; }
 if [ "${1:-}" = key ] && [ $# = 2 ]; then key "$2"; exit; fi
 [ $# = 3 ] || { echo "usage: $0 SEED WORK OUT | key COMPILER_SOURCE" >&2; exit 2; }
-seed=$(realpath "$1"); mkdir -p "$2/tree" "$3"; work=$(realpath "$2") out=$(realpath "$3")
+seed=$(realpath "$1"); mkdir -p "$2" "$3"; work=$(realpath "$2") out=$(realpath "$3")
 
-git -C "$repo" archive HEAD | tar -x -C "$work/tree"
-# Only what the job's key has is left, so that a result that is taken from an earlier run can't rest on anything else.
-python3 -B "$here/tools.py" prune "$work/tree"
+# Only what the job's key has is left, so that a result that is taken from an earlier run can't rest on anything else. The
+# compiler is built in `tree`, which gets generated files, and rattle-prove reads `source`, which nothing is written to.
+# After this, nothing reads the checkout but `key`, which names a commit of AnTT.
+for copy in tree source; do
+  mkdir -p "$work/$copy"
+  git -C "$repo" archive HEAD | tar -x -C "$work/$copy"
+  python3 -B "$here/tools.py" prune "$work/$copy"
+done
+source=$work/source/rattle
 tree=$work/tree/rattle port=$work/tree/rattle/tools/arm64-port
 python3 "$port/M5-quick/baseline.py" "$work"
 bash "$port/M4.2/gen-crates.sh" "$tree" > "$work/crates"
@@ -30,10 +36,10 @@ key "$source_hash" | tee "$out/key"
 
 # With the program of tests/rattle-mac/darwin, and every crate of the library, also those that it doesn't use.
 # std goes first: the order of the crates is in rattle-prove's keys, and the Mac's programs name only std.
-library=std,$(python3 -B "$repo/rattle/compiler/backend/arm64/targets.py" --library | tr , '\n' | grep -vx std | paste -sd , -)
+library=std,$(python3 -B "$source/compiler/backend/arm64/targets.py" --library | tr , '\n' | grep -vx std | paste -sd , -)
 export RATTLE_PROVE_KEY_RATTLE RATTLE_PROVE_KEY_CACHE=/cache RATTLE_PROVE_KEY_SOURCE=/source
 RATTLE_PROVE_KEY_RATTLE=$(cat "$out/key")
-/usr/bin/time -v "$repo/rattle/tools/prove/rattle-prove" --rattle "$work/tools/rattle" --source "$repo/rattle" \
+/usr/bin/time -v "$source/tools/prove/rattle-prove" --rattle "$work/tools/rattle" --source "$source" \
   --cache "$out/cache" --work "$work/parity" --target aarch64-macos --threads "${THREADS:-4}" --prove-only --verbose \
-  "parity=$repo/rattle/tests/rattle-mac/darwin/main.rt,$library"
+  "parity=$source/tests/rattle-mac/darwin/main.rt,$library"
 du -sh "$out"/cache/*/*

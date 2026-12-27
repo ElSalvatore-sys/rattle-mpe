@@ -33,7 +33,7 @@ def is_read(path, part="tools"):
 # rattle-prove is given, and the scripts of mac-library.sh. No proof of the compiler is among them.
 LIBRARY = ("antt/", "x86-model/", "rattle/antt/", "rattle/bazel/", "rattle/logic/", "rattle/library/", "rattle/bootstrap/",
            "rattle/tests/rattle-mac/darwin/", "rattle/tools/prove/", "rattle/tools/arm64-port/M4.2/", "rattle/tools/arm64-port/M5-quick/",
-           "rattle/tools/release/", "rattle/tools/ci-proofs/build.sh", "rattle/tools/ci-proofs/mac-library.sh",
+           "rattle/tools/release/", "rattle/tools/rattle-mac/lay_std.py", "rattle/tools/ci-proofs/build.sh", "rattle/tools/ci-proofs/mac-library.sh",
            "rattle/tools/ci-proofs/tools.py", "rattle/compiler/backend/arm64/targets.py", "rattle/compiler/backend/arm64/targets.tsv")
 
 
