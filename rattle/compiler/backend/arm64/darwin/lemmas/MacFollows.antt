@@ -20,6 +20,7 @@ use Rattle.arm64_darwin.specs.Dyld
 use Rattle.arm64_darwin.specs.Lemmas.ItemsSide
 use Rattle.arm64_darwin.specs.Lemmas.LayoutSide
 use Rattle.arm64_darwin.specs.Lemmas.NamedSide
+from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
 use Rattle.arm64_darwin.specs.Lemmas.MacLayouts
 use Rattle.arm64_darwin.specs.Lemmas.Strict
 from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
@@ -132,7 +133,8 @@ from RattleInstances.Behavior use IsSafe, MayReach, Source
 from RattleInstances.Proofs.Calls.Trees use may_perform
 from RattleThreads.Machine use Label
 from Rattle.arm64_darwin.specs.Lemmas.FairJoin use FairJoined, fair_joined
-from RattleThreads.Runs use FairRun, FollowsSource, ProcessSteps
+from RattleThreads.Runs use FairRun, FollowsSource, IsSound, ProcessSteps
+from RattleMemory.Memory use ThreadId
 from X86.Std.List use ◌∈◌
 from Rattle.arm64_darwin.specs.Lemmas.Composed use every_run_from_dyld, FromDyld, IsFresh, main_process
 use Rattle.arm64_darwin.specs.Lemmas.Landed
@@ -403,6 +405,11 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
   abbrev pub loaded_start : IsLoaded linked load_address start
   loaded_start = the_start.2
 
+  -- The places at which the kernel is asked. Outside the modules of one kernel, so that they're the same for two.
+  pub data Places : Type 0 where
+    at_start : Places
+    at_place : (place : MacLayouts.Place can image arguments variables most) → Places
+
   -- ## What is assumed of macOS
   --
   -- `macos` is its kernel, with its results as it gives them. `MacAssumed` and `MacThreads` are asked of it at the start
@@ -415,10 +422,6 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
         address_of may_call called fits code statics ids fills foreign has_addresses base)
     the_host = MacLayouts.the_host can image arguments variables most has_tables source choices address_of may_call
         called fits code statics ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
-
-    pub data Places : Type 0 where
-      at_start : Places
-      at_place : (place : MacLayouts.Place can image arguments variables most) → Places
 
     abbrev pub abi_of_place : Places → Abi (darwin_chip quiet)
     abi_of_place at_start = abi_for (darwin_chip quiet) interface
@@ -947,6 +950,57 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                 behaves_of_host (at_place place.at)) (λ _ _ place. assumed_of_host (at_place place.at))
                 when_asks declared_safe run fresh
 
+      mod _ (names : NamesApart covered_called address_of) where
+        -- ## The stricter kernel
+        --
+        -- What is assumed of macOS's kernel holds of the one that answers a wrong call otherwise (`Strict.antt`).
+        computes_nothing : (pc : ℕ) → Strict.is_ours address_of may_call pc ≡ true → quiet.computes pc ≡ none
+        computes_nothing pc _ = MacLayouts.nothing_computes can image arguments variables most has_tables source choices address_of may_call called fits code statics
+                ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
+                assumed_of_macos.library_is_past refl pc
+
+        stands : (at : Places) → Strict.StandApart address_of may_call {quiet = quiet} (image_of_place at)
+        stands at_start = MacLayouts.stands_apart_first can image arguments variables most has_tables source choices address_of may_call called fits code statics
+                ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
+                assumed_of_macos.library_is_past names.guarded computes_nothing base
+        stands (at_place place) = MacLayouts.stands_apart can image arguments variables most has_tables source choices address_of may_call called fits code statics
+                ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
+                assumed_of_macos.library_is_past names.guarded computes_nothing place
+
+        abbrev pub strict_kernel : (at : Places) → Kernel (processor_of (darwin_chip quiet) (abi_of_place at))
+        strict_kernel at = Strict.stricter_kernel address_of may_call (silent_steps quiet) (abi_of_place at) (kernel_of_place at)
+
+        pub strict_assumed : MacAssumed abi_of_place strict_kernel image_of_place at_start process address_of
+            may_call covered_called (λ (address : ℕ). is_from_file (MacLayouts.there_at can image arguments variables most has_tables
+                source choices address_of may_call called base) address
+                || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
+            (image.program.base + image.program.offset (Marker PointersEnd))
+            (MacLayouts.end_of_program can image arguments variables most + 4096)
+        strict_assumed = record {
+          addresses_fit = assumed_of_macos.addresses_fit;
+          library_is_past = assumed_of_macos.library_is_past;
+          file_off_stack = assumed_of_macos.file_off_stack;
+          may = assumed_of_macos.may;
+          may_room = assumed_of_macos.may_room;
+          stack_is_above_first_page = assumed_of_macos.stack_is_above_first_page;
+          is_darwin = λ at. Strict.still_darwin address_of may_call (image_of_place at) (stands at) (abi_of_place at)
+              (kernel_of_place at) (assumed_of_macos.is_darwin at);
+          behaves = λ at. Strict.still_behaves address_of may_call (image_of_place at) (stands at) (abi_of_place at)
+              (kernel_of_place at) covered_called (assumed_of_macos.behaves at);
+          assumed = λ at. Strict.still_assumed_of_macos address_of may_call (image_of_place at) (stands at) (abi_of_place at)
+              (kernel_of_place at) (assumed_of_macos.assumed at);
+          is_started = Strict.still_started address_of may_call (image_of_place at_start) (stands at_start)
+              (abi_of_place at_start) (kernel_of_place at_start) assumed_of_macos.is_started;
+          closes_pages = Strict.still_closes address_of may_call (image_of_place at_start) (stands at_start)
+              (abi_of_place at_start) (kernel_of_place at_start) assumed_of_macos.closes_pages;
+        }
+
+        pub strict_threads : MacThreads abi_of_place strict_kernel address_of may_call
+        strict_threads = record {
+          threads = λ at. Strict.still_has_threads address_of may_call (image_of_place at) (stands at) (abi_of_place at)
+              (kernel_of_place at) (assumed_of_threads.threads at);
+        }
+
       -- ## Programs with threads
       --
       -- **OPEN: `has` and `imports`** are about the routine `spawn` that the linker puts in. They say it of the old
@@ -1128,52 +1182,156 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                 names room page_routines
                 (λ sp may symbol _. room_anywhere sp may symbol) has imports declared_safe now booted
 
-        -- ## The stricter kernel
-        --
-        -- What is assumed of macOS's kernel holds of the one that answers a wrong call otherwise (`Strict.antt`).
-        computes_nothing : (pc : ℕ) → Strict.is_ours address_of may_call pc ≡ true → quiet.computes pc ≡ none
-        computes_nothing pc _ = MacLayouts.nothing_computes can image arguments variables most has_tables source choices address_of may_call called fits code statics
-                ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
-                assumed_of_macos.library_is_past refl pc
+  -- ## The source's safety at the stricter kernel
+  --
+  -- `strict_is_sound` of `CallPlaces.linked_calls_reach`: from `main`'s own state, with an empty path. It's `begun_at`
+  -- again, at the stricter kernel.
+  abbrev pub strict_macos : Kernel (MacLayouts.processor_at can image arguments variables most has_tables source choices address_of may_call
+            called fits code statics ids fills foreign has_addresses base)
+      → Kernel (MacLayouts.processor_at can image arguments variables most has_tables source choices address_of may_call
+            called fits code statics ids fills foreign has_addresses base)
+  strict_macos macos = record macos {
+    service_at = λ s. cond (Strict.is_wrong address_of may_call s) (some (Strict.wrong_answer address_of may_call))
+        (macos.service_at s);
+  }
 
-        stands : (at : Places) → Strict.StandApart address_of may_call {quiet = quiet} (image_of_place at)
-        stands at_start = MacLayouts.stands_apart_first can image arguments variables most has_tables source choices address_of may_call called fits code statics
-                ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
-                assumed_of_macos.library_is_past names.guarded computes_nothing base
-        stands (at_place place) = MacLayouts.stands_apart can image arguments variables most has_tables source choices address_of may_call called fits code statics
-                ids fills foreign has_addresses base (as_reported address_of macos) true readable readable
-                assumed_of_macos.library_is_past names.guarded computes_nothing place
+  mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables most has_tables source choices address_of may_call
+            called fits code statics ids fills foreign has_addresses base))
+      (assumed_of_macos : MacAssumed (abi_of_place macos) (kernel_of_place macos) (image_of_place macos) at_start
+          process address_of may_call covered_called (λ (address : ℕ). is_from_file (MacLayouts.there_at can image
+              arguments variables most has_tables source choices address_of may_call called base) address
+              || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
+          (image.program.base + image.program.offset (Marker PointersEnd))
+          (MacLayouts.end_of_program can image arguments variables most + 4096))
+      (assumed_of_threads : MacThreads (abi_of_place macos) (kernel_of_place macos) address_of may_call)
+      (spawning : AskOnly threads_allowed (link x86_64 limits macos_calls (map code_of crates)).functions)
+      (names : NamesApart covered_called address_of)
+      (has : Routed.HasRoutine (definitions_of written) (Runtime Spawn) spawn_code)
+      (imports : (page : ℕ) → (small : page ≤ 2 ^ 40)
+          → (place : (Bridged.thread_layouts can image arguments variables source has_tables choices address_of may_call called
+                most fits code statics ids fills foreign has_addresses base macos readable readable
+                assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
+                stack_reserve is_start loaded_start (it macos assumed_of_macos assumed_of_threads) refl refl arguments_given environment_given (ap tables_for
+                tables) refl (start_addresses macos assumed_of_macos assumed_of_threads).0 (start_addresses macos assumed_of_macos assumed_of_threads).1 (start_addresses macos assumed_of_macos assumed_of_threads).2 (start_addresses macos assumed_of_macos assumed_of_threads).3 (start_addresses macos assumed_of_macos assumed_of_threads).4
+                (start_addresses macos assumed_of_macos assumed_of_threads).5 (off_stack macos assumed_of_macos assumed_of_threads) (start_addresses macos assumed_of_macos assumed_of_threads).6 (λ place. assumed_of_macos.is_darwin (at_place place))
+                no_holes_written refl (no_bounds macos assumed_of_macos assumed_of_threads) (launch_gives macos assumed_of_macos assumed_of_threads) main_id refl (finds_main macos assumed_of_macos assumed_of_threads).0 (finds_main macos assumed_of_macos assumed_of_threads).1 (locals_size_ macos assumed_of_macos assumed_of_threads) page).Place)
+          → HasImports (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+              may_call called place.at) address_of quiet.knows_self quiet.detaches) where
+    booted_strictly : (now : Real quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start
+            (abi_of_place macos at_start) (the_host macos) (it macos assumed_of_macos assumed_of_threads))
+        → AtMainNow quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start
+                loaded_start (abi_of_place macos at_start) (the_host macos) (it macos assumed_of_macos
+                assumed_of_threads) now
+        → AtMainNow quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start
+                loaded_start (abi_of_place (strict_macos macos) at_start) (the_host (strict_macos macos)) (it
+                (strict_macos macos) (strict_assumed macos assumed_of_macos assumed_of_threads names) (strict_threads
+                macos assumed_of_macos assumed_of_threads names)) now
+    unfolding strict_assumed strict_threads
+    booted_strictly _ booted = record {
+          registers = booted.registers;
+          is_ready = booted.is_ready;
+          one_task = booted.one_task;
+          no_others = booted.no_others;
+          no_other_stores = booted.no_other_stores;
+          is_running = booted.is_running;
+          no_trace = booted.no_trace;
+          apart = booted.apart;
+          no_waiting = booted.no_waiting;
+          has_code = booted.has_code;
+      at_main = record {
+              floor = booted.at_main.floor;
+              size = booted.at_main.size;
+              ram = booted.at_main.ram;
+              is_whole = booted.at_main.is_whole;
+              is_low = booted.at_main.is_low;
+              has_room = booted.at_main.has_room;
+              is_above = booted.at_main.is_above;
+              is_below = booted.at_main.is_below;
+              is_mapped = booted.at_main.is_mapped;
+              image_kept = booted.at_main.image_kept;
+              are_bytes = booted.at_main.are_bytes;
+              mapped_is = booted.at_main.mapped_is;
+              page = booted.at_main.page;
+              page_is_small = booted.at_main.page_is_small;
+              status = booted.at_main.status;
+              limit = booted.at_main.limit;
+              pages = booted.at_main.pages;
+              page_is = booted.at_main.page_is;
+              page_is_positive = booted.at_main.page_is_positive;
+              settled = booted.at_main.settled;
+              before = booted.at_main.before;
+              was_zero = booted.at_main.was_zero;
+              state = booted.at_main.state;
+              unchanged = λ address loaded off settings bounds.
+                  booted.at_main.unchanged address loaded off settings bounds
+                    ∙ ap (λ entries. filled_in (linked.address (Symbol.Marker Markers.LoadAddress)) entries
+                          process.bytes address)
+                        ((entries_are macos assumed_of_macos assumed_of_threads) ∙ sym (entries_are (strict_macos macos) (strict_assumed macos assumed_of_macos assumed_of_threads names) (strict_threads macos assumed_of_macos assumed_of_threads names)));
+              copied = booted.at_main.copied
+                  ∙ ap (λ entries. filled_in (linked.address (Symbol.Marker Markers.LoadAddress)) entries
+                        (with_words
+                          (bounds_words quiet main_symbol linked load_address start config.stack_size start_tables
+                            stack_reserve is_start loaded_start process.arguments process.environment booted.at_main.floor)
+                          (linked.address bounds_symbol)
+                          (with_copy process.arguments process.environment booted.at_main.floor booted.at_main.before)))
+                      ((entries_are macos assumed_of_macos assumed_of_threads) ∙ sym (entries_are (strict_macos macos) (strict_assumed macos assumed_of_macos assumed_of_threads names) (strict_threads macos assumed_of_macos assumed_of_threads names)));
+      };
+      is_set_up = booted.is_set_up;
+    }
 
-        abbrev pub strict_kernel : (at : Places) → Kernel (processor_of (darwin_chip quiet) (abi_of_place at))
-        strict_kernel at = Strict.stricter_kernel address_of may_call (silent_steps quiet) (abi_of_place at) (kernel_of_place at)
-
-        pub strict_assumed : MacAssumed abi_of_place strict_kernel image_of_place at_start process address_of
-            may_call covered_called (λ (address : ℕ). is_from_file (MacLayouts.there_at can image arguments variables most has_tables
-                source choices address_of may_call called base) address
-                || in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)
-            (image.program.base + image.program.offset (Marker PointersEnd))
-            (MacLayouts.end_of_program can image arguments variables most + 4096)
-        strict_assumed = record {
-          addresses_fit = assumed_of_macos.addresses_fit;
-          library_is_past = assumed_of_macos.library_is_past;
-          file_off_stack = assumed_of_macos.file_off_stack;
-          may = assumed_of_macos.may;
-          may_room = assumed_of_macos.may_room;
-          stack_is_above_first_page = assumed_of_macos.stack_is_above_first_page;
-          is_darwin = λ at. Strict.still_darwin address_of may_call (image_of_place at) (stands at) (abi_of_place at)
-              (kernel_of_place at) (assumed_of_macos.is_darwin at);
-          behaves = λ at. Strict.still_behaves address_of may_call (image_of_place at) (stands at) (abi_of_place at)
-              (kernel_of_place at) covered_called (assumed_of_macos.behaves at);
-          assumed = λ at. Strict.still_assumed_of_macos address_of may_call (image_of_place at) (stands at) (abi_of_place at)
-              (kernel_of_place at) (assumed_of_macos.assumed at);
-          is_started = Strict.still_started address_of may_call (image_of_place at_start) (stands at_start)
-              (abi_of_place at_start) (kernel_of_place at_start) assumed_of_macos.is_started;
-          closes_pages = Strict.still_closes address_of may_call (image_of_place at_start) (stands at_start)
-              (abi_of_place at_start) (kernel_of_place at_start) assumed_of_macos.closes_pages;
-        }
-
-        pub strict_threads : MacThreads abi_of_place strict_kernel address_of may_call
-        strict_threads = record {
-          threads = λ at. Strict.still_has_threads address_of may_call (image_of_place at) (stands at) (abi_of_place at)
-              (kernel_of_place at) (assumed_of_threads.threads at);
-        }
+    pub strict_is_sound : (now : Real quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start
+            (abi_of_place macos at_start) (the_host macos) (it macos assumed_of_macos assumed_of_threads))
+        → (booted : AtMainNow quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start
+                loaded_start (abi_of_place macos at_start) (the_host macos) (it macos assumed_of_macos
+                assumed_of_threads) now)
+        → (labels : List Label)
+        → (next : Process (processor_of (wider (silent_steps quiet)) (abi_of_place macos at_start)))
+        → ProcessSteps (Strict.stricter address_of may_call (silent_steps quiet) (abi_of_place macos at_start)
+              (Bridged.host_over can image arguments variables source has_tables choices address_of may_call called
+                    most fits code statics ids fills foreign has_addresses base macos readable readable
+                    assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
+                    start_tables stack_reserve is_start loaded_start (Bridged.thread_resumes can image arguments
+                    variables source has_tables choices address_of may_call called most fits code statics ids fills
+                    foreign has_addresses base macos readable readable assumed_of_macos.library_is_past main_symbol
+                    linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start (it macos assumed_of_macos assumed_of_threads)
+                    refl refl arguments_given environment_given (ap tables_for tables) refl (start_addresses macos assumed_of_macos assumed_of_threads).0
+                    (start_addresses macos assumed_of_macos assumed_of_threads).1 (start_addresses macos assumed_of_macos assumed_of_threads).2 (start_addresses macos assumed_of_macos assumed_of_threads).3 (start_addresses macos assumed_of_macos assumed_of_threads).4 (start_addresses macos assumed_of_macos assumed_of_threads).5
+                    (off_stack macos assumed_of_macos assumed_of_threads) (start_addresses macos assumed_of_macos assumed_of_threads).6 (λ place. assumed_of_macos.is_darwin (at_place place))
+                    no_holes_written refl (no_bounds macos assumed_of_macos assumed_of_threads) (launch_gives macos assumed_of_macos assumed_of_threads) main_id refl (finds_main macos assumed_of_macos assumed_of_threads).0 (finds_main macos assumed_of_macos assumed_of_threads).1)
+                    (Bridged.thread_forks can image arguments variables source has_tables choices address_of may_call
+                    called most fits code statics ids fills foreign has_addresses base macos readable readable
+                    assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
+                    start_tables stack_reserve is_start loaded_start (it macos assumed_of_macos assumed_of_threads) refl refl arguments_given environment_given
+                    (ap tables_for tables) refl (start_addresses macos assumed_of_macos assumed_of_threads).0 (start_addresses macos assumed_of_macos assumed_of_threads).1 (start_addresses macos assumed_of_macos assumed_of_threads).2
+                    (start_addresses macos assumed_of_macos assumed_of_threads).3 (start_addresses macos assumed_of_macos assumed_of_threads).4 (start_addresses macos assumed_of_macos assumed_of_threads).5 (off_stack macos assumed_of_macos assumed_of_threads) (start_addresses macos assumed_of_macos assumed_of_threads).6 (λ place.
+                    assumed_of_macos.is_darwin (at_place place)) no_holes_written refl (no_bounds macos assumed_of_macos assumed_of_threads) (launch_gives macos assumed_of_macos assumed_of_threads) main_id
+                    refl (finds_main macos assumed_of_macos assumed_of_threads).0 (finds_main macos assumed_of_macos assumed_of_threads).1)))
+            (main_process quiet main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start
+                    loaded_start (abi_of_place macos at_start) (the_host macos) (it macos assumed_of_macos
+                    assumed_of_threads) booted) labels next
+        → next.ended ≡ none → (id : ThreadId)
+        → IsSound (Strict.stricter address_of may_call (silent_steps quiet) (abi_of_place macos at_start)
+              (Bridged.host_over can image arguments variables source has_tables choices address_of may_call called
+                    most fits code statics ids fills foreign has_addresses base macos readable readable
+                    assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
+                    start_tables stack_reserve is_start loaded_start (Bridged.thread_resumes can image arguments
+                    variables source has_tables choices address_of may_call called most fits code statics ids fills
+                    foreign has_addresses base macos readable readable assumed_of_macos.library_is_past main_symbol
+                    linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start (it macos assumed_of_macos assumed_of_threads)
+                    refl refl arguments_given environment_given (ap tables_for tables) refl (start_addresses macos assumed_of_macos assumed_of_threads).0
+                    (start_addresses macos assumed_of_macos assumed_of_threads).1 (start_addresses macos assumed_of_macos assumed_of_threads).2 (start_addresses macos assumed_of_macos assumed_of_threads).3 (start_addresses macos assumed_of_macos assumed_of_threads).4 (start_addresses macos assumed_of_macos assumed_of_threads).5
+                    (off_stack macos assumed_of_macos assumed_of_threads) (start_addresses macos assumed_of_macos assumed_of_threads).6 (λ place. assumed_of_macos.is_darwin (at_place place))
+                    no_holes_written refl (no_bounds macos assumed_of_macos assumed_of_threads) (launch_gives macos assumed_of_macos assumed_of_threads) main_id refl (finds_main macos assumed_of_macos assumed_of_threads).0 (finds_main macos assumed_of_macos assumed_of_threads).1)
+                    (Bridged.thread_forks can image arguments variables source has_tables choices address_of may_call
+                    called most fits code statics ids fills foreign has_addresses base macos readable readable
+                    assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
+                    start_tables stack_reserve is_start loaded_start (it macos assumed_of_macos assumed_of_threads) refl refl arguments_given environment_given
+                    (ap tables_for tables) refl (start_addresses macos assumed_of_macos assumed_of_threads).0 (start_addresses macos assumed_of_macos assumed_of_threads).1 (start_addresses macos assumed_of_macos assumed_of_threads).2
+                    (start_addresses macos assumed_of_macos assumed_of_threads).3 (start_addresses macos assumed_of_macos assumed_of_threads).4 (start_addresses macos assumed_of_macos assumed_of_threads).5 (off_stack macos assumed_of_macos assumed_of_threads) (start_addresses macos assumed_of_macos assumed_of_threads).6 (λ place.
+                    assumed_of_macos.is_darwin (at_place place)) no_holes_written refl (no_bounds macos assumed_of_macos assumed_of_threads) (launch_gives macos assumed_of_macos assumed_of_threads) main_id
+                    refl (finds_main macos assumed_of_macos assumed_of_threads).0 (finds_main macos assumed_of_macos assumed_of_threads).1))) next id
+    unfolding strict_assumed strict_threads booted_strictly
+    strict_is_sound now booted labels next steps goes_on id =
+        (begun_at (strict_macos macos) (strict_assumed macos assumed_of_macos assumed_of_threads names) (strict_threads
+                macos assumed_of_macos assumed_of_threads names) spawning names has imports now
+            (booted_strictly now booted)).is_sound labels next steps goes_on id
