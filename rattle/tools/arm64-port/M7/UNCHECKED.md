@@ -271,7 +271,9 @@ calls is macOS's in it.
   of threads takes (the start's extra answers and forks), not of macOS's answers alone. All three follow from the same three
   asked of macOS's own kernel (`darwin/lemmas/Assuming.antt`), for a program in which the functions that they speak of lie apart
   from the places where an answer is added; that they do, as distinct names bound by `dyld` would, is no part of the
-  theorem. Until 27 December the added answers to `read` and `write` could be any count, which `assumed` rules out, and `assumed` is
+  theorem. Nor do they for a program that calls `read`, `write` or `pread` by name, whose rows' functions are the very
+  places where an answer is added: for such a program `behaves` of the larger kernel is not yet shown to follow from
+  macOS's own (by reading it does, since the added answers are bounded). Until 27 December the added answers to `read` and `write` could be any count, which `assumed` rules out, and `assumed` is
   asked of every program, so the theorem said nothing of any program (`darwin/lemmas/LooserFalse.antt`); the form without
   threads was not affected. The counts are bounded now (`IsBounded`).
 - `IsDarwin` says of `read` and `write` which request it is for any arguments (`Read.asks` and `Write.asks`, a count below 2^31,
