@@ -32,12 +32,52 @@ check() {
 }
 
 options=("$@")
+# The compiler that --rattle names, which `declared-words.sh` builds with too.
+rattle=${RATTLE:-}
+for ((i = 0; i < ${#options[@]}; i++)); do
+  [ "${options[i]}" != --rattle ] || rattle=${options[i+1]}
+done
 check runtime-name 'a function of libSystem that std already uses' 'safe fn getpid() -> u32;' 'println!("{}", getpid() > 0);'
 check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> usize;' 'println!("{}", getgid() < 100);'
 # The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
 # function, and `codegen::check_only_called` is never reached with one.
 check pointer 'a pointer to a C function has no contract' 'safe fn getgid() -> u32;' 'let _f: extern "C" fn() -> u32 = getgid; println!("{}", getgid() < 100);'
 check missing 'no_such_function_xyz' 'safe fn no_such_function_xyz() -> u32;' 'println!("{}", no_such_function_xyz() < 100);'
+
+# refused NAME WANTED OPTION...: the program that calls getgid is refused with these options.
+refused() {
+  local name=$1 wanted=$2
+  shift 2
+  printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getgid() -> u32;\n}\n\nfn main() {\n    println!("{}", getgid() < 100);\n}\n' > "$out/$name.rt"
+  if "$prove" "${options[@]}" "$@" --target aarch64-macos --axiom main --output "$out/$name" "main=$out/$name.rt,std" > "$out/$name.log" 2>&1; then
+    echo "FAILED $name: it was built"
+    failed=1
+  elif grep -qF -- 'covered by the theorem: yes' "$out/$name.log"; then
+    echo "FAILED $name: a yes in $out/$name.log"
+    failed=1
+  elif grep -qF -- "$wanted" "$out/$name.log"; then
+    echo "ok $name"
+  else
+    echo "FAILED $name: no '$wanted' in $out/$name.log"
+    failed=1
+  fi
+}
+
+refused o3 'has no -O3 yet' -O3
+: > "$out/empty.o"
+refused other-object 'with no other object or entry' --native-object "$out/empty.o"
+refused other-entry 'with no other object or entry' --entry main
+
+# Built and run, but not covered: the theorem is for one thread.
+printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getgid() -> u32;\n}\n\nfn main() {\n    let t = std::thread::spawn(|| getgid());\n    let _ = t.join();\n    println!("{}", getgid());\n}\n' > "$out/thread.rt"
+if "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/thread" "main=$out/thread.rt,std" > "$out/thread.log" 2>&1 &&
+  grep -qF 'covered by the theorem: no: ' "$out/thread.log" &&
+  ! grep -qF 'covered by the theorem: yes' "$out/thread.log" && [ "$("$out/thread")" = "$(id -g)" ]; then
+  echo "ok thread"
+else
+  echo "FAILED thread: see $out/thread.log"
+  failed=1
+fi
 
 # Not refusals: programs that are built, run, and said to be covered.
 # runs NAME SYMBOL DECLARATION BODY EXPECTED
@@ -55,10 +95,27 @@ runs() {
 }
 
 runs group getgid 'safe fn getgid() -> u32;' 'println!("{}", getgid());' "$(id -g)"
-# No function of libSystem takes eight integers and reads nothing, so this checks the call and not the order of the
-# arguments, which `routine-words.py` checks against an ordinary build's words.
+# This checks the call with libSystem's own function, which reads none of the eight. `order` below checks their order.
 runs eight getgid 'safe fn getgid(a: u8, b: u16, c: u32, d: u64, e: i8, f: i16, g: i32, h: i64) -> u32;' \
   'println!("{}", getgid(1, 2, 3, 4, 5, 6, 7, 8));' "$(id -g)"
 runs bool-argument abs 'safe fn abs(value: bool) -> i32;' 'println!("{} {}", abs(true), abs(false));' '1 0'
 runs bool-result isascii 'safe fn isascii(c: i32) -> bool;' 'println!("{} {}", isascii(65), isascii(200));' 'true false'
+# The order of eight different arguments. No function of libSystem takes eight integers and answers from them, so
+# the C function is the test's own (`eight-order.c`), which dyld puts in the place of libSystem's `getegid` when the
+# program is run (`DYLD_INSERT_LIBRARIES`). The build is as above: it links libSystem alone.
+here=$(cd "$(dirname "$0")" && pwd)
+printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getegid(a: u8, b: u16, c: u32, d: u64, e: i8, f: i16, g: i32, h: i64) -> i64;\n}\n\nfn main() {\n    println!("{}", getegid(1, 2, 3, 4, -5, -6, -7, -8));\n}\n' > "$out/order.rt"
+# The answer is the arguments as digits of base 100, each in its place.
+wanted=$((1 + 2*100 + 3*10000 + 4*1000000 - 5*100000000 - 6*10000000000 - 7*1000000000000 - 8*100000000000000))
+if cc -dynamiclib -O2 -o "$out/eight-order.dylib" "$here/eight-order.c" &&
+  "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/order" "main=$out/order.rt,std" > "$out/order.log" 2>&1 &&
+  grep -qF 'covered by the theorem: yes (mac_declared_program_follows)' "$out/order.log" &&
+  got=$(DYLD_INSERT_LIBRARIES="$out/eight-order.dylib" "$out/order") && [ "$got" = "$wanted" ]; then
+  echo "ok order"
+else
+  echo "FAILED order: see $out/order.log (got '$got', wanted '$wanted')"
+  failed=1
+fi
+# The adapters in these executables, word for word against what the theorem says.
+bash "$here/declared-words.sh" "$out/words" "$rattle" || failed=1
 exit $failed
