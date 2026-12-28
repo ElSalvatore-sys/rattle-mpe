@@ -38,6 +38,9 @@ for ((i = 0; i < ${#options[@]}; i++)); do
   [ "${options[i]}" != --rattle ] || rattle=${options[i+1]}
 done
 check runtime-name 'a function of libSystem that std already uses' 'safe fn getpid() -> u32;' 'println!("{}", getpid() > 0);'
+# The four calls with our barriers around them: a program's own declaration would go to the stub without the barrier.
+check stub-call 'a function of libSystem that std already uses' 'safe fn mmap(a: usize, s: usize, p: i32, f: i32, d: i32, o: i64) -> usize;' 'println!("{}", mmap(0, 4096, 3, 0x1002, -1, 0) > 0);'
+check stub-link-name 'a function of libSystem that std already uses' '#[link_name = "pthread_create"] safe fn other() -> i32;' 'println!("{}", other());'
 check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> usize;' 'println!("{}", getgid() < 100);'
 # The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
 # function, and `codegen::check_only_called` is never reached with one.
