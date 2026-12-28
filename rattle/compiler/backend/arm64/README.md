@@ -175,8 +175,8 @@ program of them, and `build/mac/quick` gives a Mac's dev build its objects; `qui
 `specialized` are `Lemmas/Items/Running`, `Lemmas/Items/Theorem`, `Lemmas/Linking`, `Lemmas/Theorem` and `Driver`, and of
 `specializing` `Lemmas/Executable` and `Internal/Executable`, with the modules of its code and proofs that `NOT_CHECKED` in
 `prove.py` names: each joins the specialized program to an x86-64 executable. What is said of a dev build is in
-`build/mac/quick/specs/Program.antt`, and ends at the objects. No theorem about a program's run takes such a build, and
-`backend` isn't checked for ARM64.
+`build/mac/quick/specs/Program.antt`, and ends at the objects. `build/mac/followed/lemmas/Quick.antt` takes it on to the
+program's run. `backend` isn't checked for ARM64.
 
 The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
 compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them

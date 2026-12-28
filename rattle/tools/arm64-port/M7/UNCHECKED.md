@@ -34,9 +34,9 @@ memory equal at calls. It is a middle step, not what is claimed of a function.
 - On ARM64 the chain is `arm64_implements` and `follows` (`compiler/backend/arm64/theorems`), then
   `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
 
-For a whole Mac program on one thread the way is there for the baseline's build and for `-O3`'s
-(`mac_program_follows`, `mac_optimized_program_follows`). What is missing is such a theorem for Quick's own build of a
-program (`--dev`; its objects have `mac_quick`'s), and for threads in O3's and Quick's code M7.4's open items.
+For a whole Mac program on one thread the way is there for the baseline's build, for Quick's and for `-O3`'s
+(`mac_program_follows`, `mac_quick_program_follows`, `mac_optimized_program_follows`). What is missing is threads in O3's
+and Quick's code (M7.4's open items).
 
 ## Passes on MIR. These come first, as they change every program
 
@@ -408,8 +408,14 @@ names what an x86-64 executable is.
 
 `quick/prove.py` checks `specializing` and `mac_quick`, and `specialized` below them in part: what composes the pass with
 an x86-64 executable is left out, and so are `specializing`'s modules that give one (`NOT_CHECKED` in `prove.py`). What
-`mac_quick` says of a dev build's objects is in `build/mac/quick/specs/Program.antt`. No theorem about a program's run
-takes such a build.
+`mac_quick` says of a dev build's objects is in `build/mac/quick/specs/Program.antt`, and what that means for the
+program's run in `build/mac/followed/lemmas/Quick.antt`.
+
+The modules left out of `specialized` (`lemmas/Items/Running`, `lemmas/Items/Theorem`, `lemmas/Linking`,
+`lemmas/Theorem`, `specs/Driver`) and of `specializing` (`lemmas/Executable`, `specs/Internal/Executable`) all say what
+an x86-64 Linux executable is: its runtime, its linker's stubs, its processor, `beside`. An end theorem for Quick on a
+Mac needs none of them: it starts from `IsHeldFast` (`build/specializing/specs/Internal/Joined.antt`), which says what
+the objects hold and is checked for ARM64.
 
 ## Programs outside the start's theorem
 
