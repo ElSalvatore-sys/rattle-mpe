@@ -34,14 +34,15 @@ memory equal at calls. It is a middle step, not what is claimed of a function.
 - On ARM64 the chain is `arm64_implements` and `follows` (`compiler/backend/arm64/theorems`), then
   `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
 
-For a whole Mac program on one thread the way is there for the baseline's build and for `-O3`'s
-(`mac_program_follows`, `mac_optimized_program_follows`). What is missing is such a theorem for Quick's own build of a
-program (`--dev`; its objects have `mac_quick`'s), and for threads in O3's and Quick's code M7.4's open items.
+For a whole Mac program on one thread the way is there for the baseline's build, for Quick's and for `-O3`'s
+(`mac_program_follows`, `mac_quick_program_follows`, `mac_optimized_program_follows`). What is missing is threads in O3's
+and Quick's code (M7.4's open items).
 
 ## The atomic words and thread starts of a program that Quick builds
 
 `M5-quick/compare-std.py --atomic` checks that each atomic function of `atomic.rt` has the word of its operation, which lemmas of
-`compiler/backend/arm64` are about for one thread (named there). Until 28 December 2026 `--prove-atomics` also matched an
+`compiler/backend/arm64` are about for one thread (named there). A `--dev` program without threads is covered by
+`mac_quick_program_follows`; the thread runs of such a program aren't yet. Until 28 December 2026 `--prove-atomics` also matched an
 object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-events`. Those are the words of the older encoder,
 which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
 
@@ -419,8 +420,8 @@ names what an x86-64 executable is.
 
 `quick/prove.py` checks `specializing` and `mac_quick`, and `specialized` below them in part: what composes the pass with
 an x86-64 executable is left out, and so are `specializing`'s modules that give one (`NOT_CHECKED` in `prove.py`). What
-`mac_quick` says of a dev build's objects is in `build/mac/quick/specs/Program.antt`. No theorem about a program's run
-takes such a build.
+`mac_quick` says of a dev build's objects is in `build/mac/quick/specs/Program.antt`, and what that means for the
+program's run in `build/mac/followed/lemmas/Quick.antt`.
 
 ## Programs outside the start's theorem
 

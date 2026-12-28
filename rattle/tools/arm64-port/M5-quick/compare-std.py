@@ -148,8 +148,9 @@ if atomic:
         #   the words of the functions left to the baseline generator (SWPALH; CASALB and its DMB ISHLD): `makes_access`
         #     in theory/lemmas/Atomic.antt, `are_words` in theory/lemmas/Follows.antt, `is_ordered` in
         #     theorems/lemmas/Ordering.antt, each for every width
-        # A compare-exchange of 32 or 64 bits is in performs/lemmas/Exchanging.antt (`exchanges_word`). No theorem is
-        # about a run of a program that Quick builds, nor about its threads: tools/arm64-port/M7/UNCHECKED.md.
+        # A compare-exchange of 32 or 64 bits is in performs/lemmas/Exchanging.antt (`exchanges_word`). A --dev program
+        # without threads is covered by `mac_quick_program_follows` (build/mac/followed/lemmas/Quick.antt); its thread
+        # runs, as of this fixture, aren't yet: tools/arm64-port/M7/UNCHECKED.md.
         for suite in ("M7-fetch-add", "M7-rmw-sync", "M7-arm-events"):
             subprocess.run([sys.executable, "-B", root / "tools/arm64-port" / suite / "check.py"], check=True)
 
