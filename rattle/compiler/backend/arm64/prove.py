@@ -1450,7 +1450,7 @@ WRONG_CODE = [
 # What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
 WRONG_MACOS = [
     ("a failed report is told with another error than `EIO`", "theorems/lemmas/InProcess.antt", [("told_as_report (negsuc _) = negsuc 4", "told_as_report (negsuc _) = negsuc 5")], "Replying"),
-    ("a report to another descriptor than 2 is a right call", "darwin/lemmas/Strict.antt", [("(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 2) true)", "(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 1) true)")], "Strict"),
+    ("a report to another descriptor than 2 is a right call", "darwin/lemmas/Strict.antt", [("(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 2)", "(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 1)")], "Strict"),
     ("Linux's row for `write` is asked of the Mac's host", "darwin/lemmas/Replying.antt", [('→ system_calls "write" ≡ some mac_write)', '→ system_calls "write" ≡ some (call_of write_row))')], "Replying"),
     ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x100002A2, 0xD5033BBF, 0,", "0x100002A2, 0xD503201F, 0,")], "ThreadBarriers"),
     ("no barrier before the `munmap` of a start that failed", "darwin/lemmas/Spawning.antt", [("0xA97E0660, 0xD5033BBF, 0,", "0xA97E0660, 0xD503201F, 0,")], "ThreadBarriers"),
@@ -1474,7 +1474,7 @@ WRONG_MACOS = [
         ("(cond (is_mapping a) to_map\n", "(cond (is_mapping a) to_close\n"), ("mapping_here : chosen a ≡ to_map", "mapping_here : chosen a ≡ to_close"),
         ("isn't to_map is refl second", "isn't to_close is refl second")], "Chosen"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear (", "to_give (cond (eqb first to_take) to_give (")], "Chosen"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) (quiet_word (gave_at a))", "(word_there a % 2 ^ 32) 0xD503201F")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("          (called_word (is_called a) (cond (has_code a) (word_there a % 2 ^ 32) (quiet_word (gave_at a))", "          (called_word (is_called a) (cond (has_code a) (word_there a % 2 ^ 32) 0xD503201F")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
     ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
