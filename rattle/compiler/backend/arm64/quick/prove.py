@@ -321,7 +321,7 @@ def one_wrong(tree, proof, variant):
             open(f"{tree}/rattle/{at}", "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
-            for step in ("contracts", "theorem")[:1 + (crate == "flat")]:
+            for step in ("contracts", "theorem")[:1 + (crate == "flat" or bool(want) and want[:2] == (crate, "theorem"))]:
                 said = check(other, crate, step)
                 if said: break
             if said: break
