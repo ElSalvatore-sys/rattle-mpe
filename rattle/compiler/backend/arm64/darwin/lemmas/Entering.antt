@@ -13,14 +13,15 @@ from Arm64.Decode use
 use Arm64.Execute
 from Arm64.Execute use access_of, execute, signed
 from Arm64.Richer use decode_richer
-from Arm64.State use Registers, with_pc, with_reg
+from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, enter_words, fill_words, start_words
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, is_ordinary, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
+from Rattle.arm64_processor.specs.Lemmas.Steps use first_step_there
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, first_step, on, then, word_at
 from Rattle.assembler.specs.Encoding use code_bytes
-from Rattle.assembler.specs.Follows use Allows, Runs
+from Rattle.assembler.specs.Follows use Allows, Lands, Runs
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
@@ -101,6 +102,18 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → Goes now
   step at whole word means settled allowed rest =
       on (first_step (word_at at word) (rw at whole) means settled allowed rest)
+
+  -- BR goes where a register says, which may be no protected place.
+  pub jump : {pc word n : ℕ} {now : Cpu Registers}
+      → now.registers.pc ≡ pc
+      → pc % 4 ≡ 0
+      → HasWord image pc word
+      → decode word ≡ some (br n)
+      → Lands image (reg now.registers n)
+      → Goes (cpu_of (execute (br n) (machine_of now)))
+      → Goes now
+  jump at whole word means lands rest =
+      on (first_step_there (word_at at word) (rw at whole) means refl refl tt tt lands rest)
 
   abbrev pub At : (offset : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
   At offset = Knows (base + offset) sp
@@ -223,12 +236,14 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → HasWord image (base + (offset + 8)) 0x8B110210
       → HasWord image (base + (offset + 12)) 0xD61F0200
       → (is_free 16 known ≡ true) × (is_free 17 known ≡ true)
+      → Lands image to
       → ((after : Cpu Registers) → Knows to sp known ram after → Goes after)
       → Goes now
   unfolding decode
-  jumps offset knows can first second third fourth free rest =
+  jumps offset knows can first second third fourth free lands rest =
       adds_distance offset knows can first second third free λ now at_branch.
-        step {i = br 16} at_branch.at (omega only can.is_aligned) fourth refl refl tt (
+        jump {n = 16} at_branch.at (omega only can.is_aligned) fourth refl
+          (subst⁻¹ (Lands image) at_branch.has.0 lands) (
           rest _ (record {
             at = at_branch.has.0;
             has_sp = at_branch.has_sp;
@@ -276,12 +291,13 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
 
     calls : {now : Cpu Registers}
         → CanFind 104 main with_return
+        → Lands image main
         → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
         → At 96 given ram now
         → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
         → Goes now
     unfolding decode
-    calls can_find_main can_write knows rest =
+    calls can_find_main main_lands can_write knows rest =
         sets {value = base + 124} {i = adr 16 28} 96 100 16 _ knows
           (is_aligned, refl, omega only is_low, refl) (word 24 (omega only)) refl refl tt refl
           (rw knows.at (omega only is_low)) refl
@@ -300,10 +316,11 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                         (same_store 8 top (base + 124) ram);
                 })
                 can_find_main (word 26 (omega only)) (word 27 (omega only)) (word 28 (omega only))
-                (word 29 (omega only)) (refl, refl) rest)
+                (word 29 (omega only)) (refl, refl) main_lands rest)
 
     sets_locals : {now : Cpu Registers}
         → CanFind 104 main with_return
+        → Lands image main
         → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
         → locals < 2 ^ 47
         → At 92
@@ -312,25 +329,26 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
         → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
         → Goes now
     unfolding decode
-    sets_locals can_find_main can_write locals_low knows rest =
+    sets_locals can_find_main main_lands can_write locals_low knows rest =
         sets {value = (room + 61440 + (2 ^ 64 - locals)) % 2 ^ 64} {i = sum sub 14 14 16}
           {known = [ (4, top), (15, room + 4112), (13, leave), (12, sp) ]} 92 96 14 _
           (keeping (λ all. all.1.1) knows) (is_aligned, refl, omega only is_low, refl)
           (word 23 (omega only)) refl refl tt refl
           (rw (knows.has.0, knows.has.1.0) (omega only (locals_low, room_is_low))) refl
           λ now at_call.
-            calls can_find_main can_write (keeping (λ all. (all.1.0, (all.0, all.1.1))) at_call)
+            calls can_find_main main_lands can_write (keeping (λ all. (all.1.0, (all.0, all.1.1))) at_call)
               rest
 
     sets_stack : {now : Cpu Registers}
         → CanFind 72 locals ram
         → CanFind 104 main with_return
+        → Lands image main
         → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
         → At 48 [ (16, room), (13, leave), (12, sp) ] ram now
         → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
         → Goes now
     unfolding decode
-    sets_stack can_find_locals can_find_main can_write knows rest =
+    sets_stack can_find_locals can_find_main main_lands can_write knows rest =
         sets {value = 4112} {i = movz 17 4112 0} 48 52 17 _ knows
           (is_aligned, refl, omega only is_low, refl) (word 12 (omega only)) refl refl tt refl refl
           refl
@@ -378,13 +396,14 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                                   can_find_locals (word 18 (omega only)) (word 19 (omega only))
                                   (word 20 (omega only)) (word 21 (omega only)) (refl, refl)
                                   λ now g.
-                                    sets_locals can_find_main can_write can_find_locals.are_low.1 g
+                                    sets_locals can_find_main main_lands can_write can_find_locals.are_low.1 g
                                       rest
 
     reads_leave : {now : Cpu Registers}
         → CanFind 28 room ram
         → CanFind 72 locals ram
         → CanFind 104 main with_return
+        → Lands image main
         → Allows (plain readable writable) (wanted (some (Execute.reads table 8)))
         → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
         → (load 8 table ram ≡ leave) × (table < 2 ^ 47)
@@ -392,7 +411,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
         → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
         → Goes now
     unfolding decode
-    reads_leave {now} can_find_room can_find_locals can_find_main can_read can_write
+    reads_leave {now} can_find_room can_find_locals can_find_main main_lands can_read can_write
           (has_leave, table_low) knows rest =
         let place : (now.registers.x 16 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ table =
           rw knows.has.0 (omega only table_low) in
@@ -406,7 +425,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
             finds 28 {known = [ (13, leave), (12, sp) ]} (keeping (λ all. (all.0, all.1.1)) a)
               can_find_room (word 7 (omega only)) (word 8 (omega only)) (word 9 (omega only))
               (word 10 (omega only)) (refl, refl)
-              λ now b. sets_stack can_find_locals can_find_main can_write b rest
+              λ now b. sets_stack can_find_locals can_find_main main_lands can_write b rest
 
     -- With what it takes to load the four addresses, and to read the table and write to the stack.
     pub enters : {now : Cpu Registers}
@@ -414,6 +433,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
         → CanFind 28 room ram
         → CanFind 72 locals ram
         → CanFind 104 main with_return
+        → Lands image main
         → Allows (plain readable writable) (wanted (some (Execute.reads table 8)))
         → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
         → load 8 table ram ≡ leave
@@ -421,7 +441,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
         → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
         → Goes now
     unfolding decode decode_more decode_richer
-    enters can_find_table can_find_room can_find_locals can_find_main can_read can_write has_leave
+    enters can_find_table can_find_room can_find_locals can_find_main main_lands can_read can_write has_leave
           knows rest =
         sets {value = sp} {i = add_stack 12 31 0} 0 4 12 _ knows
           (is_aligned, refl, omega only is_low, refl) (word 0 (omega only)) refl refl tt refl
@@ -431,13 +451,14 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
               (word 1 (omega only)) (word 2 (omega only)) (word 3 (omega only))
               (word 4 (omega only)) (refl, refl)
               λ now a.
-                reads_leave can_find_room can_find_locals can_find_main can_read can_write
+                reads_leave can_find_room can_find_locals can_find_main main_lands can_read can_write
                   (has_leave, can_find_table.are_low.1) a rest
 
     -- What `main` leaves behind: where it returned to, and the register that it has to keep.
     pub leaves : {now : Cpu Registers}
         → now.registers.pc ≡ base + 124
         → now.registers.x 13 % 2 ^ 64 ≡ leave
+        → Lands image leave
         → ((after : Cpu Registers)
             → after.registers.pc ≡ leave
             → after.registers.sp ≡ now.registers.sp
@@ -446,11 +467,11 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
             → Goes after)
         → Goes now
     unfolding decode decode_more decode_richer
-    leaves at has_leave rest =
+    leaves at has_leave_x lands rest =
         step {i = hint} at (omega only is_aligned) (word 31 (omega only)) refl refl tt
-          (step {pc = base + 128} {i = br 13} (rw at (omega only is_low)) (omega only is_aligned)
-            (word 32 (omega only)) refl refl tt
-            (rest _ has_leave refl refl refl))
+          (jump {pc = base + 128} {n = 13} (rw at (omega only is_low)) (omega only is_aligned)
+            (word 32 (omega only)) refl (subst⁻¹ (Lands image) has_leave_x lands)
+            (rest _ has_leave_x refl refl refl))
 
 -- ## The code
 
