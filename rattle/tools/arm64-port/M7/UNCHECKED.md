@@ -386,6 +386,18 @@ Limits, as for `write`:
 macOS guards some descriptors that its own libraries open. `close` on one, or `dup2` onto one, stops the program. The rows of both
 say only what a call that comes back gives.
 
+## `mmap` at an address other than 0 (widened on 28 December 2026)
+
+The row of `mmap` (`logic/darwin/src/Mmap.antt`) asked for address 0. It now also takes another address, a multiple of 16 KiB
+that doesn't overflow with the size, with the same flags (`MAP_PRIVATE | MAP_ANON`, no `MAP_FIXED`). This is **more assumed of
+xnu**: that such an address is a hint only, and that the call gives pages that were nobody's, or fails. Nothing is assumed of where
+they are. The start asks for the main stack at 1 TiB and checks that the answer is above the program; with address 0 macOS often
+answered below a library's image, and the library didn't start.
+
+Measured on 28 December on an M3 Pro (macOS 26.7.2) and an M1 (26.7.1): a hint inside a mapping that is there leaves it as it
+was, and the new pages are others (`tests/rattle-mac/library/several/hint.c`). 1 TiB was given as asked. A hint from 63 to 448
+GiB, which macOS keeps for the GPU, gave 448 GiB. A call at 1 TiB took as long as one at 0, about 0.5 and 1 microsecond.
+
 ## What has been accepted by hand on ARM64
 
 No script checks these, so they stay in the tables above. On 25 December 2026 their theorems were accepted on the ARM64 tree
