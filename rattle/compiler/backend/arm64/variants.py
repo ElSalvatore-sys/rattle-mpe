@@ -1004,7 +1004,9 @@ END_REFUSED = [
     ("an image accepted with a way to the DMB before the call of pthread_create", "is_protected", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "|| is_barred(text, stubs, at) || is_before_create(text, stubs, at)\n", "|| is_barred(text, stubs, at)\n")]),
     ("an image accepted with another word than the ADR before the DMB of pthread_create's call", "create_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN)", "word(text, at - 4) == word(text, at - 4))")]),
+        (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN &&", "word(text, at - 4) == word(text, at - 4) &&")]),
+    ("an image accepted with a begin that is a protected place", "create_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, " && !is_protected(text, stubs, at.wrapping_add(TO_BEGIN)))", ")")]),
     ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "if create.is_some() {", "if create.is_some() && false {")]),
     ("an image accepted with a branch other than BL to the start of a stub", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
