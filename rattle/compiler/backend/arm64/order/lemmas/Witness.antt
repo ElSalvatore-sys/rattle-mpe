@@ -8,13 +8,13 @@
 -- (`spill_has_none`): all premises are met. For words with a jump past a `DMB ISH` the run does make the bad step and meets all
 -- the other premises, so no one can give `never` (`jump_never`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
 from Arm64.State use Registers
 from Arm64.Execute use wrap
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, up_to
 from Rattle.arm64_order.specs.Lemmas.Blocks use block_start
 from Rattle.arm64_order.specs.Lemmas.ByTurns use
-    Turns, block, child, conf, run, is_run, is_for, events, threads_start, parts, graph, formed, allowed
+    Turns, block, child, conf, run, is_run, is_for, is_store, events, threads_start, parts, graph, formed, allowed
 from Rattle.arm64_order.specs.Lemmas.Calls use macos, tiny, sizes_of, table_at, table_size, to_create, to_map, op_of
 from Rattle.arm64_order.specs.Lemmas.Concrete use turns_of, walk
 from Rattle.arm64_order.specs.Lemmas.Feels use blank
@@ -25,15 +25,15 @@ from Rattle.arm64_order.specs.Lemmas.Crossing use HasCrossingDependencies
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use
     after, arm64, is_casal, is_known, is_memory_call, spawns_at
 from Rattle.arm64_order.specs.Lemmas.Places use placed
-from Rattle.arm64_order.specs.Lemmas.Stepped use code, knows_it, state, state_first, state_next, finds, Parts, each_true, both_true
-from Rattle.arm64_order.specs.Lemmas.Turned use Quiet, WordsRun, its_code, none_is_bad
+from Rattle.arm64_order.specs.Lemmas.Stepped use code, knows_it, state, state_first, state_next, finds, Does, Parts, does_load, does_order, each_true, both_true, in_all, size_of, touches
+from Rattle.arm64_order.specs.Lemmas.Turned use Quiet, WordsRun, finer, finer_allowed, finer_formed, its_code, none_is_bad
 from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Done, History, run as run_in_turns
 from native.Bool use eqb, ltb
 from native.Decide use ℕ_discrete, dec_lt
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Option use Option, none, some
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## What is asked of the words
@@ -384,6 +384,494 @@ spill_has_none =
     none_of spill_words spill_start first_seven spill_plain spill_others spill_parts spill_graph spill_run
       spill_is_run spill_has spill_formed spill_allowed (the_number spill_words spill_main idle first_seven wide 4 spill_plain spill_checked) refl refl
       (λ _ _ _. refl) (λ _ _ _. refl) wide_enough spill_clear (ran_dec spill_words spill_main idle first_seven wide 4 spill_plain spill_checked) spill_never
+
+-- ## The spill cut per register
+--
+-- The same run with the `STP` done as two accesses, X1's eight bytes and X2's: each is one single-copy atomic access of its own,
+-- and the two aren't one. That is as little as Arm says of an `STP`.
+
+abbrev pub cut_first : (thread step : ℕ) → ℕ
+cut_first t n = cond (eqb t 0 && ltb 1 n) (n + 1) n
+
+abbrev pub cut_number : (thread slot : ℕ) → ℕ
+cut_number t j = cond (eqb t 0 && ltb 1 j) (j - 1) j
+
+abbrev pub cut_offset : (thread slot : ℕ) → ℕ
+cut_offset t j = cond (eqb t 0 && eqb j 2) 8 0
+
+abbrev pub cut_size : (thread slot : ℕ) → ℕ
+cut_size t j =
+    cond (eqb t 0 && (eqb j 1 || eqb j 2)) 8 (size_of ((arm64 spill_words).does (spill_run.before t (cut_number t j))))
+
+-- A thread is the first one or it isn't, and a number is below 2, 2 or above.
+pub cut_cases : (P : (thread number : ℕ) → Type 0)
+    → ((n : ℕ) → P 0 n) → ((t n : ℕ) → ¬ (t ≡ 0) → P t n) → (t n : ℕ) → P t n
+cut_cases P first_ other t n = elim (ℕ_discrete t 0) [
+  | yes is ↦ subst⁻¹ (λ u. P u n) is (first_ n)
+  | no is_not ↦ other t n is_not
+]
+
+pub other_first : (t n : ℕ) → ¬ (t ≡ 0) → cut_first t n ≡ n
+other_first t n other =
+    let no_ : eqb t 0 ≡ false = grind only other in
+    ap (λ b. cond (b && ltb 1 n) (n + 1) n) no_
+
+pub other_number : (t j : ℕ) → ¬ (t ≡ 0) → cut_number t j ≡ j
+other_number t j other =
+    let no_ : eqb t 0 ≡ false = grind only other in
+    ap (λ b. cond (b && ltb 1 j) (j - 1) j) no_
+
+pub first_at_ : (n : ℕ) → ((n < 2) × (cut_first 0 n ≡ n)) ⊎ ((2 ≤ n) × (cut_first 0 n ≡ n + 1))
+first_at_ n = elim (dec_lt 1 n) [
+  | yes high ↦
+      let is : ltb 1 n ≡ true = grind only high in
+      inr (omega only high, ap (λ b. cond b (n + 1) n) is)
+  | no low ↦
+      let is : ltb 1 n ≡ false = grind only low in
+      inl (omega only low, ap (λ b. cond b (n + 1) n) is)
+]
+
+pub number_at_ : (j : ℕ) → ((j < 2) × (cut_number 0 j ≡ j)) ⊎ ((2 ≤ j) × (cut_number 0 j + 1 ≡ j))
+number_at_ j = elim (dec_lt 1 j) [
+  | yes high ↦
+      let is : ltb 1 j ≡ true = grind only high in
+      let value : cut_number 0 j ≡ j - 1 = ap (λ b. cond b (j - 1) j) is in
+      inr (omega only high, (omega only (value, high)))
+  | no low ↦
+      let is : ltb 1 j ≡ false = grind only low in
+      inl (omega only low, ap (λ b. cond b (j - 1) j) is)
+]
+
+pub cut_numbers_rise : (t j later : ℕ) → j ≤ later → cut_number t j ≤ cut_number t later
+cut_numbers_rise t j later low =
+    cut_cases (λ u _. cut_number u j ≤ cut_number u later)
+      (λ _. elim (number_at_ j) [
+        | inl one ↦ elim (number_at_ later) [
+          | inl two ↦ omega only (low, one.1, two.1)
+          | inr two ↦ omega only (low, one.0, one.1, two.0, two.1)
+        ]
+        | inr one ↦ elim (number_at_ later) [
+          | inl two ↦ omega only (low, one.0, two.0)
+          | inr two ↦ omega only (low, one.1, two.1)
+        ]
+      ])
+      (λ u _ other. omega only (low, other_number u j other, other_number u later other))
+      t 0
+
+pub cut_rises : (t n : ℕ) → cut_first t n ≤ cut_first t (suc n)
+cut_rises t n =
+    cut_cases (λ u k. cut_first u k ≤ cut_first u (suc k))
+      (λ k. elim (first_at_ k) [
+        | inl one ↦ elim (first_at_ (suc k)) [
+          | inl two ↦ omega only (one.1, two.1)
+          | inr two ↦ omega only (one.1, two.1)
+        ]
+        | inr one ↦ elim (first_at_ (suc k)) [
+          | inl two ↦ omega only (one.0, two.0)
+          | inr two ↦ omega only (one.1, two.1)
+        ]
+      ])
+      (λ u k other. omega only (other_first u k other, other_first u (suc k) other))
+      t n
+
+pub cut_begun : (t j : ℕ) → cut_first t (cut_number t j) ≤ j
+cut_begun t j =
+    cut_cases (λ u i. cut_first u (cut_number u i) ≤ i)
+      (λ i. elim (number_at_ i) [
+        | inl one ↦ elim (first_at_ (cut_number 0 i)) [
+          | inl two ↦ omega only (one.1, two.1)
+          | inr two ↦ omega only (one.0, one.1, two.0)
+        ]
+        | inr one ↦ elim (first_at_ (cut_number 0 i)) [
+          | inl two ↦ omega only (one.1, two.1)
+          | inr two ↦ omega only (one.1, two.1)
+        ]
+      ])
+      (λ u i other.
+        omega only (other_number u i other, other_first u (cut_number u i) other,
+          ap (cut_first u) (other_number u i other)))
+      t j
+
+pub cut_is_in : (t n j : ℕ) → cut_first t n ≤ j → j < cut_first t (suc n) → cut_number t j ≡ n
+cut_is_in t n j low high =
+    cut_cases (λ u k. cut_first u k ≤ j → j < cut_first u (suc k) → cut_number u j ≡ k)
+      (λ k low_ high_. elim (number_at_ j) [
+        | inl one ↦ elim (first_at_ k) [
+          | inl two ↦ elim (first_at_ (suc k)) [
+            | inl three ↦ omega only (low_, high_, one.1, two.1, three.1)
+            | inr three ↦ omega only (low_, high_, one.0, one.1, two.0, two.1, three.0, three.1)
+          ]
+          | inr two ↦ omega only (low_, one.0, two.0, two.1)
+        ]
+        | inr one ↦ elim (first_at_ k) [
+          | inl two ↦ elim (first_at_ (suc k)) [
+            | inl three ↦ omega only (high_, one.0, two.0, three.0, three.1)
+            | inr three ↦ omega only (low_, high_, one.0, one.1, two.0, two.1, three.0, three.1)
+          ]
+          | inr two ↦ elim (first_at_ (suc k)) [
+            | inl three ↦ omega only (two.0, three.0)
+            | inr three ↦ omega only (low_, high_, one.1, two.1, three.1)
+          ]
+        ]
+      ])
+      (λ u k other low_ high_.
+        omega only (low_, high_, other_first u k other, other_first u (suc k) other, other_number u j other))
+      t n low high
+
+-- Two slots of one step are the two halves of the `STP`.
+pub cut_halves : (t j later : ℕ) → j < later → cut_number t j ≡ cut_number t later → (t ≡ 0) × (j ≡ 1) × (later ≡ 2)
+cut_halves t j later less same =
+    cut_cases (λ u _. cut_number u j ≡ cut_number u later → (u ≡ 0) × (j ≡ 1) × (later ≡ 2))
+      (λ _ same_. elim (number_at_ j) [
+        | inl one ↦ elim (number_at_ later) [
+          | inl two ↦ absurd (omega only (less, same_, one.1, two.1))
+          | inr two ↦ (refl, omega only (same_, one.0, one.1, two.0, two.1, less),
+              omega only (same_, one.0, one.1, two.0, two.1, less))
+        ]
+        | inr one ↦ elim (number_at_ later) [
+          | inl two ↦ absurd (omega only (less, one.0, two.0))
+          | inr two ↦ absurd (omega only (less, same_, one.1, two.1))
+        ]
+      ])
+      (λ u _ other same_. absurd (omega only (less, same_, other_number u j other, other_number u later other)))
+      t 0 same
+
+pub cut_apart_ : (t j later : ℕ) → j < later → cut_number t j ≡ cut_number t later
+    → cut_offset t j + cut_size t j ≤ cut_offset t later
+cut_apart_ t j later less same =
+    let (first_, one, two) = cut_halves t j later less same in
+    let size_ : cut_size t j ≡ 8 =
+      ap (λ u. cut_size u j) first_ ∙ ap (cut_size 0) one in
+    let here : cut_offset t j ≡ 0 = ap (λ u. cut_offset u j) first_ ∙ ap (cut_offset 0) one in
+    let there : cut_offset t later ≡ 8 = ap (λ u. cut_offset u later) first_ ∙ ap (cut_offset 0) two in
+    omega only (size_, here, there)
+
+abbrev pub cut_parts : Parts
+cut_parts = record {
+  first = cut_first;
+  number = cut_number;
+  offset = cut_offset;
+  size = cut_size;
+  limit = wide;
+  is_first = λ t. cut_cases (λ u _. cut_first u 0 ≡ 0) (λ _. refl) (λ u _ other. other_first u 0 other) t 0;
+  numbers_rise = cut_numbers_rise;
+  rises = cut_rises;
+  is_begun = cut_begun;
+  is_in = cut_is_in;
+  apart = cut_apart_;
+}
+
+abbrev pub same_half : (y z : ℕ) → Bool
+same_half y z =
+    cond (ltb (spill_graph.location y) 520) (ltb (spill_graph.location z) 520) (not (ltb (spill_graph.location z) 520))
+
+abbrev pub cut_graph : Graph
+cut_graph = finer spill_graph same_half
+
+abbrev pub cut_piece : (thread step address : ℕ) → ℕ
+cut_piece t n a = cond (eqb t 0 && eqb n 1) (cond (ltb a 520) 1 2) (cut_first t n)
+
+abbrev pub cut_run : Run (arm64 spill_words) spill_start cut_parts cut_graph
+cut_run = record {
+  ran = spill_run.ran;
+  before = spill_run.before;
+  load = spill_run.load;
+  store = spill_run.store;
+  piece_of = cut_piece;
+  stores_too = spill_run.stores_too;
+}
+
+abbrev pub does_of_ : (thread step : ℕ) → Does
+does_of_ t n = (arm64 spill_words).does (spill_run.before t n)
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub does_0 : does_of_ 0 0 ≡ Does.loads false 256 8
+  does_0 = refl
+
+  pub does_1 : does_of_ 0 1 ≡ Does.stores false 512 16
+  does_1 = refl
+
+  pub does_2 : does_of_ 0 2 ≡ Does.loads false 520 8
+  does_2 = refl
+
+  pub does_3 : does_of_ 0 3 ≡ Does.stores false 768 8
+  does_3 = refl
+
+  -- Only the first thread's four steps are run.
+  pub ran_four : (t n : ℕ) → spill_run.ran t n → (t ≡ 0) × (n < 4)
+  ran_four t n ran_ = elim (ℕ_discrete t 0) [
+    | yes is ↦
+        let here : spill_run.ran 0 n = subst (λ u. spill_run.ran u n) is ran_ in
+        (is, here)
+    | no other ↦
+        let no_ : eqb t 0 ≡ false = grind only other in
+        let none_ : spill_run.ran t n ≡ (n < 0) = rw (no_) refl in
+        let wrong : n < 0 = subst (λ X. X) none_ ran_ in
+        absurd (omega only wrong)
+  ]
+
+pub each_step : (P : (step : ℕ) → Type 0) → P 0 → P 1 → P 2 → P 3 → (n : ℕ) → n < 4 → P n
+each_step _ a _ _ _ zero _ = a
+each_step _ _ b _ _ (suc zero) _ = b
+each_step _ _ _ c _ (suc (suc zero)) _ = c
+each_step _ _ _ _ d (suc (suc (suc zero))) _ = d
+each_step _ _ _ _ _ (suc (suc (suc (suc _)))) high = absurd (omega only high)
+
+-- A fact of each step that was run.
+pub of_steps : (P : (thread step : ℕ) → Type 0) → P 0 0 → P 0 1 → P 0 2 → P 0 3 → (t n : ℕ) → spill_run.ran t n → P t n
+of_steps P a b c d t n ran_ =
+    let (first_, low) = ran_four t n ran_ in
+    subst⁻¹ (λ u. P u n) first_ (each_step (P 0) a b c d n low)
+
+-- The bytes of an access of eight or sixteen.
+pub bytes_of : (address size a : ℕ) → in_all wide (Does.loads false address size) a ≡ true
+    → (address ≤ a) × (a < address + size)
+bytes_of address size a it = grind only it
+
+pub stored_of : (address size a : ℕ) → in_all wide (Does.stores false address size) a ≡ true
+    → (address ≤ a) × (a < address + size)
+stored_of address size a it = grind only it
+
+-- The two halves of the `STP`.
+pub in_half : (a : ℕ) → in_all wide (does_of_ 0 1) a ≡ true
+    → touches wide (does_of_ 0 1) (cut_offset 0 (cut_piece 0 1 a)) (cut_size 0 (cut_piece 0 1 a)) a ≡ true
+in_half a it =
+    let it_ : in_all wide (Does.stores false 512 16) a ≡ true = subst (λ d. in_all wide d a ≡ true) does_1 it in
+    let between = stored_of 512 16 a it_ in
+    let goal : (slot : ℕ) → (512 + cut_offset 0 slot ≤ a) → (a < 512 + cut_offset 0 slot + 8) → cut_size 0 slot ≡ 8
+        → touches wide (does_of_ 0 1) (cut_offset 0 slot) (cut_size 0 slot) a ≡ true =
+      λ slot low high size_.
+        let what : touches wide (Does.stores false 512 16) (cut_offset 0 slot) 8 a ≡ true =
+          let top : a < wide = omega only (between.1) in
+          grind only (low, high, top, between.0, between.1) in
+        subst⁻¹ (λ d. touches wide d (cut_offset 0 slot) (cut_size 0 slot) a ≡ true) does_1
+          (subst⁻¹ (λ k. touches wide (Does.stores false 512 16) (cut_offset 0 slot) k a ≡ true) size_ what) in
+    elim (dec_lt a 520) [
+      | yes low ↦
+          let is : ltb a 520 ≡ true = grind only low in
+          let slot : cut_piece 0 1 a ≡ 1 = ap (λ b. cond b 1 2) is in
+          subst⁻¹ (λ k. touches wide (does_of_ 0 1) (cut_offset 0 k) (cut_size 0 k) a ≡ true) slot
+            (goal 1 (omega only (between.0)) (omega only (low)) refl)
+      | no high ↦
+          let is : ltb a 520 ≡ false = grind only high in
+          let slot : cut_piece 0 1 a ≡ 2 = ap (λ b. cond b 1 2) is in
+          subst⁻¹ (λ k. touches wide (does_of_ 0 1) (cut_offset 0 k) (cut_size 0 k) a ≡ true) slot
+            (goal 2 (omega only (high)) (omega only (between.1)) refl)
+    ]
+
+pub cut_has_all : (t n a : ℕ) → spill_run.ran t n → in_all wide (does_of_ t n) a ≡ true
+    → (cut_first t n ≤ cut_piece t n a) × (cut_piece t n a < cut_first t (suc n))
+      × (touches wide (does_of_ t n) (cut_offset t (cut_piece t n a)) (cut_size t (cut_piece t n a)) a ≡ true)
+cut_has_all t n a ran_ =
+    of_steps (λ u k. in_all wide (does_of_ u k) a ≡ true
+        → (cut_first u k ≤ cut_piece u k a) × (cut_piece u k a < cut_first u (suc k))
+          × (touches wide (does_of_ u k) (cut_offset u (cut_piece u k a)) (cut_size u (cut_piece u k a)) a ≡ true))
+      (λ it. (omega, omega, it))
+      (λ it.
+        let slot : (cut_piece 0 1 a ≡ 1) ⊎ (cut_piece 0 1 a ≡ 2) = elim (dec_lt a 520) [
+          | yes low ↦
+              let is : ltb a 520 ≡ true = grind only low in
+              inl (ap (λ b. cond b 1 2) is)
+          | no high ↦
+              let is : ltb a 520 ≡ false = grind only high in
+              inr (ap (λ b. cond b 1 2) is)
+        ] in
+        (omega only slot, omega only slot, in_half a it))
+      (λ it. (omega, omega, it))
+      (λ it. (omega, omega, it))
+      t n ran_
+
+pub cut_has_once : (t n slot a : ℕ) → spill_run.ran t n → cut_first t n ≤ slot → slot < cut_first t (suc n)
+    → touches wide (does_of_ t n) (cut_offset t slot) (cut_size t slot) a ≡ true → slot ≡ cut_piece t n a
+cut_has_once t n slot a ran_ =
+    of_steps (λ u k. cut_first u k ≤ slot → slot < cut_first u (suc k)
+        → touches wide (does_of_ u k) (cut_offset u slot) (cut_size u slot) a ≡ true → slot ≡ cut_piece u k a)
+      (λ low high _. omega only (low, high))
+      (λ low high it.
+        let which : (slot ≡ 1) ⊎ (slot ≡ 2) = omega only (low, high) in
+        elim which [
+          | inl one ↦
+              let it_ : touches wide (Does.stores false 512 16) 0 8 a ≡ true =
+                subst (λ d. touches wide d 0 8 a ≡ true) does_1
+                  (subst (λ k. touches wide (does_of_ 0 1) (cut_offset 0 k) (cut_size 0 k) a ≡ true) one it) in
+              let under : a < 520 = grind only it_ in
+              let is : ltb a 520 ≡ true = grind only under in
+              one ∙ sym (ap (λ b. cond b 1 2) is)
+          | inr two ↦
+              let it_ : touches wide (Does.stores false 512 16) 8 8 a ≡ true =
+                subst (λ d. touches wide d 8 8 a ≡ true) does_1
+                  (subst (λ k. touches wide (does_of_ 0 1) (cut_offset 0 k) (cut_size 0 k) a ≡ true) two it) in
+              let over : ¬ (a < 520) = λ under. grind only (it_, under) in
+              let is : ltb a 520 ≡ false = grind only over in
+              two ∙ sym (ap (λ b. cond b 1 2) is)
+        ])
+      (λ low high _. omega only (low, high))
+      (λ low high _. omega only (low, high))
+      t n ran_
+
+pub cut_not_empty : (t n slot : ℕ) → spill_run.ran t n → cut_first t n ≤ slot → slot < cut_first t (suc n)
+    → (a : ℕ) × (touches wide (does_of_ t n) (cut_offset t slot) (cut_size t slot) a ≡ true)
+cut_not_empty t n slot ran_ =
+    of_steps (λ u k. cut_first u k ≤ slot → slot < cut_first u (suc k)
+        → (a : ℕ) × (touches wide (does_of_ u k) (cut_offset u slot) (cut_size u slot) a ≡ true))
+      (λ low high.
+        let is : slot ≡ 0 = omega only (low, high) in
+        (256, subst⁻¹ (λ k. touches wide (does_of_ 0 0) (cut_offset 0 k) (cut_size 0 k) 256 ≡ true) is
+          (subst⁻¹ (λ d. touches wide d 0 (size_of d) 256 ≡ true) does_0 refl)))
+      (λ low high.
+        let which : (slot ≡ 1) ⊎ (slot ≡ 2) = omega only (low, high) in
+        elim which [
+          | inl one ↦
+              (512, subst⁻¹ (λ k. touches wide (does_of_ 0 1) (cut_offset 0 k) (cut_size 0 k) 512 ≡ true) one
+                (subst⁻¹ (λ d. touches wide d 0 8 512 ≡ true) does_1 refl))
+          | inr two ↦
+              (520, subst⁻¹ (λ k. touches wide (does_of_ 0 1) (cut_offset 0 k) (cut_size 0 k) 520 ≡ true) two
+                (subst⁻¹ (λ d. touches wide d 8 8 520 ≡ true) does_1 refl))
+        ])
+      (λ low high.
+        let is : slot ≡ 3 = omega only (low, high) in
+        (520, subst⁻¹ (λ k. touches wide (does_of_ 0 2) (cut_offset 0 k) (cut_size 0 k) 520 ≡ true) is
+          (subst⁻¹ (λ d. touches wide d 0 (size_of d) 520 ≡ true) does_2 refl)))
+      (λ low high.
+        let is : slot ≡ 4 = omega only (low, high) in
+        (768, subst⁻¹ (λ k. touches wide (does_of_ 0 3) (cut_offset 0 k) (cut_size 0 k) 768 ≡ true) is
+          (subst⁻¹ (λ d. touches wide d 0 (size_of d) 768 ≡ true) does_3 refl)))
+      t n ran_
+
+pub cut_orders : (t n : ℕ) → spill_run.ran t n → does_order (does_of_ t n) ≡ true → cut_first t (suc n) ≡ suc (cut_first t n)
+cut_orders t n ran_ =
+    of_steps (λ u k. does_order (does_of_ u k) ≡ true → cut_first u (suc k) ≡ suc (cut_first u k))
+      (λ it. absurd (grind only (subst (λ d. does_order d ≡ true) does_0 it)))
+      (λ it. absurd (grind only (subst (λ d. does_order d ≡ true) does_1 it)))
+      (λ it. absurd (grind only (subst (λ d. does_order d ≡ true) does_2 it)))
+      (λ it. absurd (grind only (subst (λ d. does_order d ≡ true) does_3 it)))
+      t n ran_
+
+abbrev pub cut_is_run : IsRun (arm64 spill_words) spill_start cut_parts cut_graph cut_run
+cut_is_run = record {
+  begins = spill_is_run.begins;
+  goes_on = spill_is_run.goes_on;
+  from_the_start = spill_is_run.from_the_start;
+  is_known = spill_is_run.is_known;
+  has_all = cut_has_all;
+  has_once = cut_has_once;
+  not_empty = cut_not_empty;
+  orders_alone = cut_orders;
+}
+
+-- Two bytes of one piece are on the same side of 520.
+pub sides : (a b : ℕ) → (a < 520 → b < 520) → (b < 520 → a < 520)
+    → cond (ltb a 520) (ltb b 520) (not (ltb b 520)) ≡ true
+sides a b one two = elim (dec_lt a 520) [
+  | yes low ↦
+      let x : ltb a 520 ≡ true = grind only low in
+      let under = one low in
+      let y : ltb b 520 ≡ true = grind only under in
+      rw (x, y) refl
+  | no high ↦
+      let x : ltb a 520 ≡ false = grind only high in
+      let over : ¬ (b < 520) = λ under. high (two under) in
+      let y : ltb b 520 ≡ false = grind only over in
+      rw (x, y) refl
+]
+
+pub loaded_together : (t n a b : ℕ) → spill_run.ran t n → does_load (does_of_ t n) ≡ true
+    → in_all wide (does_of_ t n) a ≡ true → in_all wide (does_of_ t n) b ≡ true
+    → cond (ltb a 520) (ltb b 520) (not (ltb b 520)) ≡ true
+loaded_together t n a b ran_ =
+    of_steps (λ u k. does_load (does_of_ u k) ≡ true → in_all wide (does_of_ u k) a ≡ true
+        → in_all wide (does_of_ u k) b ≡ true → cond (ltb a 520) (ltb b 520) (not (ltb b 520)) ≡ true)
+      (λ _ x y.
+        let one = bytes_of 256 8 a (subst (λ d. in_all wide d a ≡ true) does_0 x) in
+        let two = bytes_of 256 8 b (subst (λ d. in_all wide d b ≡ true) does_0 y) in
+        sides a b (λ _. omega only (two.1)) (λ _. omega only (one.1)))
+      (λ loads _ _. absurd (grind only (subst (λ d. does_load d ≡ true) does_1 loads)))
+      (λ _ x y.
+        let one = bytes_of 520 8 a (subst (λ d. in_all wide d a ≡ true) does_2 x) in
+        let two = bytes_of 520 8 b (subst (λ d. in_all wide d b ≡ true) does_2 y) in
+        sides a b (λ low. absurd (omega only (low, one.0))) (λ low. absurd (omega only (low, two.0))))
+      (λ loads _ _. absurd (grind only (subst (λ d. does_load d ≡ true) does_3 loads)))
+      t n ran_
+
+pub stored_together : (t n a b : ℕ) → spill_run.ran t n → spill_run.stores_too t n ≡ true
+    → in_all wide (does_of_ t n) a ≡ true → in_all wide (does_of_ t n) b ≡ true → cut_piece t n a ≡ cut_piece t n b
+    → cond (ltb a 520) (ltb b 520) (not (ltb b 520)) ≡ true
+stored_together t n a b ran_ =
+    of_steps (λ u k. is_store (does_of_ u k) ≡ true → in_all wide (does_of_ u k) a ≡ true
+        → in_all wide (does_of_ u k) b ≡ true → cut_piece u k a ≡ cut_piece u k b
+        → cond (ltb a 520) (ltb b 520) (not (ltb b 520)) ≡ true)
+      (λ stores _ _ _. absurd (grind only (subst (λ d. is_store d ≡ true) does_0 stores)))
+      (λ _ _ _ same.
+        sides a b
+          (λ low.
+            let x : ltb a 520 ≡ true = grind only low in
+            let is : cut_piece 0 1 b ≡ 1 = sym same ∙ ap (λ c. cond c 1 2) x in
+            elim (dec_lt b 520) [
+              | yes under ↦ under
+              | no over ↦
+                  let y : ltb b 520 ≡ false = grind only over in
+                  let two : cut_piece 0 1 b ≡ 2 = ap (λ c. cond c 1 2) y in
+                  absurd (omega only (is, two))
+            ])
+          (λ low.
+            let y : ltb b 520 ≡ true = grind only low in
+            let is : cut_piece 0 1 a ≡ 1 = same ∙ ap (λ c. cond c 1 2) y in
+            elim (dec_lt a 520) [
+              | yes under ↦ under
+              | no over ↦
+                  let x : ltb a 520 ≡ false = grind only over in
+                  let two : cut_piece 0 1 a ≡ 2 = ap (λ c. cond c 1 2) x in
+                  absurd (omega only (is, two))
+            ]))
+      (λ stores _ _ _. absurd (grind only (subst (λ d. is_store d ≡ true) does_2 stores)))
+      (λ _ x y _.
+        let one = stored_of 768 8 a (subst (λ d. in_all wide d a ≡ true) does_3 x) in
+        let two = stored_of 768 8 b (subst (λ d. in_all wide d b ≡ true) does_3 y) in
+        sides a b (λ low. absurd (omega only (low, one.0))) (λ low. absurd (omega only (low, two.0))))
+      t n ran_
+
+abbrev pub cut_has : HasUnfenced (arm64 spill_words) spill_start cut_parts cut_graph cut_run first_seven (spawns_at spill_words)
+cut_has = record {
+  loads_it = spill_has.loads_it;
+  stores_it = spill_has.stores_it;
+  loads_by = spill_has.loads_by;
+  stores_by = spill_has.stores_by;
+  which_store = spill_has.which_store;
+  leaves_it = spill_has.leaves_it;
+  belongs = spill_has.belongs;
+  starts_with = spill_has.starts_with;
+  loads_belong = spill_has.loads_belong;
+  starts_it = spill_has.starts_it;
+  started_from = spill_has.started_from;
+  one_load = λ t n a b ran_ loading in_a in_b _.
+      let one = spill_has.one_load t n a b ran_ loading in_a in_b refl in
+      let at_a : spill_graph.location (spill_run.load t n a) ≡ a = (spill_has.loads_it t n a ran_ loading in_a).2.2 in
+      let at_b : spill_graph.location (spill_run.load t n b) ≡ b = (spill_has.loads_it t n b ran_ loading in_b).2.2 in
+      let half : same_half (spill_run.load t n a) (spill_run.load t n b) ≡ true =
+        rw (at_a, at_b) (loaded_together t n a b ran_ loading in_a in_b) in
+      rw (one, half) refl;
+  one_store = λ t n a b ran_ too in_a in_b same.
+      let one = spill_has.one_store t n a b ran_ too in_a in_b refl in
+      let at_a : spill_graph.location (spill_run.store t n a) ≡ a = (spill_has.stores_it t n a ran_ too in_a).2.2 in
+      let at_b : spill_graph.location (spill_run.store t n b) ≡ b = (spill_has.stores_it t n b ran_ too in_b).2.2 in
+      let half : same_half (spill_run.store t n a) (spill_run.store t n b) ≡ true =
+        rw (at_a, at_b) (stored_together t n a b ran_ too in_a in_b same) in
+      rw (one, half) refl;
+  fences_it = spill_has.fences_it;
+  fenced_by = spill_has.fenced_by;
+  always_stores = spill_has.always_stores;
+}
+
+-- **All premises of `none_is_bad`, met by the run with the spill cut per register.**
+pub cut_has_none : (u m : ℕ) → jumps cut_run.ran cut_run.before u m → ⊥
+cut_has_none =
+    none_of spill_words spill_start first_seven spill_plain spill_others cut_parts cut_graph cut_run cut_is_run cut_has (finer_formed spill_graph same_half spill_formed)
+      (finer_allowed spill_graph same_half spill_allowed) (the_number spill_words spill_main idle first_seven wide 4 spill_plain spill_checked)
+      refl refl (λ _ _ _. refl) (λ _ _ _. refl) wide_enough spill_clear
+      (ran_dec spill_words spill_main idle first_seven wide 4 spill_plain spill_checked) spill_never
 
 -- ## Words that jump past a barrier
 --
