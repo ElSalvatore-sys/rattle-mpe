@@ -5,13 +5,25 @@
 -- another, and a slot of code is the item's bytes and then 0xCC up to the next multiple of 16. So a word of the text other
 -- than 0xCCCCCCCC lies in one item, where the items are whole words.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from native.Bool use eqb, eqb-eq-true_iff, ltb
 from native.List use get_or, get_or-append, length, length-append, length-replicate, replicate, take
 from std.Bool use Bool, cond, false, false≢true, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from Rattle.base.specs.Text use Bytes
+from Rattle.arm64_darwin.specs.Lemmas.Hosted use code_is_seen
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.link.specs.Link use is_code
+from Rattle.macho_image.specs.Guarded use word_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, Owns, has_item, image_of, items, place_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range
+from Rattle.object.specs.Object use symbol_of
+from Rattle.object.types use symbol-Symbol as Symbol
+from std.Option use Option, some
 from Rattle.link.specs.Internal.Bytes use HasAt
 from Rattle.link.specs.Internal.Contents use IsContentsOf, filler, part_of, slot_of
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, padding_in
@@ -25,7 +37,7 @@ from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.types use Bss, Data, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Contents use align_of, size_of
-from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Object use Definition
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use Cache, Code, Constant, ThreadLocal, Variable, Zeroed
 from RattleLemmas.Lists use flat_map, get_or_zero, sum_by
@@ -36,6 +48,33 @@ from RattleLemmas.Quantifiers use All
 is_so : {G : Type 0} → (b : Bool) → (b ≡ true → G) → (b ≡ false → G) → G
 is_so true holds1 _ = holds1 refl
 is_so false _ other = other refl
+
+not_in_text : (b : Bool) → cond b Rodata Data ≡ Text → ⊥
+not_in_text true is = false≢true (ap (same_section Text) is)
+not_in_text false is = false≢true (ap (same_section Text) is)
+
+is_code_of : (contents : Contents) → section_of contents ≡ Text → is_code contents ≡ true
+is_code_of (Code _) _ = refl
+is_code_of (Constant value) is = absurd (not_in_text (eqb (length value.pointers) 0) is)
+is_code_of (Variable _) is = absurd (false≢true (ap (same_section Text) is))
+is_code_of (Zeroed _ _) is = absurd (false≢true (ap (same_section Text) is))
+is_code_of (ThreadLocal _ _) is = absurd (false≢true (ap (same_section Text) is))
+is_code_of (Cache _ _) is = absurd (false≢true (ap (same_section Text) is))
+
+same_default : {A : Type 0} → (xs : List A) → (k : ℕ) → (d e : A) → k < length xs → get_or xs k e ≡ get_or xs k d
+same_default [] _ _ _ inside = absurd omega
+same_default (_ ∷ _) zero _ _ _ = refl
+same_default (_ ∷ rest) (suc k) d e inside = same_default rest k d e (omega only (inside))
+
+word_value : (text : List ℕ) → (o : ℕ) → o + 4 ≤ length text
+    → word_of text o ≡ get_or text o 0 + 256 * get_or text (o + 1) 0 + 65536 * get_or text (o + 2) 0
+        + 16777216 * get_or text (o + 3) 0
+word_value text o inside =
+    let not_short : ltb (length text) 4 ≡ false = is_so (ltb (length text) 4)
+      (λ is. let short : length text < 4 = grind_qf only (is) in absurd (omega only (short, inside))) (λ isnt. isnt) in
+    let not_past : ltb (length text - 4) o ≡ false = is_so (ltb (length text - 4) o)
+      (λ is. let past : length text - 4 < o = grind_qf only (is) in absurd (omega only (past, inside))) (λ isnt. isnt) in
+    rw (not_short, not_past) refl
 
 -- ## A list of lists
 
@@ -111,10 +150,6 @@ text_is_code (Variable _) is = absurd (false≢true is)
 text_is_code (Zeroed _ _) is = absurd (false≢true is)
 text_is_code (ThreadLocal _ _) is = absurd (false≢true is)
 text_is_code (Cache _ _) is = absurd (false≢true is)
-
-not_in_text : (b : Bool) → cond b Rodata Data ≡ Text → ⊥
-not_in_text true is = false≢true (ap (same_section Text) is)
-not_in_text false is = false≢true (ap (same_section Text) is)
 
 whole_slots : (definitions : List Definition) → sum_by (λ it. room_in Text it.contents) definitions % 16 ≡ 0
 whole_slots [] = refl
@@ -273,3 +308,95 @@ mod _ {layout : Layout} {definitions : List Definition} (is_layout : IsLayoutOf 
             rw (is_contents.bytes, none_) refl in
           absurd (omega only (empty, inside))
       start_at (d ∷ _) _ = found d
+
+-- ## The words of the text in the image
+
+-- What the check of the text reads as a word, other than 0xCCCCCCCC, is a word of the image at that place.
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    {layout : Layout} (is_layout : IsLayoutOf layout (items mapped))
+    {contents : Bytes} (is_contents : IsContentsOf layout Text (items mapped) contents)
+    (offset_is : mapped.program.offset ≡ address_in layout)
+    (are_bytes : (i : ℕ) → get_or contents i 0 < 256)
+    -- Each item of the text is whole words: a fact of the build.
+    (whole : (it : Definition) → IsIn (items mapped) it → section_of it.contents ≡ Text → size_of it.contents % 4 ≡ 0) where
+  pub text_has_word : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length contents → (word_of contents o ≡ 0xCCCCCCCC → ⊥)
+      → HasWord (image_of mapped space symbol_for) (mapped.program.base + start_of layout.sizes Text + o) (word_of contents o)
+  text_has_word o aligned inside other =
+      let value : word_of contents o ≡ get_or contents o 0 + 256 * get_or contents (o + 1) 0
+              + 65536 * get_or contents (o + 2) 0 + 16777216 * get_or contents (o + 3) 0 =
+        word_value contents o inside in
+      let zeroth = are_bytes o in
+      let one = are_bytes (o + 1) in
+      let two = are_bytes (o + 2) in
+      let three = are_bytes (o + 3) in
+      let found : (b : ℕ) × (b < 4) × (get_or contents (o + b) 0 ≡ 204 → ⊥) =
+        is_so (eqb (get_or contents o 0) 204)
+          (λ first. is_so (eqb (get_or contents (o + 1) 0) 204)
+            (λ second. is_so (eqb (get_or contents (o + 2) 0) 204)
+              (λ third. is_so (eqb (get_or contents (o + 3) 0) 204)
+                (λ fourth.
+                  let a : get_or contents o 0 ≡ 204 = (eqb-eq-true_iff _ _).0 first in
+                  let b : get_or contents (o + 1) 0 ≡ 204 = (eqb-eq-true_iff _ _).0 second in
+                  let c : get_or contents (o + 2) 0 ≡ 204 = (eqb-eq-true_iff _ _).0 third in
+                  let d : get_or contents (o + 3) 0 ≡ 204 = (eqb-eq-true_iff _ _).0 fourth in
+                  absurd (other (value ∙ omega only (a, b, c, d))))
+                (λ fourth. (3, omega, λ is. false≢true (sym fourth ∙ (eqb-eq-true_iff _ _).1 is))))
+              (λ third. (2, omega, λ is. false≢true (sym third ∙ (eqb-eq-true_iff _ _).1 is))))
+            (λ second. (1, omega, λ is. false≢true (sym second ∙ (eqb-eq-true_iff _ _).1 is))))
+          (λ first. (0, omega, λ is.
+            let same : get_or contents (o + 0) 0 ≡ get_or contents o 0 =
+              ap (λ (n : ℕ). get_or contents n 0) {y = o} (omega only []) in
+            false≢true (sym first ∙ (eqb-eq-true_iff _ _).1 (sym same ∙ is)))) in
+      let (b, few, not_pad) = found in
+      let at = covered is_layout is_contents (o + b) (omega only (inside, few)) not_pad in
+      let it : Definition = get_or (items mapped) at.k at.d in
+      let listed : IsIn (items mapped) it = record {
+        index = at.k; is_index = at.inside; is_at = λ default. same_default (items mapped) at.k at.d default at.inside;
+      } in
+      let four : size_of it.contents % 4 ≡ 0 = whole it listed at.is_text in
+      let low : at.start ≤ o = omega only (at.low, at.high, at.aligned, aligned, few, four) in
+      let high : o + 4 ≤ at.start + size_of it.contents =
+        omega only (at.low, at.high, at.aligned, aligned, few, four) in
+      let held = has_item mapped listed in
+      let base : ℕ = mapped.program.base + start_of layout.sizes Text in
+      let there : (i : ℕ) → i < 4 → ((image_of mapped space symbol_for).bytes (base + o + i) ≡ some (get_or contents (o + i) 0))
+            × (in_range (image_of mapped space symbol_for).code (base + o + i) ≡ true) =
+        λ i inside_word.
+          let j : ℕ = o + i - at.start in
+          let early : j < size_of it.contents = omega only (low, high, inside_word) in
+          let first_is : (place_of mapped it).start ≡ base + at.start =
+            omega only (ap (λ (f : Symbol → ℕ). f (symbol_of it)) offset_is, at.address) in
+          let owns : Owns mapped it (base + o + i) = record {
+            is_item = listed;
+            is_inside = omega only (first_is, low, early, held.has_size);
+          } in
+          let (seen, in_code) = code_is_seen mapped space symbol_for owns (is_code_of it.contents at.is_text) in
+          let byte : mapped.ram (base + o + i) ≡ get_or contents (o + i) 0 =
+            ap mapped.ram (omega only (ap (λ (f : Symbol → ℕ). f (symbol_of it)) offset_is, at.address, low))
+            ∙ held.has_bytes j (omega only (early, held.has_size))
+            ∙ ap (λ (f : Symbol → ℕ). get_or (initial_bytes f it) j 0) offset_is
+            ∙ sym (at.bytes j early)
+            ∙ ap (λ (n : ℕ). get_or contents n 0) (omega only (low)) in
+          (seen ∙ ap some byte, in_code) in
+      record {
+        is_word = omega only (value, zeroth, one, two, three);
+        byte = λ i inside_word.
+          (there i inside_word).0
+          ∙ ap some (byte_of (word_of contents o) i inside_word value zeroth one two three);
+        is_code = λ i inside_word. (there i inside_word).1;
+      }
+    where
+      byte_of : (w i : ℕ) → i < 4
+          → w ≡ get_or contents o 0 + 256 * get_or contents (o + 1) 0 + 65536 * get_or contents (o + 2) 0
+              + 16777216 * get_or contents (o + 3) 0
+          → get_or contents o 0 < 256 → get_or contents (o + 1) 0 < 256 → get_or contents (o + 2) 0 < 256
+          → get_or contents (o + 3) 0 < 256
+          → get_or contents (o + i) 0 ≡ w / 256 ^ i % 256
+      byte_of w zero _ is a b c d =
+          let same : get_or contents (o + 0) 0 ≡ get_or contents o 0 =
+            ap (λ (n : ℕ). get_or contents n 0) {y = o} (omega only []) in
+          omega only (same, is, a, b, c, d)
+      byte_of w (suc zero) _ is a b c d = omega only (is, a, b, c, d)
+      byte_of w (suc (suc zero)) _ is a b c d = omega only (is, a, b, c, d)
+      byte_of w (suc (suc (suc zero))) _ is a b c d = omega only (is, a, b, c, d)
+      byte_of w (suc (suc (suc (suc _)))) few _ _ _ _ _ = absurd (omega only (few))
