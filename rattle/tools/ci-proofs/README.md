@@ -185,7 +185,8 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
 - a version number, the runner image's name and version, the sums of `rattle`, `antt` and `antt-core`, and the `RATTLE_` and `ANTT_` variables,
 - the code that runs and judges it: `refused.py`, `parts.py`, `layers.py`, `rows.py`, `rattle-store.py`, `one_step.py`, and of `ci_proofs.py`
   and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables. Of `ci_proofs.py`
-  what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again,
+  what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again. What judges a row,
+  makes its copy and unpacks its ground stays in,
 - the row: its edits, what is expected, and its kind,
 - every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
   project, the other tools, `statements.tsv`, `times.json`), and the files of crates that none of the row's commands names, not even as one below. The

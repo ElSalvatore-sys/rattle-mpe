@@ -5,7 +5,7 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, types, unittest, unittest.mock
+import ast, collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, types, unittest, unittest.mock
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "DAILY", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
@@ -1938,18 +1938,35 @@ class Rows(unittest.TestCase):
         self.assertEqual(found["entries"], {"c": {"x": 9}})
 
     def test_a_new_cut_of_the_jobs_is_in_no_rows_key(self):
+        """What judges a row is in every row's key, and what only cuts the jobs or fetches earlier results is in none."""
         import rows
         text = text_of(ci_proofs.__file__)
-        def code(old=None, new=None):
+        def codes(changed):
             with tempfile.TemporaryDirectory() as at:
-                if old: self.assertIn(old, text)
-                put(at + "/c.py", text.replace(old, new) if old else text)
-                return rows.code(at + "/c.py", None, ci_proofs.RUNNERS, ci_proofs.CUT)
-        same = code()
-        for old, new in (('"o3-wrong": 10', '"o3-wrong": 12'), ('if seconds := timed(kind, variant[0]): return seconds', 'if False: pass'),
-                         ('LONG = ("proof_terms", "simplify")', 'LONG = ("proof_terms",)')):
-            self.assertEqual(code(old, new), same, old)
-        self.assertNotEqual(code("def run_rows(of, job, result):\n", "def run_rows(of, job, result):\n    pass\n"), same)
+                put(at + "/ci_proofs.py", changed)
+                with unittest.mock.patch.object(ci_proofs, "__file__", at + "/ci_proofs.py"):
+                    return [ci_proofs.Rows(kind, None).code()[0] for kind in ci_proofs.ROWS]
+        def edited(name):
+            """The file with one more line at the start of the body of this function or class."""
+            node, = [n for n in ast.parse(text).body if getattr(n, "name", None) == name]
+            lines, first = text.split("\n"), node.body[0]
+            line = lines[first.lineno - 1]
+            head, rest = line[:first.col_offset], line[first.col_offset:]
+            indent = head if not head.strip() else "    "
+            lines[first.lineno - 1:first.lineno] = [*[head.rstrip()] * bool(head.strip()), indent + "changed = 1", indent + rest]
+            return "\n".join(lines)
+        same = codes(text)
+        # Judging and running: each makes every row's key new.
+        for name in ("run_rows", "arm64_rows", "wrong", "script_rows", "darwin_run_rows", "one_by_one", "outcome", "measured", "out_of_memory",
+                     "run", "run_in_copy", "unpack", "snapshot", "put_back", "Rows", "Recorder", "Result", "shared_out", "given"):
+            self.assertTrue(all(old != new for old, new in zip(same, codes(edited(name)))), name)
+        # The cut and the fetching: none.
+        for name in ("group", "split", "jobs", "times", "timed", "guess", "size_of", "weight_of", "darwin_weight", "script_weight",
+                     "script_wrong", "earlier", "earlier_rows", "earlier_library", "result_names"):
+            self.assertEqual(codes(edited(name)), same, name)
+        for old, new in (('"o3-wrong": 10', '"o3-wrong": 12'), ('LONG = ("proof_terms", "simplify")', 'LONG = ("proof_terms",)')):
+            self.assertIn(old, text)
+            self.assertEqual(codes(text.replace(old, new)), same, old)
         for path in ("rattle/tools/ci-proofs/times.json", "rattle/tools/ci-proofs/times.py"): self.assertTrue(rows.LEFT_OUT.search(path), path)
         self.assertFalse(rows.LEFT_OUT.search("rattle/tools/ci-proofs/ci_proofs.py"))
 

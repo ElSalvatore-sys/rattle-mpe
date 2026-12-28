@@ -1083,7 +1083,9 @@ ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong
 # The rows' tables in the scripts, which aren't a part of the code that a row's key has. A row's own value is.
 TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
 # Where the rows of a list are run. These functions and all that they reach here are in each row's key.
-RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows")
+# Where the reach that a row's key has of this file starts: what runs and judges a row, what makes the copy that it runs in
+# (`run_in_copy`) and what puts in place what its job starts from (`unpack`).
+RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows", "run_in_copy", "unpack")
 # What no row's key has: it decides which job runs which row, or fetches what a key then has to match. So a new cut of the jobs
 # runs no row again.
 CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
