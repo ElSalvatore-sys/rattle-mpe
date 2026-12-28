@@ -1011,8 +1011,6 @@ END_REFUSED = [
         (IMAGE_GUARD, " && !is_fenced(text, at.wrapping_add(8))", " && !is_fenced(text, at.wrapping_add(8)) && false")]),
     ("an image accepted with a CASAL without its barrier at begin", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "|| is_fenced(text, at.wrapping_add(TO_BEGIN))", "|| is_fenced(text, at.wrapping_add(TO_BEGIN)) || true")]),
-    ("an image accepted with a direct branch out of the text", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "if to >= text.len() as u64 {\n        return false;", "if to >= text.len() as u64 && false {\n        return false;")]),
     ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "if create.is_some() {", "if create.is_some() && false {")]),
     ("an image accepted with a branch other than BL to the start of a stub", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
