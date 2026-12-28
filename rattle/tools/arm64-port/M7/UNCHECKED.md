@@ -87,6 +87,25 @@ The specializer's build side is `specialized`, which is in part, below. The othe
   a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
   because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.
 
+## Assumed of the processor and of thread start: only finitely much is before anything (endless runs, 28 December)
+
+`FinitelyBefore` in `arm64/order/lemmas/Stages.antt`, a premise of the theorems about endless runs with threads
+(`Forever.endless_none_is_bad`, `EndlessRun.endless_theorem`). It takes the place of `Graph.FinitelyMuch`, which it implies
+(`finitely_much`). A run that ends has it of itself (`finite_before`).
+
+- **It says:** for every event there is a bound on the numbers of all that are before it, in any chain of: an earlier event of the
+  same thread, the store that a load reads, and a step before a start that led to the thread, also through threads that did nothing.
+- **It is stronger than before.** `FinitelyMuch` follows a start from the thread that made it and no further back (`Rests`).
+- **Why:** a thread that jumped past the `DMB ISH` of a start can start a child that starts a grandchild with no access in between.
+  What the first thread did is then not before the grandchild's events in `FinitelyMuch`'s sense, though `Ob` orders it so
+  (`pthread_create_starts` takes `Descends`). Threads T1, T2, ... can each make a bad step, and before that load what a grandchild of
+  the next one stored, through such an idle child that the next one starts after its bad step. Every event then has finitely much
+  before it in the old sense, and no stage of the run that has a bad step has finitely many threads: the bad steps explain each
+  other without end. The run is by reading, not written out in AnTT.
+- **It is assumed.** True of every execution of a machine: all of those happened before the event, in time. Nothing proves it from
+  Arm's model. It speaks of the graph and its starts alone, not of barriers or of our code.
+- **Met by** a run that goes on for ever in which a thread starts a thread (`spins_before` in `order/lemmas/Endless.antt`).
+
 ## Assumed of the processor, too much until 28 December: a dependency by the other half of STP
 
 `HasWordsDependencies` (`arm64/order/lemmas/ByWords.antt`) and `HasDependencies` (`Followed.antt`) ask the graph for a dependency wherever
