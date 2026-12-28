@@ -26,7 +26,7 @@
 --    where the new thread starts, isn't protected (`unshut_entry`);
 -- 7. behind a barred call of one of the first three, and behind its `DMB ISH`, and at `begin` where there's a create, a
 --    `CASAL` has `DMB ISHLD` after it (`answered_ok`). Only those places are asked, since data can look like a `CASAL`;
--- 8. the word before a recipe is one that nothing runs on from (`before_ok`);
+-- 8. the word before a recipe is one that nothing runs on from, or one that is no instruction (`before_ok`);
 -- 9. no veneer starts here (`is_veneer`): the form by which the linker jumps further than a `B` reaches, through
 --    `BR X0` to an address that it works out. The writer takes no text that large, so there is none.
 --
@@ -160,6 +160,10 @@ abbrev pub in_recipe : (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
 in_recipe [] _ = false
 in_recipe (range ∷ rest) at = in_range range at || in_recipe rest at
 
+-- What the check keeps of the recipes to answer fast: a mark at every byte of one, and at no other place.
+abbrev pub IsMarked : (marks : List Bool) → (recipes : List (ℕ × ℕ)) → Type 0
+IsMarked marks recipes = (at : ℕ) → get_or marks at false ≡ in_recipe recipes at
+
 abbrev pub is_protected : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
 is_protected text stubs recipes at =
     in_run stubs at || in_stubs stubs at || is_barred text stubs at || is_before_create text stubs at
@@ -201,10 +205,11 @@ abbrev pub branch_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ))
 branch_ok text stubs recipes at =
     let to = target_of (word_of text at) at in
     not (goes (word_of text at))
-      || not (is_protected text stubs recipes to)
-      || (is_stub_start stubs to && is_barred text stubs at)
-      || (is_bl (word_of text at) && is_slot stubs to && not (is_stub_start stubs to))
-      || (leb 12 at && is_slot stubs (at - 12) && eqb to (plus at 8))
+      || (ltb to (length text)
+        && (not (is_protected text stubs recipes to)
+          || (is_stub_start stubs to && is_barred text stubs at)
+          || (is_bl (word_of text at) && is_slot stubs to && not (is_stub_start stubs to))
+          || (leb 12 at && is_slot stubs (at - 12) && eqb to (plus at 8))))
 
 abbrev pub after_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 after_ok text stubs at =
@@ -256,25 +261,49 @@ stub_ok text stub =
       && eqb (word_of text (plus stub 24)) 0x8B110210 && eqb (word_of text (plus stub 28)) 0xF8400210
       && eqb (word_of text (plus stub 32)) 0xD61F0200
 
--- Nothing runs on from the word at `at` into a recipe.
-abbrev pub before_ok : (text : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
-before_ok text recipes at = not (in_recipe recipes (plus at 4)) || falls_nowhere (word_of text at)
+-- A word that is no instruction, for Arm and in the model: below 0x04000000 (`UDF #0` among them; bits 31..26 zero) or
+-- from 0xFE000000 on (bits 31..25 all ones). Arm's encoding leaves both ranges unallocated, so a processor traps there. A far
+-- form ends with a word of distance, which may stand right before a recipe: one forward by less than 64 MiB or back by at
+-- most 32 MiB is in these ranges, and one further away is refused there.
+--
+-- Of the model, a theorem about a run needs: (w : ℕ) → w < 2 ^ 32 → (w < 0x04000000 ⊎ 0xFE000000 ≤ w) → decode w ≡ none.
+abbrev pub is_no_instruction : (word : ℕ) → Bool
+is_no_instruction word = ltb word 0x04000000 || leb 0xFE000000 word
 
--- Whether a veneer starts at `at`, by its first words: the address of a place as `LoadAddress Rax` takes it (the word
--- after these four is a distance), and then `Rorx Rax 31`. The rest, `LeaWide Rax`, `Rorx Rax 33` and `BR X0`, isn't
--- looked at.
-abbrev pub is_veneer : (text : List ℕ) → (at : ℕ) → Bool
-is_veneer text at =
+-- Nothing runs on from the word at `at` into a recipe: the word there leaves, is padding, or is no instruction.
+abbrev pub before_ok : (text : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+before_ok text recipes at =
+    not (in_recipe recipes (plus at 4)) || falls_nowhere (word_of text at) || is_no_instruction (word_of text at)
+
+-- Whether an address that isn't a branch's may be `at`: not a protected place, or a byte of a recipe, whose address
+-- code takes to read it.
+abbrev pub may_be_taken : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+may_be_taken text stubs recipes at = not (is_protected text stubs recipes at) || in_recipe recipes at
+
+-- Whether an address load starts at `at`, of any register (`arm64`'s `relative_words (LoadAddress r)`): these four
+-- words, and then the distance from the word behind it.
+abbrev pub is_address_load : (text : List ℕ) → (at : ℕ) → Bool
+is_address_load text at =
     eqb (word_of text at) 0x100000B0 && eqb (word_of text (plus at 4)) 0x98000071
-      && eqb (word_of text (plus at 8)) 0x8B110200 && eqb (word_of text (plus at 12)) 0x14000002
-      && eqb (word_of text (plus at 20)) 0xD28003F1 && eqb (word_of text (plus at 24)) 0x9AD12C00
+      && eqb (bit_and (word_of text (plus at 8)) 0xFFFFFFE0) 0x8B110200 && eqb (word_of text (plus at 12)) 0x14000002
+
+-- The address that code takes of a place is no protected one, but in a recipe.
+abbrev pub address_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+address_ok text stubs recipes at =
+    not (is_address_load text at)
+      || may_be_taken text stubs recipes (plus (plus at 20) (signed (word_of text (plus at 16))))
+
+-- Whether the far form of an address load starts at `at`, by its first words, a veneer among them: an address load and
+-- then `MOVZ X17, #31`, with which `Rorx r 31` begins. The rest isn't looked at.
+abbrev pub is_veneer : (text : List ℕ) → (at : ℕ) → Bool
+is_veneer text at = is_address_load text at && eqb (word_of text (plus at 20)) 0xD28003F1
 
 -- What a word outside the recipes is asked.
 abbrev pub word_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
 word_ok text stubs recipes at =
     branch_ok text stubs recipes at && after_ok text stubs at && next_ok text stubs recipes at
       && far_ok text stubs recipes at && create_ok text stubs recipes at && answered_ok text stubs at
-      && before_ok text recipes at && not (is_veneer text at)
+      && before_ok text recipes at && address_ok text stubs recipes at && not (is_veneer text at)
 
 -- What `check` says where it says yes.
 pub record IsGuarded (text stubs : List ℕ) (recipes : List (ℕ × ℕ)) : Type 0 where
@@ -349,11 +378,6 @@ recipes_in layout object = flat_map (recipe_of layout) object.definitions
 abbrev pub recipes_of : (layout : Layout) → List Object → List (ℕ × ℕ)
 recipes_of layout objects = flat_map (recipes_in layout) objects
 
--- Whether an address that isn't a branch's may be `at`: not a protected place, or a byte of a recipe, whose address
--- code takes to read it.
-abbrev pub may_be_taken : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
-may_be_taken text stubs recipes at = not (is_protected text stubs recipes at) || in_recipe recipes at
-
 -- A reference that isn't a `BL` or a `B` resolves to no protected place, but in a recipe.
 abbrev pub reference_ok :
     (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (layout : Layout) → Relocation Symbol → Bool
@@ -366,12 +390,13 @@ abbrev pub pointer_ok :
 pointer_ok text stubs recipes layout p =
     may_be_taken text stubs recipes (plus (place_of layout p.target) p.addend)
 
--- A definition that isn't one of the four stubs or a recipe begins at no protected place. A routine of the runtime
--- isn't empty, so its first word is its own.
+-- A definition that isn't one of the four stubs or a recipe begins at no protected place; one at a slot of the stubs
+-- may, but isn't empty. A routine of the runtime isn't empty, so its first word is its own.
 abbrev pub definition_ok :
     (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (layout : Layout) → (calls : List Symbol) → Definition → Bool
 definition_ok text stubs recipes layout calls definition =
-    (is_call calls (symbol_of definition) || is_slot stubs (place_of layout (symbol_of definition))
+    (is_call calls (symbol_of definition)
+      || (is_slot stubs (place_of layout (symbol_of definition)) && ltb 0 (size_of definition.contents))
       || is_recipe (symbol_of definition)
       || not (is_protected text stubs recipes (place_of layout (symbol_of definition))))
     && (not (is_runtime (symbol_of definition)) || ltb 0 (size_of definition.contents))
