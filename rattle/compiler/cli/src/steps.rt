@@ -531,6 +531,50 @@ fn write_mach_image(
     Ok(None)
 }
 
+/// The executable of a verified program that calls declared C functions, whose names `declared` gives. Only the
+/// writer with a theorem writes it, and every name it imports has to be in this Mac's libSystem. Says nothing of the
+/// theorem about the program's run: the caller does, after this.
+#[unconfined]
+pub fn write_declared_mach_program(
+    arguments: &Arguments<'_>,
+    objects: Vec<Object>,
+    declared: &[&str],
+    pool: &Pool,
+) -> Result<(), String> {
+    if !arguments.writes_executable || !arguments.native_objects.is_empty() || arguments.entry.is_some() {
+        return Err(String::from(
+            "error: a proved build with declared C functions writes only an executable, with no other object or entry",
+        ));
+    }
+    refuse_runtime_names(objects.as_slice())?;
+    let made = match image::image(objects, arguments.crate_name.as_bytes(), pool) {
+        Ok(made) => made,
+        Err(needed) => {
+            return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
+        }
+    };
+    let image::Made { objects, names, file: written } = made;
+    if !image::is_stubbed(declared, names.as_slice()) {
+        return Err(String::from(
+            "error: with declared C functions, a proved build covers at most 512 functions of libSystem, the runtime's among them",
+        ));
+    }
+    let mut wanted = Vec::with_capacity(names.len());
+    for name in names.iter() {
+        wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
+    }
+    check_imports(wanted.as_slice())?;
+    let file = match written {
+        Ok(file) => file,
+        Err(error) => {
+            return Err(format!("error: can't write the executable: {}", image_reason(arguments, &error)));
+        }
+    };
+    // As in `interface`.
+    std::mem::forget(objects);
+    disk::write_executable(arguments.output, &file)
+}
+
 fn image_reason(arguments: &Arguments<'_>, error: &macho_image::Error) -> String {
     match error {
         macho_image::Error::Link(error) => messages::link_error(error, &format!("{}::main", arguments.crate_name)),

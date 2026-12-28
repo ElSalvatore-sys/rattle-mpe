@@ -4,7 +4,7 @@
 #
 # declared-refused.sh OUT [OPTION...]: the declared C functions that a proved build for aarch64-macos refuses,
 # one program per refusal. OPTIONs go to rattle-prove (such as --rattle and --cache). OUT gets the programs.
-# A name that libSystem lacks is refused at the link, which these don't reach.
+# The last program is built and run.
 
 out=$1
 shift
@@ -37,6 +37,16 @@ check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -
 # The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
 # function, and `codegen::check_only_called` is never reached with one.
 check pointer 'a pointer to a C function has no contract' 'safe fn getgid() -> u32;' 'let _f: extern "C" fn() -> u32 = getgid; println!("{}", getgid() < 100);'
-# Not a refusal of the function: the build of the adapters isn't here yet.
-check covered "macOS calls covered by the theorem: no: this compiler can't write the program yet" 'safe fn getgid() -> u32;' 'println!("{}", getgid() < 100);'
+check missing 'no_such_function_xyz' 'safe fn no_such_function_xyz() -> u32;' 'println!("{}", no_such_function_xyz() < 100);'
+
+# Not a refusal: the program that is built, run, and said to be covered.
+printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getgid() -> u32;\n}\n\nfn main() {\n    println!("{}", getgid() < 4294967295);\n}\n' > "$out/covered.rt"
+if "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/covered" "main=$out/covered.rt,std" > "$out/covered.log" 2>&1 &&
+  grep -qF 'covered by the theorem: yes (mac_declared_program_follows)' "$out/covered.log" &&
+  grep -qF 'declared C functions: `getgid`' "$out/covered.log" && [ "$("$out/covered")" = true ]; then
+  echo "ok covered"
+else
+  echo "FAILED covered: see $out/covered.log"
+  failed=1
+fi
 exit $failed

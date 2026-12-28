@@ -1,12 +1,19 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! The declared C functions that a proved build for aarch64-macos can't have, each with its reason. It runs
-//! after the verdict with axioms, which has a contract of each.
+//! The proved build for aarch64-macos of a program that calls declared C functions: what it refuses, each with its
+//! reason, and the executable. It runs after the verdict with axioms, which has a contract of each.
 
+use crate::ids::Ids;
+use crate::proved::worded;
 use base::{ItemId, Name};
+use cli::arguments::{Arguments, Level};
+use cli::{disk, steps};
+use codegen::NoBackend;
 use foreign::Role;
+use mac_objects::CFunction;
 use mir::{IntTy, Ty};
+use pool::Pool;
 use prover::{ConditionalVerdict, Import};
 use runtime::macos_arm64::stubs;
 
@@ -33,6 +40,62 @@ pub fn check(verdict: &ConditionalVerdict) -> Result<(), String> {
     }
 }
 
+/// The executable of a program whose verdict with axioms `check` has passed, by the baseline, with an adapter for each
+/// declared C function. Then says whether `mac_declared_program_follows` takes it.
+#[never_panics]
+#[unconfined]
+pub fn write_program(arguments: &Arguments<'_>, verdict: &ConditionalVerdict, ids: Ids, pool: &Pool) -> Result<(), String> {
+    if let Level::O3 = arguments.level() {
+        return Err(String::from("error: a proved build with declared C functions has no -O3 yet"));
+    }
+    let imports = verdict.imports();
+    let mut parameters: Vec<Vec<Ty>> = Vec::with_capacity(imports.len());
+    for import in imports {
+        let mut list = import.function().item().get().parameters;
+        let mut types = Vec::new();
+        while let Some(it) = list.next() {
+            types.push(it);
+        }
+        parameters.push(types);
+    }
+    let mut declared = Vec::with_capacity(imports.len());
+    let mut symbols = Vec::with_capacity(imports.len());
+    for (import, types) in imports.iter().zip(&parameters) {
+        let symbol = import.symbol().as_str();
+        symbols.push(symbol);
+        declared.push(CFunction {
+            id: import.function().id(),
+            symbol,
+            parameters: types.as_slice(),
+            result: import.function().item().get().result,
+        });
+    }
+    // The last unit has the imports' own functions, which the adapters take the place of.
+    let crates = verdict.crates();
+    let Some((_, program)) = crates.split_last() else {
+        return Err(String::from("error: internal: the verdict has no program"));
+    };
+    let mut covered = Ok(());
+    let mut none: Vec<NoBackend> = Vec::new();
+    let objects = mac_objects::mac_declared_objects(
+        program,
+        verdict.main(),
+        verdict.limits(),
+        arguments.runtime(),
+        declared.as_slice(),
+        &mut none,
+        &mut covered,
+        pool,
+    );
+    ids.with_own()?;
+    steps::write_declared_mach_program(arguments, worded(arguments, objects)?, symbols.as_slice(), pool)?;
+    let line = match &covered {
+        Ok(()) => covered_line(imports, Ok(())),
+        Err(why) => covered_line(imports, Err(&String::from_utf8_lossy(why))),
+    };
+    disk::note(&line)
+}
+
 /// What a build says of the theorem about its program's run. `covered` is what the builder of the objects says, and
 /// a "yes" lists the declared C functions, of whose behavior the theorem has nothing but what is assumed of them.
 #[never_panics]
@@ -41,6 +104,7 @@ pub fn covered_line(imports: &[Import], covered: Result<(), &str>) -> String {
     if let Err(why) = covered {
         line.push_str("no: ");
         line.push_str(why);
+        line.push_str("; macho_image, the writer with a theorem, wrote the executable");
         return line;
     }
     line.push_str("yes (mac_declared_program_follows), relying on what is assumed of the declared C functions");
@@ -51,6 +115,7 @@ pub fn covered_line(imports: &[Import], covered: Result<(), &str>) -> String {
         line.push('`');
         separator = ", `";
     }
+    line.push_str("; macho_image, the writer with a theorem, wrote the executable");
     line
 }
 
