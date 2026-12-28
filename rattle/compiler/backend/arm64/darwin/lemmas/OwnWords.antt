@@ -12,6 +12,10 @@ from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Writing use file_of
 use Rattle.arm64_darwin.specs.Lemmas.MacProtected
 use Rattle.arm64_darwin.specs.Lemmas.StartReturns
+from RattleLemmas.Proofs.Bits.Masks use bit_and_field
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use branch_adds, branch_word, leads_there
+from Arm64.RicherRuns use extended
+from Rattle.object.specs.Code use long_distance
 from Rattle.arm64_darwin.specs.Lemmas.FromFile use is_in_process
 from Rattle.arm64_darwin.specs.Lemmas.MacGuarded use protected_places
 from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
@@ -35,6 +39,11 @@ from std.Bool use Bool, false, true, cond, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+bl_of : (imm : ℕ) → imm < 2 ^ 26 → Guarded.is_bl (0x94000000 + imm) ≡ true
+bl_of imm small =
+    (eqb-eq-true_iff _ _).1
+      (bit_and_field (0x94000000 + imm) 6 26 ∙ omega only (small))
 
 -- A word that isn't all in the text is read as 0, which is no `BL`.
 pub read_inside : (text : List ℕ) → (at : ℕ) → length text < 2 ^ 47
@@ -106,6 +115,64 @@ mod _ {objects written : List Object} {rest : List (RefValue Bytes-Name)} {file 
 
   text_is_small : text_start + text_size < 2 ^ 47
   text_is_small = MacProtected.text_is_small {objects = objects} linked_file loaded written_is none rest_name
+
+  -- The spawn routine's call of `pthread_create`, at word 69, after its `DMB ISH`: the `bo` of the image's record.
+  pub create_call : (spawn : ℕ) → spawn % 4 ≡ 0 → spawn + 356 ≤ text_size
+      → ((i : ℕ) → i < 4 → process.bytes (base + (text_start + (spawn + 272)) + i) ≡ 0xD5033BBF / 256 ^ i % 256)
+      → ((i : ℕ) → i < 4 → process.bytes (base + (text_start + (spawn + 276)) + i)
+          ≡ branch_word (text_start + (spawn + 276))
+              (MacProtected.stub_address {objects = objects} linked_file loaded written_is none rest_name 12)
+            % 2 ^ 32 / 256 ^ i % 256)
+      → Guarded.is_create_call text stubs (spawn + 276) ≡ true
+  create_call spawn aligned inside barrier call =
+      let bo = spawn + 276 in
+      let count : 13 ≤ length all_names =
+        MacProtected.has_names {objects = objects} linked_file loaded written_is none rest_name in
+      let there =
+        MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is none rest_name 12
+          (omega only (count)) in
+      let at = text_start + bo in
+      let to = MacProtected.stub_address {objects = objects} linked_file loaded written_is none rest_name 12 in
+      let page = starts_a_page layout.sizes Text in
+      let sixteen : (to - text_start) % 4 ≡ 0 =
+        StartReturns.stub_aligned {objects = objects} linked_file loaded written_is none rest_name checked 12
+          (omega only (count)) in
+      let imm = long_distance at to / 4 % 2 ^ 26 in
+      let w = branch_word at to % 2 ^ 32 in
+      let is_w : w ≡ 0x94000000 + imm = omega only (branch_adds (long_distance at to / 4)) in
+      let short : text_size ≤ 134217728 =
+        StartReturns.text_is_short {objects = objects} linked_file loaded written_is none rest_name checked in
+      let leads : (at + extended 28 64 (4 * imm)) % 2 ^ 64 ≡ to =
+        leads_there at to
+          (omega only (page, aligned), omega only (page, aligned, sixteen, there))
+          (omega only (inside, short, there, text_is_small), omega only (there, text_is_small))
+          (omega only (inside, short, there), omega only (inside, short, there)) in
+      let goes_to : Guarded.plus bo (Guarded.distance_of w 67108864) ≡ to - text_start =
+        ap (λ (v : ℕ). Guarded.plus bo (Guarded.distance_of v 67108864)) is_w
+        ∙ grind_qf only (leads, there, short, inside, text_is_small) in
+      let word_call : Guarded.word_of text bo ≡ w =
+        StartReturns.word_is {objects = objects} linked_file loaded written_is none rest_name checked bo w
+          (omega only (inside)) (omega only []) (λ i few.
+            let moved : base + (text_start + (bo + i)) ≡ base + (text_start + bo) + i = omega only [] in
+            ap process.bytes moved ∙ call i few) in
+      let word_barrier : Guarded.word_of text (bo - 4) ≡ 0xD5033BBF =
+        StartReturns.word_is {objects = objects} linked_file loaded written_is none rest_name checked (bo - 4)
+          0xD5033BBF (omega only (inside)) (omega only []) (λ i few.
+            let moved : base + (text_start + (bo - 4 + i)) ≡ base + (text_start + (spawn + 272)) + i =
+              omega only [] in
+            ap process.bytes moved ∙ barrier i few) in
+      let is_call : Guarded.is_bl (Guarded.word_of text bo) ≡ true =
+        ap Guarded.is_bl (word_call ∙ is_w)
+        ∙ bl_of imm (omega only []) in
+      let stub_is : get_or stubs 3 0 ≡ to - text_start =
+        MacProtected.place_is {objects = objects} linked_file loaded written_is none rest_name 12
+          (omega only (count)) in
+      let target : Guarded.plus bo (Guarded.distance_of (Guarded.word_of text bo) 67108864) ≡ get_or stubs 3 0 =
+        ap (λ (v : ℕ). Guarded.plus bo (Guarded.distance_of v 67108864)) word_call ∙ goes_to ∙ sym stub_is in
+      let start : Guarded.is_stub_start stubs
+            (Guarded.plus bo (Guarded.distance_of (Guarded.word_of text bo) 67108864)) ≡ true =
+        grind_qf only (target) in
+      grind_qf only (is_call, word_barrier, start, target)
 
   -- `fplace` is the function's place in the text, `spawn` the spawn routine's.
   pub unprotected : (i : ℕ) → i < length defs → section_of (get_or defs i none).contents ≡ Text
