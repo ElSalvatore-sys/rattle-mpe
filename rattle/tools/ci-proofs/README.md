@@ -10,7 +10,8 @@ It is started by hand, from the Actions page or with
     gh workflow run ci-proofs.yml --ref BRANCH -f commit=SHA -f parts=all
 
 The commit has to have this folder and be on that branch. Without one, it is the branch's head. **Before a release, add
-`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main.
+`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main. Also before a release, run `prover_test`, the theorem of the
+prover, which the usual run doesn't have (`parts=x86-all` does).
 
 ## What does the checking
 
@@ -165,8 +166,10 @@ AnTT's and the image's keys are parts of that list, and for those only the compa
 A run from nothing fails if the same key gives other bytes. For that, `build.sh` sets `SOURCE_DATE_EPOCH`: a crate of `antt-core` in C had the time of the build in it.
 
 **Proof steps.** A ground or theorem job notes the key of each accepted step, as `rattle-store` makes it, with the sums of what the step wrote.
-The key covers the compiler, which has AnTT in it, the options, the logic, the interfaces and contracts, and the crate's own files. The next run looks at the newest one with
-the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
+The key covers the compiler, which has AnTT in it, the options, the logic, the interfaces and contracts, and the crate's own files. The next run looks at the newest finished
+job with the same compiler and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. A job that failed gives
+nothing. A step is found by its crate and taken by its key, not by the job's name: a job that shares crates with others (`x86-shared` and `x86-long`
+count as one kind) also reads the jobs of its kind that recent runs had, so a new cut of the jobs costs nothing. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
 - the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`). The wrong variants are
@@ -182,10 +185,12 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
 
 - a version number, the runner image's name and version, the sums of `rattle`, `antt` and `antt-core`, and the `RATTLE_` and `ANTT_` variables,
 - the code that runs and judges it: `refused.py`, `parts.py`, `layers.py`, `rows.py`, `rattle-store.py`, `one_step.py`, and of `ci_proofs.py`
-  and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables,
+  and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables. Of `ci_proofs.py`
+  what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again. What judges a row,
+  makes its copy and unpacks its ground stays in,
 - the row: its edits, what is expected, and its kind,
 - every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
-  project, the other tools, `statements.tsv`), and the files of crates that none of the row's commands names, not even as one below. The
+  project, the other tools, `statements.tsv`, `times.json`), and the files of crates that none of the row's commands names, not even as one below. The
   scripts count by their code, as above. Nothing lists what a row reads, so a file that nobody thought of is in the key.
 
 What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
@@ -428,6 +433,7 @@ proof. It sees that
 - [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
   theorem in the lists of the three scripts on ARM64. A name that no longer belongs there is a fault too.
 
-They can't see that a row is out of date. Its hash is of the statement as AnTT has elaborated it, so only the terms can tell, and
-`recheck` is the first job that compares them. If a change touches what a crate promises, or a definition that its statement
-rests on, expect a row to change. Read the new statement before its hash goes into the list.
+They can't see that a row is out of date. Its hashes are of the statement as AnTT has elaborated it and of the definitions that
+it unfolds, so only the terms can tell, and `recheck` is the first job that compares them. If a change touches what a crate
+promises, or a definition that its statement rests on, expect a row to change. Read the new statement, or the definition that
+`recheck.py` names, before the hash goes into the list (`--write --moved`).

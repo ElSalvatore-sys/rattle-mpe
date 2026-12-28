@@ -74,7 +74,7 @@ mac_optimized {B}build/mac/optimized core layout recipes mir_library codegen x64
 specialized {P}quick-specialize/executable core layout recipes codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std
 specializing {B}build/specializing core layout tables recipes lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std
 mac_quick {B}build/mac/quick core codegen mac_objects specializing specialized specializer fallback object runtime base goal_lemmas limits pool std
-mac_followed {B}build/mac/followed core arm64_darwin mac_optimized mac_objects codegen link inlined object mir std
+mac_followed {B}build/mac/followed core arm64_darwin mac_optimized mac_quick specializing mac_objects codegen link inlined object mir std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
@@ -95,7 +95,10 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
          "flat_sweeping": ["specs.Lemmas.Theorem.shortens"],
          "mac_followed": ["specs.Lemmas.Follows.mac_optimized_program_follows",
                           "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
-                          "specs.Lemmas.Together.optimized_holds_together"]}
+                          "specs.Lemmas.Together.optimized_holds_together",
+                          "specs.Lemmas.Quick.mac_quick_program_follows",
+                          "specs.Lemmas.Quick.mac_quick_fair_program_follows",
+                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -235,6 +238,25 @@ WRONG += [
     ("a file without the objects of the optimized program", FOLLOWED,
      "(written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))",
      "(written_is : definitions_of written ≡ stubs_from 0 (runtime_names ++ rest))", "Follows"),
+]
+
+
+# About the theorem of a quick build (`mac_quick_program_follows`). The build's "covered" is of the source, so two of
+# them leave out its check, and two what carries it over to the program that the objects hold.
+QUICK = "compiler/backend/build/mac/followed/lemmas/Quick.antt"
+WRONG += [
+    ("a quick build that says covered and checks no call", "compiler/backend/build/mac/quick/src/lib.rt",
+     "mac_objects::covered_for(crates, config, covered);", "*covered = Ok(());", "Answers"),
+    ("a check of the source that reads no call", "compiler/backend/build/mac/src/lib.rt",
+     """*covered = check_covered(crates, COVERED);
+    note_input(crates, covered);""", """*covered = Ok(());
+    note_input(crates, covered);""", "mac_objects/Answers"),
+    ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
+     """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
+                written_is_safe operation one reached)""", "reached", "Quick"),
+    ("a quick build's program taken to be safe because the source is, though nothing carries that over", QUICK,
+     """((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
+      written_is_safe""", "written_is_safe", "Quick"),
 ]
 
 

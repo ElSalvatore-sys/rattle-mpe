@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The adapter of a declared C function in the proved build: integers of up to 64 bits and `bool`, at most eight
+//! parameters, one result. Ordinary builds write theirs with `adapters::pushed::call`; for these signatures the words
+//! are the same (`tests/rattle-mac/declared-words.py`). A signature of any other shape is refused, also `usize` and
+//! `isize`, which are types of their own in the logic.
+
+ghost {
+    from Rattle.mac_objects.specs.Declared use
+        Calling, Entering, IsAdapterOf, call_c_code, Keeps, Leaving, Loads, Passes, Saving, onto
+};
+ghost { from Rattle.assembler.specs.Assembler use Appends, Nothing };
+ghost { from Rattle.assembler.specs.Labels use Settles };
+ghost { from std.Bool use true };
+ghost { from RattleLemmas.Options use IfSome };
+
+use assembler::AluOp::{Add, And, Cmp};
+use assembler::Instruction::{Alu, FromXmm, Load, Mov, MovAbs, Ret, SignExtend, Store};
+use assembler::Register::{R8, R9, R10, R11, R15, Rax, Rcx, Rdi, Rdx, Rsi, Rsp};
+use assembler::RelativeOp::{Call, JumpIf, LoadAddress};
+use assembler::Source::{Imm, Mem, Reg};
+use assembler::Width::{Bits8, Bits16, Bits32, Bits64};
+use assembler::{Address, Assembler, Condition, Precision, Xmm};
+use base::ItemId;
+use mir::{IntTy, Ty};
+use object::{Code, Runtime, Symbol};
+
+/// A declared C function: the id that the MIR calls, the name that the system's linker knows it by, without C's
+/// underscore, and its signature.
+#[derive(Clone, Copy)]
+pub struct CFunction<'a> {
+    pub id: ItemId,
+    pub symbol: &'a str,
+    pub parameters: &'a [Ty],
+    pub result: Ty,
+}
+
+/// The check of the stack's limit and the frame, as `open_frame` of the other adapters has it.
+fn enter(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new (onto Entering Nothing) }
+    ensures labels { Settles asm.old asm.new }
+{
+    asm.emit(MovAbs(Rax, 472u64.wrapping_neg()));
+    asm.emit(Alu(Add, Rax, Reg(Rsp)));
+    asm.emit(Alu(Cmp, Rax, Reg(R15)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+    asm.emit(Alu(Add, Rax, Imm(112)));
+    asm.emit(Mov(Rsp, Reg(Rax)));
+}
+
+/// Every argument register, `rax` before it carries the floats, and `r11`.
+fn save(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new (onto Saving Nothing) }
+    ensures labels { Settles asm.old asm.new }
+{
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 240 }, Rdi));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 248 }, Rsi));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 256 }, Rdx));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 264 }, Rcx));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 272 }, R8));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 280 }, R9));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm0));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 288 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm1));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 296 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm2));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 304 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm3));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 312 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm4));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 320 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm5));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 328 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm6));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 336 }, Rax));
+    asm.emit(FromXmm(Precision::Double, Rax, Xmm::Xmm7));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 344 }, Rax));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 352 }, R11));
+}
+
+/// The value of this type from this place of the frame into `rax`, extended to 64 bits as its type asks. `false`,
+/// with nothing emitted, for a type that isn't an integer of up to 64 bits or `bool`.
+fn load(asm: &mut Assembler, ty: Ty, from: Address) -> bool
+    ensures loads { result ≡ true → Loads ty from asm.old asm.new }
+{
+    match ty {
+        Ty::Bool => {
+            asm.emit(Load(Rax, Bits8, from));
+            asm.emit(Alu(And, Rax, Imm(1)));
+        }
+        Ty::Int(IntTy::U8) => asm.emit(Load(Rax, Bits8, from)),
+        Ty::Int(IntTy::I8) => {
+            asm.emit(Load(Rax, Bits8, from));
+            asm.emit(SignExtend(Rax, Bits8));
+        }
+        Ty::Int(IntTy::U16) => asm.emit(Load(Rax, Bits16, from)),
+        Ty::Int(IntTy::I16) => {
+            asm.emit(Load(Rax, Bits16, from));
+            asm.emit(SignExtend(Rax, Bits16));
+        }
+        Ty::Int(IntTy::U32) => asm.emit(Load(Rax, Bits32, from)),
+        Ty::Int(IntTy::I32) => {
+            asm.emit(Load(Rax, Bits32, from));
+            asm.emit(SignExtend(Rax, Bits32));
+        }
+        Ty::Int(IntTy::U64) | Ty::Int(IntTy::I64) => {
+            asm.emit(Load(Rax, Bits64, from));
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// C's answer, of the result's own width, from the block to the frame's result.
+fn keep(asm: &mut Assembler, ty: Ty) -> bool
+    ensures keeps { result ≡ true → Keeps ty asm.old asm.new }
+{
+    let width = match ty {
+        Ty::Bool | Ty::Int(IntTy::U8) | Ty::Int(IntTy::I8) => Bits8,
+        Ty::Int(IntTy::U16) | Ty::Int(IntTy::I16) => Bits16,
+        Ty::Int(IntTy::U32) | Ty::Int(IntTy::I32) => Bits32,
+        Ty::Int(IntTy::U64) | Ty::Int(IntTy::I64) => Bits64,
+        _ => return false,
+    };
+    asm.emit(Load(Rcx, width, Address { base: Rsp, offset: 0 }));
+    asm.emit(Store(width, Address { base: Rsp, offset: 224 }, Rcx));
+    true
+}
+
+/// Argument `index` and those after it go to C's words in the block. The first six are among the saved registers,
+/// the rest on the caller's stack.
+fn pass(asm: &mut Assembler, parameters: &[Ty], index: u32) -> bool
+    requires few { index ≤ 8 }
+    requires fewer { index + length parameters.now ≤ 8 }
+    ensures passes { result ≡ true → Passes index parameters.now asm.old asm.new }
+{
+    match parameters {
+        [] => true,
+        [first, rest @ ..] => {
+            let offset = if index < 6 { 240 + 8 * index as i32 } else { 368 + 8 * (index - 6) as i32 };
+            if !load(asm, *first, Address { base: Rsp, offset }) {
+                return false;
+            }
+            asm.emit(Store(Bits64, Address { base: Rsp, offset: 8 * index as i32 }, Rax));
+            pass(asm, rest, index + 1)
+        }
+    }
+}
+
+/// The block's last words, and the call of the routine that calls C.
+fn call_through(asm: &mut Assembler, call_c: ItemId, stub: ItemId)
+    ensures appends { Appends asm.old asm.new (onto (Calling call_c stub) Nothing) }
+    ensures labels { Settles asm.old asm.new }
+{
+    asm.refer(LoadAddress(Rax), Symbol::Function(stub));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 72 }, Rax));
+    asm.emit(Mov(Rax, Imm(0)));
+    asm.emit(Store(Bits64, Address { base: Rsp, offset: 80 }, Rax));
+    asm.emit(Mov(R10, Reg(Rsp)));
+    asm.refer(Call, Symbol::Function(call_c));
+}
+
+fn leave(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new (onto Leaving Nothing) }
+    ensures labels { Settles asm.old asm.new }
+{
+    asm.emit(Alu(Add, Rsp, Imm(360)));
+    asm.emit(Ret);
+}
+
+/// The adapter that Rattle calls for a declared C function, which calls it by way of `call_c` and `stub`.
+pub fn declared_adapter(parameters: &[Ty], returns: Ty, call_c: ItemId, stub: ItemId) -> Option<Code>
+    ensures writes { IfSome result λ code. IsAdapterOf code parameters.now returns call_c stub }
+{
+    if parameters.len() > 8 {
+        return None;
+    }
+    let mut asm = Assembler::new();
+    enter(&mut asm);
+    save(&mut asm);
+    if !pass(&mut asm, parameters, 0) {
+        return None;
+    }
+    call_through(&mut asm, call_c, stub);
+    if !keep(&mut asm, returns) || !load(&mut asm, returns, Address { base: Rsp, offset: 224 }) {
+        return None;
+    }
+    leave(&mut asm);
+    asm.finish().ok()
+}
+
+/// `_call_c` of the proved build, which every adapter here calls: it refers to nothing.
+pub fn declared_call_c() -> Code
+    ensures is_call { result ≡ call_c_code }
+{
+    Code::new(
+        vec![
+            0x84u8, 0x80, 0x01, 0xD1, 0x9D, 0x78, 0x00, 0xA9, 0x83, 0x14, 0x01, 0xA9,
+            0x8C, 0x34, 0x02, 0xA9, 0x8E, 0x3C, 0x03, 0xA9, 0x93, 0x50, 0x04, 0xA9,
+            0x95, 0x58, 0x05, 0xA9, 0xFD, 0x03, 0x04, 0xAA, 0xF3, 0x03, 0x0A, 0xAA,
+            0x60, 0x06, 0x43, 0xAD, 0x62, 0x0E, 0x44, 0xAD, 0x64, 0x16, 0x45, 0xAD,
+            0x66, 0x1E, 0x46, 0xAD, 0x68, 0x22, 0x40, 0xF9, 0x70, 0x26, 0x40, 0xF9,
+            0x60, 0x06, 0x40, 0xA9, 0x62, 0x0E, 0x41, 0xA9, 0x64, 0x16, 0x42, 0xA9,
+            0x66, 0x1E, 0x43, 0xA9, 0x00, 0x02, 0x3F, 0xD6, 0x60, 0x06, 0x00, 0xA9,
+            0x60, 0x06, 0x03, 0xAD, 0x62, 0x0E, 0x04, 0xAD, 0xE4, 0x03, 0x1D, 0xAA,
+            0x83, 0x14, 0x41, 0xA9, 0x8C, 0x34, 0x42, 0xA9, 0x8E, 0x3C, 0x43, 0xA9,
+            0x93, 0x50, 0x44, 0xA9, 0x95, 0x58, 0x45, 0xA9, 0x9D, 0x78, 0x40, 0xA9,
+            0x84, 0x80, 0x01, 0x91, 0x90, 0x84, 0x40, 0xF8, 0x00, 0x02, 0x5F, 0xD6,
+        ],
+        Vec::new(),
+    )
+}

@@ -16,18 +16,20 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use
+    Begun, Descends, directly, through, unstarted, begun_by,
     Apart, Before, Graph, In, IsAllowed, IsFormed, Kind, Loads, Misses, Overwrites, Pair, ReadsFrom, Stores, acquire_load, fence,
     initial, load_fence, plain_load, plain_store, release_store, swap_load, swap_store, up_to
 from Arm64.Execute use Access, access_of, reads, writes
 use Arm64.Execute
 from Rattle.arm64_order.specs.Lemmas.Blocks use block_start, place, place_at, place_is, starts_rise
 from Rattle.arm64_order.specs.Lemmas.Calls use
-    MapStep, Op, PageStep, Sizes, accesses_of, answer, asked, asks_pages, carries_out, chip, clears, closes, creates, fills,
+    MapStep, Op, PageStep, Sizes, accesses_of, answer, asked, asks_pages, carries_out, chip, clears, closes, creates, fills, answers,
     gives, macos, mapping, only_returns, op_of, page_access, pages, sends, silently, sized, spoils, table_at, table_size, to_create,
     takes, tells, tells_start, zeroes_pages
 from Rattle.arm64_order.specs.Lemmas.Fenced use IsCompiled, is_fenced_after as fenced_after, is_fenced_before as fenced_before
 from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall
 from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
+from Rattle.arm64_order.specs.Lemmas.OfRun use reached_starts
 from Rattle.arm64_order.specs.Lemmas.Touched use Spares, leaves_the_rest
 from Rattle.arm64_order.specs.Lemmas.InTurn use IsInTurn, allowed_in_turn
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, got, is_update, load_kind, may_store, store_kind
@@ -180,6 +182,67 @@ not_main word_at s k it = go (eqb (word_at s.pc) to_create && eqb (answer s 0 % 
           ∙ ap (λ c. cond c none (some (answer s 71))) other in
         let same : answer s 71 ≡ k = grind only (sym is ∙ it) in
         grind_qf only (same, other, none_)
+
+pub cond_yes : {A : Type 0} {c : Bool} (a b : A) → c ≡ true → cond c a b ≡ a
+cond_yes a b is = ap (λ c. cond c a b) is
+
+pub cond_no : {A : Type 0} {c : Bool} (a b : A) → c ≡ false → cond c a b ≡ b
+cond_no a b is = ap (λ c. cond c a b) is
+
+-- A step that loads and stores nothing leaves the bytes as they were.
+pub loads_keep : (op : Option Op) (s : Registers) (bytes : ℕ → ℕ) (a : ℕ)
+    → does_load (does op s) ≡ true → is_store (does op s) ≡ false → (after op s bytes).bytes a ≡ bytes a
+loads_keep none _ _ _ _ _ = refl
+loads_keep (some k) s bytes a loads_ none_ = kept k (reads_only k (accesses_of k s) loads_ none_)
+  where
+    reads_only : (i : Op) (acc : Option Access) → does_load (in_kind i acc) ≡ true → is_store (in_kind i acc) ≡ false
+        → ReadsAcc acc
+    reads_only _ none wrong _ = absurd (grind only wrong)
+    reads_only _ (some (reads _ _)) _ _ = tt
+    reads_only _ (some (writes _ _)) wrong _ = absurd (grind only wrong)
+    reads_only i (some (Execute.updates address size)) _ wrong = go (is_kernels i) refl
+      where
+        go : (c : Bool) → is_kernels i ≡ c → ⊥
+        go true is =
+            absurd (grind only (subst (λ d. is_store d ≡ false)
+              (cond_yes (remakes address size) (Rattle.arm64_order.specs.Lemmas.Stepped.updates address size) is) wrong))
+        go false is =
+            absurd (grind only (subst (λ d. is_store d ≡ false)
+              (cond_no (remakes address size) (Rattle.arm64_order.specs.Lemmas.Stepped.updates address size) is) wrong))
+
+    spared : (acc : Option Access) → ReadsAcc acc → Spares acc a
+    spared (some (reads _ _)) _ = tt
+    spared none wrong = absurd wrong
+    spared (some (writes _ _)) wrong = absurd wrong
+    spared (some (Execute.updates _ _)) wrong = absurd wrong
+
+    unless_ : (c : Bool) (one two : Option Access) → (ReadsAcc one → ⊥) → (ReadsAcc two → ⊥) → ReadsAcc (cond c one two) → ⊥
+    unless_ true _ _ not_one _ it = not_one it
+    unless_ false _ _ _ not_two it = not_two it
+
+    never_ : (its : Sizes) (step : PageStep) (t : Registers) → ReadsAcc (page_access its step t) → ⊥
+    never_ its takes t it = unless_ (eqb (answer t 0) 0) none (some (Execute.updates (table_at its) (table_size its)))
+        (λ x. x) (λ x. x) it
+    never_ _ clears _ it = it
+    never_ _ spoils _ it = it
+    never_ its gives t it = unless_ (eqb (answer t 0) 0) (some (Execute.updates (table_at its) (table_size its))) none
+        (λ x. x) (λ x. x) it
+
+    kept : (i : Op) → ReadsAcc (accesses_of i s)
+        → (carries_out i (record { registers = s; bytes = bytes })).bytes a ≡ bytes a
+    kept (chip i) rd = leaves_the_rest i s bytes a (spared (access_of i s) rd)
+    kept sends _ = refl
+    kept only_returns _ = refl
+    kept creates _ = refl
+    kept (silently _) _ = refl
+    kept (answers _) _ = refl
+    kept tells rd = absurd rd
+    kept fills rd = absurd rd
+    kept closes rd = absurd (never_ macos spoils s rd)
+    kept (pages its step) rd = absurd (never_ its step s rd)
+    kept (mapping asks_pages) rd = absurd (never_ macos takes (asked s) rd)
+    kept (mapping zeroes_pages) rd = absurd (never_ macos clears (sized s) rd)
+    kept (mapping tells_start) rd = absurd rd
 
 mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : ℕ) (main : Registers)
     (ready : (thread : ℕ) → Registers) (ram : (address : ℕ) → ℕ) (limit : ℕ) where
@@ -376,12 +439,6 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
       go : Dec (k ≡ l) → block_start block k ≤ block_start block l
       go (yes same) = omega only (ap (block_start block) same)
       go (no other) = omega only (starts_rise block k l (omega only (low, other)))
-
-  pub cond_yes : {A : Type 0} {c : Bool} (a b : A) → c ≡ true → cond c a b ≡ a
-  cond_yes a b is = ap (λ c. cond c a b) is
-
-  pub cond_no : {A : Type 0} {c : Bool} (a b : A) → c ≡ false → cond c a b ≡ b
-  cond_no a b is = ap (λ c. cond c a b) is
 
   -- The three kinds of events of a turn, at their numbers.
   load_role : (j a : ℕ) → a < limit → does_load (does_at j) && in_all limit (does_at j) a ≡ true
@@ -1453,59 +1510,6 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
           inr (subst⁻¹ StoreKinds (ap (kind_of (turn_of x)) is ∙ ap (λ k. store_kind (does_at k)) turn)
             (store_kind_is (does_at j))))
 
-    loads_keep : (op : Option Op) (s : Registers) (bytes : ℕ → ℕ) (a : ℕ)
-        → does_load (does op s) ≡ true → is_store (does op s) ≡ false → (after op s bytes).bytes a ≡ bytes a
-    loads_keep none _ _ _ _ _ = refl
-    loads_keep (some k) s bytes a loads_ none_ = kept k (reads_only k (accesses_of k s) loads_ none_)
-      where
-        reads_only : (i : Op) (acc : Option Access) → does_load (in_kind i acc) ≡ true → is_store (in_kind i acc) ≡ false
-            → ReadsAcc acc
-        reads_only _ none wrong _ = absurd (grind only wrong)
-        reads_only _ (some (reads _ _)) _ _ = tt
-        reads_only _ (some (writes _ _)) wrong _ = absurd (grind only wrong)
-        reads_only i (some (Execute.updates address size)) _ wrong = go (is_kernels i) refl
-          where
-            go : (c : Bool) → is_kernels i ≡ c → ⊥
-            go true is =
-                absurd (grind only (subst (λ d. is_store d ≡ false)
-                  (cond_yes (remakes address size) (Rattle.arm64_order.specs.Lemmas.Stepped.updates address size) is) wrong))
-            go false is =
-                absurd (grind only (subst (λ d. is_store d ≡ false)
-                  (cond_no (remakes address size) (Rattle.arm64_order.specs.Lemmas.Stepped.updates address size) is) wrong))
-
-        spared : (acc : Option Access) → ReadsAcc acc → Spares acc a
-        spared (some (reads _ _)) _ = tt
-        spared none wrong = absurd wrong
-        spared (some (writes _ _)) wrong = absurd wrong
-        spared (some (Execute.updates _ _)) wrong = absurd wrong
-
-        unless_ : (c : Bool) (one two : Option Access) → (ReadsAcc one → ⊥) → (ReadsAcc two → ⊥) → ReadsAcc (cond c one two) → ⊥
-        unless_ true _ _ not_one _ it = not_one it
-        unless_ false _ _ _ not_two it = not_two it
-
-        never_ : (its : Sizes) (step : PageStep) (t : Registers) → ReadsAcc (page_access its step t) → ⊥
-        never_ its takes t it = unless_ (eqb (answer t 0) 0) none (some (Execute.updates (table_at its) (table_size its)))
-            (λ x. x) (λ x. x) it
-        never_ _ clears _ it = it
-        never_ _ spoils _ it = it
-        never_ its gives t it = unless_ (eqb (answer t 0) 0) (some (Execute.updates (table_at its) (table_size its))) none
-            (λ x. x) (λ x. x) it
-
-        kept : (i : Op) → ReadsAcc (accesses_of i s)
-            → (carries_out i (record { registers = s; bytes = bytes })).bytes a ≡ bytes a
-        kept (chip i) rd = leaves_the_rest i s bytes a (spared (access_of i s) rd)
-        kept sends _ = refl
-        kept only_returns _ = refl
-        kept creates _ = refl
-        kept (silently _) _ = refl
-        kept tells rd = absurd rd
-        kept fills rd = absurd rd
-        kept closes rd = absurd (never_ macos spoils s rd)
-        kept (pages its step) rd = absurd (never_ its step s rd)
-        kept (mapping asks_pages) rd = absurd (never_ macos takes (asked s) rd)
-        kept (mapping zeroes_pages) rd = absurd (never_ macos clears (sized s) rd)
-        kept (mapping tells_start) rd = absurd rd
-
     -- The events of one step of a turn.
     load_event : (t n a : ℕ) → ran t n → does_load (does_of (before t n)) ≡ true
         → in_all limit (does_of (before t n)) a ≡ true
@@ -1602,22 +1606,24 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
     events_ : (compiled : IsCompiled {word_at = word_at} run is_run)
         → HasEvents (arm64 word_at) threads_start parts graph run ram (spawns_at word_at)
     events_ compiled = record {
-      loads_it = λ t n a it loads_ has. loads_it t n a it loads_ has;
-      stores_it = λ t n a it stores_ has. stores_it t n a it stores_ has;
-      loads_by = λ t n a it loads_ has. loads_by t n a it loads_ has;
-      stores_by = λ t n a it stores_ has. stores_by t n a it stores_ has;
-      which_store = λ t n _. which (does_of (before t n));
-      leaves_it = λ t n a it none_ loads_ _. leaves t n a it none_ loads_;
-      belongs = λ x stores_x past. belongs x stores_x past;
-      starts_with = λ x stores_x first_. starts_with x stores_x first_;
-      loads_belong = λ x loads_x. loads_belong x loads_x;
-      starts_it = λ t n k it spawns_. starts_it t n k it spawns_;
-      started_from = λ u positive. started_from u positive;
-      one_load = λ t n a b it loads_ has other _. one_load t n a b it loads_ has other;
-      one_store = λ t n a b it stores_ has other _. one_store t n a b it stores_ has other;
-      fences_it = λ t n kind it orders. fences_it t n kind it orders;
-      fenced_by = λ f inside is_fence. fenced_by f inside is_fence;
-      always_stores = λ t n _ update _. always (does_of (before t n)) update;
+      unfenced = record {
+        loads_it = λ t n a it loads_ has. loads_it t n a it loads_ has;
+        stores_it = λ t n a it stores_ has. stores_it t n a it stores_ has;
+        loads_by = λ t n a it loads_ has. loads_by t n a it loads_ has;
+        stores_by = λ t n a it stores_ has. stores_by t n a it stores_ has;
+        which_store = λ t n _. which (does_of (before t n));
+        leaves_it = λ t n a it none_ loads_ _. leaves t n a it none_ loads_;
+        belongs = λ x stores_x past. belongs x stores_x past;
+        starts_with = λ x stores_x first_. starts_with x stores_x first_;
+        loads_belong = λ x loads_x. loads_belong x loads_x;
+        starts_it = λ t n k it spawns_. starts_it t n k it spawns_;
+        started_from = λ u positive. started_from u positive;
+        one_load = λ t n a b it loads_ has other _. one_load t n a b it loads_ has other;
+        one_store = λ t n a b it stores_ has other _. one_store t n a b it stores_ has other;
+        fences_it = λ t n kind it orders. fences_it t n kind it orders;
+        fenced_by = λ f inside is_fence. fenced_by f inside is_fence;
+        always_stores = λ t n _ update _. always (does_of (before t n)) update;
+      };
       is_fenced_before = λ t n call a it less is_call has.
           fenced_before run is_run compiled t n call a it less is_call has;
       is_fenced_after = λ t call n a it less is_call has.
@@ -1917,6 +1923,47 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
     sort_of (store_at _) (store_at b) _ = inr (b, refl)
     sort_of (store_at _) (fence_of _) wrong = absurd (grind only wrong)
 
+    -- The parent's own start was at an earlier turn, so going up the starts ends.
+    spawn_first : (j : ℕ) (found : Origin total (who j)) → j < total → found.at_turn < j
+    spawn_first j found low =
+        let k = who j in
+        let other : ¬ (k ≡ 0) =
+          (not_main word_at (state_at found.at_turn) k found.gave) in
+        let began_j : ¬ ((conf j).started k ≡ 0) = turns.begun j low other in
+        let here = origin j k (omega only low) began_j in
+        let kept = stays_born j total k (omega only low) (omega) began_j in
+        let same_step : suc ((conf here.at_turn).count (who here.at_turn))
+              ≡ suc ((conf found.at_turn).count (who found.at_turn)) =
+          sym here.step_is ∙ sym kept.0 ∙ found.step_is in
+        let same_parent : who here.at_turn ≡ who found.at_turn =
+          sym here.parent_is ∙ sym kept.2 ∙ found.parent_is in
+        let one : here.at_turn ≡ found.at_turn =
+          one_turn here.at_turn found.at_turn same_parent (omega only same_step) in
+        omega only (one, here.earlier)
+
+    begun : (bound k : ℕ) → (live : ¬ ((conf total).started k ≡ 0)) → (origin total k omega live).at_turn < bound
+        → Begun graph.started_by graph.started_at (suc k)
+    begun zero _ _ low = absurd (omega only low)
+    begun (suc bound) k live low =
+        let found = origin total k omega live in
+        let p = who found.at_turn in
+        let by_is : graph.started_by (suc k) ≡ suc p = ap suc found.parent_is in
+        begun_by (subst⁻¹ (λ v. Begun graph.started_by graph.started_at v) by_is
+          (elim (ℕ_discrete ((conf total).started p) 0) [
+            | yes gone ↦ unstarted gone
+            | no live_p ↦
+                let above = spawn_first found.at_turn (origin total p omega live_p) found.earlier in
+                begun bound p live_p (omega only (above, low))
+          ]))
+
+    starts_end : (u : ℕ) → Begun graph.started_by graph.started_at u
+    starts_end zero = unstarted refl
+    starts_end (suc k) =
+        elim (ℕ_discrete ((conf total).started k) 0) [
+          | yes gone ↦ unstarted gone
+          | no live ↦ begun (suc (origin total k omega live).at_turn) k live omega
+        ]
+
     pub formed : IsFormed graph
     formed = record {
       initial_apart = λ x _. initial_apart x;
@@ -1927,6 +1974,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
       has_load = λ w inside swap. has_load w inside swap;
       stores_once = λ v w stores_v stores_w past thread_ slot_ byte. once v w stores_v stores_w past thread_ slot_ byte;
       one_access = λ y z inside access one. one_access y z inside access one;
+      starts_end = λ u. starts_end u;
     }
       where
         thread_is_first : (x : ℕ) → graph.kind x ≡ initial → graph.thread x ≡ 0
@@ -2097,7 +2145,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
       one_together = λ x y z below apart byte inside one. together x y z below apart byte inside one;
       pair_rises = λ r w pair. pair_rises r w pair;
       none_between = λ r v w pair low high stored byte. none_between r v w pair low high stored byte;
-      born_later = λ x own inside parent_ early own_inside. born x own inside parent_ early own_inside;
+      born_later = λ x own inside from own_inside. born x own inside from own_inside;
     }
       where
         -- Of events of turns, the one of the earlier turn has the lower number.
@@ -2316,31 +2364,27 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
                   ]
             ]
 
-        born : (x own : ℕ) → In x graph.size → graph.thread x ≡ graph.started_by (graph.thread own)
-            → graph.slot x < graph.started_at (graph.thread own) → In own graph.size → x < own
-        born x own inside parent_ early own_inside = elim (of_turn own) [
+        born : (x own : ℕ) → In x graph.size
+            → Descends graph.started_by graph.started_at (graph.thread x) (graph.slot x) (graph.thread own)
+            → In own graph.size → x < own
+        born x own inside from own_inside = elim (of_turn own) [
           | inl first_ ↦
-              absurd (omega only (early, ap (λ u. graph.started_at u) first_.no_thread,
+              let started_ : 0 < graph.started_at (graph.thread own) = reached_starts from in
+              absurd (omega only (started_, ap (λ u. graph.started_at u) first_.no_thread,
                 (let it_is : graph.started_at 0 ≡ 0 = refl in it_is)))
           | inr two ↦
               let k = who two.turn in
-              let by_ : graph.started_by (graph.thread own) ≡ suc ((conf total).parent k) =
-                ap (graph.started_by) two.thread_is in
               let at_ : graph.started_at (graph.thread own) ≡ (conf total).started k =
                 ap (graph.started_at) two.thread_is in
-              let live : ¬ ((conf total).started k ≡ 0) = λ gone. absurd (omega only (early, at_, gone)) in
+              let started_ : 0 < graph.started_at (graph.thread own) = reached_starts from in
+              let live : ¬ ((conf total).started k ≡ 0) = λ gone. absurd (omega only (started_, at_, gone)) in
               let found = origin total k (omega) live in
               let low : two.turn < total = turn_below own two.turn two.offset own_inside two.number in
               let later : found.at_turn < two.turn = spawn_first two.turn found low in
               elim (of_turn x) [
-                | inl first_ ↦ absurd (omega only (parent_, by_, first_.no_thread))
+                | inl first_ ↦ absurd (no_start_of_first from first_.no_thread)
                 | inr one ↦
-                    let parent_is : who one.turn ≡ who found.at_turn =
-                      omega only (one.thread_is, parent_, by_, found.parent_is) in
-                    let not_after : (conf one.turn).count (who one.turn) ≤ (conf found.at_turn).count (who found.at_turn) =
-                      omega only (early, at_, found.step_is, one.slot_is) in
-                    let before_ : one.turn ≤ found.at_turn =
-                      at_most one.turn found.at_turn parent_is not_after (ltb found.at_turn one.turn) refl in
+                    let before_ : one.turn ≤ found.at_turn = reaches x one from k two.thread_is live in
                     rise x own one two (omega only (before_, later))
               ]
         ]
@@ -2352,22 +2396,41 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (total : 
                 let up = past_own l i (grind_qf only is) in
                 absurd (omega only (up, low, ap (λ t. (conf i).count t) same))
 
-            spawn_first : (j : ℕ) (found : Origin total (who j)) → j < total → found.at_turn < j
-            spawn_first j found low =
-                let k = who j in
-                let other : ¬ (k ≡ 0) =
-                  (not_main word_at (state_at found.at_turn) k found.gave) in
-                let began_j : ¬ ((conf j).started k ≡ 0) = turns.begun j low other in
-                let here = origin j k (omega only low) began_j in
-                let kept = stays_born j total k (omega only low) (omega) began_j in
-                let same_step : suc ((conf here.at_turn).count (who here.at_turn))
-                      ≡ suc ((conf found.at_turn).count (who found.at_turn)) =
-                  sym here.step_is ∙ sym kept.0 ∙ found.step_is in
-                let same_parent : who here.at_turn ≡ who found.at_turn =
-                  sym here.parent_is ∙ sym kept.2 ∙ found.parent_is in
-                let one : here.at_turn ≡ found.at_turn =
-                  one_turn here.at_turn found.at_turn same_parent (omega only same_step) in
-                omega only (one, here.earlier)
+            no_start_of_first : {parent slot u : ℕ} → Descends graph.started_by graph.started_at parent slot u
+                → parent ≡ 0 → ⊥
+            no_start_of_first (directly {own = zero} _ low) _ =
+                absurd (omega only (low, (let it_is : graph.started_at 0 ≡ 0 = refl in it_is)))
+            no_start_of_first (directly {own = suc k} by_ _) is_first =
+                let it_is : graph.started_by (suc k) ≡ suc ((conf total).parent k) = refl in
+                absurd (omega only (it_is, by_, is_first))
+            no_start_of_first (through _ under) is_first = no_start_of_first under is_first
+
+            -- A start that leads to a thread is at a turn no later than the one that started the thread.
+            reaches : (x : ℕ) (one : IsOfTurn x) {u : ℕ}
+                → Descends graph.started_by graph.started_at (graph.thread x) (graph.slot x) u
+                → (k : ℕ) → u ≡ suc k → (live : ¬ ((conf total).started k ≡ 0))
+                → one.turn ≤ (origin total k omega live).at_turn
+            reaches x one (directly by_ low) k is_k live =
+                let found = origin total k omega live in
+                let by_is : graph.started_by (suc k) ≡ suc ((conf total).parent k) = refl in
+                let at_is : graph.started_at (suc k) ≡ (conf total).started k = refl in
+                let parent_is : who one.turn ≡ who found.at_turn =
+                  omega only (one.thread_is, by_, ap graph.started_by is_k, by_is, found.parent_is) in
+                let not_after : (conf one.turn).count (who one.turn) ≤ (conf found.at_turn).count (who found.at_turn) =
+                  omega only (low, ap graph.started_at is_k, at_is, found.step_is, one.slot_is) in
+                at_most one.turn found.at_turn parent_is not_after (ltb found.at_turn one.turn) refl
+            reaches x one (through _ under) k is_k live =
+                let found = origin total k omega live in
+                let p = who found.at_turn in
+                let by_is : graph.started_by (suc k) ≡ suc ((conf total).parent k) = refl in
+                let is_p : graph.started_by _ ≡ suc p = ap graph.started_by is_k ∙ by_is ∙ ap suc found.parent_is in
+                let started_ : 0 < graph.started_at (suc p) =
+                  subst (λ v. 0 < graph.started_at v) is_p (reached_starts under) in
+                let at_p : graph.started_at (suc p) ≡ (conf total).started p = refl in
+                let live_p : ¬ ((conf total).started p ≡ 0) = λ gone. absurd (omega only (started_, at_p, gone)) in
+                let sooner = reaches x one under p is_p live_p in
+                let above = spawn_first found.at_turn (origin total p omega live_p) found.earlier in
+                omega only (sooner, above)
 
     pub allowed : IsAllowed graph
     allowed = allowed_in_turn graph in_turn

@@ -33,7 +33,7 @@ def names(system, rows):
     """The guarded C names and all that are asked about, from the two texts."""
     guarded, listed = between(system, "GUARDED NAMES"), between(system, "SPOKEN NAMES")
     table = re.findall(r'^  \("\w+", "(\w+)", \w+\),$', rows, re.M)
-    if TRAP not in guarded or not set(guarded) <= set(listed) or len(table) < 60:
+    if TRAP not in guarded or not set(guarded) <= set(listed) | set(table) or len(table) < 60:
         raise ValueError(f"the specs have another form: {len(guarded)} guarded, {len(listed)} listed, {len(table)} rows")
     return guarded, list(dict.fromkeys(listed + table))
 

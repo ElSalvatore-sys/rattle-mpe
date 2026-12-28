@@ -1,0 +1,168 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The addresses of the declared C functions are in the image** (`NeedsImage` of `suiting`), at every place of the
+-- stack. Each has a name in the table that `dyld` fills in, so its slot is that name's (`IsNamed`); what is left is
+-- what is assumed of `dyld` (`AreApart`).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use Bool, false, true
+from RattleLanguage.Options use is_some
+from Rattle.arm64_darwin.specs.Called use AreApart, Called, IsReady, suiting
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use image_is_linked, is_in_process
+from Rattle.arm64_darwin.specs.Lemmas.Linked use library_is_past, no_byte_outside, small_locals
+use Rattle.arm64_darwin.specs.Lemmas.MacLayouts
+use Rattle.arm64_darwin.specs.Lemmas.MemorySide
+from Rattle.arm64_darwin.specs.Lemmas.MacLayouts use given_keeps
+from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.MachO use Name, page
+from Rattle.arm64_darwin.specs.Writing use file_of
+from Rattle.arm64_loading.specs.Image use Image, address_in
+from Rattle.arm64_loading.specs.Started use CanStart
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Machine use load
+from Rattle.base.specs.Text use Bytes, Text
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Object use Object
+from Rattle.object.types use LocalsEnd, Marker, PointersEnd, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Copying use list_bytes
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use symbol_stays
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, final_ram, has_no_pointer, image_end, image_of, item_is_inside, linked_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.x64_linking.specs.Lemmas.Tables use image_in, symbols_in
+from RattleLanguage.Bytes use in_range, range
+from Rattle.x64_linking.specs.Objects use Choices
+from RattleOwnership.References use RefValue
+from RattleDenotation.Program use no_foreign_code
+from RattleInstances.Proofs.Calls.Trees use Foreign, ForeignAsks, no_foreign_asks
+from RattleInstances.Calls use Allows
+from Rattle.object.specs.Object use Definition
+from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
+use RattleBehavior.Behavior
+from RattleTables.Table use IsIn
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The function's name is `_` and then the name at index `index` of the table, and its slot is that name's.
+pub record IsNamed (names : List (RefValue Text)) (it : Called) : Type 0 where
+  pub index : ℕ
+  pub other : RefValue Text
+  pub inside : index < length names
+  pub few : index < 512
+  pub name : it.name ≡ 95 ∷ (get_or names index other).now
+  pub slot : it.slot ≡ 8 * index
+
+-- What a program's C functions need of the macOS theorem: their trees, what the chip calls, that the trees are of what
+-- is beside the code, the functions' names in the table, and what is assumed of where `dyld` put them.
+pub record CCalls (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (table : List (RefValue Text))
+    (definitions : List Definition) : Type 1 where
+  pub code : Foreign
+  pub called : List Called
+  pub holds : HoldsForeign (suiting address_of may_call called) code definitions
+  pub named : (it : Called) → IsIn it called → IsNamed table it
+  pub apart : AreApart address_of called
+  -- The C functions ask the system for nothing that the source's MIR would have to.
+  pub asks : (allows : Allows) → ForeignAsks allows code
+
+-- A program that calls no C function of its own.
+abbrev pub no_calls :
+    {address_of : Name → ℕ} → {may_call : Name → (sp : ℕ) → Bool} → {table : List (RefValue Text)}
+    → {definitions : List Definition} → CCalls address_of may_call table definitions
+no_calls {definitions = definitions} = record {
+  code = no_foreign_code;
+  called = [];
+  holds = holds_no_foreign definitions;
+  named = λ _ never. absurd never;
+  apart = record { does = λ _ never. absurd never; differs = λ _ never. absurd never };
+  asks = no_foreign_asks;
+}
+
+mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Process}
+    (linked : IsLinked objects names file) (loaded : IsLoaded (file_of file) process)
+    (table_low : address_in (is_in_process linked loaded).image (Marker LocalsEnd) + 4096 ≤ 2 ^ 46) where
+  abbrev image : Image objects
+  image = (is_in_process linked loaded).image
+
+  pub has_addresses : (can : CanStart objects) (arguments variables : List (List ℕ)) (most : ℕ)
+      → (has_tables : can.tables ≡ 2 ^ 28) (source : Behavior.Source) (choices : Choices)
+      → (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
+      → (table : List (RefValue Text))
+      → ((j : ℕ) (other : RefValue Text) → j < length table → j < 512
+          → load 8 (address_in image (Marker LocalsEnd) + 8 * j) image.ram
+            ≡ process.address_of (95 ∷ (get_or table j other).now))
+      → ((it : Called) → IsIn it called → IsNamed table it)
+      → AreApart process.address_of called
+      → (place : MacLayouts.Place can image arguments variables most) (space : Space)
+      → IsSpace (MacLayouts.there_at can image arguments variables most has_tables source choices process.address_of
+          may_call called place) space
+      → (it : Called) → IsIn it called
+      → IsReady process.address_of called
+          (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+              process.address_of may_call called place) space)
+          ((linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices
+              process.address_of may_call called place)).address (Symbol.Marker LocalsEnd)) it
+  has_addresses can arguments variables most has_tables source choices may_call called table bound named apart place
+      space is_space = λ it inside.
+      let there = MacLayouts.there_at can image arguments variables most has_tables source choices process.address_of
+            may_call called place in
+      let name = named it inside in
+      let end = address_in image (Marker LocalsEnd) in
+      let end_is : image_end there ≡ end =
+        ap (λ (n : ℕ). image.program.base + n)
+          (symbol_stays can.can_link image.program.offset
+            (place.floor + list_bytes arguments variables - image.program.base)
+            (place.floor - image.program.base) (Symbol.Marker LocalsEnd) refl) in
+      let at = process.address_of it.name in
+      let symbols = symbols_in choices there in
+      let the_image = image_of there space symbols in
+      let base = image_end there in
+      let fits = place.is_stack in
+      let in_page : it.slot + 8 ≤ 4096 = omega only (name.slot, name.few) in
+      let is_constant : (i : ℕ) → i < 8 → in_range there.constants (base + it.slot + i) ≡ true =
+        λ i small. grind_qf only (small, name.slot, name.few) in
+      let seen : (i : ℕ) → i < 8 → the_image.bytes (base + it.slot + i) ≡ some (there.ram (base + it.slot + i)) =
+        λ i small.
+          let a = base + it.slot + i in
+          let kept : final_ram there a ≡ there.ram a =
+            has_no_pointer there a
+              (λ one owns. absurd (omega only (owns.is_inside, (item_is_inside there owns.is_item).1)))
+              there.ram in
+          rw (is_constant i small, kept) grind_qf in
+      let held : load 8 (base + it.slot) there.ram ≡ at =
+        ap (λ (from : ℕ). load 8 (from + it.slot) there.ram) end_is
+        ∙ ap (λ (slot : ℕ). load 8 (end + slot) there.ram) name.slot
+        ∙ load_cong 8 (end + 8 * name.index) (end + 8 * name.index) image.ram there.ram
+            (λ i small. ap (◌% 256)
+              (given_keeps can image arguments variables most place.floor (end + 8 * name.index + i)
+                (omega only (small, name.few, fits.is_above, fits.has_room))))
+        ∙ bound name.index name.other name.inside name.few
+        ∙ ap process.address_of (sym name.name) in
+      let past : (at < image.program.base + image.program.offset (Marker PointersEnd))
+            ⊎ (image.program.base + image.program.offset (Marker LocalsEnd) + page ≤ at) =
+        subst⁻¹
+          (λ (other : Image objects).
+              (at < other.program.base + other.program.offset (Marker PointersEnd))
+              ⊎ (other.program.base + other.program.offset (Marker LocalsEnd) + page ≤ at))
+          (image_is_linked linked loaded) (library_is_past linked loaded (small_locals linked) it.name) in
+      record {
+        slot_is_small = omega only (name.slot, name.few);
+        has_address = record {
+          is_low = omega only (end_is, fits.is_above, fits.is_low, in_page);
+          is_seen = λ i small. ap is_some (seen i small);
+          is_held = λ ram holds.
+              load_cong 8 (base + it.slot) (base + it.slot) there.ram ram
+                (λ i small. ap (◌% 256) (holds (base + it.slot + i) _ (seen i small)))
+              ∙ held;
+        };
+        is_outside =
+            no_byte_outside there space symbols at (grind_qf only past)
+              (grind_qf only (past, image.program.has_bounds.last (Marker PointersEnd) refl));
+        does = apart.does it inside;
+        differs = apart.differs it inside;
+      }

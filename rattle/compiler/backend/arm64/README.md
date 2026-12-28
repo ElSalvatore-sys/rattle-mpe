@@ -175,8 +175,8 @@ program of them, and `build/mac/quick` gives a Mac's dev build its objects; `qui
 `specialized` are `Lemmas/Items/Running`, `Lemmas/Items/Theorem`, `Lemmas/Linking`, `Lemmas/Theorem` and `Driver`, and of
 `specializing` `Lemmas/Executable` and `Internal/Executable`, with the modules of its code and proofs that `NOT_CHECKED` in
 `prove.py` names: each joins the specialized program to an x86-64 executable. What is said of a dev build is in
-`build/mac/quick/specs/Program.antt`, and ends at the objects. No theorem about a program's run takes such a build, and
-`backend` isn't checked for ARM64.
+`build/mac/quick/specs/Program.antt`, and ends at the objects. `build/mac/followed/lemmas/Quick.antt` takes it on to the
+program's run. `backend` isn't checked for ARM64.
 
 The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
 compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them
@@ -250,9 +250,12 @@ Their rows are in the `statements.tsv` beside the script.
 
 A pass has these limits:
 
-- **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
-  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's, and read each definition that
-  changed, also under a row that didn't.
+- **Definitions.** A row has two hashes: of the statement's own words, and of what they mean, which is every definition
+  that the statement unfolds, in the logic's libraries and in our crates' specs, lemmas and contracts. A definition that
+  changes under the same name leaves the first hash as it was and moves the second, and `definitions.tsv` beside the list
+  names it; for a lemma or a library's proof whose name starts small it names the module. Only the code of the programs
+  is left out, which the theorems are about. The lemmas count because statements name premises that are defined there,
+  so a row can also move where only a proof changed.
 - **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
 - **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
 
@@ -261,8 +264,8 @@ See [the kernel's page](../../../../antt/docs/kernel/proved.md) for the rest. It
 x86-64 Linux.
 
 It runs AnTT's main kernel and its proved one (`KERNEL=proved` for that alone) on what `check.sh OUT` left. Each
-theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement whose hash is listed. If you change
-a statement on purpose, `--write` lists the new hash. `--wrong` sees the proved kernel refuse a changed statement, another
+theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement and the definitions whose hashes are listed. If you change
+a statement or a definition on purpose, `--write` refuses until `--moved` says that it is meant; it lists the new hashes. `--wrong` sees the proved kernel refuse a changed statement, another
 theorem's term and files with one bit changed. A bit that changes only a name may pass, with the same statement.
 
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.

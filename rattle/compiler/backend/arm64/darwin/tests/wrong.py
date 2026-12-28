@@ -226,7 +226,6 @@ wrong |= {
     "a routine that asks for no room": (LT3, "(has_room : MayCall quiet may_call start.registers.sp)", "(has_room : MayCall quiet may_call start.registers.pc)", "asks_it"),
     # A call of C.
     "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
-    "a call that saves its return address under the note": (CW, "(v 15 - reserve + 8 ≤ v 4 - 96)", "(v 15 - reserve ≤ v 4 - 96)", "has_places"),
     "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
     "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
     "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
@@ -237,13 +236,12 @@ wrong |= {
         ("0xA9421483,", "5 4 32 (save + 8 * 4) (save + 8 * 5) g_10 omega", "(may_restore 2 omega)",
          "(has_saved changed 4 omega, has_saved changed 5 omega)", "(places.fits_all 12, places.fits_all 13)"),
         "comes_back"),
-    # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
     "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c",
         "the changed text is the claim of what C is given in x0"),
-    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
-        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
-    "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
-        ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
+    "the block with another address": (CE, ("code_start getpid_at getpid_at", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
+        ("code_start (getpid_at + 4) getpid_at", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
+    "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at", "(λ _ there. arrives there)"),
+        ("code_start getpid_at (getpid_at + 4)", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "is_apart"),
     # The way in from C.
     "`_enter` gives X19 and X20 back from another place": (EN, "0xA94153F3", "0xA94253F3", "gives_back"),
@@ -444,6 +442,18 @@ wrong |= {
         "[ (4, floor - 24), (14, 0), (15, floor - size + parts.reserved reserve) ]",
         "[ (4, floor - 40), (14, 0), (15, floor - size + parts.reserved reserve) ]", "calling"),
     "a start that can't give up": ("lemmas/Composed.antt", "gave_up_starting : last.ended ≡ some overflowed", "gave_up_starting : last.ended ≡ none", "start_runs"),
+}
+# A program with declared C functions: what the build's record gives, and what is assumed of two names at one address.
+OB, PD = "lemmas/OfBuild.antt", "lemmas/ProcessDeclared.antt"
+wrong |= {
+    "a declared function's stub reads the next place": (OB, "slot = 8 * (place_of names given.function.symbol.now tabled).index;",
+        "slot = 8 * (place_of names given.function.symbol.now tabled).index + 8;", "are_built"),
+    "a declared function's stub is its `_call_c`": (OB, "stub = stub_id given.function.symbol.now;", "stub = call_c;", "are_built"),
+    "a table of names of more than a page": (OB, "→ length names ≤ 512\n    → (call_c : ℕ) (givens",
+        "→ length names ≤ 4096\n    → (call_c : ℕ) (givens", "are_named"),
+    "two names at two addresses with different answers aren't apart": (PD,
+        "→ address_of one.name ≡ address_of other.name → ¬ (one.does ≡ other.does)",
+        "→ address_of one.name ≤ address_of other.name → ¬ (one.does ≡ other.does)", "two_answers_are_not_apart"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #0`,", "-- `BRK #0`;"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 # Where the proof only hands a premise on, a change in the premise is refused because the types differ, and that shows

@@ -404,12 +404,13 @@ pub fn write_mach_program(
     // Each executable says which of the two wrote it.
     let mut other_reason = String::from("it is linked with other objects, or has another entry");
     if arguments.writes_executable && arguments.native_objects.is_empty() && arguments.entry.is_none() {
-        match write_mach_image(arguments, objects, is_verified, pool)? {
+        let mut ordering = Ok(());
+        match write_mach_image(arguments, objects, is_verified, &mut ordering, pool)? {
             Some((others, reason)) => {
                 objects = others;
                 other_reason = reason;
             }
-            None => return note_written(arguments, covered),
+            None => return note_written(arguments, covered, &ordering),
         }
     } else {
         // Both writers want every import met. `image` does this for the first.
@@ -453,25 +454,41 @@ fn refuse_runtime_names(objects: &[Object]) -> Result<(), String> {
 }
 
 /// Only prints: that `macho_image` wrote the executable and, for a build that the verdict proves, the answer of
-/// `mac_objects`.
+/// `mac_objects` and that of the check of the file's text.
 #[unconfined]
-fn note_written(arguments: &Arguments<'_>, covered: Option<&Result<(), Vec<u8>>>) -> Result<(), String> {
+fn note_written(arguments: &Arguments<'_>, covered: Option<&Result<(), Vec<u8>>>, ordering: &Result<(), Vec<u8>>) -> Result<(), String> {
     let written = "macho_image, the writer with a theorem, wrote the executable";
+    let Some(covered) = covered else {
+        return disk::note(written);
+    };
+    let mut line = String::from("macOS calls covered by the theorem: ");
     match covered {
-        None => disk::note(written),
-        Some(Ok(())) => {
+        Ok(()) => {
             // The two builds have a theorem each, and the line says which.
-            let theorem = if let Level::O3 = arguments.level() { "mac_optimized_program_follows" } else { "mac_program_follows" };
-            disk::note(&format!("macOS calls covered by the theorem: yes ({theorem}); {written}"))
+            let theorem = match arguments.level() {
+                Level::O3 => "mac_optimized_program_follows",
+                Level::Dev => "mac_quick_program_follows",
+                Level::Baseline => "mac_program_follows",
+            };
+            line.push_str("yes (");
+            line.push_str(theorem);
+            line.push(')');
         }
-        Some(Err(why)) => {
-            let mut line = String::from("macOS calls covered by the theorem: no: ");
+        Err(why) => {
+            line.push_str("no: ");
             line.push_str(&String::from_utf8_lossy(why));
-            line.push_str("; ");
-            line.push_str(written);
-            disk::note(&line)
         }
     }
+    match ordering {
+        Ok(()) => line.push_str("; calls that order memory: checked"),
+        Err(why) => {
+            line.push_str("; calls that order memory: not as the runtime makes them: ");
+            line.push_str(&String::from_utf8_lossy(why));
+        }
+    }
+    line.push_str("; ");
+    line.push_str(written);
+    disk::note(&line)
 }
 
 /// A program without C, as a signed executable: the program's objects, and a stub for each function of libSystem.
@@ -485,6 +502,7 @@ fn write_mach_image(
     arguments: &Arguments<'_>,
     objects: Vec<Object>,
     is_verified: bool,
+    ordering: &mut Result<(), Vec<u8>>,
     pool: &Pool,
 ) -> Result<Option<(Vec<Object>, String)>, String> {
     refuse_runtime_names(objects.as_slice())?;
@@ -494,7 +512,8 @@ fn write_mach_image(
             return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
         }
     };
-    let image::Made { mut objects, names, file: written } = made;
+    let image::Made { mut objects, names, file: written, barriers } = made;
+    *ordering = barriers;
     let mut wanted = Vec::with_capacity(names.len());
     for name in names.iter() {
         wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
@@ -529,6 +548,57 @@ fn write_mach_image(
     std::mem::forget(objects);
     disk::write_executable(arguments.output, &file)?;
     Ok(None)
+}
+
+/// The executable of a verified program that calls declared C functions, whose names `declared` gives. Only the
+/// writer with a theorem writes it, and every name it imports has to be in this Mac's libSystem. Says nothing of the
+/// theorem about the program's run: the caller does, after this, with the answer of the check of the file's text
+/// that this returns.
+#[unconfined]
+pub fn write_declared_mach_program(
+    arguments: &Arguments<'_>,
+    objects: Vec<Object>,
+    declared: &[&str],
+    pool: &Pool,
+) -> Result<Result<(), Vec<u8>>, String> {
+    if !arguments.writes_executable || !arguments.native_objects.is_empty() || arguments.entry.is_some() {
+        return Err(String::from(
+            "error: a proved build with declared C functions writes only an executable, with no other object or entry",
+        ));
+    }
+    refuse_runtime_names(objects.as_slice())?;
+    let made = match image::image(objects, arguments.crate_name.as_bytes(), pool) {
+        Ok(made) => made,
+        Err(needed) => {
+            return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
+        }
+    };
+    let image::Made { objects, names, file: written, barriers } = made;
+    if !image::is_stubbed(declared, names.as_slice()) {
+        return Err(String::from(
+            "error: with declared C functions, a proved build covers at most 512 functions of libSystem, the runtime's among them",
+        ));
+    }
+    if !image::is_new(declared, names.as_slice()) {
+        return Err(String::from(
+            "error: a declared C function has the name of a function of libSystem that std already uses",
+        ));
+    }
+    let mut wanted = Vec::with_capacity(names.len());
+    for name in names.iter() {
+        wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
+    }
+    check_imports(wanted.as_slice())?;
+    let file = match written {
+        Ok(file) => file,
+        Err(error) => {
+            return Err(format!("error: can't write the executable: {}", image_reason(arguments, &error)));
+        }
+    };
+    // As in `interface`.
+    std::mem::forget(objects);
+    disk::write_executable(arguments.output, &file)?;
+    Ok(barriers)
 }
 
 fn image_reason(arguments: &Arguments<'_>, error: &macho_image::Error) -> String {

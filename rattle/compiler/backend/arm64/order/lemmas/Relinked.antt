@@ -1,0 +1,1371 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The run that is kept, drawn again.** `steps` says how far each thread is kept. The events of those steps keep their places and
+-- versions, and the loads keep their sources, except a load whose source isn't kept: it reads from the newest kept store that is
+-- its own earlier one or is placed before it. The rest become first values of places that nothing uses. A plain access is no longer
+-- one with its other bytes. This graph is formed and allowed: every new ordering is one of `g`'s or goes forward in the places.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Apart, Before, Begun, Descends, Fences, Graph, In, InOneCall, IsAllowed, IsFormed, Kind, LoadFences, Loads,
+    Misses, Ob, Observed, Overwrites, Pair, ReadsFrom, Releases, Acquires, Stores, acquire_load, after_acquire, after_fence,
+    after_load_fence, after_swap, before_fence, before_load_fence, before_release, begun_by, depended, directly, fence, in_one,
+    in_the_call, initial, load_fence, missed, overwritten, plain_load, plain_store, pthread_create_starts, release_acquire,
+    release_store, same_place, seen, swap_load, swap_store, swaps, then_ob, through, unstarted, up_to
+from Rattle.arm64_order.specs.Lemmas.OfRun use reached_starts
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Staged use above, above_all, pick, pick_no, pick_yes
+from native.Decide use ℕ_discrete, dec_le, dec_lt
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both_dec : {A B : Type 0} → Dec A → Dec B → Dec (A × B)
+both_dec (yes a) (yes b) = yes (a, b)
+both_dec (no wrong) _ = no λ it. wrong it.0
+both_dec (yes _) (no wrong) = no λ it. wrong it.1
+
+either_dec : {A B : Type 0} → Dec A → Dec B → Dec (A ⊎ B)
+either_dec (yes a) _ = yes (inl a)
+either_dec (no _) (yes b) = yes (inr b)
+either_dec (no one) (no two) = no λ it. elim it [ | inl a ↦ one a | inr b ↦ two b ]
+
+not_dec : {A : Type 0} → Dec A → Dec (A → ⊥)
+not_dec (yes a) = no λ wrong. wrong a
+not_dec (no wrong) = yes wrong
+
+then_dec : {A B : Type 0} → Dec A → Dec B → Dec (A → B)
+then_dec _ (yes b) = yes (λ _. b)
+then_dec (no wrong) _ = yes (λ a. absurd (wrong a))
+then_dec (yes a) (no wrong) = no λ f. wrong (f a)
+
+as_dec : {A B : Type 0} → (A → B) → (B → A) → Dec A → Dec B
+as_dec to _ (yes a) = yes (to a)
+as_dec _ back (no wrong) = no λ b. wrong (back b)
+
+pub pick_either : {P A : Type 0} (d : Dec P) (here other : A)
+    → (P × (pick d here other ≡ here)) ⊎ ((P → ⊥) × (pick d here other ≡ other))
+pick_either {P = P} {A = A} d here other =
+    elim d as (λ d. (P × (pick d here other ≡ here)) ⊎ ((P → ⊥) × (pick d here other ≡ other))) [
+      | yes it ↦ inl (it, pick_yes (yes it) here other it)
+      | no not ↦ inr (not, pick_no (no not) here other not)
+    ]
+
+dec_system : (it : Bool) → Dec (it ≡ false)
+dec_system false = yes refl
+dec_system true = no λ wrong. grind only wrong
+
+mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (limit : ℕ) (steps : (thread : ℕ) → ℕ)
+    -- What `IsOne` of the graph says is of one step: `g` is taken with no more than that.
+    (one_step : (y z : ℕ) → In z g.size → g.is_one y z ≡ true
+        → (g.thread y ≡ g.thread z) × (g.slot y ≡ g.slot z) × (g.kind y ≡ g.kind z))
+    (release_one : (y z : ℕ) → In y g.size → In z g.size → g.kind y ≡ release_store → g.kind z ≡ release_store
+        → g.thread y ≡ g.thread z → g.slot y ≡ g.slot z → g.is_one y z ≡ true)
+    (no_start : g.started_at 0 ≡ 0)
+    (has_first : (l : ℕ) → Loads g l → (i : ℕ) × Stores g i × (g.kind i ≡ initial) × (g.location i ≡ g.location l)) where
+  under : (x : ℕ) → x < number → In x g.size
+  under x low = subst⁻¹ (In x) is_finite low
+
+  is_under : (x : ℕ) → In x g.size → x < number
+  is_under x there = subst (In x) is_finite there
+
+  -- ## What is kept
+
+  abbrev pub KeptEvent : (x : ℕ) → Type 0
+  KeptEvent x = (x < number) × ((g.kind x ≡ initial) ⊎ (g.slot x < steps (g.thread x)))
+
+  pub kept : (x : ℕ) → Dec (KeptEvent x)
+  kept x = both_dec (dec_lt x number) (either_dec (is (g.kind x) initial) (dec_lt (g.slot x) (steps (g.thread x))))
+
+  -- ## Where an event counts as placed
+  --
+  -- The bytes of one STLR count where the first of them is placed: whatever is ordered before one of them is before all.
+
+  abbrev pub Class : (y z : ℕ) → Type 0
+  Class y z = (g.kind y ≡ release_store) × (g.kind z ≡ release_store) × (g.thread y ≡ g.thread z) × (g.slot y ≡ g.slot z)
+
+  pub dec_class : (y z : ℕ) → Dec (Class y z)
+  dec_class y z =
+      as_dec (λ p. (p.0, p.1.0, p.1.1.0, p.1.1.1)) (λ t. (t.0, (t.1, (t.2, t.3))))
+        (both_dec (is (g.kind y) release_store)
+          (both_dec (is (g.kind z) release_store)
+            (both_dec (ℕ_discrete (g.thread y) (g.thread z)) (ℕ_discrete (g.slot y) (g.slot z)))))
+
+  pub lowest : (y count : ℕ) → ℕ
+  lowest y zero = at.place y
+  lowest y (suc count) =
+      pick (both_dec (dec_class y count) (dec_lt (at.place count) (lowest y count))) (at.place count) (lowest y count)
+
+  pub spot : (x : ℕ) → ℕ
+  spot x = lowest x number
+
+  pub lowest_is : (y count : ℕ) → count ≤ number
+      → (z : ℕ) × ((z ≡ y) ⊎ (Class y z × (z < number))) × (lowest y count ≡ at.place z)
+  unfolding lowest
+  lowest_is y zero _ = (y, inl refl, refl)
+  lowest_is y (suc count) low =
+      let before = lowest_is y count (omega only low) in
+      let d = both_dec (dec_class y count) (dec_lt (at.place count) (lowest y count)) in
+      elim (pick_either d (at.place count) (lowest y count)) [
+        | inl it ↦ (count, inr (it.0.0, omega only low), it.1)
+        | inr not ↦ (before.0, before.1, not.1 ∙ before.2)
+      ]
+
+  lowest_step : (y count : ℕ) → lowest y (suc count) ≤ lowest y count
+  unfolding lowest
+  lowest_step y count =
+      let d = both_dec (dec_class y count) (dec_lt (at.place count) (lowest y count)) in
+      elim (pick_either d (at.place count) (lowest y count)) [
+        | inl it ↦ omega only (it.1, it.0.1)
+        | inr not ↦ omega only (not.1)
+      ]
+
+  lowest_low : (y z count : ℕ) → z < count → Class y z → lowest y count ≤ at.place z
+  unfolding lowest
+  lowest_low _ _ zero low _ = absurd (omega only low)
+  lowest_low y z (suc count) low same =
+      elim (ℕ_discrete z count) [
+        | yes last ↦
+            let d = both_dec (dec_class y count) (dec_lt (at.place count) (lowest y count)) in
+            elim (dec_lt (at.place count) (lowest y count)) [
+              | yes sooner ↦
+                  let is = pick_yes d (at.place count) (lowest y count) (subst (Class y) last same, sooner) in
+                  let at_z = ap at.place last in
+                  omega only (is, at_z)
+              | no later ↦
+                  let step = lowest_step y count in
+                  let at_z = ap at.place last in
+                  omega only (step, later, at_z)
+            ]
+        | no other ↦
+            let before = lowest_low y z count (omega only (low, other)) same in
+            let step = lowest_step y count in
+            omega only (before, step)
+      ]
+
+  lowest_self : (y count : ℕ) → lowest y count ≤ at.place y
+  unfolding lowest
+  lowest_self y zero = omega
+  lowest_self y (suc count) =
+      let before = lowest_self y count in
+      let step = lowest_step y count in
+      omega only (before, step)
+
+  -- What isn't a STLR counts where it is placed.
+  pub spot_alone : (y : ℕ) → ¬ (g.kind y ≡ release_store) → spot y ≡ at.place y
+  unfolding spot
+  spot_alone y not =
+      let it = lowest_is y number omega in
+      elim it.1 [
+        | inl same ↦ it.2 ∙ ap at.place same
+        | inr other ↦ absurd (not other.0.0)
+      ]
+
+  spot_self : (y : ℕ) → spot y ≤ at.place y
+  unfolding spot
+  spot_self y = lowest_self y number
+
+  spot_same : (y z : ℕ) → y < number → z < number → Class y z → spot y ≤ spot z
+  unfolding spot
+  spot_same y z low_y low_z same =
+      let it = lowest_is z number omega in
+      elim it.1 [
+        | inl is_z ↦
+            let le = lowest_low y z number low_z same in
+            let at_z = ap at.place is_z in
+            omega only (le, at_z, it.2)
+        | inr other ↦
+            let both : Class y it.0 =
+              (same.0, other.0.1, same.2 ∙ other.0.2, same.3 ∙ other.0.3) in
+            let le = lowest_low y it.0 number other.1 both in
+            omega only (le, it.2)
+      ]
+
+  pub spot_is : (y : ℕ) → spot y ≡ at.place (lowest_is y number omega).0
+  unfolding spot
+  spot_is y = (lowest_is y number omega).2
+
+  -- **Whatever is ordered before a byte of an STLR is ordered before each of them.**
+  pub shared : {x y : ℕ} → Ob g x y → (z : ℕ) → In z g.size → g.kind y ≡ release_store → g.kind z ≡ release_store
+      → g.thread y ≡ g.thread z → g.slot y ≡ g.slot z → Ob g x z
+  shared (seen from _) _ _ release _ _ _ =
+      absurd (elim from.1.1 [
+          | inl is ↦ grind only (release, is)
+          | inr more ↦ elim more [ | inl is ↦ grind only (release, is) | inr is ↦ grind only (release, is) ]
+        ])
+  shared (missed {r = l} {w} miss apart) z there release other thread slot =
+      in_one (inr (inl miss), apart) there (release_one w z miss.1.1.0 there release other thread slot)
+  shared (overwritten {v} {w} newer apart) z there release other thread slot =
+      in_one (inr (inr newer), apart) there (release_one w z newer.1.0 there release other thread slot)
+  shared (in_one {x} {y} {z = w} observed low one) z there release other thread slot =
+      let it = one_step y w low one in
+      let y_release : g.kind y ≡ release_store = it.2 ∙ release in
+      let y_in : In y g.size =
+        elim observed.0 [
+          | inl from ↦ from.1.0
+          | inr more ↦ elim more [ | inl miss ↦ miss.1.1.0 | inr newer ↦ newer.1.0 ]
+        ] in
+      in_one observed there
+        (release_one y z y_in there y_release other (it.0 ∙ thread) (it.1 ∙ slot))
+  shared (same_place {x} {w} accesses before _ _ _ _) z there _ other thread slot =
+      before_release accesses (before.0 ∙ thread, omega only (before.1, slot)) (there, inl other)
+  shared (swaps pair) _ _ release _ _ _ = absurd (grind only (release, pair.3))
+  shared (before_release {x} {w} accesses before _) z there _ other thread slot =
+      before_release accesses (before.0 ∙ thread, omega only (before.1, slot)) (there, inl other)
+  shared (after_acquire {r = l} {y} acquire before _) z there _ other thread slot =
+      after_acquire acquire (before.0 ∙ thread, omega only (before.1, slot)) (inr (there, inr (inr (inl other))))
+  shared (release_acquire _ _ _ acquire) _ _ release _ _ _ =
+      absurd (elim acquire.1 [ | inl is ↦ grind only (release, is) | inr is ↦ grind only (release, is.0) ])
+  shared (after_swap {r = l} {w} {y} pair by before _) z there _ other thread slot =
+      after_swap pair by (before.0 ∙ thread, omega only (before.1, slot)) (inr (there, inr (inr (inl other))))
+  shared (before_fence _ _ fences) _ _ release _ _ _ = absurd (grind only (release, fences.1))
+  shared (after_fence {f} {y} fences before _) z there _ other thread slot =
+      after_fence fences (before.0 ∙ thread, omega only (before.1, slot)) (inr (there, inr (inr (inl other))))
+  shared (before_load_fence _ _ fences) _ _ release _ _ _ = absurd (grind only (release, fences.1))
+  shared (after_load_fence {f} {y} fences before _) z there _ other thread slot =
+      after_load_fence fences (before.0 ∙ thread, omega only (before.1, slot)) (inr (there, inr (inr (inl other))))
+  shared (depended loads _ before _) z there _ other thread slot =
+      before_release (inl loads) (before.0 ∙ thread, omega only (before.1, slot)) (there, inl other)
+  shared (then_ob one two) z there release other thread slot = then_ob one (shared two z there release other thread slot)
+  shared (pthread_create_starts {x} {own} low comes _) z there _ _ thread _ =
+      pthread_create_starts low
+        (subst (λ t. Descends g.started_by g.started_at (g.thread x) (g.slot x) t) thread comes) there
+  shared (in_the_call call) _ _ release _ _ _ =
+      absurd (elim call.5 [
+          | inl next ↦ elim next.1 [ | inl is ↦ grind only (release, is.1) | inr is ↦ grind only (release, is.1) ]
+          | inr later ↦ grind only (release, later.2)
+        ])
+
+  -- So the places keep to `Ob` also as they count here.
+  pub goes_up : (x y : ℕ) → y < number → Ob g x y → spot x < spot y
+  unfolding spot
+  goes_up x y low ob =
+      let self = spot_self x in
+      let it = lowest_is y number omega in
+      elim it.1 [
+        | inl same ↦
+            let kept_to = at.keeps ob in
+            let at_y = ap at.place same in
+            omega only (self, kept_to, at_y, it.2)
+        | inr other ↦
+            let to_z = shared ob it.0 (under it.0 other.1) other.0.0 other.0.1 other.0.2 other.0.3 in
+            let kept_to = at.keeps to_z in
+            omega only (self, kept_to, it.2)
+      ]
+
+  -- ## Where a load reads from
+
+  -- A store that the load may read from instead: kept, at its place, and the thread's own earlier one or one that counts as
+  -- placed before the load.
+  abbrev pub Candidate : (l c : ℕ) → Type 0
+  Candidate l c =
+      KeptEvent c
+      × ((g.kind c ≡ initial) ⊎ (g.kind c ≡ plain_store) ⊎ (g.kind c ≡ release_store) ⊎ (g.kind c ≡ swap_store))
+      × (g.location c ≡ g.location l)
+      × ((g.kind c ≡ initial) ⊎ (((g.thread c ≡ g.thread l) × (g.slot c < g.slot l))
+          ⊎ (¬ (g.thread c ≡ g.thread l) × (spot c < at.place l))))
+
+  dec_writes : (x : ℕ) → Dec ((g.kind x ≡ initial) ⊎ (g.kind x ≡ plain_store) ⊎ (g.kind x ≡ release_store)
+      ⊎ (g.kind x ≡ swap_store))
+  dec_writes x =
+      either_dec (is (g.kind x) initial)
+        (either_dec (is (g.kind x) plain_store) (either_dec (is (g.kind x) release_store) (is (g.kind x) swap_store)))
+
+  dec_candidate : (l c : ℕ) → Dec (Candidate l c)
+  dec_candidate l c =
+      as_dec (λ p. (p.0, p.1.0, p.1.1.0, p.1.1.1)) (λ t. (t.0, (t.1, (t.2, t.3))))
+        (both_dec (kept c)
+          (both_dec (dec_writes c)
+            (both_dec (ℕ_discrete (g.location c) (g.location l))
+              (either_dec (is (g.kind c) initial)
+                (either_dec (both_dec (ℕ_discrete (g.thread c) (g.thread l)) (dec_lt (g.slot c) (g.slot l)))
+                  (both_dec (not_dec (ℕ_discrete (g.thread c) (g.thread l))) (dec_lt (spot c) (at.place l))))))))
+
+  record Newest (l count : ℕ) : Type 0 where
+    store : ℕ
+    it : Candidate l store
+    is_last : (c : ℕ) → c < count → Candidate l c → g.version c ≤ g.version store
+
+  newest : (l count : ℕ) → Newest l count ⊎ ((c : ℕ) → c < count → Candidate l c → ⊥)
+  newest _ zero = inr (λ _ low _. omega only low)
+  newest l (suc count) =
+      elim (dec_candidate l count) [
+        | no not ↦
+            elim (newest l count) [
+              | inl found ↦
+                  inl (record {
+                    store = found.store;
+                    it = found.it;
+                    is_last = λ c low it.
+                      elim (ℕ_discrete c count) [
+                        | yes same ↦ absurd (not (subst (Candidate l) same it))
+                        | no other ↦ found.is_last c (omega only (low, other)) it
+                      ];
+                  })
+              | inr none ↦
+                  inr (λ c low it. elim (ℕ_discrete c count) [
+                    | yes same ↦ not (subst (Candidate l) same it)
+                    | no other ↦ none c (omega only (low, other)) it
+                  ])
+            ]
+        | yes here ↦
+            elim (newest l count) [
+              | inr none ↦
+                  inl (record {
+                    store = count;
+                    it = here;
+                    is_last = λ c low it.
+                      elim (ℕ_discrete c count) [
+                        | yes same ↦ omega only (ap g.version same)
+                        | no other ↦ absurd (none c (omega only (low, other)) it)
+                      ];
+                  })
+              | inl found ↦
+                  elim (dec_lt (g.version found.store) (g.version count)) [
+                    | yes newer ↦
+                        inl (record {
+                          store = count;
+                          it = here;
+                          is_last = λ c low it.
+                            elim (ℕ_discrete c count) [
+                              | yes same ↦ omega only (ap g.version same)
+                              | no other ↦
+                                  let le = found.is_last c (omega only (low, other)) it in
+                                  omega only (le, newer)
+                            ];
+                        })
+                    | no older ↦
+                        inl (record {
+                          store = found.store;
+                          it = found.it;
+                          is_last = λ c low it.
+                            elim (ℕ_discrete c count) [
+                              | yes same ↦ omega only (older, ap g.version same)
+                              | no other ↦ found.is_last c (omega only (low, other)) it
+                            ];
+                        })
+                  ]
+            ]
+      ]
+
+  -- A kept load whose source isn't kept.
+  abbrev pub Cut : (l : ℕ) → Type 0
+  Cut l = Loads g l × KeptEvent l × (KeptEvent (g.source l) → ⊥)
+
+  dec_loads : (x : ℕ) → Dec (Loads g x)
+  dec_loads x =
+      elim (dec_lt x number) [
+        | no high ↦ no λ it. high (is_under x it.0)
+        | yes low ↦
+            elim (either_dec (is (g.kind x) plain_load)
+                (either_dec (is (g.kind x) acquire_load) (is (g.kind x) swap_load))) [
+              | yes it ↦ yes (under x low, it)
+              | no not ↦ no λ it. not it.1
+            ]
+      ]
+
+  dec_cut : (l : ℕ) → Dec (Cut l)
+  dec_cut l =
+      as_dec (λ p. (p.0, p.1.0, p.1.1)) (λ t. (t.0, (t.1, t.2)))
+        (both_dec (dec_loads l) (both_dec (kept l) (not_dec (kept (g.source l)))))
+
+  other_store : (l : ℕ) → ℕ
+  other_store l = elim (newest l number) [ | inl found ↦ found.store | inr _ ↦ g.source l ]
+
+  pub relinked_source : (l : ℕ) → ℕ
+  relinked_source l = pick (dec_cut l) (other_store l) (g.source l)
+
+  pub source_kept_as : (l : ℕ) → (Cut l → ⊥) → relinked_source l ≡ g.source l
+  unfolding relinked_source
+  source_kept_as l not = pick_no (dec_cut l) (other_store l) (g.source l) not
+
+  other_is : (l : ℕ) → Cut l → (it : Newest l number) × (other_store l ≡ it.store)
+  unfolding other_store
+  other_is l cut =
+      elim (newest l number) as (λ answer. (it : Newest l number)
+          × (elim answer [ | inl found ↦ found.store | inr _ ↦ g.source l ] ≡ it.store)) [
+        | inl one ↦ (one, refl)
+        | inr none ↦
+            let initial_one = has_first l cut.0 in
+            let i = initial_one.0 in
+            let low = is_under i initial_one.1.0 in
+            absurd (none i low ((low, inl initial_one.2), inl initial_one.2, initial_one.3, inl initial_one.2))
+      ]
+
+  -- There is such a store, and it is the newest.
+  pub source_cut : (l : ℕ) → Cut l
+      → Candidate l (relinked_source l)
+        × ((c : ℕ) → c < number → Candidate l c → g.version c ≤ g.version (relinked_source l))
+  unfolding relinked_source
+  source_cut l cut =
+      let is_it = pick_yes (dec_cut l) (other_store l) (g.source l) cut in
+      let it = other_is l cut in
+      (subst⁻¹ (Candidate l) (is_it ∙ it.1) it.0.it,
+        λ c low one. subst⁻¹ (λ x. g.version c ≤ g.version x) (is_it ∙ it.1) (it.0.is_last c low one))
+
+  -- What the kept stores hold, and what the added first values do, change none of the above.
+  mod _ (first : (address : ℕ) → ℕ) (value : (store : ℕ) → ℕ) where
+    -- ## The graph
+
+    abbrev pub far : (x : ℕ) → ℕ
+    far x = above limit g.location number + x
+
+    abbrev pub Alike : (y z : ℕ) → Type 0
+    Alike y z =
+        KeptEvent y × KeptEvent z
+        × (((g.kind y ≡ plain_load) ⊎ (g.kind y ≡ plain_store)) → y ≡ z)
+
+    pub dec_alike : (y z : ℕ) → Dec (Alike y z)
+    dec_alike y z =
+        as_dec (λ p. (p.0, p.1.0, p.1.1)) (λ t. (t.0, (t.1, t.2))) (both_dec (kept y)
+          (both_dec (kept z)
+            (then_dec (either_dec (is (g.kind y) plain_load) (is (g.kind y) plain_store)) (ℕ_discrete y z))))
+
+    abbrev pub Started : (u : ℕ) → Type 0
+    Started u = g.started_at u ≤ steps (g.started_by u)
+
+    pub kind_of : (x : ℕ) → Kind
+    kind_of x = pick (kept x) (g.kind x) initial
+
+    -- Where an event counts in the new graph: first values come before all.
+    pub measure : (x : ℕ) → ℕ
+    measure x = pick (is (kind_of x) initial) 0 (suc (spot x))
+
+    abbrev pub relinked : Graph
+    relinked = record {
+      size = up_to number;
+      kind = kind_of;
+      thread = λ x. pick (kept x) (g.thread x) 0;
+      slot = λ x. pick (kept x) (g.slot x) x;
+      location = λ x. pick (kept x) (g.location x) (far x);
+      source = relinked_source;
+      version = λ x. pick (kept x) (g.version x) 0;
+      value = λ x. pick (kept x) (value x) (first (far x));
+      depends = λ l w. pick (dec_lt (measure l) (measure w)) true false;
+      is_one = λ y z. pick (dec_alike y z) (g.is_one y z) false;
+      by_system = λ x. pick (kept x) (g.by_system x) false;
+      started_by = λ u. pick (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_by u) 0;
+      started_at = λ u. pick (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0;
+    }
+
+    -- ## What a kept event is
+
+    -- What is placed after is depended on, where the second is no first value.
+    pub depends_up : (x y : ℕ) → ¬ (relinked.kind y ≡ initial) → spot x < spot y → relinked.depends x y ≡ true
+    unfolding measure
+    depends_up x y other low =
+        let at_y : measure y ≡ suc (spot y) = pick_no (is (kind_of y) initial) 0 (suc (spot y)) other in
+        let lower : measure x < measure y =
+          elim (is (kind_of x) initial) [
+            | yes is_first ↦
+                let at_x : measure x ≡ 0 = pick_yes (is (kind_of x) initial) 0 (suc (spot x)) is_first in
+                omega only (at_x, at_y)
+            | no one ↦
+                let at_x : measure x ≡ suc (spot x) = pick_no (is (kind_of x) initial) 0 (suc (spot x)) one in
+                omega only (at_x, at_y, low)
+          ] in
+        pick_yes (dec_lt (measure x) (measure y)) true false lower
+
+    pub kind_in : (x : ℕ) → KeptEvent x → relinked.kind x ≡ g.kind x
+    unfolding kind_of
+    kind_in x it = pick_yes (kept x) (g.kind x) initial it
+
+    pub thread_in : (x : ℕ) → KeptEvent x → relinked.thread x ≡ g.thread x
+    thread_in x it = pick_yes (kept x) (g.thread x) 0 it
+
+    pub slot_in : (x : ℕ) → KeptEvent x → relinked.slot x ≡ g.slot x
+    slot_in x it = pick_yes (kept x) (g.slot x) x it
+
+    pub location_in : (x : ℕ) → KeptEvent x → relinked.location x ≡ g.location x
+    location_in x it = pick_yes (kept x) (g.location x) (far x) it
+
+    pub version_in : (x : ℕ) → KeptEvent x → relinked.version x ≡ g.version x
+    version_in x it = pick_yes (kept x) (g.version x) 0 it
+
+    pub value_in : (x : ℕ) → KeptEvent x → relinked.value x ≡ value x
+    value_in x it = pick_yes (kept x) (value x) (first (far x)) it
+
+    pub system_in : (x : ℕ) → KeptEvent x → relinked.by_system x ≡ g.by_system x
+    system_in x it = pick_yes (kept x) (g.by_system x) false it
+
+    pub kind_out : (x : ℕ) → (KeptEvent x → ⊥) → relinked.kind x ≡ initial
+    unfolding kind_of
+    kind_out x not = pick_no (kept x) (g.kind x) initial not
+
+    pub thread_out : (x : ℕ) → (KeptEvent x → ⊥) → relinked.thread x ≡ 0
+    thread_out x not = pick_no (kept x) (g.thread x) 0 not
+
+    pub location_out : (x : ℕ) → (KeptEvent x → ⊥) → relinked.location x ≡ far x
+    location_out x not = pick_no (kept x) (g.location x) (far x) not
+
+    pub value_out : (x : ℕ) → (KeptEvent x → ⊥) → relinked.value x ≡ first (far x)
+    value_out x not = pick_no (kept x) (value x) (first (far x)) not
+
+    pub one_in : (y z : ℕ) → Alike y z → g.is_one y z ≡ true → relinked.is_one y z ≡ true
+    one_in y z alike one = pick_yes (dec_alike y z) (g.is_one y z) false alike ∙ one
+
+    -- A thread that was started where its starter is kept is started still, and there is no other.
+    pub started_in : (u : ℕ) → g.started_at u ≤ steps (g.started_by u)
+        → (relinked.started_by u ≡ g.started_by u) × (relinked.started_at u ≡ g.started_at u)
+    started_in u it =
+        (pick_yes (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_by u) 0 it,
+          pick_yes (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 it)
+
+    pub started_real : (u : ℕ) → 0 < relinked.started_at u → g.started_at u ≤ steps (g.started_by u)
+    started_real u some_start =
+        elim (dec_le (g.started_at u) (steps (g.started_by u))) [
+          | yes it ↦ it
+          | no other ↦
+              let is : relinked.started_at u ≡ 0 = pick_no (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 other in
+              absurd (omega only (some_start, is))
+        ]
+
+    -- What isn't a first value is kept.
+    pub real : (x : ℕ) → ¬ (relinked.kind x ≡ initial) → KeptEvent x
+    real x other = elim (kept x) [ | yes it ↦ it | no not ↦ absurd (other (kind_out x not)) ]
+
+    place_low : (x : ℕ) → KeptEvent x → g.location x < above limit g.location number
+    place_low x it = above_all limit g.location number x it.0
+
+    -- Two events of one place are both kept, or one and the same.
+    one_place : (x y : ℕ) → relinked.location x ≡ relinked.location y → (KeptEvent x × KeptEvent y) ⊎ (x ≡ y)
+    one_place x y same =
+        elim (kept x) [
+          | yes one ↦
+              elim (kept y) [
+                | yes two ↦ inl (one, two)
+                | no not ↦
+                    let low = place_low x one in
+                    absurd (omega only (sym (location_in x one) ∙ same ∙ location_out y not, low))
+              ]
+          | no not ↦
+              elim (kept y) [
+                | yes two ↦
+                    let low = place_low y two in
+                    absurd (omega only (sym (location_out x not) ∙ same ∙ location_in y two, low))
+                | no other ↦ inr (omega only (sym (location_out x not) ∙ same ∙ location_out y other))
+              ]
+        ]
+
+    -- ## Its parts in `g`
+
+    stores_back : (x : ℕ) → KeptEvent x → Stores relinked x → Stores g x
+    stores_back x it stores =
+        (under x it.0,
+          subst (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)) (kind_in x it) stores.1)
+
+    stores_new : (x : ℕ) → KeptEvent x → Stores g x → Stores relinked x
+    stores_new x it stores =
+        (it.0,
+          subst⁻¹ (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)) (kind_in x it) stores.1)
+
+    not_first_load : (x : ℕ) → Loads relinked x → ¬ (relinked.kind x ≡ initial)
+    not_first_load x loads is_first =
+        elim loads.1 [
+          | inl is ↦ grind only (is_first, is)
+          | inr more ↦ elim more [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is) ]
+        ]
+
+    load_kept : (x : ℕ) → Loads relinked x → KeptEvent x
+    load_kept x loads = real x (not_first_load x loads)
+
+    loads_back : (x : ℕ) → Loads relinked x → Loads g x
+    loads_back x loads =
+        let it = load_kept x loads in
+        (under x it.0, subst (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (kind_in x it) loads.1)
+
+    loads_new : (x : ℕ) → KeptEvent x → Loads g x → Loads relinked x
+    loads_new x it loads =
+        (it.0, subst⁻¹ (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (kind_in x it) loads.1)
+
+    accesses_back : (x : ℕ) → KeptEvent x → Accesses relinked x → Accesses g x
+    accesses_back x _ (inl loads) = inl (loads_back x loads)
+    accesses_back x it (inr stores) = inr (stores_back x it stores)
+
+    accesses_new : (x : ℕ) → KeptEvent x → Accesses g x → Accesses relinked x
+    accesses_new x it (inl loads) = inl (loads_new x it loads)
+    accesses_new x it (inr stores) = inr (stores_new x it stores)
+
+    before_back : (x y : ℕ) → KeptEvent x → KeptEvent y → Before relinked x y → Before g x y
+    before_back x y one two before =
+        (sym (thread_in x one) ∙ before.0 ∙ thread_in y two, omega only (before.1, slot_in x one, slot_in y two))
+
+    pair_back : (x y : ℕ) → Pair relinked x y → Pair g x y × KeptEvent x × KeptEvent y
+    pair_back x y pair =
+        let one = real x (λ is_first. grind only (is_first, pair.2)) in
+        let two = real y (λ is_first. grind only (is_first, pair.3)) in
+        ((under x one.0, under y two.0, sym (kind_in x one) ∙ pair.2, sym (kind_in y two) ∙ pair.3,
+            sym (thread_in x one) ∙ pair.4 ∙ thread_in y two,
+            sym (slot_in x one) ∙ pair.5 ∙ slot_in y two,
+            sym (location_in x one) ∙ pair.6 ∙ location_in y two),
+          one, two)
+
+    -- The store that a kept load now reads from is kept, stores to the load's place, and is one of `g`'s own or a candidate.
+    pub source_of : (l : ℕ) → KeptEvent l → Loads g l
+        → KeptEvent (relinked_source l) × Stores g (relinked_source l) × (g.location (relinked_source l) ≡ g.location l)
+    source_of l at_l loads =
+        elim (dec_cut l) [
+          | yes cut ↦
+              let it = (source_cut l cut).0 in
+              (it.0, (under (relinked_source l) it.0.0, it.1), it.2)
+          | no not ↦
+              let same = source_kept_as l not in
+              let old = formed.has_source l loads in
+              let there : KeptEvent (g.source l) =
+                elim (kept (g.source l)) [
+                  | yes it ↦ it
+                  | no gone ↦ absurd (not (loads, at_l, gone))
+                ] in
+              (subst⁻¹ KeptEvent same there, subst⁻¹ (Stores g) same old.0,
+                ap g.location same ∙ old.3)
+        ]
+
+    -- A load of the new graph and the store that it reads from.
+    reads_back : (w l : ℕ) → ReadsFrom relinked w l → KeptEvent w × KeptEvent l × (relinked_source l ≡ w) × Loads g l × Stores g w
+    reads_back w l from =
+        let at_l = load_kept l from.1 in
+        let loads = loads_back l from.1 in
+        let it = source_of l at_l loads in
+        (subst KeptEvent from.2 it.0, at_l, from.2, loads, subst (Stores g) from.2 it.1)
+
+    over_back : (v w : ℕ) → Overwrites relinked v w → KeptEvent v × KeptEvent w × Overwrites g v w
+    over_back v w newer =
+        let both : KeptEvent v × KeptEvent w =
+          elim (one_place v w newer.2) [
+            | inl it ↦ it
+            | inr same ↦ absurd (omega only (ap relinked.version same, newer.3))
+          ] in
+        let one = both.0 in
+        let two = both.1 in
+        (one, two,
+          (stores_back v one newer.0, stores_back w two newer.1,
+            sym (location_in v one) ∙ newer.2 ∙ location_in w two,
+            omega only (newer.3, version_in v one, version_in w two)))
+
+    -- ## It is formed
+
+    apart_out : (x : ℕ) → (relinked.kind x ≡ initial → relinked.thread x ≡ 0)
+        × (relinked.thread x ≡ 0 → relinked.kind x ≡ initial)
+    apart_out x =
+        elim (kept x) [
+          | yes it ↦
+              let old = formed.initial_apart x (under x it.0) in
+              (λ is_first. thread_in x it ∙ old.0 (sym (kind_in x it) ∙ is_first),
+                λ none. kind_in x it ∙ old.1 (sym (thread_in x it) ∙ none))
+          | no not ↦ (λ _. thread_out x not, λ _. kind_out x not)
+        ]
+
+    relinked_ends : (u : ℕ) → Begun g.started_by g.started_at u → Begun relinked.started_by relinked.started_at u
+    relinked_ends u (unstarted none) =
+        unstarted (elim (dec_le (g.started_at u) (steps (g.started_by u))) [
+          | yes it ↦ pick_yes (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 it ∙ none
+          | no other ↦ pick_no (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 other
+        ])
+    relinked_ends u (begun_by rest) =
+        elim (dec_le (g.started_at u) (steps (g.started_by u))) [
+          | yes it ↦
+              let by_is : relinked.started_by u ≡ g.started_by u =
+                pick_yes (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_by u) 0 it in
+              begun_by (subst⁻¹ (λ v. Begun relinked.started_by relinked.started_at v) by_is
+                (relinked_ends (g.started_by u) rest))
+          | no other ↦ unstarted (pick_no (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 other)
+        ]
+
+    one_of : (y z : ℕ) → relinked.is_one y z ≡ true → Alike y z × (g.is_one y z ≡ true)
+    one_of y z one =
+        elim (dec_alike y z) [
+          | yes it ↦ (it, sym (pick_yes (dec_alike y z) (g.is_one y z) false it) ∙ one)
+          | no not ↦
+              let off : relinked.is_one y z ≡ false = pick_no (dec_alike y z) (g.is_one y z) false not in
+              absurd (grind only (off, one))
+        ]
+
+    pub relinked_formed : IsFormed relinked
+    relinked_formed = record {
+      starts_end = λ u. relinked_ends u (formed.starts_end u);
+      initial_apart = λ x _. apart_out x;
+      initial_first = λ x y stores_x is_first newer.
+          let it = over_back y x newer in
+          formed.initial_first x y (stores_back x it.1 stores_x) (sym (kind_in x it.1) ∙ is_first) it.2;
+      has_source = λ l loads.
+          let at_l = load_kept l loads in
+          let it = source_of l at_l (loads_back l loads) in
+          (stores_new (relinked_source l) it.0 it.1, loads, refl,
+            location_in (relinked_source l) it.0 ∙ it.2 ∙ sym (location_in l at_l));
+      are_distinct = λ v w stores_v stores_w place version.
+          elim (one_place v w place) [
+            | inl it ↦
+                formed.are_distinct v w (stores_back v it.0 stores_v) (stores_back w it.1 stores_w)
+                  (sym (location_in v it.0) ∙ place ∙ location_in w it.1)
+                  (sym (version_in v it.0) ∙ version ∙ version_in w it.1)
+            | inr same ↦ same
+          ];
+      are_paired = λ l w loads stores thread slot place.
+          let at_l = load_kept l loads in
+          let at_w : KeptEvent w =
+            elim (one_place l w place) [
+              | inl it ↦ it.1
+              | inr same ↦ subst KeptEvent same at_l
+            ] in
+          let pair = formed.are_paired l w (loads_back l loads) (stores_back w at_w stores)
+            (sym (thread_in l at_l) ∙ thread ∙ thread_in w at_w)
+            (sym (slot_in l at_l) ∙ slot ∙ slot_in w at_w)
+            (sym (location_in l at_l) ∙ place ∙ location_in w at_w) in
+          (loads.0, stores.0, kind_in l at_l ∙ pair.2, kind_in w at_w ∙ pair.3, thread, slot, place);
+      has_load = λ w low is_swap.
+          let at_w = real w (λ is_first. grind only (is_first, is_swap)) in
+          let it = formed.has_load w (under w at_w.0) (sym (kind_in w at_w) ∙ is_swap) in
+          let l = it.0 in
+          let pair = it.1 in
+          let done : g.slot l < steps (g.thread l) =
+            let w_done : g.slot w < steps (g.thread w) =
+              elim at_w.1 [
+                | inl is_first ↦ absurd (grind only (is_first, pair.3))
+                | inr it ↦ it
+              ] in
+            subst⁻¹ (λ t. g.slot l < steps t) pair.4 (subst⁻¹ (λ n. n < steps (g.thread w)) pair.5 w_done) in
+          let at_l : KeptEvent l = (is_under l pair.0, inr done) in
+          (l, (at_l.0, low, kind_in l at_l ∙ pair.2, kind_in w at_w ∙ pair.3,
+            thread_in l at_l ∙ pair.4 ∙ sym (thread_in w at_w),
+            slot_in l at_l ∙ pair.5 ∙ sym (slot_in w at_w),
+            location_in l at_l ∙ pair.6 ∙ sym (location_in w at_w)));
+      stores_once = λ v w stores_v stores_w other thread slot place.
+          let at_v = real v other in
+          let at_w : KeptEvent w =
+            elim (one_place v w place) [
+              | inl it ↦ it.1
+              | inr same ↦ subst KeptEvent same at_v
+            ] in
+          formed.stores_once v w (stores_back v at_v stores_v) (stores_back w at_w stores_w)
+            (λ is_first. other (kind_in v at_v ∙ is_first))
+            (sym (thread_in v at_v) ∙ thread ∙ thread_in w at_w)
+            (sym (slot_in v at_v) ∙ slot ∙ slot_in w at_w)
+            (sym (location_in v at_v) ∙ place ∙ location_in w at_w);
+      one_access = λ y z low access one.
+          let it = one_of y z one in
+          let at_y = it.0.0 in
+          let at_z = it.0.1 in
+          accesses_new z at_z (formed.one_access y z (under z at_z.0) (accesses_back y at_y access) it.1);
+    }
+
+    -- What a kept load now reads from is kept.
+    pub source_is_kept : (l : ℕ) → KeptEvent l → Loads g l → KeptEvent (relinked_source l)
+    source_is_kept l at_l loads =
+        (reads_back (relinked_source l) l (relinked_formed.has_source l (loads_new l at_l loads))).0
+
+    -- ## It is allowed
+    --
+    -- `cut_plain` and `cut_after` are what the caller shows of what it keeps. `starts_kept`: a thread with a kept step has its start.
+
+    mod _ (starts_kept : (u : ℕ) → 0 < g.started_at u → 0 < steps u → g.started_at u ≤ steps (g.started_by u))
+        -- Only a plain load of the program's loses its source.
+        (cut_plain : (l : ℕ) → Cut l → (g.kind l ≡ plain_load) × (g.by_system l ≡ false))
+        -- A kept update of the kernel's table is placed before what its thread stores to the same place afterwards.
+        (cut_after : (l v : ℕ) → Cut l → Stores g v → KeptEvent v → Before g v (g.source l)
+            → g.location v ≡ g.location (g.source l) → g.kind v ≡ swap_store → g.by_system v ≡ true
+            → at.place v < at.place (g.source l)) where
+      measure_first : (x : ℕ) → relinked.kind x ≡ initial → measure x ≡ 0
+      unfolding measure
+      measure_first x is_first = pick_yes (is (kind_of x) initial) 0 (suc (spot x)) is_first
+
+      measure_other : (x : ℕ) → ¬ (relinked.kind x ≡ initial) → measure x ≡ suc (spot x)
+      unfolding measure
+      measure_other x other = pick_no (is (kind_of x) initial) 0 (suc (spot x)) other
+
+      abbrev pub Up : (x y : ℕ) → Type 0
+      Up x y = (¬ (relinked.kind y ≡ initial)) × (measure x < measure y)
+
+      -- From a first value, or from where `x` counts before `y`.
+      up : (x y : ℕ) → ¬ (relinked.kind y ≡ initial) → (¬ (relinked.kind x ≡ initial) → spot x < spot y) → Up x y
+      up x y other low =
+          let at_y = measure_other y other in
+          elim (is (relinked.kind x) initial) [
+            | yes is_first ↦
+                let at_x = measure_first x is_first in
+                (other, omega only (at_x, at_y))
+            | no one ↦
+                let at_x = measure_other x one in
+                let le = low one in
+                (other, omega only (at_x, at_y, le))
+          ]
+
+      -- One of `g`'s own orderings goes up.
+      by_old : (x y : ℕ) → ¬ (relinked.kind y ≡ initial) → (¬ (relinked.kind x ≡ initial) → Ob g x y) → Up x y
+      by_old x y other old = up x y other (λ one. goes_up x y (real y other).0 (old one))
+
+      -- A store that nothing starts is what a place has first only if it is first.
+      two_first : (x w : ℕ) → Stores relinked x → relinked.kind x ≡ initial → Stores relinked w → relinked.kind w ≡ initial
+          → relinked.location x ≡ relinked.location w → x ≡ w
+      two_first x w stores_x first_x stores_w first_w place =
+          elim (dec_lt (relinked.version x) (relinked.version w)) [
+            | yes older ↦
+                absurd (relinked_formed.initial_first w x stores_w first_w (stores_x, stores_w, place, older))
+            | no not_older ↦
+                elim (dec_lt (relinked.version w) (relinked.version x)) [
+                  | yes older ↦
+                      absurd (relinked_formed.initial_first x w stores_x first_x (stores_w, stores_x, sym place, older))
+                  | no neither ↦
+                      relinked_formed.are_distinct x w stores_x stores_w place (omega only (not_older, neither))
+                ]
+          ]
+
+      -- What a thread does after something that isn't a first value is no first value.
+      later : (x y : ℕ) → x < number → y < number → ¬ (relinked.kind x ≡ initial) → Before relinked x y
+          → ¬ (relinked.kind y ≡ initial)
+      later x y _ _ other before is_first =
+          other ((apart_out x).1 (before.0 ∙ (apart_out y).0 is_first))
+
+      -- One that `y`'s thread did before is kept with it.
+      closed : (x y : ℕ) → x < number → KeptEvent y → ¬ (g.kind y ≡ initial) → g.thread x ≡ g.thread y
+          → g.slot x ≤ g.slot y → KeptEvent x
+      closed x y low at_y other thread slot =
+          let done : g.slot y < steps (g.thread y) =
+            elim at_y.1 [ | inl is_first ↦ absurd (other is_first) | inr it ↦ it ] in
+          (low, inr (subst⁻¹ (λ t. g.slot x < steps t) thread (omega only (slot, done))))
+
+      -- A lost source is in another thread, and is placed before the load.
+      lost : (l : ℕ) → Cut l
+          → ¬ (g.kind (g.source l) ≡ initial) × ¬ (g.thread (g.source l) ≡ g.thread l) × (at.place (g.source l) < at.place l)
+      lost l cut =
+          let from = formed.has_source l cut.0 in
+          let s = g.source l in
+          let not_first : ¬ (g.kind s ≡ initial) = λ is_first. cut.2 (is_under s from.0.0, inl is_first) in
+          let apart : ¬ (g.thread s ≡ g.thread l) =
+            λ same.
+              elim (dec_lt (g.slot s) (g.slot l)) [
+                | yes sooner ↦
+                    let not_first_load : ¬ (g.kind l ≡ initial) = λ is_first. grind only (is_first, (cut_plain l cut).0) in
+                    cut.2 (closed s l (is_under s from.0.0) cut.1 not_first_load same (omega only sooner))
+                | no not_sooner ↦ allowed.not_later l s from (sym same) (omega only not_sooner)
+              ] in
+          (not_first, apart, at.keeps (seen from apart))
+
+      -- **What a load now reads from counts as placed before it**, where it is in another thread.
+      seen_up : (w l : ℕ) → ReadsFrom relinked w l → Apart relinked w l → Up w l
+      seen_up w l from apart =
+          let it = reads_back w l from in
+          let at_w = it.0 in
+          let at_l = it.1 in
+          let other = not_first_load l from.1 in
+          let other_g : ¬ (g.thread w ≡ g.thread l) =
+            λ same. apart (thread_in w at_w ∙ same ∙ sym (thread_in l at_l)) in
+          elim (dec_cut l) [
+            | yes cut ↦
+                let cand = subst (Candidate l) it.2 (source_cut l cut).0 in
+                up w l other (λ one.
+                  let plain : ¬ (g.kind l ≡ release_store) = λ is_release. grind only (is_release, (cut_plain l cut).0) in
+                  let at_spot = spot_alone l plain in
+                  elim cand.3 [
+                    | inl is_first ↦ absurd (one (kind_in w at_w ∙ is_first))
+                    | inr more ↦
+                        elim more [
+                          | inl own ↦ absurd (other_g own.0)
+                          | inr far_one ↦ omega only (far_one.1, at_spot)
+                        ]
+                  ])
+            | no not ↦
+                let same = sym (source_kept_as l not) ∙ it.2 in
+                let old = formed.has_source l it.3 in
+                let from_g : ReadsFrom g w l =
+                  (subst (Stores g) same old.0, it.3, same, subst (λ x. g.location x ≡ g.location l) same old.3) in
+                by_old w l other (λ _. seen from_g other_g)
+          ]
+
+      -- What a kept load misses now, in another thread. `z` is one with the missed store.
+      missed_up : (l w z : ℕ) → Misses relinked l w → Apart relinked l w → KeptEvent z
+          → (g.thread w ≡ g.thread z) × (g.slot w ≡ g.slot z) × (g.kind w ≡ g.kind z)
+          → ((g.kind w ≡ plain_store) → w ≡ z)
+          → (Misses g l w → Apart g l w → Ob g l z) → Up l z
+      missed_up l w z miss apart at_z same_step plain_one old_edge =
+          let from = reads_back (relinked_source l) l miss.0 in
+          let at_l = from.1 in
+          let loads = from.3 in
+          let newer = over_back (relinked_source l) w miss.1 in
+          let at_w = newer.1 in
+          let apart_g : ¬ (g.thread l ≡ g.thread w) =
+            λ same. apart (thread_in l at_l ∙ same ∙ sym (thread_in w at_w)) in
+          let not_first_w : ¬ (g.kind w ≡ initial) =
+            λ is_first. formed.initial_first w (relinked_source l) newer.2.1 is_first newer.2 in
+          let not_first_z : ¬ (relinked.kind z ≡ initial) =
+            λ is_first. not_first_w (same_step.2 ∙ sym (kind_in z at_z) ∙ is_first) in
+          elim (dec_cut l) [
+            | no not ↦
+                let same = source_kept_as l not in
+                let old = formed.has_source l loads in
+                let read : ReadsFrom g (g.source l) l = (old.0, old.1, refl, old.3) in
+                let over : Overwrites g (g.source l) w =
+                  (subst (Stores g) same newer.2.0, newer.2.1, subst (λ x. g.location x ≡ g.location w) same newer.2.2,
+                    subst (λ x. g.version x < g.version w) same newer.2.3) in
+                by_old l z not_first_z (λ _. old_edge (read, over) apart_g)
+            | yes cut ↦
+                let plain = cut_plain l cut in
+                let not_release : ¬ (g.kind l ≡ release_store) = λ is_release. grind only (is_release, plain.0) in
+                let at_spot = spot_alone l not_release in
+                -- The missed store is no candidate, though it is kept.
+                let late : ¬ (spot w < at.place l) =
+                  λ sooner.
+                    let cand : Candidate l w =
+                      (at_w, newer.2.1.1,
+                        sym newer.2.2 ∙ (source_of l at_l loads).2,
+                        inr (inr ((λ same. apart_g (sym same)), sooner))) in
+                    let le = (source_cut l cut).1 w at_w.0 cand in
+                    omega only (le, newer.2.3) in
+                elim (is (g.kind w) release_store) [
+                  | yes release ↦
+                      let other : g.kind z ≡ release_store = sym same_step.2 ∙ release in
+                      let class : Class w z = (release, other, same_step.0, same_step.1) in
+                      let le = spot_same w z at_w.0 at_z.0 class in
+                      let found = lowest_is w number omega in
+                      let not_it : ¬ (at.place l ≡ spot w) =
+                        λ same_place_of.
+                          let same : l ≡ found.0 =
+                            at.are_apart l found.0 loads.0
+                              (under found.0 (elim found.1 [
+                                | inl is_w ↦ subst⁻¹ (λ x. x < number) is_w at_w.0
+                                | inr it ↦ it.1
+                              ]))
+                              (same_place_of ∙ spot_is w) in
+                          let store_kind : g.kind found.0 ≡ release_store =
+                            elim found.1 [
+                              | inl is_w ↦ ap g.kind is_w ∙ release
+                              | inr it ↦ it.0.1
+                            ] in
+                          grind only (ap g.kind same, store_kind, plain.0) in
+                      up l z not_first_z (λ _. omega only (at_spot, le, late, not_it))
+                  | no not_release_w ↦
+                      elim (is (g.kind w) swap_store) [
+                        | no not_swap ↦
+                            -- A plain store: it has no other parts here, and the load is placed before it.
+                            let is_plain : g.kind w ≡ plain_store =
+                              elim newer.2.1.1 [
+                                | inl it ↦ absurd (not_first_w it)
+                                | inr more ↦
+                                    elim more [
+                                      | inl it ↦ it
+                                      | inr other ↦
+                                          elim other [ | inl it ↦ absurd (not_release_w it) | inr it ↦ absurd (not_swap it) ]
+                                    ]
+                              ] in
+                            let not_it : ¬ (at.place l ≡ at.place w) =
+                              λ same.
+                                let is_load : l ≡ w = at.are_apart l w loads.0 (under w at_w.0) same in
+                                grind only (ap g.kind is_load, is_plain, plain.0) in
+                            let at_w_spot = spot_alone w not_release_w in
+                            let up_w : Up l w =
+                              up l w (λ is_first. not_first_w (sym (kind_in w at_w) ∙ is_first))
+                                (λ _. omega only (at_spot, at_w_spot, late, not_it)) in
+                            subst (Up l) (plain_one is_plain) up_w
+                        | yes is_swap ↦
+                        let s = g.source l in
+                        let gone = lost l cut in
+                        let old = formed.has_source l loads in
+                        let read : ReadsFrom g s l = (old.0, old.1, refl, old.3) in
+                        let location_s : g.location w ≡ g.location s =
+                          sym newer.2.2 ∙ (source_of l at_l loads).2 ∙ sym old.3 in
+                        let not_s : ¬ (w ≡ s) = λ same. cut.2 (subst KeptEvent same at_w) in
+                        -- It is newer than the lost source, so `g` has the load miss it too.
+                        let newer_than : g.version s < g.version w =
+                          elim (dec_lt (g.version s) (g.version w)) [
+                            | yes it ↦ it
+                            | no not_newer ↦
+                                let not_same : ¬ (g.version w ≡ g.version s) =
+                                  λ same. not_s (formed.are_distinct w s newer.2.1 old.0 location_s same) in
+                                let older : Overwrites g w s =
+                                  (newer.2.1, old.0, location_s, omega only (not_newer, not_same)) in
+                                let sooner : at.place w < at.place s =
+                                  elim (ℕ_discrete (g.thread w) (g.thread s)) [
+                                    | no other ↦ at.keeps (overwritten older other)
+                                    | yes same ↦
+                                        let not_slot : ¬ (g.slot w ≡ g.slot s) =
+                                          λ slot. not_s
+                                            (formed.stores_once w s newer.2.1 old.0 not_first_w same slot location_s) in
+                                        elim (dec_lt (g.slot w) (g.slot s)) [
+                                          | no not_before ↦
+                                              absurd (allowed.not_reversed s w
+                                                (sym same, omega only (not_before, not_slot)) older)
+                                          | yes before_it ↦
+                                              let before : Before g w s = (same, before_it) in
+                                              elim (dec_system (g.by_system w)) [
+                                                | no system ↦
+                                                    cut_after l w cut newer.2.1 at_w before location_s is_swap (is_true (g.by_system w) system)
+                                                | yes own ↦
+                                                    -- LDADDAL, SWPAL or CASAL of the program's: what the thread does later comes after it.
+                                                    let pair = formed.has_load w (under w at_w.0) is_swap in
+                                                    at.keeps (after_swap pair.1 own before (inr old.0))
+                                              ]
+                                        ]
+                                  ] in
+                                let at_w_spot = spot_alone w not_release_w in
+                                absurd (omega only (sooner, gone.2, late, at_w_spot))
+                          ] in
+                        let over : Overwrites g s w = (old.0, newer.2.1, sym location_s, newer_than) in
+                        by_old l z not_first_z (λ _. old_edge (read, over) apart_g)
+                      ]
+                ]
+          ]
+        where
+          is_true : (it : Bool) → (it ≡ false → ⊥) → it ≡ true
+          is_true true _ = refl
+          is_true false wrong = absurd (wrong refl)
+
+      -- What is observed goes up, also to what is one with the observed access.
+      observed_up : (x y z : ℕ) → Observed relinked x y → z < number → relinked.is_one y z ≡ true → Up x z
+      observed_up x y z observed low one =
+          let parts = one_of y z one in
+          let at_y = parts.0.0 in
+          let at_z = parts.0.1 in
+          let in_z = under z at_z.0 in
+          let apart = observed.1 in
+          let same_step = one_step y z in_z parts.1 in
+          elim observed.0 [
+            | inl from ↦
+                let it = reads_back x y from in
+                let at_x = it.0 in
+                let other_g : ¬ (g.thread x ≡ g.thread y) =
+                  λ same. apart (thread_in x at_x ∙ same ∙ sym (thread_in y at_y)) in
+                let seen_it = seen_up x y from apart in
+                let not_first_z : ¬ (relinked.kind z ≡ initial) =
+                  λ is_first. seen_it.0 (kind_in y at_y ∙ same_step.2 ∙ sym (kind_in z at_z) ∙ is_first) in
+                elim (dec_cut y) [
+                  | yes cut ↦
+                      -- A plain load is one with itself alone.
+                      let same : y ≡ z = parts.0.2 (inl (cut_plain y cut).0) in
+                      subst (Up x) same seen_it
+                  | no not ↦
+                      let kept_source = sym (source_kept_as y not) ∙ it.2 in
+                      let old = formed.has_source y it.3 in
+                      let from_g : ReadsFrom g x y =
+                        (subst (Stores g) kept_source old.0, it.3, kept_source,
+                          subst (λ v. g.location v ≡ g.location y) kept_source old.3) in
+                      by_old x z not_first_z (λ _. in_one (inl from_g, other_g) in_z parts.1)
+                ]
+            | inr more ↦
+                elim more [
+                  | inl miss ↦
+                      missed_up x y z miss apart at_z same_step (λ is_plain. parts.0.2 (inr is_plain))
+                        (λ old_miss old_apart. in_one (inr (inl old_miss), old_apart) in_z parts.1)
+                  | inr newer ↦
+                      let it = over_back x y newer in
+                      let at_x = it.0 in
+                      let other_g : ¬ (g.thread x ≡ g.thread y) =
+                        λ same. apart (thread_in x at_x ∙ same ∙ sym (thread_in y at_y)) in
+                      let not_first_y : ¬ (g.kind y ≡ initial) =
+                        λ is_first. formed.initial_first y x it.2.1 is_first it.2 in
+                      let not_first_z : ¬ (relinked.kind z ≡ initial) =
+                        λ is_first. not_first_y (same_step.2 ∙ sym (kind_in z at_z) ∙ is_first) in
+                      by_old x z not_first_z (λ _. in_one (inr (inr it.2), other_g) in_z parts.1)
+                ]
+          ]
+
+      -- What two kept events of `g`'s have, each being one that isn't a first value.
+      earlier_kept : (x y : ℕ) → x < number → y < number → ¬ (relinked.kind x ≡ initial) → Before relinked x y
+          → KeptEvent x × KeptEvent y × Before g x y × ¬ (relinked.kind y ≡ initial)
+      earlier_kept x y low_x low_y other before =
+          let other_y = later x y low_x low_y other before in
+          let at_x = real x other in
+          let at_y = real y other_y in
+          (at_x, at_y, before_back x y at_x at_y before, other_y)
+
+      -- From `x` to `y`, where `y` is after it in its thread and isn't a first value; `x` may be one.
+      along : (x y : ℕ) → ¬ (relinked.kind y ≡ initial) → Before relinked x y
+          → ((at_x : KeptEvent x) → (at_y : KeptEvent y) → Before g x y → Ob g x y) → Up x y
+      along x y other before old =
+          by_old x y other (λ one.
+            let at_x = real x one in
+            let at_y = real y other in
+            old at_x at_y (before_back x y at_x at_y before))
+
+      -- A first value has nothing of its thread before it but first values, which are of other places.
+      never_into : (x w : ℕ) → x < number → Accesses relinked x → Before relinked x w → Stores relinked w
+          → relinked.location x ≡ relinked.location w → ¬ (relinked.kind w ≡ initial)
+      never_into x w low accesses before stores place is_first =
+          let first_x : relinked.kind x ≡ initial = (apart_out x).1 (before.0 ∙ (apart_out w).0 is_first) in
+          let stores_x : Stores relinked x =
+            elim accesses [
+              | inl loads ↦ absurd (not_first_load x loads first_x)
+              | inr it ↦ it
+            ] in
+          let same = two_first x w stores_x first_x stores is_first place in
+          omega only (ap relinked.slot same, before.1)
+
+      start_kept : (u : ℕ) → 0 < relinked.started_at u
+          → (relinked.started_by u ≡ g.started_by u) × (relinked.started_at u ≡ g.started_at u)
+      start_kept u started =
+          elim (dec_le (g.started_at u) (steps (g.started_by u))) [
+            | yes it ↦
+                (pick_yes (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_by u) 0 it,
+                  pick_yes (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 it)
+            | no other ↦
+                let off : relinked.started_at u ≡ 0 =
+                  pick_no (dec_le (g.started_at u) (steps (g.started_by u))) (g.started_at u) 0 other in
+                absurd (omega only (off, started))
+          ]
+
+      back_start : {parent slot own : ℕ} → Descends relinked.started_by relinked.started_at parent slot own
+          → Descends g.started_by g.started_at parent slot own
+      back_start {parent} {slot} {own} (directly is_parent low) =
+          let started = start_kept own (omega only low) in
+          directly (is_parent ∙ started.0) (omega only (low, started.1))
+      back_start {parent} {slot} {own} (through started before) =
+          let it = start_kept own started in
+          through (omega only (started, it.1))
+            (subst (λ v. Descends g.started_by g.started_at parent slot v) it.0 (back_start before))
+
+      -- **Every ordering of the new graph goes up.**
+      pub goes : {x y : ℕ} → Ob relinked x y → Up x y
+      goes (seen {w} {r = l} from apart) = seen_up w l from apart
+      goes (missed {r = l} {w} miss apart) =
+          let newer = over_back (relinked_source l) w miss.1 in
+          let at_w = newer.1 in
+          let in_w = under w at_w.0 in
+          let not_first_w : ¬ (g.kind w ≡ initial) =
+            λ is_first. formed.initial_first w (relinked_source l) newer.2.1 is_first newer.2 in
+          missed_up l w w miss apart at_w (refl, refl, refl) (λ _. refl) (λ old_miss old_apart. missed old_miss old_apart)
+      goes (overwritten {v} {w} newer apart) =
+          let it = over_back v w newer in
+          let at_v = it.0 in
+          let at_w = it.1 in
+          let other_g : ¬ (g.thread v ≡ g.thread w) =
+            λ same. apart (thread_in v at_v ∙ same ∙ sym (thread_in w at_w)) in
+          let not_first : ¬ (relinked.kind w ≡ initial) =
+            λ is_first. formed.initial_first w v it.2.1 (sym (kind_in w at_w) ∙ is_first) it.2 in
+          by_old v w not_first (λ _. overwritten it.2 other_g)
+      goes (in_one {x} {y} {z} observed low one) = observed_up x y z observed low one
+      goes (same_place {x} {w} accesses before stores place one two) =
+          let low_x : x < number = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ] in
+          let not_first = never_into x w low_x accesses before stores place in
+          along x w not_first before (λ at_x at_w old.
+            same_place (accesses_back x at_x accesses) old (stores_back w at_w stores)
+              (sym (location_in x at_x) ∙ place ∙ location_in w at_w) (sym (system_in x at_x) ∙ one)
+              (sym (system_in w at_w) ∙ two))
+      goes (swaps {r = l} {w} pair) =
+          let it = pair_back l w pair in
+          let not_first : ¬ (relinked.kind w ≡ initial) = λ is_first. grind only (is_first, pair.3) in
+          by_old l w not_first (λ _. swaps it.0)
+      goes (before_release {x} {w} accesses before release) =
+          let not_first : ¬ (relinked.kind w ≡ initial) =
+            λ is_first. elim release.1 [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is.0) ] in
+          along x w not_first before (λ at_x at_w old.
+            before_release (accesses_back x at_x accesses) old
+              (under w at_w.0, elim release.1 [
+                | inl is ↦ inl (sym (kind_in w at_w) ∙ is)
+                | inr is ↦ inr (sym (kind_in w at_w) ∙ is.0, sym (system_in w at_w) ∙ is.1)
+              ]))
+      goes (after_acquire {r = l} {y} acquire before accesses) =
+          let low_y : y < number = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ] in
+          let not_first_l : ¬ (relinked.kind l ≡ initial) =
+            λ is_first. elim acquire.1 [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is.0) ] in
+          let it = earlier_kept l y acquire.0 low_y not_first_l before in
+          by_old l y it.3 (λ _.
+            after_acquire
+              (under l it.0.0, elim acquire.1 [
+                | inl is ↦ inl (sym (kind_in l it.0) ∙ is)
+                | inr is ↦ inr (sym (kind_in l it.0) ∙ is.0, sym (system_in l it.0) ∙ is.1)
+              ])
+              it.2 (accesses_back y it.1 accesses))
+      goes (release_acquire {w} {r = l} low is_release before acquire) =
+          let not_first_w : ¬ (relinked.kind w ≡ initial) = λ is_first. grind only (is_first, is_release) in
+          let it = earlier_kept w l low acquire.0 not_first_w before in
+          by_old w l it.3 (λ _.
+            release_acquire (under w it.0.0) (sym (kind_in w it.0) ∙ is_release) it.2
+              (under l it.1.0, elim acquire.1 [
+                | inl is ↦ inl (sym (kind_in l it.1) ∙ is)
+                | inr is ↦ inr (sym (kind_in l it.1) ∙ is.0, sym (system_in l it.1) ∙ is.1)
+              ]))
+      goes (after_swap {r = l} {w} {y} pair by before accesses) =
+          let low_y : y < number = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ] in
+          let old_pair = pair_back l w pair in
+          let not_first_w : ¬ (relinked.kind w ≡ initial) = λ is_first. grind only (is_first, pair.3) in
+          let it = earlier_kept w y pair.1 low_y not_first_w before in
+          by_old w y it.3 (λ _.
+            after_swap old_pair.0 (sym (system_in w it.0) ∙ by) it.2 (accesses_back y it.1 accesses))
+      goes (before_fence {x} {f} accesses before fences) =
+          let not_first : ¬ (relinked.kind f ≡ initial) = λ is_first. grind only (is_first, fences.1) in
+          along x f not_first before (λ at_x at_f old.
+            before_fence (accesses_back x at_x accesses) old (under f at_f.0, sym (kind_in f at_f) ∙ fences.1))
+      goes (after_fence {f} {y} fences before accesses) =
+          let low_y : y < number = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ] in
+          let not_first_f : ¬ (relinked.kind f ≡ initial) = λ is_first. grind only (is_first, fences.1) in
+          let it = earlier_kept f y fences.0 low_y not_first_f before in
+          by_old f y it.3 (λ _.
+            after_fence (under f it.0.0, sym (kind_in f it.0) ∙ fences.1) it.2 (accesses_back y it.1 accesses))
+      goes (before_load_fence {r = l} {f} loads before fences) =
+          let not_first : ¬ (relinked.kind f ≡ initial) = λ is_first. grind only (is_first, fences.1) in
+          along l f not_first before (λ _ at_f old.
+            before_load_fence (loads_back l loads) old (under f at_f.0, sym (kind_in f at_f) ∙ fences.1))
+      goes (after_load_fence {f} {y} fences before accesses) =
+          let low_y : y < number = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ] in
+          let not_first_f : ¬ (relinked.kind f ≡ initial) = λ is_first. grind only (is_first, fences.1) in
+          let it = earlier_kept f y fences.0 low_y not_first_f before in
+          by_old f y it.3 (λ _.
+            after_load_fence (under f it.0.0, sym (kind_in f it.0) ∙ fences.1) it.2 (accesses_back y it.1 accesses))
+      goes (depended {r = l} {w} loads stores before recorded) =
+          let not_first_l = not_first_load l loads in
+          let it = earlier_kept l w loads.0 stores.0 not_first_l before in
+          let d = dec_lt (measure l) (measure w) in
+          elim (pick_either d true false) [
+            | inl low ↦ (it.3, low.0)
+            | inr not ↦ absurd (grind only (not.1, recorded))
+          ]
+      goes (then_ob one two) =
+          let a = goes one in
+          let b = goes two in
+          (b.0, omega only (a.1, b.1))
+      goes (pthread_create_starts {x} {own} low comes there) =
+          let old = back_start comes in
+          let not_first : ¬ (relinked.kind own ≡ initial) =
+            λ is_first.
+              let zeroth : relinked.thread own ≡ 0 = (apart_out own).0 is_first in
+              let at_zero = subst (λ t. Descends g.started_by g.started_at (relinked.thread x) (relinked.slot x) t) zeroth old in
+              omega only (reached_starts at_zero, no_start) in
+          by_old x own not_first (λ one.
+            let at_x = real x one in
+            let at_own = real own not_first in
+            let chain : Descends g.started_by g.started_at (g.thread x) (g.slot x) (g.thread own) =
+              subst (λ t. Descends g.started_by g.started_at t (g.slot x) (g.thread own)) (thread_in x at_x)
+                (subst (λ s. Descends g.started_by g.started_at (relinked.thread x) s (g.thread own)) (slot_in x at_x)
+                  (subst (λ o. Descends g.started_by g.started_at (relinked.thread x) (relinked.slot x) o)
+                    (thread_in own at_own) old)) in
+            pthread_create_starts (under x at_x.0) chain (under own at_own.0))
+      goes (in_the_call {x} {y} call) =
+          let not_first_x : ¬ (relinked.kind x ≡ initial) =
+            λ is_first. elim call.5 [
+              | inl next ↦ elim next.1 [ | inl is ↦ grind only (is_first, is.0) | inr is ↦ grind only (is_first, is.0) ]
+              | inr later_one ↦ grind only (is_first, later_one.1)
+            ] in
+          let not_first_y : ¬ (relinked.kind y ≡ initial) =
+            λ is_first. elim call.5 [
+              | inl next ↦ elim next.1 [ | inl is ↦ grind only (is_first, is.1) | inr is ↦ grind only (is_first, is.1) ]
+              | inr later_one ↦ grind only (is_first, later_one.2)
+            ] in
+          by_old x y not_first_y (λ _.
+            let at_x = real x not_first_x in
+            let at_y = real y not_first_y in
+            in_the_call (stores_back x at_x call.0, stores_back y at_y call.1, sym (system_in x at_x) ∙ call.2,
+              sym (system_in y at_y) ∙ call.3, sym (thread_in x at_x) ∙ call.4 ∙ thread_in y at_y,
+              elim call.5 [
+                | inl next ↦
+                    inl (omega only (next.0, slot_in x at_x, slot_in y at_y),
+                      elim next.1 [
+                        | inl is ↦ inl (sym (kind_in x at_x) ∙ is.0, sym (kind_in y at_y) ∙ is.1)
+                        | inr is ↦ inr (sym (kind_in x at_x) ∙ is.0, sym (kind_in y at_y) ∙ is.1)
+                      ])
+                | inr later_one ↦
+                    inr (omega only (later_one.0, slot_in x at_x, slot_in y at_y),
+                      sym (kind_in x at_x) ∙ later_one.1, sym (kind_in y at_y) ∙ later_one.2)
+              ]))
+
+      -- ## So it is allowed
+
+      -- A kept load that isn't plain keeps its source.
+      source_stays : (l : ℕ) → Loads g l → KeptEvent l → (g.kind l ≡ swap_load) → KeptEvent (g.source l)
+      source_stays l loads at_l swap =
+          elim (kept (g.source l)) [
+            | yes it ↦ it
+            | no gone ↦ absurd (grind only (swap, (cut_plain l (loads, at_l, gone)).0))
+          ]
+
+      pub relinked_allowed : IsAllowed relinked
+      relinked_allowed = record {
+        external = λ x ob. let it = goes ob in absurd (omega only (it.1));
+        not_later = λ r w from same later.
+            let it = reads_back w r from in
+            let at_w = it.0 in
+            let at_r = it.1 in
+            let same_g : g.thread r ≡ g.thread w = sym (thread_in r at_r) ∙ same ∙ thread_in w at_w in
+            let later_g : g.slot r ≤ g.slot w = omega only (later, slot_in r at_r, slot_in w at_w) in
+            elim (dec_cut r) [
+              | no not ↦
+                  let is_old : g.source r ≡ w = sym (source_kept_as r not) ∙ it.2 in
+                  allowed.not_later r w
+                    (subst (λ x. ReadsFrom g x r) is_old (formed.has_source r it.3)) same_g later_g
+              | yes cut ↦
+                  let found : Candidate r w = subst (Candidate r) it.2 (source_cut r cut).0 in
+                  elim found.3 [
+                    | inl is_first ↦
+                        let zeroth : g.thread w ≡ 0 = (formed.initial_apart w it.4.0).0 is_first in
+                        let first_load : g.kind r ≡ initial = (formed.initial_apart r it.3.0).1 (same_g ∙ zeroth) in
+                        absurd (grind only (first_load, (cut_plain r cut).0))
+                    | inr more ↦
+                        elim more [
+                          | inl own ↦ absurd (omega only (own.1, later_g))
+                          | inr other ↦ absurd (other.0 (sym same_g))
+                        ]
+                  ]
+            ];
+        not_missed = λ w r before miss.
+            let it = reads_back (relinked_source r) r miss.0 in
+            let newer = over_back (relinked_source r) w miss.1 in
+            let at_r = it.1 in
+            let at_w = newer.1 in
+            let before_g = before_back w r at_w at_r before in
+            elim (dec_cut r) [
+              | no not ↦
+                  let is_old : g.source r ≡ relinked_source r = sym (source_kept_as r not) in
+                  allowed.not_missed w r before_g
+                    (formed.has_source r it.3, subst⁻¹ (λ x. Overwrites g x w) is_old newer.2)
+              | yes cut ↦
+                  let found = source_cut r cut in
+                  let over = newer.2 in
+                  let candidate : Candidate r w =
+                    (at_w, over.1.1, sym over.2 ∙ found.0.2, inr (inl (before_g.0, before_g.1))) in
+                  let le = found.1 w at_w.0 candidate in
+                  absurd (omega only (le, over.3))
+            ];
+        not_reversed = λ v w before newer.
+            let it = over_back w v newer in
+            allowed.not_reversed v w (before_back v w it.1 it.0 before) it.2;
+        atomic = λ r v w pair miss over none.
+            let two = pair_back r w pair in
+            let pair_g = two.0 in
+            let at_r = two.1 in
+            let at_w = two.2 in
+            let loads : Loads g r = (under r at_r.0, inr (inr pair_g.2)) in
+            let loads_is = pair_g.2 in
+            let at_s : KeptEvent (g.source r) = source_stays r loads at_r loads_is in
+            let is_old : relinked_source r ≡ g.source r = source_kept_as r (λ cut. cut.2 at_s) in
+            let new_v = over_back (relinked_source r) v miss.1 in
+            let newer = over_back v w over in
+            let from = formed.has_source r loads in
+            let miss_g : Misses g r v = (from, subst (λ x. Overwrites g x v) is_old new_v.2) in
+            allowed.atomic r v w pair_g miss_g newer.2 (λ own missed_own over_own same.
+              let stores_own = over_own.0 in
+              let stores_w = over_own.1 in
+              let not_load : ¬ (g.kind r ≡ initial) = λ is_first. grind only (is_first, loads_is) in
+              let not_zero : ¬ (g.thread r ≡ 0) = λ zeroth. not_load ((formed.initial_apart r loads.0).1 zeroth) in
+              let not_first : ¬ (g.kind own ≡ initial) =
+                λ is_first. not_zero (same ∙ (formed.initial_apart own stores_own.0).0 is_first) in
+              let own_w : g.thread own ≡ g.thread w = sym same ∙ pair_g.4 in
+              let low_own : g.slot own < g.slot w =
+                elim (dec_lt (g.slot own) (g.slot w)) [
+                  | yes it ↦ it
+                  | no not_it ↦
+                      elim (ℕ_discrete (g.slot w) (g.slot own)) [
+                        | yes one ↦
+                            let is_w : own ≡ w =
+                              formed.stores_once own w stores_own stores_w not_first own_w (sym one) over_own.2 in
+                            absurd (omega only (over_own.3, ap g.version is_w))
+                        | no other ↦
+                            absurd (allowed.not_reversed w own (sym own_w, omega only (not_it, other)) over_own)
+                      ]
+                ] in
+              let at_own : KeptEvent own =
+                closed own w (is_under own stores_own.0) at_w
+                  (λ is_first. not_zero (pair_g.4 ∙ (formed.initial_apart w stores_w.0).0 is_first)) own_w
+                  (omega only (low_own)) in
+              let s = relinked_source r in
+              let at_new : KeptEvent s = subst⁻¹ KeptEvent is_old at_s in
+              let older_g : Overwrites g s own = subst⁻¹ (λ x. Overwrites g x own) is_old missed_own.1 in
+              let older : Overwrites relinked s own =
+                (stores_new s at_new older_g.0, stores_new own at_own stores_own,
+                  location_in s at_new ∙ older_g.2 ∙ sym (location_in own at_own),
+                  omega only (older_g.3, version_in s at_new, version_in own at_own)) in
+              let over_w : Overwrites relinked own w =
+                (stores_new own at_own stores_own, stores_new w at_w stores_w,
+                  location_in own at_own ∙ over_own.2 ∙ sym (location_in w at_w),
+                  omega only (over_own.3, version_in own at_own, version_in w at_w)) in
+              let reads : ReadsFrom relinked s r = miss.0 in
+              none own (reads, older) over_w (thread_in r at_r ∙ same ∙ sym (thread_in own at_own)));
+      }

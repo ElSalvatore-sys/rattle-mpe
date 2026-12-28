@@ -16,8 +16,8 @@ from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Assumed use IsAssumedOfMacos
 from Rattle.arm64_darwin.specs.Behaves use Behaves, may_ask_row, row_named, row_of, service_of_row, symbol_of_row
 from Rattle.arm64_darwin.specs.ByName use Answered, RowReturns, long_answer
-from Rattle.arm64_darwin.specs.Called use calling
-from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, darwin_chip, mapping_place, own_task, silent_symbol,
+from Rattle.arm64_darwin.specs.Called use AreApart, Called, calling, computes_at, room_for
+from Rattle.arm64_darwin.specs.Chip use add_symbol, error_symbol, Quiet, Silent, darwin_chip, mapping_place, own_task, silent_symbol,
     adds_zero, asks_error, closes_map, detaches_itself, opens_map, tells_id, tells_self, tells_task
 use Rattle.arm64_darwin.specs.Dyld as Dyld
 from Rattle.arm64_darwin.specs.Lemmas.Behaved use address, kernel, is_darwin_too, is_reporting, behaves, serves_report, witness_may
@@ -78,6 +78,9 @@ from RattleLanguage.Options use only_if
 from RattleFunction.Processor use Cpu, Image, Rights
 from Rattle.arm64_darwin.specs.Turning use starting_chip
 from Rattle.arm64_theory.specs.Chip use HasWord
+use Rattle.arm64_darwin.specs.Lemmas.Behaved as Behaved
+from Rattle.arm64_darwin.specs.Lemmas.System use whose
+from RattleTables.Table use IsIn
 use RattleMacos.Calls as Table
 from RattleMacos.Calls use every_row
 from RattleThreads.Kernel use
@@ -94,8 +97,10 @@ from X86.Std.List use ◌∈◌
 abbrev pub the_may : Name → ℕ → Bool
 the_may = witness_may
 
-abbrev pub the_quiet : Quiet
-the_quiet = calling address the_may []
+-- The declared C functions of the program are `declared`: what the chip computes at their places. A program that
+-- declares none is `[]`.
+abbrev pub the_quiet : List Called → Quiet
+the_quiet declared = calling address the_may declared
 
 -- ## The names that have an address of their own
 
@@ -456,13 +461,80 @@ rest_at r =
             && Mmap.asks (argument r 0) (argument r 1) (argument r 2) (argument r 3) (argument r 4) (argument r 5))
           (maps (argument r 1))))
 
-abbrev pub the_abi : Type 1
-the_abi = Running.Abi (darwin_chip (calling address the_may []))
+abbrev pub the_abi : List Called → Type 1
+the_abi declared = Running.Abi (darwin_chip (calling address the_may declared))
 
-mod _ (abi : the_abi) where
+-- No declared function has the address of anything that the kernel here is asked about.
+abbrev pub IsElsewhere : List Called → Type 0
+IsElsewhere declared = (it : Called) → IsIn it declared → (name : Name) → name ∈ asked
+    → ¬ (address it.name ≡ address name)
+
+behaved_asked : (name : Name) → name ∈ Behaved.all_names → name ∈ asked
+behaved_asked name member =
+    elim (split_in name Behaved.assumed_names (report_symbol ∷ map symbol_of_row every_row) member) [
+      | inl assumed ↦
+          elim (split_in name (map symbol_of all_calls) (map silent_symbol Behaved.silents) assumed) [
+            | inl call ↦ in_part_1 name (◌∈◌.tail (◌∈◌.tail call))
+            | inr silent ↦ in_part_2 name silent
+          ]
+      | inr other ↦ reported_or_row name other
+    ]
+  where
+    reported_or_row : (name : Name) → name ∈ report_symbol ∷ map symbol_of_row every_row → name ∈ asked
+    reported_or_row _ ◌∈◌.head = report_asked
+    reported_or_row name (◌∈◌.tail row) = in_part_3 name row
+
+behaved_away : (declared : List Called) → IsElsewhere declared → Behaved.IsAway declared
+behaved_away _ away = λ it inside name member. away it inside name (behaved_asked name member)
+
+-- There is room below SP for each declared function where there is for the two that find a failure's number: `the_may`
+-- doesn't look at the name.
+pub room_here : (called : List Called) (sp : ℕ) → the_may error_symbol sp ≡ true → room_for the_may called sp ≡ true
+room_here [] sp may =
+    let other : the_may add_symbol sp ≡ true = may in
+    grind_qf only (may, other)
+room_here (it ∷ rest) sp may =
+    let here : the_may it.name sp ≡ true = may in
+    let later = room_here rest sp may in
+    grind_qf only (here, later)
+
+pub declared_no_call : (declared : List Called) → (away : IsElsewhere declared) → (it : Called) → IsIn it declared
+    → (call : Call) → ¬ (address it.name ≡ address (symbol_of call))
+declared_no_call _ away it inside call = away it inside (symbol_of call) (call_asked call)
+
+-- One declared function: it is elsewhere where its address is none of those, which the checker computes.
+pub elsewhere_one : (it : Called)
+    → every (λ m. not (eqb (address it.name) (address m))) asked ≡ true → IsElsewhere [ it ]
+elsewhere_one it apart_from one inside name member same =
+    elim inside [
+      | inl is ↦
+          let each = every_in (λ m. not (eqb (address it.name) (address m))) name asked member apart_from in
+          let at : address it.name ≡ address name = ap (λ (x : Called). address x.name) (sym is) ∙ same in
+          false≢true (grind_qf only (each, at))
+      | inr never ↦ elim never [ ]
+    ]
+
+-- What is assumed of where `dyld` put the functions holds of such a one at the addresses here.
+pub apart_one : (it : Called) → IsElsewhere [ it ] → AreApart address [ it ]
+apart_one it away = record {
+  does = λ one inside.
+      elim inside [
+        | inl is ↦ subst⁻¹ (λ (x : Called). computes_at address [ it ] (address x.name) ≡ some x.does) is own
+        | inr never ↦ elim never [ ]
+      ];
+  differs = λ one inside which. away one inside (silent_symbol which) (silent_asked which);
+}
+  where
+    own : computes_at address [ it ] (address it.name) ≡ some it.does
+    own =
+        let same : eqb (address it.name) (address it.name) ≡ true =
+          by_case (eqb (address it.name) (address it.name)) (λ is. is) (λ isnt. grind_qf only (isnt)) in
+        ap (λ (b : Bool). cond b (some it.does) none) same
+
+mod _ (declared : List Called) (abi : the_abi declared) where
   abbrev threads_at : Registers → Option Service
   threads_at r =
-      elim (thread_call_at address the_may [] example_image abi r.pc) [
+      elim (thread_call_at address the_may declared example_image abi r.pc) [
         | some one ↦ thread_service one (argument r)
         | none ↦ rest_at r
       ]
@@ -498,8 +570,8 @@ mod _ (abi : the_abi) where
   is_own r =
       among_at r.pc own_names || (eqb r.pc (address count_symbol) && eqb (argument r 0 % 2 ^ 32) 200)
 
-  abbrev behaved : Kernel (processor_of (darwin_chip (calling address the_may [])) abi)
-  behaved = kernel abi
+  abbrev behaved : Kernel (processor_of (darwin_chip (calling address the_may declared)) abi)
+  behaved = kernel declared abi
 
   abbrev pub service : Registers → Option Service
   service r = cond (is_own r) (own_at r) (behaved.service_at r)
@@ -528,23 +600,23 @@ mod _ (abi : the_abi) where
   Shape before result after =
       ((before.pc ≡ address create_symbol)
         × (service before ≡ some starts_thread)
-        × Created the_quiet before result after)
+        × Created (the_quiet declared) before result after)
       ⊎ ((before.pc ≡ address mapping_place)
         × (service before ≡ some (maps (argument before 2)))
-        × Mapped the_quiet before result after)
+        × Mapped (the_quiet declared) before result after)
       ⊎ ((¬ (before.pc ≡ address create_symbol))
         × (¬ (before.pc ≡ address mapping_place))
         × (s : Service) × (service before ≡ some s) × By before s result after)
 
   abbrev pub witness_kernel :
-      Kernel (processor_of (darwin_chip (calling address the_may [])) abi)
+      Kernel (processor_of (darwin_chip (calling address the_may declared)) abi)
   witness_kernel = record {
     service_at = service;
     Resumes = λ before result after. Shape before result after;
     Forks = λ parent child.
         (parent.pc ≡ address create_symbol)
         × Begins parent child
-        × MayCall the_quiet the_may child.sp
+        × MayCall (the_quiet declared) the_may child.sp
         × HasRoom the_may child.sp;
   }
 
@@ -608,7 +680,7 @@ mod _ (abi : the_abi) where
       let no_count : eqb r.pc (address count_symbol) ≡ false = first count_symbol ◌∈◌.head in
       let isnt : is_own r ≡ false = rw (none_own, no_count) refl in
       at_elsewhere r isnt
-      ∙ serves_none abi r
+      ∙ serves_none declared abi r
           (λ call. first _ (◌∈◌.tail (◌∈◌.tail (mapped symbol_of call all_calls (call_in call)))))
           (λ row member. never _
             (in_second _ own_names (first_part ++ (row_part ++ listed_part))
@@ -778,21 +850,36 @@ mod _ (abi : the_abi) where
   at_silent r which at =
       elsewhere r _ (silent_asked which) (silent_others which).0 (silent_others which).1 at
 
-  runs_elsewhere : (moves : (address from to : ℕ) → Bool) (rights : Rights) (cpu : Cpu Registers)
-      → (starting_chip moves the_quiet).MayRun example_image rights cpu
+  at_declared : (r : Registers) → (away : IsElsewhere declared) → (it : Called) → IsIn it declared
+      → r.pc ≡ address it.name → is_own r ≡ false
+  at_declared r away it inside at =
+      let none_of : among_at r.pc own_names ≡ false =
+        not_among r.pc own_names λ name own same.
+          away it inside name (own_in_asked name own) (sym at ∙ same) in
+      let no_count : eqb r.pc (address count_symbol) ≡ false =
+        by_case (eqb r.pc (address count_symbol))
+          (λ is. absurd (away it inside count_symbol count_asked (sym at ∙ grind_qf only (is))))
+          λ isnt. isnt in
+      grind_qf only (none_of, no_count)
+
+  runs_elsewhere : (away : IsElsewhere declared) → (moves : (address from to : ℕ) → Bool) (rights : Rights) (cpu : Cpu Registers)
+      → (starting_chip moves (the_quiet declared)).MayRun example_image rights cpu
       → is_own cpu.registers ≡ false
-  runs_elsewhere moves rights cpu may_run =
+  runs_elsewhere away moves rights cpu may_run =
       let sorted : (Goal : Type 0)
           → (in_range example_image.code cpu.registers.pc ≡ true → Goal)
           → ((which : Silent) → cpu.registers.pc ≡ address (silent_symbol which) → Goal)
+          → ((it : Called) → IsIn it declared → cpu.registers.pc ≡ address it.name → Goal)
           → Goal =
-        λ Goal in_code silent.
+        λ Goal in_code silent computed.
           elim may_run [ | inl unmoved ↦ elim unmoved [
             | inl here ↦ in_code (code_at here.2.0.has_word)
             | inr (inl (_, _, inl (_, which))) ↦ elim which [
                 | inl at ↦ silent asks_error at
                 | inr (inl (at, _)) ↦ silent adds_zero at
-                | inr (inr computes) ↦ absurd (false≢true computes)
+                | inr (inr computes) ↦
+                    let (it, inside, at) = whose address declared cpu.registers.pc computes in
+                    computed it inside at
               ]
             | inr (inl (_, _, inr (_, inl at))) ↦ silent tells_self at
             | inr (inl (_, _, inr (_, inr (at, _)))) ↦ silent detaches_itself at
@@ -803,16 +890,32 @@ mod _ (abi : the_abi) where
             ]
             | inr (_, runs, _, _) ↦ in_code (code_at runs.0.has_word)
           ] in
-      sorted _ (λ is. in_code cpu.registers is) λ which at. at_silent cpu.registers which at
+      sorted _ (λ is. in_code cpu.registers is) (λ which at. at_silent cpu.registers which at)
+        λ it inside at. at_declared cpu.registers away it inside at
+
+  -- At a declared function's place this kernel serves nothing, and none of `IsDarwin`'s calls is there.
+  pub serves_no_declared : (away : IsElsewhere declared) → (r : Registers) → (it : Called) → IsIn it declared
+      → r.pc ≡ address it.name → service r ≡ none
+  serves_no_declared away r it inside at =
+      let high : 2 ^ 46 ≤ address it.name = (address_bounds it.name).0 in
+      let outer : in_range example_image.code r.pc ≡ false =
+        by_case (in_range example_image.code r.pc)
+          (λ is. absurd (grind_qf only (is, at, high)))
+          λ isnt. isnt in
+      nowhere r
+        (λ name known. by_case (eqb r.pc (address name))
+          (λ is. absurd (away it inside name (served_asked name known) (sym at ∙ grind_qf only (is))))
+          λ isnt. isnt)
+        (no_word_outside r.pc 0 outer) (no_word_outside r.pc break_word outer)
 
   -- ## The records, for a kernel that answers as this one does
 
-  abbrev K : Kernel (processor_of (darwin_chip (calling address the_may [])) abi)
+  abbrev K : Kernel (processor_of (darwin_chip (calling address the_may declared)) abi)
   K = witness_kernel
 
-  mod _ (unused : Unit {0}) where
+  mod _ (unused : Unit {0}) (away : IsElsewhere declared) (places : AreApart address declared) where
     old : IsDarwin abi behaved example_image address the_may
-    old = is_darwin_too abi
+    old = is_darwin_too declared abi (behaved_away declared away) places
 
     -- What a resume says at a call that isn't `pthread_create` or the mapping's place.
     third : (before after : Registers) (result : ℤ) → K.Resumes before result after
@@ -874,7 +977,7 @@ mod _ (abi : the_abi) where
       asks_room = old.asks_room;
       finds_error = old.finds_error;
       is_not_run = λ moves rights cpu may_run.
-          let nobody : is_own cpu.registers ≡ false = runs_elsewhere moves rights cpu may_run in
+          let nobody : is_own cpu.registers ≡ false = runs_elsewhere away moves rights cpu may_run in
           at_elsewhere cpu.registers nobody ∙ old.is_not_run moves rights cpu may_run;
       panics = λ registers has.
           at_elsewhere registers (in_code registers (code_at has)) ∙ old.panics registers has;
@@ -1044,7 +1147,7 @@ mod _ (abi : the_abi) where
         → service registers ≡ own_at registers
     served_at registers name member at = at_own registers (own_at_name registers name member at)
 
-    threads : HasThreads {quiet = the_quiet} abi K address the_may
+    threads : HasThreads {quiet = the_quiet declared} abi K address the_may
     threads = record {
       serves_wait = λ registers at _ asks.
           let x = argument registers in
@@ -1120,14 +1223,14 @@ mod _ (abi : the_abi) where
         comes_back_at before after found result from_close at served has =
             back_at before after result close_symbol found own_close_symbol at refl refl served has
 
-    closing : ClosesPages {quiet = the_quiet} abi K address the_may
+    closing : ClosesPages {quiet = the_quiet declared} abi K address the_may
     closing = record {
       serves_close = threads.serves_close;
       comes_back = λ before after bytes result at _ served has.
           back_at before after result close_symbol (closes bytes) own_close_symbol at refl refl served has;
     }
 
-    started : IsStarted {quiet = the_quiet} abi K address the_may
+    started : IsStarted {quiet = the_quiet declared} abi K address the_may
     started = record {
       serves_limits = λ registers at _ asked_for.
           let there : own_at registers
@@ -1194,7 +1297,7 @@ mod _ (abi : the_abi) where
               && not (same_name_of (symbol_of_row row) mapping_place)) every_row ≡ true
       rows_not_two = refl
 
-      by_name : Behaves called {quiet = the_quiet} abi K address the_may
+      by_name : Behaves called {quiet = the_quiet declared} abi K address the_may
       by_name = record {
         serves = λ name row is_called named registers covered at room found asks.
             let member = row_in name every_row row named in
@@ -1202,7 +1305,7 @@ mod _ (abi : the_abi) where
               by_case (may_ask_row row (argument registers)) (λ is. is)
                 λ isnt. absurd (none-ne-some found (rw isnt at asks)) in
             at_elsewhere registers (row_elsewhere registers row member at may)
-            ∙ (behaves abi).serves name row refl named registers covered at room found asks;
+            ∙ (behaves declared abi).serves name row refl named registers covered at room found asks;
         resumes = λ name row is_called named before after result covered at found asks has.
             let member = row_in name every_row row named in
             let may : may_ask_row row (argument before) ≡ true =
@@ -1213,15 +1316,15 @@ mod _ (abi : the_abi) where
                 && not (same_name_of (symbol_of_row row) mapping_place)) row every_row member rows_not_two in
             let run = behaved_back before after result (symbol_of_row row)
                 (row_asked row member) at (grind_qf only (both)) (grind_qf only (both)) isnt has in
-            (behaves abi).resumes name row refl named before after result covered at found asks run;
+            (behaves declared abi).resumes name row refl named before after result covered at found asks run;
         listed = record {
           serves = λ it is_called registers at room may.
               at_elsewhere registers (listed_elsewhere registers it at)
-              ∙ (behaves abi).listed.serves it refl registers at room may;
+              ∙ (behaves declared abi).listed.serves it refl registers at room may;
           resumes = λ it is_called before after result at may has.
               let run = behaved_back before after result (symbol_of_listed it) (listed_asked it)
                   at (listed_not_two it).0 (listed_not_two it).1 (listed_elsewhere before it at) has in
-              (behaves abi).listed.resumes it refl before after result at may run;
+              (behaves declared abi).listed.resumes it refl before after result at may run;
         };
       }
         where
@@ -1234,11 +1337,11 @@ mod _ (abi : the_abi) where
           listed_not_two scattering_at = (refl, refl)
           listed_not_two receiving = (refl, refl)
 
-    reporting : IsReportServed {quiet = the_quiet} abi K address the_may
+    reporting : IsReportServed {quiet = the_quiet declared} abi K address the_may
     reporting = record {
       serves = λ registers found at room asks.
           at_elsewhere registers (report_elsewhere registers at)
-          ∙ (is_reporting abi).serves registers found at room asks;
+          ∙ (is_reporting declared abi).serves registers found at room asks;
       resumes = λ before after found result at asks has.
           let (no_create, no_map) =
             not_the_two before report_symbol report_asked at refl refl in
@@ -1250,7 +1353,7 @@ mod _ (abi : the_abi) where
             ] in
           let (returns, long) = had in
           let asked : behaved.service_at before ≡ some found =
-            serves_report abi before found at asks in
+            serves_report declared abi before found at asks in
           let same : s ≡ found =
             some-injective _ _
               (sym served ∙ at_elsewhere before (report_elsewhere before at) ∙ asked) in
@@ -1278,7 +1381,7 @@ mod _ (abi : the_abi) where
     as_long _ _ (pos k) _ (returns, small) = (returns.gives, small k refl)
     as_long _ _ (negsuc _) _ (returns, _) = returns.gives
 
-    assumed : IsAssumedOfMacos {quiet = the_quiet} abi K address the_may
+    assumed : IsAssumedOfMacos {quiet = the_quiet declared} abi K address the_may
     assumed = record {
       reporting = reporting;
       read_answers = λ before after result at has.
@@ -1336,40 +1439,41 @@ program_is_low there short =
           ≡ there.image.program.base + there.image.program.offset (Symbol.Marker LocalsEnd) = refl in
     omega only (based, at, short)
 
-mod _ (abi : the_abi) where
-  abbrev pub one_abi : Unit {0} → Running.Abi (darwin_chip the_quiet)
+mod _ (declared : List Called) (abi : the_abi declared) where
+  abbrev pub one_abi : Unit {0} → Running.Abi (darwin_chip (the_quiet declared))
   one_abi _ = abi
 
-  abbrev pub one_kernel : (at : Unit {0}) → Kernel (processor_of (darwin_chip the_quiet) (one_abi at))
-  one_kernel _ = witness_kernel abi
+  abbrev pub one_kernel : (at : Unit {0}) → Kernel (processor_of (darwin_chip (the_quiet declared)) (one_abi at))
+  one_kernel _ = witness_kernel declared abi
 
   abbrev pub one_image : Unit {0} → Image
   one_image _ = example_image
 
   -- **All that the two records take of macOS and `dyld`, at one kernel and one process**, with whatever names a program
   -- calls. `names_apart` below is at the same addresses.
-  pub assumed_holds : (called : String → Bool)
-      → MacAssumed {quiet = the_quiet} {Places = Unit {0}} one_abi one_kernel one_image tt example_process address
+  pub assumed_holds : (away : IsElsewhere declared) → (places : AreApart address declared) → (called : String → Bool)
+      → MacAssumed {quiet = the_quiet declared} {Places = Unit {0}} one_abi one_kernel one_image tt example_process address
           the_may called off_the_stack 0 (2 ^ 46)
-  assumed_holds called = record {
+  assumed_holds away places called = record {
     addresses_fit = λ name. grind_qf only (address_bounds name);
     library_is_past = λ name. inr (grind_qf only (address_bounds name));
     file_off_stack = λ a is. grind_qf only (is);
-    may = record { of_call = λ _. refl; quietly = refl; fits = omega only [] };
+    may = record { of_call = λ _. refl; quietly = room_here declared example_process.registers.sp refl; fits = omega only [] };
     may_room = λ _ _ is. grind_qf only (is);
     stack_is_above_first_page = omega only [];
-    is_darwin = λ _. calls abi tt;
-    behaves = λ _. by_name abi tt called;
-    assumed = λ _. assumed abi tt;
-    is_started = started abi tt;
-    closes_pages = closing abi tt;
+    is_darwin = λ _. calls declared abi tt away places;
+    behaves = λ _. by_name declared abi tt away places called;
+    assumed = λ _. assumed declared abi tt away places;
+    is_started = started declared abi tt away places;
+    closes_pages = closing declared abi tt away places;
   }
 
-  pub threads_hold : MacThreads {quiet = the_quiet} {Places = Unit {0}} one_abi one_kernel address the_may
-  threads_hold = record { threads = λ _. threads abi tt; }
+  pub threads_hold : (away : IsElsewhere declared) → (places : AreApart address declared)
+      → MacThreads {quiet = the_quiet declared} {Places = Unit {0}} one_abi one_kernel address the_may
+  threads_hold away places = record { threads = λ _. threads declared abi tt away places; }
 
-  pub quiet_holds : MacQuiet {quiet = the_quiet} {Places = Unit {0}} one_abi one_kernel one_image address
-  quiet_holds = record { quiet_serves_nothing = λ _ registers there. asks_nowhere abi registers there; }
+  pub quiet_holds : MacQuiet {quiet = the_quiet declared} {Places = Unit {0}} one_abi one_kernel one_image address
+  quiet_holds = record { quiet_serves_nothing = λ _ registers there. asks_nowhere declared abi registers there; }
 
 pub names_apart : (called : String → Bool) → NamesApart called address
 names_apart called = record {
@@ -1474,24 +1578,25 @@ nothing_tells (claims_stack _) = tt
 abbrev again : ℤ
 again = negsuc 34
 
-mod _ (abi : the_abi) where
+mod _ (declared : List Called) (abi : the_abi declared)
+    (away : IsElsewhere declared) (places : AreApart address declared) where
   -- Every call of the start's and the threads' can come back.
   pub own_comes_back : (registers : Registers) (found : Service)
-      → is_own abi registers ≡ true → service abi registers ≡ some found
+      → is_own declared abi registers ≡ true → service declared abi registers ≡ some found
       → ¬ (registers.pc ≡ address create_symbol) → ¬ (registers.pc ≡ address mapping_place)
-      → (witness_kernel abi).Resumes registers (pos 0) (comes_with registers 0 0)
+      → (witness_kernel declared abi).Resumes registers (pos 0) (comes_with registers 0 0)
   own_comes_back registers found own served not_create not_mapping =
       inr (inr (not_create, not_mapping, found, served, inl (own,
         answered found registers (pos 0) 0 0 (nothing_gives found) (nothing_tells found))))
 
   -- `pthread_create` can start a thread, and the thread can begin.
   pub creates_one : (registers : Registers) → registers.pc ≡ address create_symbol
-      → service abi registers ≡ some starts_thread
+      → service declared abi registers ≡ some starts_thread
       → let x = argument registers in
-        (after : Registers) × (witness_kernel abi).Resumes registers (pos 0) after
+        (after : Registers) × (witness_kernel declared abi).Resumes registers (pos 0) after
   creates_one registers at served =
       let after : Registers = record registers {
-        pc = the_quiet.writes_id;
+        pc = (the_quiet declared).writes_id;
         x = λ n. cond (eqb n id_place) (argument registers 0)
           (cond (eqb n 0) 0 (registers.x n));
       } in
@@ -1510,7 +1615,7 @@ mod _ (abi : the_abi) where
       }))
 
   pub forks : (parent : Registers) → parent.pc ≡ address create_symbol
-      → (child : Registers) × (witness_kernel abi).Forks parent child
+      → (child : Registers) × (witness_kernel declared abi).Forks parent child
   forks parent at =
       let child : Registers = record parent {
         pc = argument parent 2;
@@ -1518,15 +1623,16 @@ mod _ (abi : the_abi) where
         x = λ n. cond (eqb n 0) (argument parent 3) (parent.x n);
       } in
       (child, (at, record { at_routine = refl; has_argument = refl; is_aligned = refl; },
-        record { of_call = λ _. refl; quietly = refl; fits = omega only [] }, λ _ _. refl))
+        record { of_call = λ _. refl; quietly = room_here declared (2 ^ 46 + 2 ^ 44 + 2 ^ 20) refl; fits = omega only [] },
+        λ _ _. refl))
 
   -- The mapping's place gives pages.
   pub maps_some : (registers : Registers) → registers.pc ≡ address mapping_place
-      → service abi registers ≡ some (maps (argument registers 2))
-      → (after : Registers) × (witness_kernel abi).Resumes registers (pos 0) after
+      → service declared abi registers ≡ some (maps (argument registers 2))
+      → (after : Registers) × (witness_kernel declared abi).Resumes registers (pos 0) after
   maps_some registers at served =
       let after : Registers = record registers {
-        pc = the_quiet.tells_map;
+        pc = (the_quiet declared).tells_map;
         x = λ n. cond (eqb n map_place) (argument registers 1)
           (cond (eqb n map_start) 0 (cond (eqb n 0) 0 (registers.x n)));
       } in
@@ -1551,29 +1657,29 @@ mod _ (abi : the_abi) where
   -- `mprotect` answer -1 with `ENOMEM` (12), `pthread_create` answers `EAGAIN` (35) itself, and the mapping's trap answers
   -- `KERN_NO_SPACE` (3).
   pub mmap_fails : (registers : Registers) (size : ℕ) → registers.pc ≡ address map_symbol
-      → service abi registers ≡ some (maps size)
-      → (witness_kernel abi).Resumes registers (negsuc 0) (comes_with registers failed_long 12)
+      → service declared abi registers ≡ some (maps size)
+      → (witness_kernel declared abi).Resumes registers (negsuc 0) (comes_with registers failed_long 12)
   mmap_fails registers size at served =
       let (not_create, not_mapping) =
-        not_the_two abi tt registers map_symbol (own_in_asked map_symbol own_map_symbol) at refl refl in
-      inr (inr (not_create, not_mapping, maps size, served, inl (own_at_name abi tt registers map_symbol own_map_symbol at,
+        not_the_two declared abi tt away places registers map_symbol (own_in_asked map_symbol own_map_symbol) at refl refl in
+      inr (inr (not_create, not_mapping, maps size, served, inl (own_at_name declared abi tt away places registers map_symbol own_map_symbol at,
         answered (maps size) registers (negsuc 0) failed_long 12 refl tt)))
 
   pub mprotect_fails : (registers : Registers) (bytes : Range) → registers.pc ≡ address close_symbol
-      → service abi registers ≡ some (closes bytes)
-      → (witness_kernel abi).Resumes registers (negsuc 0) (comes_with registers failed 12)
+      → service declared abi registers ≡ some (closes bytes)
+      → (witness_kernel declared abi).Resumes registers (negsuc 0) (comes_with registers failed 12)
   mprotect_fails registers bytes at served =
       let (not_create, not_mapping) =
-        not_the_two abi tt registers close_symbol (own_in_asked close_symbol own_close_symbol) at refl refl in
-      inr (inr (not_create, not_mapping, closes bytes, served, inl (own_at_name abi tt registers close_symbol own_close_symbol at,
+        not_the_two declared abi tt away places registers close_symbol (own_in_asked close_symbol own_close_symbol) at refl refl in
+      inr (inr (not_create, not_mapping, closes bytes, served, inl (own_at_name declared abi tt away places registers close_symbol own_close_symbol at,
         answered (closes bytes) registers (negsuc 0) failed 12 refl tt)))
 
   pub creation_fails : (registers : Registers) → registers.pc ≡ address create_symbol
-      → service abi registers ≡ some starts_thread
-      → (after : Registers) × (witness_kernel abi).Resumes registers (negsuc 34) after
+      → service declared abi registers ≡ some starts_thread
+      → (after : Registers) × (witness_kernel declared abi).Resumes registers (negsuc 34) after
   creation_fails registers at served =
       let after : Registers = record registers {
-        pc = the_quiet.writes_id;
+        pc = (the_quiet declared).writes_id;
         x = λ n. cond (eqb n id_place) (argument registers 0)
           (cond (eqb n 0) 35 (registers.x n));
       } in
@@ -1592,11 +1698,11 @@ mod _ (abi : the_abi) where
       }))
 
   pub mapping_fails : (registers : Registers) → registers.pc ≡ address mapping_place
-      → service abi registers ≡ some (maps (argument registers 2))
-      → (after : Registers) × (witness_kernel abi).Resumes registers (negsuc 2) after
+      → service declared abi registers ≡ some (maps (argument registers 2))
+      → (after : Registers) × (witness_kernel declared abi).Resumes registers (negsuc 2) after
   mapping_fails registers at served =
       let after : Registers = record registers {
-        pc = the_quiet.tells_map;
+        pc = (the_quiet declared).tells_map;
         x = λ n. cond (eqb n map_place) (argument registers 1)
           (cond (eqb n 0) 3 (registers.x n));
       } in
@@ -1627,7 +1733,7 @@ mod _ (abi : the_abi) where
   abbrev pub failed_with : Registers → Registers
   failed_with registers = comes_with registers failed_long 35
 
-  pub read_fails : (witness_kernel abi).Resumes at_read again (failed_with at_read)
+  pub read_fails : (witness_kernel declared abi).Resumes at_read again (failed_with at_read)
   read_fails =
       let found : Service = elim (service_for example_image reads_file (argument at_read)) [
         | some one ↦ one
@@ -1647,7 +1753,7 @@ mod _ (abi : the_abi) where
   pwrite_asked = row_asked (get_or every_row 3 (record { name = ""; symbol = ""; fixed = none; result = Result.wide;
       kinds = []; test = Table.Test.anything; })) (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail ◌∈◌.head)))
 
-  pub pwrite_fails : (witness_kernel abi).Resumes at_pwrite again (failed_with at_pwrite)
+  pub pwrite_fails : (witness_kernel declared abi).Resumes at_pwrite again (failed_with at_pwrite)
   pwrite_fails =
       let found : Service = elim (row_of "pwrite") [
         | some row ↦ elim (service_of_row row (argument at_pwrite)) [ | some one ↦ one | none ↦ yields ]
