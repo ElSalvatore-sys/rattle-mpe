@@ -4,20 +4,24 @@
 -- What a word that the image check says falls nowhere (`Guarded.falls_nowhere`) does where it's decoded: `B` goes to the
 -- check's target, `BR` and `RET` are indirect jumps, and `BRK` and the padding byte 0xCC aren't decoded.
 
-from Arm64.Decode use Instr, bits_from, br, branch, decode, decode_more, richer
+from Arm64.Decode use Index, Instr, Logic, Size, adcs, add, add_stack, adds, addv_8b, adr, ands, arithmetic, asrv, bfm, bits_from, br, branch, branch_if, branch_nonzero, casal, ccmp, cfinv, choose, clz, cmeq_2d, cnt_8b, csel, csinc, decode, decode_more, dup_2d, eor, extr, fadd, fcmp, fcvt, fcvtzs, fdiv, fmadd, fmov_from_d, fmov_from_s, fmov_to_d, fmul, frintm, frintn, frintp, frintz, fsqrt, fsub, hint, indexed, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv, madd, movk, movz, mrs_nzcv, msr_nzcv, msub, orr, rbit, richer, rorv, sbcs, sbfm, scvtf, sdiv, shift_by, single, size_of, str, stur_q, sub, sub_immediate, subs, sum, swpal, ubfm, udiv, umov_d, umulh, when
 from Arm64.Execute use next_pc
 from Arm64.Richer use Richer, decode_richer
 from Arm64.State use Registers
-from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Lemmas.WordClass use branch_goes
+from Rattle.arm64_order.specs.Lemmas.Calls use chip
 from Rattle.arm64_order.specs.Lemmas.NeverRun use is_indirect
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use is_casal
 from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_break_of, is_jump, is_jump_to
-from Rattle.macho_image.specs.Guarded use falls_nowhere, goes, is_b, is_bit_test, is_bl, is_br, is_brk, is_conditional, is_ret, target_of
+from Rattle.macho_image.specs.Guarded use falls_nowhere, goes, is_b, is_casal_word, is_bit_test, is_bl, is_br, is_brk, is_conditional, is_ret, target_of
+from RattleIeee.Float use binary32, binary64
 from RattleLemmas.Proofs.Bits.Masks use bit_and_field
-from native.Bits use bit_and_assoc
-from native.Bool use eqb, eqb-eq-true_iff
-from std.Bool use Bool, false, false≢true, true, ◌||◌
-from std.Option use none, none-ne-some, some, some-injective
+from native.Bits use bit_and-bit_or_distrib_left, bit_and_assoc
+from native.Bool use eqb, eqb-eq-true_iff, leb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- The part of a masked word below a mask that the check's mask covers.
@@ -146,3 +150,242 @@ ends_at_target w small falls i is direct s =
             ∙ falls in
         let value : w ≡ 0xCCCCCCCC = (eqb-eq-true_iff w 0xCCCCCCCC).0 padding in
         undecoded (ap decode value ∙ padding_is)
+
+-- ## Only `CASAL`'s words are decoded as `CASAL`
+
+abbrev cas : Option Instr → Bool
+cas (some (Instr.casal _ _ _ _)) = true
+cas _ = false
+
+skip : (test : Bool) → (it : Instr) → (other : Option Instr) → cas (some it) ≡ false → cas (when test it other) ≡ true
+    → cas other ≡ true
+skip true _ _ isnt is = absurd (false≢true (sym isnt ∙ is))
+skip false _ _ _ is = is
+
+-- `LDUR`, `STUR` and their forms are none.
+three : (a b c : Bool) → (x y z : Instr) → cas (when a x (when b y (when c z none))) ≡ true
+    → cas (some x) ≡ false → cas (some y) ≡ false → cas (some z) ≡ false → false ≡ true
+three a b c x y z is one two other =
+    skip c z none other (skip b y (when c z none) two (skip a x (when b y (when c z none)) one is))
+
+not_indexed : (w : ℕ) → (make : Size → Index → (t n imm9 : ℕ) → Instr)
+    → ((size : Size) (index : Index) (t n imm9 : ℕ) → cas (some (make size index t n imm9)) ≡ false)
+    → cas (indexed w make) ≡ true → false ≡ true
+not_indexed w make isnt is =
+    let it = λ (index : Index).
+      make (size_of (bits_from w 30 2)) index (bits_from w 0 5) (bits_from w 5 5) (bits_from w 12 9) in
+    let mode = bits_from w 10 2 in
+    three (eqb mode 0) (eqb mode 1) (eqb mode 3) (it Index.unscaled) (it Index.post) (it Index.pre) is
+      (isnt _ _ _ _ _) (isnt _ _ _ _ _) (isnt _ _ _ _ _)
+
+abbrev AllGood : (G : Type 0) → List (Bool × Instr) → Type 0
+AllGood _ [] = Unit
+AllGood G ((fits, it) ∷ rest) = (cas (some it) ≡ true → fits ≡ true → G) × AllGood G rest
+
+pick : {G : Type 0} → (b : Bool) → (x y : Option Instr) → cas (cond b x y) ≡ true
+    → (b ≡ true → cas x ≡ true → G) → (cas y ≡ true → G) → G
+pick true _ _ is first _ = first refl is
+pick false _ _ is _ second = second is
+
+from_choose : {G : Type 0} → (entries : List (Bool × Instr)) → (other : Option Instr)
+    → cas (choose entries other) ≡ true → AllGood G entries → (cas other ≡ true → G) → G
+from_choose [] _ is _ last = last is
+from_choose {G = G} ((fits, it) ∷ rest) other is all last =
+    pick fits (some it) (choose rest other) is (λ yes found. all.0 found yes)
+      (λ again. from_choose rest other again all.1 last)
+
+both_true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false wrong = absurd (false≢true wrong)
+both_true false _ wrong = absurd (false≢true wrong)
+
+casal_mask : (w : ℕ) → eqb (bits_from w 21 9) 0b001000111 && eqb (bits_from w 10 6) 0b111111 ≡ true
+    → is_casal_word w ≡ true
+casal_mask w is =
+    let parts = both_true _ _ is in
+    let high : bits_from w 21 9 ≡ 0b001000111 = (eqb-eq-true_iff _ _).0 parts.0 in
+    let low : bits_from w 10 6 ≡ 0b111111 = (eqb-eq-true_iff _ _).0 parts.1 in
+    let one : bit_and w 0x3FE00000 ≡ 0x08E00000 = bit_and_field w 9 21 ∙ ap (λ x. x * 2 ^ 21) high in
+    let two : bit_and w 0x0000FC00 ≡ 0x0000FC00 = bit_and_field w 6 10 ∙ ap (λ x. x * 2 ^ 10) low in
+    let whole : bit_and w 0x3FE0FC00 ≡ 0x08E0FC00 =
+      bit_and-bit_or_distrib_left w 0x3FE00000 0x0000FC00 ∙ ap (λ x. bit_or x (bit_and w 0x0000FC00)) one
+      ∙ ap (bit_or 0x08E00000) two in
+    (eqb-eq-true_iff _ _).1 whole
+
+more_casal : (w : ℕ) → cas (decode_more w) ≡ true → is_casal_word w ≡ true
+unfolding decode_more
+more_casal w is =
+    let d = bits_from w 0 5 in
+    let n = bits_from w 5 5 in
+    let m = bits_from w 16 5 in
+    let imm9 = bits_from w 12 9 in
+    let top = λ (code : ℕ). eqb (bits_from w 21 11) code in
+    let low = λ (code : ℕ). eqb (bits_from w 10 6) code in
+    let mode = λ (code : ℕ). eqb (bits_from w 10 2) code in
+    let all = λ (code : ℕ). eqb (bits_from w 10 22) code in
+    let size = size_of (bits_from w 30 2) in
+    let format = cond (eqb (bits_from w 22 2) 0) binary32 binary64 in
+    let float = λ (code : ℕ). (eqb (bits_from w 24 8) code && leb (bits_from w 22 2) 1) in
+    let two = λ (code : ℕ). (float 0b00011110 && eqb (bits_from w 21 1) 1 && low code) in
+    let one = λ (code : ℕ).
+      (float 0b00011110 && eqb (bits_from w 21 1) 1 && eqb (bits_from w 10 11) code) in
+    let wide = λ (code : ℕ).
+      (float 0b10011110 && eqb (bits_from w 21 1) 1 && eqb (bits_from w 10 11) code) in
+    from_choose [
+      (two 0b001010, arithmetic fadd format d n m),
+      (two 0b001110, arithmetic fsub format d n m),
+      (two 0b000010, arithmetic fmul format d n m),
+      (two 0b000110, arithmetic fdiv format d n m),
+      (one 0b00001110000, single fsqrt format d n),
+      (one 0b00100010000, single frintn format d n),
+      (one 0b00100110000, single frintp format d n),
+      (one 0b00101010000, single frintm format d n),
+      (one 0b00101110000, single frintz format d n),
+      (float 0b00011111 && eqb (bits_from w 21 1) 0 && eqb (bits_from w 15 1) 0,
+        fmadd format d n m (bits_from w 10 5)),
+      (two 0b001000 && eqb d 0, fcmp format n m),
+      (wide 0b00010000000, scvtf format d n),
+      (wide 0b11000000000, fcvtzs format d n),
+      (all 0b0001111001100010010000, fcvt binary32 d n),
+      (all 0b0001111000100010110000, fcvt binary64 d n),
+      (eqb (bits_from w 5 27) 0b110101010011101101000010000, mrs_nzcv d),
+      (eqb (bits_from w 5 27) 0b110101010001101101000010000, msr_nzcv d),
+      (eqb (bits_from w 24 8) 0b10110101, branch_nonzero d (bits_from w 5 19)),
+      (eqb (bits_from w 22 10) 0b1101000100 && not (eqb d 31) && not (eqb n 31),
+        sub_immediate d n (bits_from w 10 12)),
+      (top 0b11111010010 && mode 0 && eqb (bits_from w 4 1) 0,
+        ccmp n m (bits_from w 12 4) (bits_from w 0 4)),
+      (all 0b0000111000100000010110, cnt_8b d n),
+      (all 0b0000111000110001101110, addv_8b d n),
+      (eqb (bits_from w 21 9) 0b111000111 && low 0b100000, swpal size m d n),
+      (eqb (bits_from w 21 9) 0b111000111 && low 0, ldaddal size m d n),
+      (eqb (bits_from w 21 9) 0b001000111 && low 0b111111, casal size m d n),
+      (top 0b10111010000 && low 0, sum adcs d n m),
+      (top 0b11111010000 && low 0, sum sbcs d n m),
+      (top 0b10011010110 && low 0b001011, shift_by rorv d n m),
+      (top 0b10011010110 && low 0b000010, udiv d n m),
+      (top 0b10011010110 && low 0b000011, sdiv d n m),
+      (top 0b10011011000 && eqb (bits_from w 15 1) 1, msub d n m (bits_from w 10 5)),
+      (top 0b10011011110 && low 0b011111, umulh d n m),
+      (top 0b10011010100 && mode 1, csinc d n m (bits_from w 12 4)),
+      (top 0b10010011110, extr d n m (bits_from w 10 6)),
+      (all 0b1101101011000000000100, clz d n),
+      (all 0b1101101011000000000000, rbit d n),
+      (eqb (bits_from w 16 16) 0b1011001101000000, bfm d n (bits_from w 10 6)),
+      (eqb w 0xD503201F || eqb w 0xD503203F, hint),
+      (top 0b00111100110 && mode 0, ldur_q d n imm9),
+      (top 0b00111100100 && mode 0, stur_q d n imm9),
+      (top 0b01101110111 && low 0b100011, cmeq_2d d n m),
+      (all 0b0100111000001000000001, dup_2d d n),
+      (all 0b0100111000001000001111, umov_d d n 0),
+      (all 0b0100111000011000001111, umov_d d n 1),
+      (all 0b1001111001100111000000, fmov_to_d d n),
+      (all 0b1001111001100110000000, fmov_from_d d n),
+      (all 0b0001111000100110000000, fmov_from_s d n)
+    ]
+      (elim (decode_richer w) [
+        | some it ↦ some (richer it)
+        | none ↦
+            when (eqb (bits_from w 22 10) 0b1001000100 && (eqb d 31 || eqb n 31))
+              (add_stack d n (bits_from w 10 12)) none
+      ])
+      is
+      (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never,
+          (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, ((λ _ yes.
+          casal_mask w yes), (never, (never, (never, (never, (never, (never, (never, (never, (never, (never,
+          (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never,
+          tt)))))))))))))))))))))))))))))))))))))))))))))))
+      (richer_is_none (decode_richer w) refl)
+  where
+    never : {it : Bool} → {G : Type 0} → false ≡ true → it ≡ true → G
+    never wrong _ = absurd (false≢true wrong)
+
+    richer_is_none : (r : Option Richer) → decode_richer w ≡ r
+        → cas (elim (decode_richer w) [
+              | some it ↦ some (richer it)
+              | none ↦ when (eqb (bits_from w 22 10) 0b1001000100 && (eqb (bits_from w 0 5) 31 || eqb (bits_from w 5 5) 31))
+                  (Instr.add_stack (bits_from w 0 5) (bits_from w 5 5) (bits_from w 10 12)) none
+            ]) ≡ true
+        → is_casal_word w ≡ true
+    richer_is_none (some it) same is =
+        never (subst (λ (o : Option Richer). cas (elim o [
+              | some it ↦ some (richer it)
+              | none ↦ when (eqb (bits_from w 22 10) 0b1001000100 && (eqb (bits_from w 0 5) 31 || eqb (bits_from w 5 5) 31))
+                  (Instr.add_stack (bits_from w 0 5) (bits_from w 5 5) (bits_from w 10 12)) none
+            ]) ≡ true) same is) refl
+    richer_is_none none same is =
+        let other : cas (when (eqb (bits_from w 22 10) 0b1001000100 && (eqb (bits_from w 0 5) 31 || eqb (bits_from w 5 5) 31))
+              (Instr.add_stack (bits_from w 0 5) (bits_from w 5 5) (bits_from w 10 12)) none) ≡ true =
+          subst (λ (o : Option Richer). cas (elim o [
+              | some it ↦ some (richer it)
+              | none ↦ when (eqb (bits_from w 22 10) 0b1001000100 && (eqb (bits_from w 0 5) 31 || eqb (bits_from w 5 5) 31))
+                  (Instr.add_stack (bits_from w 0 5) (bits_from w 5 5) (bits_from w 10 12)) none
+            ]) ≡ true) same is in
+        never (skip _ _ none refl other) refl
+
+
+casal_decoded : (w : ℕ) → cas (decode w) ≡ true → is_casal_word w ≡ true
+unfolding decode
+casal_decoded w is =
+    let d = bits_from w 0 5 in
+    let n = bits_from w 5 5 in
+    let m = bits_from w 16 5 in
+    let top = bits_from w 21 11 in
+    let plain = eqb (bits_from w 10 6) 0 in
+    from_choose [
+      (eqb top 0b10001010000 && plain, logic Logic.and d n m),
+      (eqb top 0b10101010000 && plain, logic orr d n m),
+      (eqb top 0b11001010000 && plain, logic eor d n m),
+      (eqb top 0b11101010000 && plain, logic ands d n m),
+      (eqb top 0b10001011000 && plain, sum add d n m),
+      (eqb top 0b10101011000 && plain, sum adds d n m),
+      (eqb top 0b11001011000 && plain, sum sub d n m),
+      (eqb top 0b11101011000 && plain, sum subs d n m),
+      (eqb top 0b10011010110 && eqb (bits_from w 10 6) 0b001000, shift_by lslv d n m),
+      (eqb top 0b10011010110 && eqb (bits_from w 10 6) 0b001001, shift_by lsrv d n m),
+      (eqb top 0b10011010110 && eqb (bits_from w 10 6) 0b001010, shift_by asrv d n m),
+      (eqb top 0b10011011000 && eqb (bits_from w 15 1) 0, madd d n m (bits_from w 10 5)),
+      (eqb top 0b10011010100 && eqb (bits_from w 10 2) 0, csel d n m (bits_from w 12 4)),
+      (eqb (bits_from w 23 9) 0b110100101, movz d (bits_from w 5 16) (bits_from w 21 2)),
+      (eqb (bits_from w 23 9) 0b111100101, movk d (bits_from w 5 16) (bits_from w 21 2)),
+      (eqb (bits_from w 16 16) 0b1101001101000000, ubfm d n (bits_from w 10 6)),
+      (eqb (bits_from w 16 16) 0b1001001101000000, sbfm d n (bits_from w 10 6)),
+      (eqb (bits_from w 24 8) 0b10011000, ldrsw_literal d (bits_from w 5 19)),
+      (eqb (bits_from w 24 5) 0b10000 && eqb (bits_from w 31 1) 0, adr d (bits_from w 29 2 + 4 * bits_from w 5 19)),
+      (eqb (bits_from w 26 6) 0b000101, branch (bits_from w 0 26)),
+      (eqb (bits_from w 24 8) 0b01010100 && eqb (bits_from w 4 1) 0, branch_if (bits_from w 0 4) (bits_from w 5 19)),
+      (eqb (bits_from w 10 22) 0b1101011000011111000000 && eqb d 0, br n),
+      (eqb w 0xD500401F, cfinv)
+    ]
+      (cond (eqb (bits_from w 21 9) 0b111000010) (indexed w ldr)
+        (cond (eqb (bits_from w 21 9) 0b111000000) (indexed w str) (decode_more w)))
+      is
+      (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never, (never,
+        (never, (never, (never, (never, (never, (never, (never, (never, (never, (never,
+        tt)))))))))))))))))))))))
+      (loads (eqb (bits_from w 21 9) 0b111000010) refl)
+  where
+    never : {it : Bool} → {G : Type 0} → false ≡ true → it ≡ true → G
+    never wrong _ = absurd (false≢true wrong)
+
+
+    stores : (t : Bool) → eqb (bits_from w 21 9) 0b111000000 ≡ t
+        → cas (cond t (indexed w str) (decode_more w)) ≡ true → is_casal_word w ≡ true
+    stores true _ is = never (not_indexed w str (λ _ _ _ _ _. refl) is) refl
+    stores false _ is = more_casal w is
+
+    loads : (t : Bool) → eqb (bits_from w 21 9) 0b111000010 ≡ t
+        → cas (cond t (indexed w ldr) (cond (eqb (bits_from w 21 9) 0b111000000) (indexed w str) (decode_more w))) ≡ true
+        → is_casal_word w ≡ true
+    loads true _ is = never (not_indexed w ldr (λ _ _ _ _ _. refl) is) refl
+    loads false _ is = stores (eqb (bits_from w 21 9) 0b111000000) refl is
+
+
+-- What the chip takes for a `CASAL` is one for the check.
+pub casal_is_casal : (w : ℕ) → (i : Instr) → decode w ≡ some i → is_casal (some (chip i)) ≡ true
+    → is_casal_word w ≡ true
+casal_is_casal w i is exchanges = casal_decoded w (ap cas is ∙ exchanged i exchanges)
+  where
+    exchanged : (i : Instr) → is_casal (some (chip i)) ≡ true → cas (some i) ≡ true
+    exchanged (Instr.casal _ _ _ _) _ = refl
+    exchanged _ wrong = absurd (false≢true wrong)
