@@ -391,8 +391,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the gap below. Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
-      Since that run the theorem has lost two premises (the next box, and the one on closed pages). That form is accepted with stored
-      results only.
+      Since that run the theorem has lost two premises (the next box, and the one on closed pages). That form is accepted
+      [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902) too.
     - [x] **Atomics of different sizes need no premise.** `never_mixes` is gone from `source_theorem` and what it rests on: the two pairs
       of different sizes that MIR lets pass both read, and [`order`](../compiler/backend/arm64/order/README.md) counts no such pair as a
       race. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750).
@@ -413,8 +413,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
       nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). `mac_threads_follow` doesn't get its events
       from that: it takes `HasEvents` as a premise, whose `is_fenced_before` and `is_fenced_after` assume of the run that
-      there is a barrier on both sides of each such call. Accepted with stored
-      results only. What is left is listed in
+      there is a barrier on both sides of each such call. Accepted
+      [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902). What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
       ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
@@ -443,8 +443,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       (`gets` and `written` of `InSource` in [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt)), and
       `runs_in_turns_from` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt) where no thread is started. No premise
       tells one address from another. `mac_threads_follow` has it of a built program (baseline). The older
-      [list](../compiler/backend/arm64/order/HANDOVERS.md) of the handovers, read off the source, isn't needed for this. Accepted with
-      stored results only.
+      [list](../compiler/backend/arm64/order/HANDOVERS.md) of the handovers, read off the source, isn't needed for this. Accepted
+      [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902).
     - [x] What the assembler writes for each atomic instruction gives just the acquire, release or swap that the order proof uses
       ([`Ordering.antt`](../compiler/backend/arm64/theorems/lemmas/Ordering.antt)). Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802).
     - [x] **The barrier after a compare-exchange.** `DMB ISHLD` is the next word after every `CASAL` that the baseline, Quick and O3 write, and
@@ -485,10 +485,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
       process aren't. That a thread's end and a join do what std's `join` specifies isn't proved (moved to M7.6). That what a thread wrote before an atomic
       store is found by the thread that reads that store, as `join` does with `is_done`, is `finds_later` and `gets_written` in
-      [`Joined.antt`](../compiler/backend/arm64/order/lemmas/Joined.antt), about turns (accepted with stored results).
+      [`Joined.antt`](../compiler/backend/arm64/order/lemmas/Joined.antt), about turns (accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902)).
       **A run without an end** (`endless_theorem` in [`EndlessRun.antt`](../compiler/backend/arm64/darwin/lemmas/EndlessRun.antt)): each
       finite part of what a server has done is allowed by its source. It assumes of an endless run that only finitely much has been done at any
-      moment (`finitely`), which Arm's rules alone don't say. Accepted with stored results only. Not claimed: that the whole endless run is one endless run of the
+      moment (`finitely`), which Arm's rules alone don't say. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902). Not claimed: that the whole endless run is one endless run of the
       source; the turns of a larger part needn't begin with those of a smaller one. Nothing is said of progress or of fairness.
       Assumed (`all_started`): no thread runs the program's words except the first and those that a granted `pthread_create` of the
       run started. `mac_threads_follow` puts this to a program that the baseline builds (above), with the premises that are left in
@@ -620,7 +620,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - *Proved:* `mac_declared_program_follows` and `mac_declared_fair_program_follows`
       ([`MacDeclared.antt`](../compiler/backend/arm64/darwin/lemmas/MacDeclared.antt)): built for macOS and started by it, such a program of one
       thread does only what its source allows. The C functions take at most 8 integers or `bool`s and return one.
-      Accepted with stored results, not from nothing.
+      Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902), on `c2829d49f`. The box stays open: only integers and `bool`s go to C yet, no pointers.
     - *Assumed of each C function:* that it is as its signature says (`IsTrueOf`,
       [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer depends on the bits of its arguments alone, it
       reads and writes no memory, sets no `errno`, doesn't call back, and comes back. And that the contract which the program's
@@ -746,7 +746,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `dyld`, macOS and the CPU's model, a program on one thread with no C of its own, the default table space and no static
     that holds a number of the input's; the front end and the thin driver code are trusted. It says nothing about the
     program's getting to `main`. More under M7.5 above.
-    **Open for M7.7:** Quick's own theorem of a whole program, and threads in Quick's and O3's code.
+    **Done for `--dev` (Quick), on one thread:** `mac_quick_program_follows` and its fair form, accepted
+    [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902) on `c2829d49f`. They ask and cover
+    what `-O3`'s theorem does. More under M7.5 above.
+    **Open for M7.7:** threads in Quick's and O3's code; that the premises of Quick's theorem about the process can all hold at once.
     **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
     program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
     so where the verified program is safe, as a verified one is. What it says of the passes is over the machine with
@@ -773,14 +776,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     together on ARM64 yet (M7.8).
     **Quick's own build of a program.** `rattle-prove --dev` makes a Mac program with the specializer and `flat`.
     `specializing` and `specialized` below it (both in part: what composes the pass with an x86-64 executable is left out),
-    and `mac_quick`, which gives the build its objects, are checked for ARM64. What is said of such a build ends at the
-    objects. **The theorem about its program's run is open:** none takes a `--dev` build, and each such build says that it
-    isn't covered. The three crates are accepted
+    and `mac_quick`, which gives the build its objects, are checked for ARM64. From the build's objects to
+    the run of the program goes `mac_quick_program_follows` (above); a program on one thread that it covers says "covered: yes" with
+    that theorem's name. The three crates are accepted
     [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913). Such a build takes no foreign code.
     `backend` isn't checked for ARM64. The `-O3` verdict doesn't use `specialized`; its specialized copies are
     `mir_optimizer`'s.
-    Open: the way from a `--dev` build's objects to the process of a whole Mac program (for `-O3` that is
-    `mac_optimized_program_follows`); what other threads see of Quick's and O3's code (M7.4's theorem takes the baseline
+    Open: what other threads see of Quick's and O3's code (M7.4's theorem takes the baseline
     build); the premises about the compiler's hidden fields (M7.8); and the runtime's routines in C, as in M7.6.
     An earlier experiment, an [ARM64 target](../tools/arm64-port/M7-o3-target/) for the original's O3 passes, reuses their proofs
     up to the checked register allocation for integer sums, comparisons and branches, and proves two small functions down to

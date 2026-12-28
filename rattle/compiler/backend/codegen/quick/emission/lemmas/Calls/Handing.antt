@@ -14,15 +14,17 @@ from Rattle.flat_emission.specs.Lemmas.Lines use
     AreAt, back_is_at, front_is_at, head_is_at, leads_by_line, leads_by_moving, processor,
     symbol_is_low, tail_is_at
 from Rattle.flat_emission.specs.Lemmas.Processor use
-    Leads, ShownAt, arrived_fits, arrived_other, compares_exactly, compares_to, granted, leads_by,
+    Leads, ShownAt, arrived_fits, arrived_other, compares_exactly, compares_to, granted, leads_asked,
+    leads_by,
     lowered_by, may_read, pushes_word, shown_register, shown_return_address, shown_saved,
     shown_words
 from Rattle.flat_emission.specs.Lemmas.Seeing use Matches, is_deep, top_is, top_is_low
 from Rattle.flat_ir.specs.Program use jump, parameter_keys
 from Rattle.flat_machine.specs.Internal.Selected use checking, moving_rsp, register, sent_word
 from Rattle.flat_machine.specs.Lines use
-    branch_to, call_to, calls_through, jump_to, plain, word_below
+    branch_to, call_to, calls_through, effect, jump_to, plain, word_below
 from Rattle.flat_rules.specs.Lemmas.Names use stack_words-parameter_keys
+from Rattle.assembler.specs.Follows use Lands
 from Rattle.o3_bytes.specs.Behaves use arrived, branching, calling, jumping
 from Rattle.o3_emission.specs.Lemmas.Calls.Handing.Words use
     pushed, pushed_fits, pushed_rsp, pushed_saved
@@ -55,7 +57,7 @@ from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ (it : Call) where
   -- At a callee's first instruction. `core` is from before the instruction that calls.
@@ -91,16 +93,19 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
         last cpu) where
     is_called :
         load_bytes last.mem 8 (last.gpr 4) < 2 ^ 47
+        → Lands it.x86.setting.image (load_bytes last.mem 8 (last.gpr 4))
         → last.gpr 4 % 16 ≡ 8
         → limit_of it.x86.setting ≤ last.gpr 4 + 8
         → IsCalled it.x86.setting (core_in (scene it) cpu)
-    is_called low aligned above =
+    is_called low lands aligned above =
         let entered = opened.entered.is_called in
         let limit = shown_register (processor it) shown R15 ∙ gprs 15 omega ∙ opened.reserved.1 in
         let has_rsp = shown_register (processor it) shown Rsp in
         record {
           can_return = rw (shown_return_address (processor it) shown last_fits.2) low;
-          lands_back = it.behaves.unprotected (return_address (core_in (scene it) cpu));
+          lands_back =
+              subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to)
+                (shown_return_address (processor it) shown last_fits.2) lands;
           is_aligned = rw has_rsp aligned;
           has_thread_pointer =
               shown_register (processor it) shown R14
@@ -160,12 +165,13 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
 
     -- What the flags are makes no difference.
     has_called : (by_stub : Bool) (target : ℕ) (flags : Flags) (action : Action)
+        → Lands it.x86.setting.image back
         → IsWellFormed (arrived by_stub target core)
         → LeadsTo action
             (suc count)
             (destination (frame it) (jump action stack) words action bytes)
             (pushed back (set_flags (arrived by_stub target core) flags))
-    has_called by_stub target flags action ready_fits =
+    has_called by_stub target flags action lands_back ready_fits =
         let ready = set_flags (arrived by_stub target core) flags in
         let has_rsp = arrived_other target core by_stub 4 omega ∙ opened.has_rsp.0 in
         let laid = it.setup.is_allocated.is_laid_out in
@@ -194,6 +200,7 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
               has_jumped action (pushed back ready) cpu still_fits others refl shown
                 (is_called action (pushed back ready) cpu still_fits others refl shown
                   (rw has_back (it.behaves.are_low (suc line)))
+                  (subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to) has_back lands_back)
                   (grind_qf only (below, framed, laid.is_aligned, opened.has_rsp.1,
                     opened.entered.is_called.is_aligned))
                   (omega only (below, above)))
@@ -231,30 +238,33 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
         → LeadsTo (to_symbol symbol) count (it.behaves.address line) core
     calls_symbol symbol found =
         let target = it.linked.address symbol in
-        let (by_stub, calls) = it.behaves.each line (call_to symbol) found tt in
+        let (by_stub, (calls, lands_back)) = it.behaves.each line (call_to symbol) found tt in
         let ready = arrived by_stub target core in
         let ready_fits = arrived_fits target core by_stub (symbol_is_low it symbol) fits in
         let has_rsp = arrived_other target core by_stub 4 omega ∙ opened.has_rsp.0 in
         leads_by (calling by_stub target back) target (pushed back ready) calls fits
           (rw (pushes_back ready ready_fits has_rsp))
-          (has_called by_stub target ready.flags (to_symbol symbol) ready_fits)
+          (has_called by_stub target ready.flags (to_symbol symbol) lands_back ready_fits)
 
     pub calls_pointer :
         get_elem? it.lines line ≡ some (plain (Inst.CallTo (register 10)))
         → IsReadyFor (frame it) (jump to_pointer stack) words to_pointer readable bytes
         → LeadsTo to_pointer count (it.behaves.address line) core
     unfolding exec
-    calls_pointer found (_, low) =
+    calls_pointer found (_, low, allowed) =
         let is_low : ltb (core.gpr 10) (2 ^ 47) ≡ true = grind_qf only low in
-        leads_by_line it (plain (Inst.CallTo (register 10))) (core.gpr 10) (pushed back core) refl
-          found fits (rw (pushes_back core fits opened.has_rsp.0, is_low))
-          (has_called false 0 core.flags to_pointer fits)
+        let (calls, (_, lands_back)) =
+          it.behaves.each line (plain (Inst.CallTo (register 10))) found tt in
+        leads_asked (Inst.CallTo (register 10))
+          (exec (Inst.CallTo (register 10)) (it.behaves.address (suc line))) (core.gpr 10)
+          (pushed back core) calls allowed fits (rw (pushes_back core fits opened.has_rsp.0, is_low))
+          (has_called false 0 core.flags to_pointer lands_back fits)
 
     pub calls_descriptor :
         get_elem? it.lines line ≡ some (calls_through 10)
         → IsReadyFor (frame it) (jump to_descriptor stack) words to_descriptor readable bytes
         → LeadsTo to_descriptor count (it.behaves.address line) core
-    calls_descriptor found (_, apart, near, may, low) =
+    calls_descriptor found (_, apart, near, may, low, allowed) =
         let below = core.gpr 10 - 8 in
         let is_below : word_below (core.gpr 10) ≡ below = omega only near in
         let code = load 8 below bytes in
@@ -263,15 +273,20 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
           ∙ load_cong 8 _ _ bytes core.mem
               λ k small. ap (◌% 256) (matches _ (apart _ omega omega)) in
         let is_low : ltb code (2 ^ 47) ≡ true = grind_qf only low in
-        leads_by_line it (calls_through 10) code (pushed back core) refl found fits
+        let (calls, lands_back) = it.behaves.each line (calls_through 10) found tt in
+        leads_asked (Inst.CallTo (register 10))
+          (effect it.behaves.label it.linked.address (calls_through 10)
+            (it.behaves.address (suc line)))
+          code (pushed back core) calls allowed fits
           (rw (is_below,
             may_read (processor it) readable writable core 8 below λ k small. may _ omega omega,
             is_code, pushes_back core fits opened.has_rsp.0, is_low))
-          (has_called false 0 core.flags to_descriptor fits)
+          (has_called false 0 core.flags to_descriptor lands_back fits)
 
   -- ## A call that never returns, from a function with no frame
 
   pub jumps_to_symbol : (readable writable : ℕ → Bool) (line count : ℕ) (symbol : Symbol)
+      → Lands it.x86.setting.image (it.linked.address symbol)
       → it.setup.layout.is_framed ≡ false
       → AreAt it line
           (moving_rsp AluOp.Add (8 * length it.setup.layout.saved) ++ [ jump_to symbol ])
@@ -282,7 +297,7 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
           count
           (it.behaves.address line)
           core
-  jumps_to_symbol readable writable line count symbol bare listed =
+  jumps_to_symbol readable writable line count symbol lands_there bare listed =
       let laid = it.setup.is_allocated.is_laid_out in
       let moving = moving_rsp AluOp.Add (8 * length it.setup.layout.saved) in
       let entry = (entry_core it).gpr 4 in
@@ -310,12 +325,14 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
           let is_back : load_bytes raised.mem 8 (last.gpr 4) ≡ load 8 entry it.start.bytes =
             rw (has_rsp, bumped.bytes) opened.has_return_address
             ∙ load-eq it.start.bytes opened.sane.has_bytes 8 _ in
-          leads_by (jumping by_stub target) target last jumps bumped.fits refl record {
+          leads_by (jumping by_stub target) target last (jumps lands_there) bumped.fits refl record {
             out = λ _ cpu moved shown. Runs.arrives (omega only moved,
                 λ address outside. shown.bytes address ∙ rw bumped.bytes (matches address outside),
                 has_jumped (to_symbol symbol) last cpu last_fits others bumped.xmms shown
                   (is_called (to_symbol symbol) last cpu last_fits others bumped.xmms shown
-                    (rw is_back entered.can_return) (rw has_rsp entered.is_aligned)
+                    (rw is_back entered.can_return)
+                    (subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to) is_back entered.lands_back)
+                    (rw has_rsp entered.is_aligned)
                     (omega only (has_rsp, entered.has_limit, entered.is_above_limit)))
                   (λ _ never. absurd (omega only (never, none)))
                   (omega only (has_rsp, none, opened.has_rsp.1))
@@ -375,16 +392,19 @@ mod _ (it : Call) (core : Core) (opened : IsOpen it core) (fits : IsWellFormed c
         (compares_to _ _ (register 4) (register 15))
         (leads_by (branching by_stub abort Cond.L next)
           (cond (ltb (body_rsp it) (limit + 0)) abort next) (after (ltb (body_rsp it) (limit + 0)))
-          branches fits (rw answer) (by_answer _ refl))
+          (branches (it.x86.is_linked.lands.runtime Runtime.Overflow)) fits (rw answer)
+          (by_answer _ refl))
 
   pub jumps_to_trap : (symbol : Symbol)
+      → Lands it.x86.setting.image (it.linked.address symbol)
       → get_elem? it.lines line ≡ some (jump_to symbol)
       → ((more : ℕ) (cpu : Cpu Registers)
           → pc (scene it) cpu ≡ it.linked.address symbol
           → Goal more cpu)
       → Leads (processor it) readable writable Goal count (it.behaves.address line) core
-  jumps_to_trap symbol found stops =
+  jumps_to_trap symbol lands_there found stops =
       let target = it.linked.address symbol in
       let (by_stub, jumps) = it.behaves.each line (jump_to symbol) found tt in
-      leads_by (jumping by_stub target) target (arrived by_stub target core) jumps fits refl
+      leads_by (jumping by_stub target) target (arrived by_stub target core) (jumps lands_there) fits
+        refl
         record { out = λ more cpu _ shown. Runs.arrives (stops more cpu shown.rip) }
