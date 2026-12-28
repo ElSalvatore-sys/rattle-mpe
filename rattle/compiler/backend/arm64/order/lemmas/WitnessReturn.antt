@@ -3,19 +3,19 @@
 -- **A call that needs no barrier can return to a protected place**, if its stub may be reached by `BR`. A run of two words:
 -- `BR X16` to the call of `write`, with a protected place in X30. The `BR` is as Arm's rules ask of a jump (its target is
 -- not protected) and isn't bad. The step of the call returns to X30, so it arrives at the protected place from elsewhere
--- than the place in front of it: it is bad (`Strayed`). Nothing that the image protects stops this while the stubs of such
+-- than a word that may come there: it is bad (`Strayed`). Nothing that the image protects stops this while the stubs of such
 -- calls aren't protected, and nothing is said of X30 at a call.
 --
 -- This is why the stubs of EVERY import are to be protected places, not only those of the calls that need a barrier: then
 -- `BR`, `BLR` and `RET` go to none of them (`Transfers`), only a `BL` arrives, and X30 is the place after that `BL`.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Prim.Native.Nat use bit_and, ℕ, ◌+◌, ◌%◌, ◌^◌
 from Arm64.State use Registers
-from Rattle.arm64_order.specs.Lemmas.Calls use moved_back, op_of, to_write
+from Rattle.arm64_order.specs.Lemmas.Calls use moved_back, op_of, to_create, to_write
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64
 from Rattle.arm64_order.specs.Lemmas.Strayed use Strays
 from native.Bool use eqb
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, false≢true, true
 from std.Logic use inl, inr
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -26,9 +26,9 @@ word_at address = cond (eqb address 0) 0xD61F0200 to_write
 abbrev protected : (address : ℕ) → Bool
 protected address = eqb address 2000
 
--- The word in front of the protected place is at 1996, which is neither the `BR` nor the call.
-abbrev front : (address : ℕ) → ℕ
-front _ = 1996
+-- Only the word at 1996 comes to the protected place: neither the `BR` nor the call.
+abbrev comes : (origin address : ℕ) → Bool
+comes origin _ = eqb origin 1996
 
 mod _ (s : Registers) (is_at : s.pc ≡ 0) (to_stub : s.x 16 ≡ 1000) (link : s.x 30 ≡ 2000) (bytes other : ℕ → ℕ) where
   abbrev at_stub : Registers
@@ -54,9 +54,45 @@ mod _ (s : Registers) (is_at : s.pc ≡ 0) (to_stub : s.x 16 ≡ 1000) (link : s
       let is : word_at at_stub.pc ≡ to_write = ap word_at goes_to_call in
       subst⁻¹ (λ w. (after (op_of w) at_stub other).registers.pc ≡ 2000) is (ap (λ v. v % 2 ^ 64) keeps_link)
 
-  pub return_strays : Strays word_at protected front (λ _. true) at_stub ((arm64 word_at).next at_stub other)
+  pub return_strays : Strays word_at protected comes (λ _. true) at_stub ((arm64 word_at).next at_stub other)
   return_strays =
-      inl (ap protected returns_there,
-        λ came.
-          let same : 1000 ≡ 1996 = sym goes_to_call ∙ came ∙ ap front returns_there in
-          absurd (omega only (same)))
+      inl (ap protected returns_there, ap (λ o. eqb o 1996) goes_to_call)
+
+-- ## The way that is left: a `BL` to the stub
+--
+-- What the image says of an ordinary stub: only a `BL` comes to it. So the arrival of a `BL` there is not bad; that of a
+-- `B` in its place would be (the wrong variant in `tests/check.py`).
+
+-- A `BL` at 0 to the stub at 8.
+abbrev branch : ℕ
+branch = 0x94000002
+
+abbrev by_bl : (address : ℕ) → ℕ
+by_bl address = cond (eqb address 0) branch to_write
+
+abbrev stub_at : (address : ℕ) → Bool
+stub_at address = eqb address 8
+
+abbrev from_bl : (origin address : ℕ) → Bool
+from_bl origin _ = eqb (bit_and (by_bl origin) 0xFC000000) 0x94000000
+
+mod _ (s : Registers) (is_at : s.pc ≡ 0) (bytes : ℕ → ℕ) where
+  pub reaches_stub : ((arm64 by_bl).next s bytes).pc ≡ 8
+  unfolding Rattle.arm64_order.specs.Lemmas.OnArm64.arm64 Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  reaches_stub =
+      let is : by_bl s.pc ≡ branch = ap by_bl is_at in
+      subst⁻¹ (λ w. (after (op_of w) s bytes).registers.pc ≡ 8) is (ap (λ v. (v + 8) % 2 ^ 64) is_at)
+
+  pub by_bl_is_good : Strays by_bl stub_at from_bl (λ _. true) s ((arm64 by_bl).next s bytes) → ⊥
+  by_bl_is_good wrong =
+      let there : ((arm64 by_bl).next s bytes).pc ≡ 8 = reaches_stub in
+      let comes_there : from_bl s.pc ((arm64 by_bl).next s bytes).pc ≡ true =
+        ap (λ o. from_bl o 8) is_at in
+      let no_create : ¬ (by_bl ((arm64 by_bl).next s bytes).pc ≡ to_create) =
+        λ it. absurd (omega only (ap by_bl (sym there) ∙ it)) in
+      elim wrong [
+      | inl it ↦ false≢true (sym it.1 ∙ comes_there)
+      | inr (inl it) ↦ false≢true (sym it)
+      | inr (inr it) ↦ no_create it.0
+      ]
+
