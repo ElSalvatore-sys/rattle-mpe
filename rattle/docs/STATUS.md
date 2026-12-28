@@ -597,9 +597,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature,
       `usize` and `isize` included; a pointer to a C function (by the verdict); a name that libSystem lacks (at the link,
       which no such build reaches yet).
-    - *Not run:* the original's verdict with axioms on Linux, which this work changed
-      ([`assuming-x86`](../../.github/workflows/assuming-x86.yml); it was read to give the same terms there). The prover has its
-      contracts checked only; its theorem (`prover_test`) isn't in the usual run.
+    - *The original's verdict with axioms on Linux*, which this work changed: its `assuming` test and that test's variants passed at
+      commit `fbf7ffae3` ([`assuming-x86`](../../.github/workflows/assuming-x86.yml),
+      [run 52202629819](https://github.com/punnerud/rattle-mpe/actions/runs/52202629819)). What came after that commit (the driver
+      that writes the program, `1d1d546d0` and on) isn't in that run.
+    - *Not run:* the prover's theorem (`prover_test`) isn't in the usual run; its contracts are checked.
     Moved here from M7.5:
     - [ ] **Programs that link in C.** `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract. Such a
       program is linked with C objects, by our other writer or Apple's `ld`, which have no theorem. The original's theorem about a
