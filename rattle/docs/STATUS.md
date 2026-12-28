@@ -535,7 +535,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     passes, written by `macho_image` and loaded does only what its source allows. It asks what `mac_program_follows` asks, of
     the objects of the passes' MIR, and says less in one point: that a run of the source which explains what was seen exists,
     not which. [`Together.antt`](../compiler/backend/build/mac/followed/lemmas/Together.antt) shows that the premises about
-    the process can all hold at once. Accepted from nothing on our Mac (`82d1a0668`).
+    the process can all hold at once. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072).
 
     **What it covers:** a program on one thread, with no C of its own, written by `macho_image`, with the default table
     space and no static that holds a number of the input's. It says nothing about the program's getting to `main`: a run is
@@ -690,6 +690,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior.
+    **Done for `-O3`, on one thread** (the box stays open): `mac_optimized_program_follows`, accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072) on
+    `24fa2afea`. **It says** that a verified program which was built with `-O3`, written by `macho_image` and loaded by
+    `dyld` does only what the source allows: no trap, no service asked of macOS that the source has no reason for, and each
+    state that can be seen is explained by some run of the source. **It assumes** what `mac_program_follows` assumes of
+    `dyld`, macOS and the CPU's model, a program on one thread with no C of its own, the default table space and no static
+    that holds a number of the input's; the front end and the thin driver code are trusted. It says nothing about the
+    program's getting to `main`. More under M7.5 above.
+    **Open for M7.7:** Quick's own theorem of a whole program, and threads in Quick's and O3's code.
     **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
     program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
     so where the verified program is safe, as a verified one is. What it says of the passes is over the machine with
@@ -704,7 +712,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     runs as before, and that `--no-fallback`, or no try left, gives no program; CI's `arm64-darwin` runs it.
     **The program's run.** `mac_optimized_program_follows` (under M7.5 above) says it of the whole `-O3` build's program, and
     the case `o3` also checks what the build says of that: "yes" with the theorem's name, after failed tries too, and "no"
-    with a thread or with another writer. Accepted from nothing on our Mac (`82d1a0668`).
+    with a thread or with another writer. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072).
     Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027) on `8fcff14c9`, by the
     full check. What came after it was accepted with a store of earlier results.
     **Premises that nobody has met on ARM64.** The theorems of the compiler's crates, `mac_objects`' own among them, have
