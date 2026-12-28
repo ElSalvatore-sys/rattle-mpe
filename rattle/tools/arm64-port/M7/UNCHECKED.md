@@ -35,8 +35,8 @@ memory equal at calls. It is a middle step, not what is claimed of a function.
   `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
 
 For a whole Mac program on one thread the way is there for the baseline's build and for `-O3`'s
-(`mac_program_follows`, `mac_optimized_program_follows`). What is missing is Quick's own build of a program (`specialized`,
-below), and for threads in O3's and Quick's code M7.4's open items.
+(`mac_program_follows`, `mac_optimized_program_follows`). What is missing is such a theorem for Quick's own build of a
+program (`--dev`; its objects have `mac_quick`'s), and for threads in O3's and Quick's code M7.4's open items.
 
 ## Passes on MIR. These come first, as they change every program
 
@@ -125,7 +125,8 @@ that the theorem's premises can be met by a built program is `guard_turns`', whi
   though the system may have written some of its bytes. Of the steps that ran, only calls of length 0 after a thread's last
   turn are left out.
 - Not said: the order in which the calls of different threads reach the kernel; anything of the exit status; of a program
-  with threads that reports, or calls `writev` and the like, nothing (they have no word of this kind).
+  with threads that calls `writev` and the like, nothing (they have no word of this kind). A panic's report has one (below):
+  its message is on the trace, under its own name, and isn't counted as output of `write`.
 - What is shown of the run's accesses is that every load reads what it read in the real run. The ABA case (a byte written
   twice with the same value between), Arm's order among atomic operations and the kernel's real order between threads are
   not shown.
@@ -474,20 +475,12 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - The memory model is our own rendering of Arm's rules, and is trusted.
 - `words_are`, beside the theorem in `MacFollows.antt`, says that the words that it speaks of (`word_at`) are the built
   program's.
-- Of what is written, `InSource.heard` says that the model process's trace holds what the turns of the words ask, and
-  `shown` that the source has a run with that trace. What it doesn't say (M7.8):
-  - **No lemma yet ties those turns' calls to the run's own, thread by thread:** that each thread's entries are the calls
-    that it made, none missing or added, with its registers at the call, the bytes that the call read, and the count or
-    error that it got. That the count and error are what macOS returned is assumed of the call's word.
-  - The order is one that the turns allow, in which every load reads what it read in the run. It isn't the order in which
-    the system took the calls. Where two stores wrote the same value, which one a load came after isn't fixed, and Arm's
-    order of atomic accesses (`not_ob`) isn't carried over to these turns.
-  - A request records the whole buffer that was asked for: after a partial write only the first bytes, as many as the
-    count, were written, and after a failed one none. For `read` the reply holds all the bytes asked for, as the word
-    stores them, not only as many as the count.
-  - A call of length 0 after which its thread has no turn isn't in the trace, and a run is followed only as far as the
-    words go (above).
-  - Nothing shows these two on a concrete program yet.
+- What is written is said thread by thread ("What the theorem says of the run's output", above): `InSource.heard` says
+  what the turns ask, `thread_heard` that those are the run's own calls. Not said there: the order between threads, and
+  that the system returned the count or error and moved exactly those bytes (assumed of the word). A request records the
+  whole buffer that was asked for: after a partial write only the first bytes, as many as the count, were written, and after
+  a failed one none. For `read` the reply holds all the bytes asked for, as the word stores them, not only as many as the
+  count.
 - Nothing is said of the exit status (M7.8).
 - No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
   shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
