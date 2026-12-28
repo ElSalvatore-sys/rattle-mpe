@@ -199,8 +199,8 @@ WRONG = [
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
     ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
-        (REACHING, "_ spelled has_line aligned", "_ spelled _ aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
-        (COVERED, "λ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
+        (REACHING, "_ spelled has_line calls aligned", "_ spelled _ calls aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
+        (COVERED, "λ _ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
     ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
     ("a constant of 64 bits in lanes of 32", SPREADING, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
@@ -225,6 +225,17 @@ WRONG = [
     ("a call that pushes nothing", Q + "src/encode/control.rt", "    out.word(NEXT);\n    out.word(PUSH);\n}", "    out.word(NEXT);\n    out.word(0xD503_201F);\n}", "Control"),
     ("the encoder's calls return to their last word", Q + "src/encode/control.rt", "NEXT: u32 = 0x1000_0070", "NEXT: u32 = 0x1000_0050", "Control"),
     ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Branch26, symbol);", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "Control"),
+]
+
+
+# Where a jump through a register goes, in an image with protected places.
+WRONG += [
+    ("a RET that takes its Lands from nothing", Q + "emission/lemmas/Calls/Leaving.antt",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 lands restoring.fits",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 tt restoring.fits", "flat_emission/Leaving"),
+    ("a call that leaves out that its return address may be gone to", Q + "emission/lemmas/Calls/Handing.antt",
+     """subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to)
+                (shown_return_address (processor it) shown last_fits.2) lands;""", "tt;", "flat_emission/Handing"),
 ]
 
 
