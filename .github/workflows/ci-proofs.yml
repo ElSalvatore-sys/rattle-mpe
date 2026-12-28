@@ -19,6 +19,10 @@ on:
         description: 'take each step that a run from nothing has proved with the same input, and check the rest with the compiler that pin.json names'
         type: boolean
         default: false
+      daily:
+        description: 'an ordinary run, but the checker is pin.json''s daily one, so that steps keep their keys when the compiler changes. Never a full check'
+        type: boolean
+        default: false
   schedule:
     - cron: '17 1 * * 0'
 
@@ -34,6 +38,7 @@ concurrency:
 env:
   FROM_NOTHING: ${{ (github.event_name == 'schedule' || inputs.from_nothing) && 'yes' || 'no' }}
   PUT_TOGETHER: ${{ inputs.put_together && 'yes' || 'no' }}
+  DAILY: ${{ inputs.daily && 'yes' || 'no' }}
   # An older `rattle` for Linux, which only compiles the compiler that does the checking.
   SEED_RELEASE: stage2-x86_64-linux-2026-12-19
   SEED: rattle-stage2-x86_64-linux
@@ -63,6 +68,7 @@ jobs:
       x86-tests-groups: ${{ steps.plan.outputs.x86-tests-groups }}
       shared: ${{ steps.plan.outputs.shared }}
       x86-shared: ${{ steps.plan.outputs.x86-shared }}
+      x86-long: ${{ steps.plan.outputs.x86-long }}
       library: ${{ steps.plan.outputs.library }}
       o3: ${{ steps.plan.outputs.o3 }}
       o3-wrong: ${{ steps.plan.outputs.o3-wrong }}
@@ -97,6 +103,9 @@ jobs:
             *) echo "::error::$MAIN: $on_main"; exit 1 ;;
           esac
           [ "$FROM_NOTHING" = no ] || reuse=no
+          if [ "$DAILY" = yes ]; then
+            [ "$FROM_NOTHING$PUT_TOGETHER" = nono ] || { echo "::error::a daily run is neither from nothing nor put together"; exit 1; }
+          fi
           if [ "$PUT_TOGETHER" = yes ]; then
             [ "$FROM_NOTHING" = no ] || { echo "::error::a run is either from nothing or put together"; exit 1; }
             reuse=together
@@ -114,6 +123,7 @@ jobs:
         env:
           PARTS: ${{ inputs.parts || 'all' }}
           GH_TOKEN: ${{ github.token }}  # to see how the pinned run ended
+          TESTS_APART: 'yes'  # the job `tool-tests`
         run: rattle/tools/ci-proofs/plan.sh "$PARTS"
       - name: Whether the model's test on a Mac has a result from the pinned run, with the same input
         id: mac
@@ -121,6 +131,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B rattle/tools/ci-proofs/hardware.py can | tee -a "$GITHUB_OUTPUT"
+
+  # The tools' own tests, beside the builds, as they take longer than the rest of the plan. The verdict needs them, and no later run takes a
+  # step from a run where they aren't green.
+  tool-tests:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - run: python3 -B rattle/tools/ci-proofs/test_ci_proofs.py
 
   build:
     needs: plan
@@ -203,7 +226,7 @@ jobs:
           fi
       - name: Put the pinned checker in the place of what was built
         id: pin
-        if: env.PUT_TOGETHER == 'yes'
+        if: env.PUT_TOGETHER == 'yes' || env.DAILY == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -328,7 +351,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix:
         group: ${{ fromJSON(needs.plan.outputs.arm64-wrong) }}
     env:
@@ -345,7 +368,8 @@ jobs:
           ground: arm64-ground
           ground-sum: ${{ needs.arm64-ground.outputs.sum }}
 
-  # The wrong variants of arm64_darwin. A row is taken from an earlier run where neither its files nor the row has changed.
+  # The wrong variants of arm64_darwin. In each job of wrong variants, a row is taken from an earlier run where nothing that it rests on
+  # has changed: the ground job has shared them out.
   darwin-wrong:
     needs: [plan, build, arm64-ground]
     if: needs.plan.outputs.darwin == 'yes'
@@ -367,7 +391,6 @@ jobs:
         with:
           job: darwin-wrong-${{ matrix.group }}
           tools-sum: ${{ needs.build.outputs.tools-sum }}
-          reuse: ${{ needs.plan.outputs.reuse }}
           ground: arm64-ground
           ground-sum: ${{ needs.arm64-ground.outputs.sum }}
 
@@ -468,6 +491,7 @@ jobs:
     env:
       COMMIT: ${{ needs.plan.outputs.commit }}
       THREADS: '4'
+      REUSE: ${{ needs.plan.outputs.reuse }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -487,7 +511,10 @@ jobs:
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           rustup target add x86_64-unknown-linux-musl
           nproc; free -m; df -h /
+      # Where an earlier run of ours had the very same input, its result is taken and nothing is built.
       - name: Build the compiler and prove the library with it
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: LIBRARY_SEED="$RUNNER_TEMP/$SEED" RUN=$GITHUB_RUN_ID python3 -B rattle/tools/ci-proofs/ci_proofs.py run library "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -499,6 +526,30 @@ jobs:
           overwrite: true
 
   # The crates that the Mac compiler ships with the original's files, whose theorem no part for ARM64 proves.
+  # The crates of `shared` whose theorems take longest. Each makes the contracts below its crate itself, so it starts with the grounds.
+  x86-long:
+    needs: [plan, build]
+    if: needs.plan.outputs.shared == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.x86-long) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: x86-long-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          pack: 'yes'
+
   x86-shared:
     needs: [plan, build, x86-ground]
     if: needs.plan.outputs.shared == 'yes'
@@ -816,7 +867,7 @@ jobs:
 
   # It always runs, and fails unless every expected step has a result from this run. A skipped job is a fault too.
   verdict:
-    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, darwin-wrong, arm64-model, x86-ground, x86-theorems, x86-original, antt-tests, library, x86-shared, x86-all, x86-tests, o3-ground, o3-theorems, o3-wrong, o3-recheck, quick-ground, quick-theorems, quick-wrong, quick-recheck, recheck, hardware]
+    needs: [tool-tests, plan, build, arm64-ground, arm64-theorems, arm64-wrong, darwin-wrong, arm64-model, x86-ground, x86-theorems, x86-original, antt-tests, library, x86-long, x86-shared, x86-all, x86-tests, o3-ground, o3-theorems, o3-wrong, o3-recheck, quick-ground, quick-theorems, quick-wrong, quick-recheck, recheck, hardware]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
