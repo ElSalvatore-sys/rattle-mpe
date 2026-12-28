@@ -9,6 +9,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
 STARTING = "Starting"
+BYSHAPE = "ByShape"
 GRANTING = "Granting"
 GATED_RUN = "GatedRun"
 PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
@@ -333,6 +334,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
     ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
     ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
+    ("a buffer that a call fills is only read by its thread", CALLS, "filled_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "filled_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "loads_keep"),
+    ("a filled buffer is one byte longer than its register says", BYSHAPE, "(some (s.x 0, s.x 1))", "(some (s.x 0, s.x 1 + 1))", "same_access"),
 ]
 
 

@@ -1613,6 +1613,10 @@ WRONG_MACOS = [
     ('the end theorem: no run has less than two pages of stack', 'darwin/lemmas/Bridged.antt', [('        → (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =', '        → (32768 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =')], 'Bridged'),
     ('the end theorem: the source follows at the smallest stack, whatever the run has', 'darwin/lemmas/Bridged.antt', [('× FollowsSource the_host (ran locals_size booted.at_main.page)', '× FollowsSource the_host (ran locals_size 16384)')], 'Bridged'),
     ('the end theorem: the two answers of `getrlimit` change places', 'darwin/lemmas/Bridged.antt', [('              (mac_launched launch booted.at_main.status booted.at_main.limit booted.at_main.pages\n', '              (mac_launched launch booted.at_main.limit booted.at_main.status booted.at_main.pages\n')], 'Bridged'),
+    # The calls by name that fill a buffer.
+    ("filling call: a `getentropy` of more than 256 bytes is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name getentropy_symbol) (may_ask_row getentropy_row (argument s) && has_room c_getentropy (argument s)) true)",
+         "(cond (same name getentropy_symbol) (true && has_room c_getentropy (argument s)) true)")], "Strict"),
 ]
 
 

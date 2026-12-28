@@ -77,17 +77,30 @@ the three of wait, wake and yield, and the mapping call, with their arguments an
 also gives it for fifteen calls by name that touch no memory: `close`, `lseek`, `fsync`, `ftruncate`, `flock`, `dup2`,
 `fchmod`, `fchown`, `fchdir`, `socket`, `listen`, `shutdown`, `kqueue`, `getpid` and `getuid`, with the room below SP and,
 where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has no word: some of its commands
-write memory. What it takes, and what the theorem about threads has of it from
+write memory.
+
+**Calls by name that fill one buffer of the caller's: `getentropy`.** Its word stores all of the buffer, with any bytes,
+whether the call succeeds or fails (the row asks nothing of the bytes then), and that store is an access of the calling
+thread: a thread that reads or writes a byte of the buffer meanwhile is in a race. The trace has the call and what the
+buffer then holds. A null pointer is no buffer, as the row has it. A `getentropy` of more than 256 bytes doesn't pass the
+row's test, and nothing is said of it. Nor is anything said of a `getentropy` of no bytes
+whose pointer is neither null nor 1, the address of an empty slice (`is_covered`): the row lends no such buffer, so it
+finds no transfer there, and a run with threads is followed up to such a call. `Behaves` assumes that much less, and the
+theorem about programs without threads loses nothing by it, as it speaks of a call only where the row finds the
+transfer. `CallExample.antt` runs one that succeeds and one that fails.
+
+What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-six functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-seven functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, and the fifteen calls by name above) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above and `getentropy`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
+  address with a name that the proofs ask about. `getentropy` was asked on macOS 26.7.2 (M3) alone, with the same
+  answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
   about.

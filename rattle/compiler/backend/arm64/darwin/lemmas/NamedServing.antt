@@ -3,10 +3,15 @@
 -- The routines that call by name, put together: what the theorem about threads asks of them, for a program of one
 -- thread that makes macOS's calls. After `by_name` and `has_stubs` of `Serving.antt`, which are of Linux's names.
 
+from RattleLinux.Translation use Kind
+from RattleCallTable.Linux.External.Signature use Result, Extent
+from native.Bool use eqb
+from Rattle.arm64_darwin.specs.Behaves use find_of_row, may_ask_row
+from RattleThreads.Kernel use sent_from
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Prim.Native.String use String, compare
-from std.Bool use false≢true
+from std.Bool use false≢true, not, ◌&&◌
 from Rattle.arm64_darwin.specs.Lemmas.Spawns use HasSpawn, does_kept_spawn
 from Rattle.arm64_darwin.specs.Lemmas.Moving use not_run_unmoved
 from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
@@ -36,7 +41,7 @@ from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from Rattle.runtime_theory.specs.Lemmas.SystemCalls use same_front
 from RattleDenotation.Operations use Builtin
-from RattleDenotation.Platform use Event, Exchange, SystemCall
+from RattleDenotation.Platform use Event, Exchange, SystemCall, Footprint
 from RattleFunction.Operations use IsRoutine
 from RattleFunction.Processor use Cpu, Image, Processor, Routine, overflow, panic
 from RattleInstances.Behavior use MayReach
@@ -51,14 +56,14 @@ use RattleMacos.Calls as Table
 from RattleMacos.SystemCalls use find_row, macos_calls, meaning, same_name, receiving_flags, sending_flags
 from RattleThreads.Buffers use Holds
 from RattleThreads.Build use Build, IsRegion, Region, setting_of, source_in
-from RattleThreads.Stubs use Does, DoesCall, IsCalled, Knowledge, Stubs
+from RattleThreads.Stubs use Does, DoesCall, IsCalled, Knowledge, Stubs, transfer_of
 from RattleLists.Cases use by_test
 from X86.Std.List use ◌∈◌
 from native.List use take
 from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, some, some-injective
+from std.Option use Option, none, some, some-injective, none-ne-some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 from text.TextEquality use path_by_compare
 
@@ -176,6 +181,31 @@ macos_ignore_trace name its found =
     chosen (same_name name "sendmsg") (message false sending_flags) f6 (λ _ _ _. refl) λ f7.
     chosen (same_name name "recvmsg") (message true receiving_flags) f7 (λ _ _ _. refl) λ f8.
     rows_ignore name Table.rows its f8
+
+-- The row of macOS's table that `getentropy` has (`CalledByRow.getentropy_is`).
+abbrev pub getentropy_row : Table.Row
+getentropy_row = record {
+  name = "getentropy"; symbol = "getentropy"; fixed = none; result = Result.zero;
+  kinds = [ Kind.output (Extent.items 1 1) false, Kind.wide ]; test = (Table.Test.at_most 1 256);
+}
+
+-- A `getentropy` whose row finds its transfer is one that `Behaves` covers: the row lends no empty buffer.
+lends_entropy : (word : ℕ → ℕ)
+    → ((footprint : Footprint) × ((bytes : ℕ → ℕ)
+        → (meaning getentropy_row).accepts (sent_from bytes (transfer_of getentropy_row.name footprint)) ≡ true
+        → find_of_row getentropy_row word bytes ≡ some (transfer_of getentropy_row.name footprint)))
+    → not (same_name getentropy_row.name "getentropy" && not (eqb (word 0) 0) && not (eqb (word 0) 1) && eqb (word 1) 0) ≡ true
+lends_entropy word matched = by_test (eqb (word 0) 0)
+    (λ null. rw (null) refl)
+    (λ other. by_test (eqb (word 0) 1)
+      (λ one. rw (other, one) refl)
+      (λ not_one. by_test (eqb (word 1) 0)
+        (λ none_.
+          let found = matched.1 (λ _. 0) refl in
+          let zero_ : word 1 ≡ 0 = grind only (none_) in
+          let nothing : find_of_row getentropy_row word (λ _. 0) ≡ none = rw (other, zero_, not_one) refl in
+          absurd (none-ne-some (transfer_of getentropy_row.name matched.0) (sym nothing ∙ found)))
+        (λ some_. rw (other, not_one, some_) refl)))
 
 mod _ {quiet : Quiet} {interface : Interface}
     (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
@@ -392,12 +422,32 @@ mod _ {quiet : Quiet} {interface : Interface}
           row_found name Table.rows its (sym among_rows ∙ asked) in
         let its_name : row.name ≡ name = path_by_compare row.name name (grind_qf only is_its) in
         let (base, entry, aligned, low, code) = rows name row is_called of_name in
-        let covered : (word : ℕ → ℕ) → is_covered row word ≡ true =
-          λ word.
+        let covered : (word : ℕ → ℕ) → may_ask_row row word ≡ true
+              → ((footprint : Footprint) × ((bytes : ℕ → ℕ)
+                  → (meaning row).accepts (sent_from bytes (transfer_of row.name footprint)) ≡ true
+                  → find_of_row row word bytes ≡ some (transfer_of row.name footprint)))
+              → is_covered row word ≡ true =
+          λ word _ matched.
+            let lends : not (same_name row.name "getentropy" && not (eqb (word 0) 0) && not (eqb (word 0) 1) && eqb (word 1) 0) ≡ true =
+              by_test (same_name row.name "getentropy")
+                (λ is.
+                  let which : getentropy_row ≡ row =
+                    some-injective _ _
+                      (ap row_of (sym (path_by_compare row.name "getentropy" (grind_qf only (is))) ∙ its_name) ∙ of_name) in
+                  subst (λ (r : Table.Row).
+                      ((footprint : Footprint) × ((bytes : ℕ → ℕ)
+                        → (meaning r).accepts (sent_from bytes (transfer_of r.name footprint)) ≡ true
+                        → find_of_row r word bytes ≡ some (transfer_of r.name footprint)))
+                      → not (same_name r.name "getentropy" && not (eqb (word 0) 0) && not (eqb (word 0) 1) && eqb (word 1) 0) ≡ true)
+                    which (lends_entropy word) matched)
+                (λ isnt. rw (isnt) refl) in
             rw (its_name, turned name "readv" not_readv, turned name "writev" not_writev,
               turned name "preadv" not_preadv, turned name "pwritev" not_pwritev,
               turned name "sendmsg" not_sendmsg, turned name "recvmsg" not_recvmsg, not_read,
-              not_write, unread) refl in
+              not_write, unread,
+              subst (λ (own : String).
+                  not (same_name own "getentropy" && not (eqb (word 0) 0) && not (eqb (word 0) 1) && eqb (word 1) 0) ≡ true)
+                its_name lends) refl in
         by_row name operands values its asked
           (λ caller.
             subst
