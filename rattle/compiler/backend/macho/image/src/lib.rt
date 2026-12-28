@@ -195,10 +195,16 @@ fn guards(
         return Err(NOT_PLACED.to_vec());
     };
     let stubs = [map, unmap, trap, thread, first, last];
-    match guard::check(text, &stubs) {
+    let Some(ranges) = recipes_of(objects, layout) else {
+        return Err(NOT_PLACED.to_vec());
+    };
+    let Some(inside) = guard::Recipes::new(text.len(), ranges) else {
+        return Err(NOT_PLACED.to_vec());
+    };
+    match guard::check(text, &stubs, &inside) {
         Ok(()) => {}
         Err(guard::Refused::At(at)) => {
-            let mut why = guard::reason(text, &stubs, at).to_vec();
+            let mut why = guard::reason(text, &stubs, &inside, at).to_vec();
             why.extend_from_slice(b", at byte ");
             push_number(&mut why, at);
             why.extend_from_slice(b" of the text");
@@ -209,11 +215,30 @@ fn guards(
         }
     }
     for object in objects {
-        if !object_ok(text, &stubs, layout, calls, object) {
+        if !object_ok(text, &stubs, &inside, layout, calls, object) {
             return Err(NOT_A_BRANCH.to_vec());
         }
     }
     Ok(())
+}
+
+/// Where the recipes of the objects are in the text: the bytes of each definition of one, without padding.
+fn recipes_of(objects: &[Object], layout: &Layout<'_>) -> Option<Vec<(u64, u64)>>
+    ensures { IfSome result (λ ranges. ranges ≡ guarded.recipes_of layout.now objects.now) }
+{
+    let mut ranges = Vec::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let symbol = definition.symbol();
+                if let Symbol::Recipe(_) = symbol {
+                    let at = place_of(layout, symbol)?;
+                    ranges.push((at, definition.contents().size() as u64));
+                }
+            }
+        }
+    }
+    Some(ranges)
 }
 
 /// The place in the text of what `symbol` names, if the program defines it. What isn't in the text gets a number past its
@@ -237,11 +262,21 @@ fn is_function_of(call: Symbol, symbol: Symbol) -> bool
     }
 }
 
-fn object_ok(text: &[u8], stubs: &[u64; 6], layout: &Layout<'_>, calls: &[Symbol; 6], object: &Object) -> bool
-    ensures { result ≡ true → guarded.object_ok text.now stubs.now layout.now calls.now object.now ≡ true }
+fn object_ok(
+    text: &[u8],
+    stubs: &[u64; 6],
+    inside: &guard::Recipes,
+    layout: &Layout<'_>,
+    calls: &[Symbol; 6],
+    object: &Object,
+) -> bool
+    requires { guarded.IsMarked inside.now.marks inside.now.ranges }
+    ensures {
+        result ≡ true → guarded.object_ok text.now stubs.now inside.now.ranges layout.now calls.now object.now ≡ true
+    }
 {
     for batch in object.batches() {
-        if !definitions_ok(text, stubs, layout, calls, batch.definitions()) {
+        if !definitions_ok(text, stubs, inside, layout, calls, batch.definitions()) {
             return false;
         }
     }
@@ -251,16 +286,19 @@ fn object_ok(text: &[u8], stubs: &[u64; 6], layout: &Layout<'_>, calls: &[Symbol
 fn definitions_ok(
     text: &[u8],
     stubs: &[u64; 6],
+    inside: &guard::Recipes,
     layout: &Layout<'_>,
     calls: &[Symbol; 6],
     definitions: &[Definition],
 ) -> bool
+    requires { guarded.IsMarked inside.now.marks inside.now.ranges }
     ensures {
-        result ≡ true → all (guarded.definition_ok text.now stubs.now layout.now calls.now) definitions.now ≡ true
+        result ≡ true
+          → all (guarded.definition_ok text.now stubs.now inside.now.ranges layout.now calls.now) definitions.now ≡ true
     }
 {
     for definition in definitions {
-        if !definition_ok(text, stubs, layout, calls, definition) {
+        if !definition_ok(text, stubs, inside, layout, calls, definition) {
             return false;
         }
     }
@@ -270,31 +308,41 @@ fn definitions_ok(
 fn definition_ok(
     text: &[u8],
     stubs: &[u64; 6],
+    inside: &guard::Recipes,
     layout: &Layout<'_>,
     calls: &[Symbol; 6],
     definition: &Definition,
 ) -> bool
-    ensures { result ≡ true → guarded.definition_ok text.now stubs.now layout.now calls.now definition.now ≡ true }
+    requires { guarded.IsMarked inside.now.marks inside.now.ranges }
+    ensures {
+        result ≡ true
+          → guarded.definition_ok text.now stubs.now inside.now.ranges layout.now calls.now definition.now ≡ true
+    }
 {
     let symbol = definition.symbol();
     let is_call = is_function_of(calls[0], symbol)
         || is_function_of(calls[1], symbol)
         || is_function_of(calls[2], symbol)
         || is_function_of(calls[3], symbol);
-    if !is_call {
+    if !is_call && !matches!(symbol, Symbol::Recipe(_)) {
         let Some(at) = place_of(layout, symbol) else {
             return false;
         };
-        if !guard::is_slot(stubs, at) && !guard::start_ok(text, stubs, at) {
+        if !(guard::is_slot(stubs, at) && definition.contents().size() != 0)
+            && !guard::start_ok(text, stubs, inside, at)
+        {
             return false;
         }
+    }
+    if matches!(symbol, Symbol::Runtime(_)) && definition.contents().size() == 0 {
+        return false;
     }
     for relocation in definition.contents().relocations() {
         if !matches!(relocation.field(), Field::Branch26) {
             let Some(to) = place_of(layout, relocation.target()) else {
                 return false;
             };
-            if !guard::start_ok(text, stubs, to) {
+            if !guard::start_ok(text, stubs, inside, to) && !inside.has(to) {
                 return false;
             }
         }
@@ -303,7 +351,8 @@ fn definition_ok(
         let Some(to) = place_of(layout, pointer.target()) else {
             return false;
         };
-        if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) {
+        let at = to.wrapping_add(pointer.addend());
+        if !guard::start_ok(text, stubs, inside, at) && !inside.has(at) {
             return false;
         }
     }
