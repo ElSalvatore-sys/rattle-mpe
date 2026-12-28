@@ -87,6 +87,25 @@ The specializer's build side is `specialized`, which is in part, below. The othe
   a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
   because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.
 
+## Assumed of the processor and of thread start: only finitely much is before anything (endless runs, 28 December)
+
+`FinitelyBefore` in `arm64/order/lemmas/Stages.antt`, a premise of the theorems about endless runs with threads
+(`Forever.endless_none_is_bad`, `EndlessRun.endless_theorem`). It takes the place of `Graph.FinitelyMuch`, which it implies
+(`finitely_much`). A run that ends has it of itself (`finite_before`).
+
+- **It says:** for every event there is a bound on the numbers of all that are before it, in any chain of: an earlier event of the
+  same thread, the store that a load reads, and a step before a start that led to the thread, also through threads that did nothing.
+- **It is stronger than before.** `FinitelyMuch` follows a start from the thread that made it and no further back (`Rests`).
+- **Why:** a thread that jumped past the `DMB ISH` of a start can start a child that starts a grandchild with no access in between.
+  What the first thread did is then not before the grandchild's events in `FinitelyMuch`'s sense, though `Ob` orders it so
+  (`pthread_create_starts` takes `Descends`). Threads T1, T2, ... can each make a bad step, and before that load what a grandchild of
+  the next one stored, through such an idle child that the next one starts after its bad step. Every event then has finitely much
+  before it in the old sense, and no stage of the run that has a bad step has finitely many threads: the bad steps explain each
+  other without end. The run is by reading, not written out in AnTT.
+- **It is assumed.** True of every execution of a machine: all of those happened before the event, in time. Nothing proves it from
+  Arm's model. It speaks of the graph and its starts alone, not of barriers or of our code.
+- **Met by** a run that goes on for ever in which a thread starts a thread (`spins_before` in `order/lemmas/Endless.antt`).
+
 ## Assumed of the processor, too much until 28 December: a dependency by the other half of STP
 
 `HasWordsDependencies` (`arm64/order/lemmas/ByWords.antt`) and `HasDependencies` (`Followed.antt`) ask the graph for a dependency wherever
@@ -130,6 +149,38 @@ yet: the one that no run jumps past our barriers will.
   word after `CASAL` is `DMB ISHLD`, which orders every earlier load before all that is later.
 - **A run that keeps its barriers stays allowed** (`fenced_call_allowed` in `order/lemmas/Example.antt`), and so do runs in turns, whose
   graphs have every dependency. That without the order it is refused is what `never_from_nothing` and `circle_with_one` there show.
+
+## No run jumps past our barriers (`order/lemmas/Turned.antt`, `Forever.antt`): what it takes (28 December)
+
+`Turned.none_is_bad` (runs that end) and `Forever.endless_none_is_bad` (runs that go on) say: if the words run in turns make no bad
+step, a run that Arm allows makes none. `bad` isn't said there, and nothing uses the theorems yet: that `bad` means a jump past our
+barriers is the glue's to show.
+
+- **Assumed of the processor and of xnu:** `HasCrossingDependencies` (above), `HasWordsDependencies`, the model's rules, and for runs
+  that go on `FinitelyBefore` (above). The kernel's barriers around calls are asked of no more than steps after no bad step.
+- **Left to the glue, so not yet shown of our code:** `never` (no run in turns makes the bad step; it needs a theorem about control
+  flow in turns, which `NoRaces` and `KeepsBarriers` don't give), `quiet_runs`, `bad_after_barrier`, `to_call`, `to_link`,
+  `fenced`, and what its `bad` holds of: every arrival at a call's stub but by its `BL` with `DMB ISH` before and after, and an
+  arrival at the create stub whose X2 is a protected place (X2 has to land, so every call's stub must be protected). Never of a
+  call's own step, nor of the step from a call to the barrier behind it.
+- **`quiet_runs` and `never` are asked of turns in the order of the starts** (`Starts`, `order/lemmas/Dropped.antt`), over pieces
+  with one empty one more at each start, and two more premises say what starts a thread (`start_asked`, `all_started`). Before 28
+  December they were asked of all turns, where a new thread loads before its parent has stored, so both theorems said nothing of a
+  program that hands data to a new thread.
+- **Tearing of `LDP` and `STP`:** nothing says that two registers are stored or loaded as one. The pieces of the run that is given are
+  chosen by whoever applies the theorem, each single-copy atomic (`one_load`, `one_store`); the run that the proof builds cuts plain
+  accesses into bytes, and that it is allowed is proved.
+- **Runs that meet all the premises** (`order/lemmas/Witness.antt`, `WitnessCalls.antt`, `WitnessThreads.antt`): one thread that
+  spills a pair and copies a word of it, also with the `STP` cut per register; one thread that maps a page, stores to it and writes
+  it out; and two threads, where the first stores a word and starts the second, which loads it. One run makes a bad step and meets
+  all but `never`. All are runs in turns, so with every dependency and nothing out of order. In the one with two threads `bad` has
+  the shape that the glue asks (into the create stub or its `BL` from elsewhere, or a protected routine) and no step of the run is
+  bad; in the one with calls `bad` is empty. **No run with `read`, `mprotect` or the mapping call meets them** (each needs words,
+  answers and proofs of its own; only the word-level guard), and **`endless_none_is_bad` has been applied to no run** (`spins` in
+  `Endless.antt` is a graph alone). Wrong variants, of the finite theorem only (`order/tests/check.py`): sizes asked of every word,
+  the example without the second thread's start, and without the barrier in front of the call.
+- **A premise shut out every call but mapping (mended 28 December).** The kernel's sizes were asked of every word, and `to_create`,
+  `to_write` and the other such words have the small kernel's. Now of page words alone (`PageSizes`; `Witness.calls_admitted`).
 
 ## The calls that threads make (`CallsReach`)
 

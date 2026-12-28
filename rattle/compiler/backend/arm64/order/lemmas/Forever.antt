@@ -1,0 +1,366 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run that goes on for ever makes no bad step either** (`Turned.none_is_bad`), from the same premises: the first bad step lies
+-- in a stage of the run (`Staged`, `Stages`), which is a run that ends and of which all that is asked holds. In place of a count of
+-- the events it asks that only finitely much was before anything (`Stages.FinitelyBefore`).
+
+from Arm64.State use Registers
+from std.Option use Option, none, some
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Before, Descends, Graph, In, IsAllowed, IsFormed, Loads, Ob, Stores, initial, release_store, up_to, fence,
+    after_acquire, after_fence, after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one,
+    in_the_call, missed, overwritten, pthread_create_starts, release_acquire, same_place, seen, swaps, then_ob
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, HasWordsDependencies
+from Rattle.arm64_order.specs.Lemmas.Crossing use AcrossCalls, Decides, HasCrossingDependencies, a_size, an_address, the_way
+from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clean
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use holds, is, takes
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, HasUnfenced, IsRun, Run, does_here, in_all, store_kind
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, both_true, does_order, quiet
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Dropped use Starts
+from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
+from Rattle.arm64_order.specs.Lemmas.Table use PageSizes
+from Rattle.arm64_order.specs.Lemmas.Calls use macos, sizes_of, table_at, table_size, to_create
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall
+from Rattle.arm64_order.specs.Lemmas.Landed use After, anchor
+from Rattle.arm64_order.specs.Lemmas.Staged use pick
+from Rattle.arm64_order.specs.Lemmas.Choice use held_low
+from Rattle.arm64_order.specs.Lemmas.Changed use
+    changed, changed_allowed, changed_comes, changed_events, changed_formed, changed_is_run,
+    changed_parts, changed_run, events_words, kept_ran, now_past, spawn_same, stp, table_cut
+from Rattle.arm64_order.specs.Lemmas.ByWords use graph_has_dependencies, known_by_counts
+from Rattle.arm64_order.specs.Lemmas.Drawn use drawn_weak
+from Rattle.arm64_order.specs.Lemmas.Followed use model_in_turns
+from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.OfRun use gave, state_is
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Stepped use code, first_rises, same_state_loaded, state
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Code, Done, run, stays_done
+from Rattle.arm64_order.specs.Lemmas.Tower use Continues, and_then, as_it_was
+from Rattle.arm64_order.specs.Lemmas.Weak use Weak
+from Rattle.arm64_order.specs.Lemmas.Whole use ends_ordered
+from native.Decide use ℕ_discrete, dec_lt, dec_le
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+from Rattle.arm64_order.specs.Graph use endless, up_to
+from Rattle.arm64_order.specs.Lemmas.ByWords use WordsThere, ReadsOwn, its_gives
+from Rattle.arm64_order.specs.Lemmas.Crossing use AcrossCalls, its_word
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, size_in
+from Rattle.arm64_order.specs.Lemmas.Needs use Reaches, place_of
+from Rattle.arm64_order.specs.Lemmas.Needed use needs_later
+from Rattle.arm64_order.specs.Lemmas.Landed use Late, above, own
+from Rattle.arm64_order.specs.Lemmas.Places use placed
+from Rattle.arm64_order.specs.Lemmas.Staged use
+    RunHasDependencies, RunReadsOwn, Stage, reaches_too, small_depends, staged_allowed, staged_formed, staged_has, staged_is_run,
+    the_graph, the_run
+from Rattle.arm64_order.specs.Lemmas.Stages use FinitelyBefore, time_in_stage
+from Rattle.arm64_order.specs.Lemmas.Turned use Quiet, WordsRun, bound_of, its_code, none_is_bad, slot_of, wide_of
+from Rattle.arm64_order.specs.Lemmas.Crossing use decides_later
+from Rattle.arm64_order.specs.Lemmas.Staged use covers_alike, pick_no, pick_yes, reads_alike, state_alike
+from Rattle.arm64_order.specs.Lemmas.Stages use all_three_hold, both_test, either_test
+
+-- ## The dependencies across calls, of a stage
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
+    (stage : Stage g) (ram : (address : ℕ) → ℕ) (r : Run (arm64 word_at) start parts g)
+    (is_run : IsRun (arm64 word_at) start parts g r) (has : HasUnfenced (arm64 word_at) start parts g r ram (spawns_at word_at))
+    (formed : IsFormed g) where
+  abbrev small : Graph
+  small = the_graph word_at start parts g is_endless stage ram r is_run has formed
+
+  abbrev small_run : Run (arm64 word_at) start parts small
+  small_run = the_run word_at start parts g is_endless stage ram r is_run has formed
+
+  abbrev small_is_run : IsRun (arm64 word_at) start parts small small_run
+  small_is_run = staged_is_run word_at start parts g is_endless stage ram r is_run has formed
+
+  abbrev small_has : HasUnfenced (arm64 word_at) start parts small small_run ram (spawns_at word_at)
+  small_has = staged_has word_at start parts g is_endless stage ram r is_run has formed
+
+  pub small_crossing : HasCrossingDependencies word_at start parts g r is_run ram has
+      → HasCrossingDependencies word_at start parts small small_run small_is_run ram small_has
+  small_crossing deps load store it =
+      let t = it.thread in
+      let last : ℕ = parts.number t it.to in
+      let ran = it.is_there.1.0 in
+      let low = it.is_there.1.1 in
+      let below : it.pivot ≤ last = it.not_after in
+      let earlier : parts.number t it.from < it.pivot = decides_later word_at start parts small small_run small_is_run ram small_has it.decides in
+      let same_word : (n : ℕ) → n ≤ last
+            → its_word word_at start parts small small_run small_is_run ram small_has t n
+              ≡ its_word word_at start parts g r is_run ram has t n =
+        λ n under. ap (λ s. word_at s.pc)
+          (state_alike word_at start parts g is_endless stage ram r is_run has formed t last n ran low under) in
+      let kept_too : (store later : ℕ) → parts.number t store < parts.number t later → parts.number t later ≤ last
+            → ReadsOwn word_at start parts small small_run small_is_run ram small_has t store later
+            → ReadsOwn word_at start parts g r is_run ram has t store later =
+        λ store later in_turn under own.
+          (own.0,
+            sym (reads_alike word_at start parts g is_endless stage ram r is_run has formed t last later own.0 ran low under) ∙ own.1,
+            own.2,
+            sym (covers_alike word_at start parts g is_endless stage ram r is_run has formed t last store own.0 ran low
+                (omega only (in_turn, under))) ∙ own.3) in
+      deps load store (record {
+        thread = t;
+        from = it.from;
+        to = it.to;
+        loaded = it.loaded;
+        stored = it.stored;
+        pivot = it.pivot;
+        is_there = (it.is_there.0, ran);
+        does_store = it.does_store;
+        does_read = sym (reads_alike word_at start parts g is_endless stage ram r is_run has formed t last it.from it.loaded ran low
+            (omega only (earlier, below))) ∙ it.does_read;
+        does_cover = sym (covers_alike word_at start parts g is_endless stage ram r is_run has formed t last it.to it.stored ran low
+            omega) ∙ it.does_cover;
+        is_load = it.is_load;
+        is_store = it.is_store;
+        not_after = it.not_after;
+        decides = elim it.decides [
+          | the_way reach ↦
+              the_way (reaches_too parts t _ _ _ _ last same_word kept_too (omega only below) reach)
+          | an_address bytes {spot = spot} reach feels ↦
+              an_address bytes (reaches_too parts t _ _ _ _ last same_word kept_too (omega only below) reach)
+                (subst (λ w. Feels (address_in w bytes) (place_of spot)) (same_word it.pivot below) feels)
+          | a_size bytes {spot = spot} reach feels ↦
+              a_size bytes (reaches_too parts t _ _ _ _ last same_word kept_too (omega only below) reach)
+                (subst (λ w. Feels (size_in w bytes) (place_of spot)) (same_word it.pivot below) feels)
+        ];
+        no_call = it.no_call;
+      })
+
+-- What is late in the whole graph at a position of a stage is late in the stage, for the bad steps that the stage has.
+mod _ (g : Graph) (stage : Stage g) (is_endless : g.size ≡ endless) (first : (address : ℕ) → ℕ)
+    (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m))
+    (seen : (thread step : ℕ) → Type 0) (is_seen : (u m : ℕ) → Dec (seen u m)) where
+  late_in : (has_it : (u k : ℕ) → bad u k → suc k < stage.steps u → seen u k)
+      → {by_new at_new : (u : ℕ) → ℕ}
+      → (kept : (u : ℕ) → 0 < g.started_at u → 0 < stage.steps u
+          → (by_new u ≡ g.started_by u) × (at_new u ≡ g.started_at u) × (g.started_at u ≤ stage.steps (g.started_by u)))
+      → {v s : ℕ} → Late g.started_by g.started_at bad is_bad v s → s < stage.steps v
+      → Late by_new at_new seen is_seen v s
+  late_in has_it _ (own m low it) under = own m low (has_it _ m it (omega only (low, under)))
+  late_in has_it {by_new = by_new} {at_new = at_new} kept (above {u = v} {p = p} is rest) under =
+      let started : 0 < g.started_at v = omega only (is) in
+      let same = kept v started (omega only (under)) in
+      let further : p < stage.steps (g.started_by v) = omega only (same.2, is) in
+      above (same.1 ∙ is)
+        (subst⁻¹ (λ u. Late by_new at_new seen is_seen u p) same.0 (late_in has_it kept rest further))
+
+-- ## The theorem
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    (has : HasUnfenced (arm64 word_at) start parts g r first (spawns_at word_at))
+    (formed : IsFormed g) (allowed : IsAllowed g) (is_endless : g.size ≡ endless) (before : FinitelyBefore g)
+    (no_start : g.started_at 0 ≡ 0)
+    (words : RunHasDependencies word_at start parts g r is_run first has)
+    (deps : HasCrossingDependencies word_at start parts g r is_run first has)
+    (real : PageSizes word_at)
+    (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m))
+    (barred_before : BarredBefore word_at start parts g r is_run first has bad is_bad)
+    (barred_after : BarredAfter word_at start parts g r is_run first has bad is_bad)
+    (bad_after_barrier : (t c m : ℕ) → r.ran t m → bad (suc t) m
+        → Clean word_at start parts g r is_run first has bad is_bad t m → c ≤ m
+        → (arm64 word_at).calls (r.before t c) ≡ true
+        → (f : ℕ) × (c < f) × (f < m) × ((arm64 word_at).orders (r.before t f) ≡ some fence))
+    (bad_ran : (t m : ℕ) → bad (suc t) m → r.ran t m)
+    (bad_real : (u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t))
+    (barrier_at : (place : ℕ) → ℕ)
+    (is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place))
+    (to_call : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → r.ran t n
+        → (Late g.started_by g.started_at bad is_bad (suc t) n → ⊥)
+        → (r.before t n).pc ≡ place → (m : ℕ) × (n ≡ suc m) × ((r.before t m).pc ≡ barrier_at place + 4))
+    (to_link : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → r.ran t n
+        → (Late g.started_by g.started_at bad is_bad (suc t) n → ⊥)
+        → (r.before t n).pc ≡ barrier_at place + 4 → (m : ℕ) × (n ≡ suc m) × ((r.before t m).pc ≡ barrier_at place))
+    (fenced : (t n : ℕ) → r.ran t n → (Late g.started_by g.started_at bad is_bad (suc t) n → ⊥)
+        → (arm64 word_at).is_fenced (r.before t n) ≡ true)
+    (start_asked : (t n k : ℕ) → r.ran t n → spawns_at word_at (r.before t n) ≡ some k
+        → asks_to_start (r.before t n) (start k) ≡ true)
+    (all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0)
+        → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t))
+    (is_wide : table_at macos + table_size macos ≤ parts.limit)
+    (is_clear : (address : ℕ) → parts.limit ≤ address → first address ≡ 0)
+    -- Any run of the words, taken in turns that are in the order of the starts, has no races and keeps the barriers.
+    (quiet_runs : (w : WordsRun word_at start first parts.limit) → Quiet word_at start first parts.limit w)
+    -- And no such turns of them make the transition of a bad step of `r`. The pieces of the turns are the wider ones.
+    (never : (w : WordsRun word_at start first parts.limit) (turns : List ℕ)
+        → Allowed (its_code word_at start first parts.limit w) first turns
+        → Starts word_at start (wide_of word_at start first parts.limit w) (bound_of word_at start first parts.limit w) first turns
+        → (t m : ℕ)
+        -- The thread got there in the run of the words, also over steps that no turn is of.
+        → ((n : ℕ) → n < suc m → w.its_run.ran t n)
+        → ((s : ℕ) → s < w.its_parts.first t (suc m)
+            → Done (its_code word_at start first parts.limit w) first (run (its_code word_at start first parts.limit w) first turns) t
+                (slot_of word_at start first parts.limit w t s))
+        → (state (arm64 word_at) start (wide_of word_at start first parts.limit w) t m
+            ((run (its_code word_at start first parts.limit w) first turns).gave t)).pc ≡ (r.before t m).pc
+        → (state (arm64 word_at) start (wide_of word_at start first parts.limit w) t (suc m)
+            ((run (its_code word_at start first parts.limit w) first turns).gave t)).pc ≡ (r.before t (suc m)).pc
+        → (r.ran t (suc m) → word_at (r.before t (suc m)).pc ≡ to_create
+            → (r.before t m).pc ≡ barrier_at (r.before t (suc m)).pc + 4
+            → state (arm64 word_at) start (wide_of word_at start first parts.limit w) t (suc m)
+                ((run (its_code word_at start first parts.limit w) first turns).gave t) ≡ r.before t (suc m))
+        → bad (suc t) m → ⊥) where
+  abbrev NotRun : (t m : ℕ) → Type 0
+  NotRun t m = r.ran t (suc m) → ⊥
+
+  -- The stage's bad steps are those of which it also has what comes of them: the step after, or that there is none.
+  abbrev Seen : (stage : Stage g) (t m u k : ℕ) → Type 0
+  Seen stage t m u k = bad u k × (k < stage.steps u) × ((suc k < stage.steps u) ⊎ ((u ≡ suc t) × (k ≡ m) × NotRun t m))
+
+  is_seen : (stage : Stage g) (t m : ℕ) → Dec (NotRun t m) → (u k : ℕ) → Dec (Seen stage t m u k)
+  is_seen stage t m not_run u k =
+      elim (is_bad u k) [
+        | no not ↦ no λ it. not it.0
+        | yes wrong ↦
+            elim (dec_lt k (stage.steps u)) [
+              | no not ↦ no λ it. not it.1
+              | yes low ↦
+                  elim (dec_lt (suc k) (stage.steps u)) [
+                    | yes under ↦ yes (wrong, low, inl under)
+                    | no further ↦
+                        elim (ℕ_discrete u (suc t)) [
+                          | no other ↦ no λ it. elim it.2 [ | inl under ↦ further under | inr last ↦ other last.0 ]
+                          | yes its ↦
+                              elim (ℕ_discrete k m) [
+                                | no other ↦ no λ it. elim it.2 [ | inl under ↦ further under | inr last ↦ other last.1 ]
+                                | yes at ↦
+                                    elim not_run [
+                                      | yes never_ran ↦ yes (wrong, low, inr (its, at, never_ran))
+                                      | no did ↦ no λ it. elim it.2 [ | inl under ↦ further under | inr last ↦ did last.2 ]
+                                    ]
+                              ]
+                        ]
+                  ]
+            ]
+      ]
+
+  -- The bad step `(t, m)` in a stage with the first `steps_of` steps of its thread: the one after `m` too, if the run ran it.
+  in_a_stage : (t m : ℕ) → bad (suc t) m → (steps_of : ℕ) → suc m ≤ steps_of → ((n : ℕ) → n < steps_of → r.ran t n)
+      → (suc m < steps_of) ⊎ NotRun t m → Dec (NotRun t m) → ⊥
+  in_a_stage t m at_bad steps_of enough ran_all next not_run =
+      let done : (thread : ℕ) → ℕ = λ v. pick (ℕ_discrete v (suc t)) steps_of 0 in
+      let threads : ℕ = suc (suc t) in
+      let no_more : (v : ℕ) → threads ≤ v → done v ≡ 0 =
+        λ v high. pick_no (ℕ_discrete v (suc t)) steps_of 0 (λ same. omega only (same, high)) in
+      let taken : (t2 n : ℕ) → n < done (suc t2) → r.ran t2 n =
+        λ t2 n low. elim (ℕ_discrete (suc t2) (suc t)) [
+          | yes same ↦
+              let is : done (suc t2) ≡ steps_of = pick_yes (ℕ_discrete (suc t2) (suc t)) steps_of 0 same in
+              let thread : t ≡ t2 = omega only (same) in
+              subst (λ x. r.ran x n) thread (ran_all n (omega only (low, is)))
+          | no other ↦
+              let is : done (suc t2) ≡ 0 = pick_no (ℕ_discrete (suc t2) (suc t)) steps_of 0 other in
+              absurd (omega only (low, is))
+        ] in
+      let found = time_in_stage word_at start parts g is_endless r is_run first has formed before done threads no_more taken in
+      let stage = found.0 in
+      let has_them : steps_of ≤ stage.steps (suc t) =
+        let is : done (suc t) ≡ steps_of = pick_yes (ℕ_discrete (suc t) (suc t)) steps_of 0 refl in
+        let has_it = found.1 (suc t) in
+        omega only (is, has_it) in
+      let s_g = the_graph word_at start parts g is_endless stage first r is_run has formed in
+      let s_r = the_run word_at start parts g is_endless stage first r is_run has formed in
+      let s_is_run = staged_is_run word_at start parts g is_endless stage first r is_run has formed in
+      let s_has = staged_has word_at start parts g is_endless stage first r is_run has formed in
+      let s_formed = staged_formed parts.limit g is_endless stage first formed in
+      let seen_here : Seen stage t m (suc t) m =
+        let low : m < stage.steps (suc t) = omega only (enough, has_them) in
+        let after : (suc m < stage.steps (suc t)) ⊎ ((suc t ≡ suc t) × (m ≡ m) × NotRun t m) =
+          elim next [
+            | inl it ↦ inl (omega only (it, has_them))
+            | inr never_ran ↦ inr (refl, refl, never_ran)
+          ] in
+        (at_bad, low, after) in
+      let kept : (u : ℕ) → 0 < g.started_at u → 0 < stage.steps u
+            → (s_g.started_by u ≡ g.started_by u) × (s_g.started_at u ≡ g.started_at u)
+              × (g.started_at u ≤ stage.steps (g.started_by u)) =
+        λ u started some_there.
+          let it = stage.starts u started some_there in
+          (pick_yes (dec_le (g.started_at u) (stage.steps (g.started_by u))) (g.started_by u) 0 it,
+            pick_yes (dec_le (g.started_at u) (stage.steps (g.started_by u))) (g.started_at u) 0 it, it) in
+      -- So what is late in the whole run is late in the stage.
+      let clean : (t2 n : ℕ) → n < stage.steps (suc t2)
+            → (Late s_g.started_by s_g.started_at (Seen stage t m) (is_seen stage t m not_run) (suc t2) n → ⊥)
+            → Late g.started_by g.started_at bad is_bad (suc t2) n → ⊥ =
+        λ t2 n low none late. none (late_in g stage is_endless first bad is_bad (Seen stage t m) (is_seen stage t m not_run)
+            (λ u k it under. (it, omega only (under), inl under)) kept late low) in
+      let no_first_start : s_g.started_at 0 ≡ 0 =
+        elim (dec_le (g.started_at 0) (stage.steps (g.started_by 0))) [
+          | yes it ↦ pick_yes (dec_le (g.started_at 0) (stage.steps (g.started_by 0))) (g.started_at 0) 0 it ∙ no_start
+          | no not ↦ pick_no (dec_le (g.started_at 0) (stage.steps (g.started_by 0))) (g.started_at 0) 0 not
+        ] in
+      let s_allowed = staged_allowed parts.limit g is_endless stage first formed no_start starter allowed in
+      none_is_bad word_at start parts s_g s_r s_is_run first s_has s_formed s_allowed
+        (placed s_g s_formed s_allowed stage.bound refl) stage.bound refl no_first_start
+        (small_depends word_at start parts g is_endless stage first r is_run has formed words)
+        (small_crossing word_at start parts g is_endless stage first r is_run has formed deps)
+        real (Seen stage t m) (is_seen stage t m not_run)
+        (λ t2 n call a ran under calls none touched.
+          barred_before t2 n call a ran.0 under calls (clean t2 call ran.1 none) touched)
+        (λ t2 call n a ran under calls none touched.
+          barred_after t2 call n a ran.0 under calls (clean t2 n ran.1 none) touched)
+        (λ t2 c n ran it none under calls. bad_after_barrier t2 c n ran.0 it.0 (clean t2 n ran.1 none) under calls)
+        (λ t2 n it. (bad_ran t2 n it.0, it.1))
+        (λ u k it. bad_real u k it.0) barrier_at is_form
+        (λ place is t2 n ran none at. to_call place is t2 n ran.0 (clean t2 n ran.1 none) at)
+        (λ place is t2 n ran none at. to_link place is t2 n ran.0 (clean t2 n ran.1 none) at)
+        (λ t2 n ran none. fenced t2 n ran.0 (clean t2 n ran.1 none))
+        (λ t2 n k ran it. start_asked t2 n k ran.0 it)
+        -- The step that started a thread with steps in the stage is in the stage.
+        (λ t2 n ran other.
+          let old = all_started t2 n ran.0 other in
+          let u = old.0 in
+          let m2 = old.1 in
+          let edge = has.starts_it u m2 t2 old.2 old.3 in
+          let late : 0 < g.started_at (suc t2) = omega only (edge.1) in
+          let there : 0 < stage.steps (suc t2) = omega only (ran.1) in
+          let it = stage.starts (suc t2) late there in
+          let under : m2 < stage.steps (suc u) =
+            let by_ : g.started_by (suc t2) ≡ suc u = edge.0 in
+            let same : stage.steps (g.started_by (suc t2)) ≡ stage.steps (suc u) = ap (λ v. stage.steps v) by_ in
+            omega only (it, edge.1, same) in
+          (u, m2, (old.2, under), old.3))
+        is_wide is_clear quiet_runs
+        (λ w turns may in_order t2 n ran all here there spawn it.
+          never w turns may in_order t2 n ran all here there
+            (λ did. elim it.2 [
+              | inl under ↦ spawn (did, under)
+              | inr last ↦
+                  let thread : t2 ≡ t = omega only (last.0) in
+                  absurd (last.2 (subst (λ x. r.ran t x) (ap suc last.1) (subst (λ x. r.ran x (suc n)) thread did)))
+            ])
+            it.0)
+        (suc t) m seen_here
+    where
+      starter : (u : ℕ) → 0 < g.started_at u → ¬ (g.started_by u ≡ 0)
+      starter u some_start first_thread =
+          let found = has.started_from u some_start in
+          let t2 = found.0 in
+          let n = found.1 in
+          let k = found.2 in
+          let old = has.starts_it t2 n k found.3 found.4 in
+          let by : g.started_by u ≡ suc t2 = subst⁻¹ (λ v. g.started_by v ≡ suc t2) found.5 old.0 in
+          omega only (by, first_thread)
+
+  pub endless_none_is_bad : (u m : ℕ) → bad u m → ⊥
+  endless_none_is_bad u m wrong =
+      let real_thread = bad_real u m wrong in
+      let t = real_thread.0 in
+      let at_bad : bad (suc t) m = subst (λ x. bad x m) real_thread.1 wrong in
+      let ran_m = bad_ran t m at_bad in
+      let none : NotRun t m =
+        λ did. in_a_stage t m at_bad (suc (suc m)) omega
+          (λ n low. is_run.from_the_start t (suc m) n did (omega only (low)))
+          (inl omega) (no λ not. not did) in
+      in_a_stage t m at_bad (suc m) omega
+        (λ n low. is_run.from_the_start t m n ran_m (omega only (low)))
+        (inr none) (yes none)
