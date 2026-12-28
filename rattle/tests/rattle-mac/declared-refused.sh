@@ -31,7 +31,9 @@ check() {
 options=("$@")
 check runtime-name 'a function of libSystem that std already uses' 'safe fn getpid() -> u32;' 'println!("{}", getpid() > 0);'
 check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> usize;' 'println!("{}", getgid() < 100);'
-check pointer 'is used as a function pointer' 'safe fn getgid() -> u32;' 'let f: extern "C" fn() -> u32 = getgid; println!("{}", f() < 100);'
+# The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
+# function, and `codegen::check_only_called` is never reached with one.
+check pointer 'a pointer to a C function has no contract' 'safe fn getgid() -> u32;' 'let _f: extern "C" fn() -> u32 = getgid; println!("{}", getgid() < 100);'
 # Not a refusal of the function: the build of the adapters isn't here yet.
 check covered "can't write the program yet" 'safe fn getgid() -> u32;' 'println!("{}", getgid() < 100);'
 exit $failed
