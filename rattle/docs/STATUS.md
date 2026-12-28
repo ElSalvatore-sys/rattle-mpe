@@ -343,8 +343,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     Loads, stores and bounds checks of one thread are part of each generator's own theorem (M7.1 and M7.2).
     **Of a built Mac program** there is a theorem about threads: `mac_threads_follow` in
     [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750). What it
-    says of output, of the report's word and of failed calls came after that run, and is accepted from nothing on our Mac
-    (`aac01ee5a`). It takes
+    says of output, of the report's word and of failed calls came after that run, and is accepted
+    [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913) too. It takes
     the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
     the theorem assumes of our own code, of the run of the words and in both halves, that each run goes through the barriers
@@ -726,7 +726,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `specializing` and `specialized` below it (both in part: what composes the pass with an x86-64 executable is left out),
     and `mac_quick`, which gives the build its objects, are checked for ARM64. What is said of such a build ends at the
     objects. **The theorem about its program's run is open:** none takes a `--dev` build, and each such build says that it
-    isn't covered. The three crates are accepted from nothing on our Mac (`aac01ee5a`). Such a build takes no foreign code.
+    isn't covered. The three crates are accepted
+    [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913). Such a build takes no foreign code.
     `backend` isn't checked for ARM64. The `-O3` verdict doesn't use `specialized`; its specialized copies are
     `mir_optimizer`'s.
     Open: the way from a `--dev` build's objects to the process of a whole Mac program (for `-O3` that is
@@ -775,7 +776,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       among them sleep, the clock, opening, closing and the other calls on files, and `pthread_exit` at its end; if `main`
       makes such a call before it starts threads, no other thread is covered. Open: the order in which different threads'
       calls reach the kernel, the exit status, and `join` (M7.6).
-      Accepted from nothing on our Mac (`aac01ee5a`).
+      Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913).
 
 ### Before calling the Apple Silicon port complete
 
