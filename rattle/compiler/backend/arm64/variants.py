@@ -913,6 +913,10 @@ pub arrives_at : {image"""),
         ("order/lemmas/Calls.antt",
          "asked s = record (sized s) { x = λ n. cond (eqb n 128 && is_misplaced s) 0 ((sized s).x n) }",
          "asked s = sized s")]),
+    # A call by name that fails: macOS's number for the error is in the thread's `errno`, which `back_from` leaves in X32.
+    ("a call by name that leaves its error number in another register", "returns_named", TO_MOVED, [
+        (CALLS, "x = λ n. cond (eqb n 32) (error_of (shape_of c s) (answer s 0) (answer s 80))",
+         "x = λ n. cond (eqb n 33) (error_of (shape_of c s) (answer s 0) (answer s 80))")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.

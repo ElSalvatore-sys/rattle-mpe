@@ -814,6 +814,10 @@ WRONG_RACES = [
     ("a plain access of MIR is said to be an atomic", [("BuiltinAnswer, atomic, fence, on_world", "BuiltinAnswer, atomic, fence, on_world, plain"),
         ("IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\n", "IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\nIsAtAtomic (at_builtin (on_world (plain _)) _ _) = Unit\n")], "InCode"),
     ("a system may add an atomic access of its own", [("    → arm64_chip.MayRun image (Processor.atomic access) cpu\n\nmod", "    → cpu ≡ cpu\n\nmod")], "InCode"),
+    # A call by name that touches no memory, past which a run is followed.
+    ("a call by name is told another result than the run has", [("result_for (by_call c) s = result_for_call c s", "result_for (by_call c) s = pos 0")], "InProcess"),
+    ("a call by name isn't on the trace", [("(cond (eqb word to_report) (some by_report)\n      (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) none)))",
+                                          "(cond (eqb word to_report) (some by_report)\n      (cond (is_answered word) none none)))")], "InProcess"),
 ]
 
 
@@ -995,6 +999,10 @@ WRONG_SYSTEM = [
     ("a `pwritev` that writes at the file's position", "../specs/Listed", listed_words("pwritev", "find_vectored (false, at_cursor) word", False), "NamedListed"),
     ("a `recvmsg` that stores nothing into the listed buffers", "../specs/Listed", listed_words("recvmsg", "find_message false word", False), "NamedListed"),
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
+    # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
+    ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
+     [("(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      none))))))))))))))",
+       "(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
 ]
 
