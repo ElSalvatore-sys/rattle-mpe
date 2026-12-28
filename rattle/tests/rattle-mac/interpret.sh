@@ -90,7 +90,7 @@ for name in numbers collections generic; do
     "$tree/tools/rattle-mac/build.sh" "$work/$name.crates" -o "$work/$name-$build" ${flag[@]+"${flag[@]}"} \
       --store "$work/store" > "$work/$name-$build.log" 2>&1 || { tail -20 "$work/$name-$build.log"; fail "$name doesn't build ($build)"; }
     status=0; "$work/$name-$build" < /dev/null > "$work/$name-$build.stdout" || status=$?
-    [ "$said" = "exited with status $status" ] || fail "$name ($build) ended with $status; the interpreter: $said"
+    [ "$said" = "returned $status" ] || fail "$name ($build) ended with $status; the interpreter: $said"
     cmp "$work/$name-$build.stdout" "$work/$name-aarch64-macos.stdout" || fail "$name ($build) prints otherwise than the interpreter"
   done
   echo "interpret: agree $name"
