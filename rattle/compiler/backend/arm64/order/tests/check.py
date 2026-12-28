@@ -338,6 +338,11 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the kernel's sizes are asked of every word, not of page words alone", "Turned", "(real : PageSizes word_at) where\n", "(real_all : (address : ℕ) → sizes_of (word_at address) ≡ macos) where\n  real : PageSizes word_at\n  real = λ a _. real_all a\n\n", "applied"),
     ("the example with two threads doesn't have that the second was started", "WitnessThreads", "→ IsStarted word_at the_start P bound memory turns_ 1\n", "→ ℕ\n", "past_store"),
     ("the call of the example with two threads has no barrier in front", "WitnessThreads", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
+    ("the call of the endless example has no barrier in front", "WitnessEndless", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
+    ("the events of no thread have slot 0 in the endless example", "WitnessEndless", "cond (eqb (g0.thread x) 0) x (g0.slot x)\n", "g0.slot x\n", "slot_none"),
+    ("the munmap of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 32) 0xD5033BBF", "cond (eqb pc 32) 0xD503201F", "munmap_is_called"),
+    ("the CASAL of the example has no DMB ISHLD behind", "WitnessUnmap", "cond (eqb pc 24) 0xD50339BF", "cond (eqb pc 24) 0xD503201F", "fenced_here"),
+    ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
 ]
 
 
