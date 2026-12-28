@@ -486,7 +486,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       source; the turns of a larger part needn't begin with those of a smaller one. Nothing is said of progress or of fairness.
       Assumed (`all_started`): no thread runs the program's words except the first and those that a granted `pthread_create` of the
       run started. `mac_threads_follow` puts this to a program that the baseline builds (above), with the premises that are left in
-      `UNCHECKED.md`. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
+      `UNCHECKED.md`. Until 28 December it assumed too much of the processor (a dependency by the other half of `STP`), and so said
+      nothing of a run where Arm lets such a store go first; it asks less now. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
       libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
       which the thread model hasn't).
       **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, fifteen calls

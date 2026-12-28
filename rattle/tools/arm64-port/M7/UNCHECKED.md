@@ -537,6 +537,9 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   the cell behind it is libSystem's: no allocation of the program, and no other thread's `errno`. So the store that is left
   out changes no value that a load of the program could read. Of the answer only the low half is taken (`gets_number`):
   the function returns an `int`.
+- **`never_race_on_macos` asks one thing more since `9fecf55c5`** (its statement's text didn't change, a definition under it did):
+  `HasMoveRows` also asks for the kernel's row where a word is `to_report`. macOS's table has it (`mac_rows`), so nothing is
+  lost for the programs that we build.
 - **The report of a panic has a word** (`to_report`): a thread goes on past `write$NOCANCEL` to descriptor 2, with the
   bytes of the message on the trace and, after a failed call, EIO there while the registers hold -1. What the word rests
   on is what `write`'s word rests on: that the count or -1 comes back and no other memory changes, and that the count is
