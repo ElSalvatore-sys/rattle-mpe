@@ -247,6 +247,14 @@ run started. Not covered: a program whose own C code (or a C library it links) s
 libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
 which the thread model hasn't).
 
+Assumed (`starts_ready`): the registers that each thread number begins with have SP aligned to 16 with libSystem's room
+below. It is assumed for every thread number, started or not. For a started thread it is macOS's: `pthread_create` with
+default attributes, as the runtime calls it, starts the thread with SP aligned and that room below, at the child that
+`asked_for` names. For a number that never starts it is met by whoever chooses `start`. `HasThreads.begins` and
+`new_stack_has_room` say the same of the kernel's children, but nothing ties `start k` to one: only its PC and X0 are asked
+(`asked_for`). Making the theorem ask it of started threads alone means that the looser kernel's answer to
+`pthread_create`, which is now given at any registers (`Starting.starting_fits_at`), is given from a step of the run.
+
 **What the theorem says of the run's output** (`InSource.thread_heard`, `unnamed_silent` and `others_silent` in
 `arm64/darwin/lemmas/Sourced.antt`). For each thread that the source has a number for, the trace of that number has, in the
 thread's order, the calls of `write` and `read` that the thread made in the run: the file, address and size of the registers at the
@@ -349,7 +357,7 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | the premises `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
 | the premise `asked` (`FromRun`) | the runtime's words and the run | no general lemma |
 | the premise `all_started` | macOS: only `pthread_create` starts a thread that runs our words | assumed in effect |
-| the premise `starts_ready` | macOS and the runtime's words | no general lemma |
+| the premise `starts_ready` | macOS's default attributes for started threads, the chooser of `start` for the others | assumed |
 
 ## What the Mac's cli does between the objects and the writer (27 December)
 
