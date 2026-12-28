@@ -175,7 +175,10 @@ barriers is the glue's to show.
   it out; and two threads, where the first stores a word and starts the second, which loads it. One run makes a bad step and meets
   all but `never`. All are runs in turns, so with every dependency and nothing out of order. In the one with two threads `bad` has
   the shape that the glue asks (into the create stub or its `BL` from elsewhere, or a protected routine) and no step of the run is
-  bad; in the one with calls `bad` is empty.
+  bad; in the one with calls `bad` is empty. **No run with `read`, `mprotect` or the mapping call meets them** (each needs words,
+  answers and proofs of its own; only the word-level guard), and **`endless_none_is_bad` has been applied to no run** (`spins` in
+  `Endless.antt` is a graph alone). Wrong variants, of the finite theorem only (`order/tests/check.py`): sizes asked of every word,
+  the example without the second thread's start, and without the barrier in front of the call.
 - **A premise shut out every call but mapping (mended 28 December).** The kernel's sizes were asked of every word, and `to_create`,
   `to_write` and the other such words have the small kernel's. Now of page words alone (`PageSizes`; `Witness.calls_admitted`).
 

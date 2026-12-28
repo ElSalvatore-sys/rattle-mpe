@@ -334,6 +334,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
     ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
     ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
+    ("the gate of a started thread isn't counted when the turns are taken without it", "Ungated", "skip_of (suc _) = 1", "skip_of (suc _) = 0", "is_after"),
+    ("the kernel's sizes are asked of every word, not of page words alone", "Turned", "(real : PageSizes word_at) where\n", "(real_all : (address : ℕ) → sizes_of (word_at address) ≡ macos) where\n  real : PageSizes word_at\n  real = λ a _. real_all a\n\n", "applied"),
+    ("the example with two threads doesn't have that the second was started", "WitnessThreads", "→ IsStarted word_at the_start P bound memory turns_ 1\n", "→ ℕ\n", "past_store"),
+    ("the call of the example with two threads has no barrier in front", "WitnessThreads", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
 ]
 
 

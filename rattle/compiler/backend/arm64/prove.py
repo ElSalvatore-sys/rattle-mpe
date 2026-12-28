@@ -1486,7 +1486,6 @@ WRONG_MACOS = [
     ("the new thread's argument is taken from X2", "darwin/lemmas/Starting.antt", [
         ("of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega) in",
          "of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega) in")], "Starting"),
-    ("a started thread's turn at its gate isn't counted", "darwin/lemmas/Sourced.antt", [("skip_of (suc _) = 1", "skip_of (suc _) = 0")], "Sourced"),
     ("a load is looked for at its slot among the given pieces", "darwin/lemmas/Sourced.antt", [
         ("wide_slot t s = s + more_of word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_deps cl_formed cl_allowed\n        size is_size cl_asked all_started t (suc (parts.number t s))",
          "wide_slot t s = s")], "Sourced"),
