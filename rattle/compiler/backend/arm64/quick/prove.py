@@ -71,13 +71,18 @@ mir_optimizer {P}optimize core layout mir_library codegen x64_backend hooks inli
 rewrite_theory {B}build/theory core codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std
 optimizing_mir {B}build/optimizing core layout mir_library rewrite_theory codegen one_thread plain_atomics apply rewrite mir_optimizer pruned pruning recurred recursion_outcome recursion folded static_loads profile base goal_lemmas limits mir pool std
 mac_optimized {B}build/mac/optimized core layout recipes mir_library codegen x64_linking lanes mac_objects inlined rewrite rewrite_theory mir_optimizer profile optimizing_mir object runtime base goal_lemmas limits mir pool std
+specialized {P}quick-specialize/executable core layout recipes codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std
+specializing {B}build/specializing core layout tables recipes lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std
+mac_quick {B}build/mac/quick core codegen mac_objects specializing specialized specializer fallback object runtime base goal_lemmas limits pool std
+mac_followed {B}build/mac/followed core arm64_darwin mac_optimized mac_objects codegen link inlined object mir std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 # `lanes` compiles a program's functions in parallel, for each of the three generators. `mac_optimized` makes a Mac program's
 # objects of them after the passes over MIR. `chosen` is what gives it an optimizing build: O3, then Quick, then the baseline for each function.
-GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "chosen")
+# `mac_followed` has the theorem about the run of such a build's program, so it brings `arm64_darwin` and what is below it.
+GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "specializing", "mac_quick", "chosen", "mac_followed")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
 # that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about
@@ -87,7 +92,10 @@ GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes", "mac_optimized", "ch
 NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"],
          "flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
          "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"],
-         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"]}
+         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"],
+         "mac_followed": ["specs.Lemmas.Follows.mac_optimized_program_follows",
+                          "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
+                          "specs.Lemmas.Together.optimized_holds_together"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -99,7 +107,9 @@ check = performs.check  # contracts, with the interfaces first, or theorem, with
 # Some lemmas about the passes over MIR compose a pass with the theorem about an x86-64 executable, through `beside`, which
 # isn't checked on ARM64. These crates are checked in part, without the modules that name it and those that need them:
 # left_out.tsv lists them.
-for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory"): prove.PARTLY[name] = set()
+for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory", "specialized", "specializing"): prove.PARTLY[name] = set()
+# `holds_program` puts what `Holding` finds into x86-64 Linux's `HoldsProgram`.
+prove.PARTLY["specialized"] = {"Lemmas.Items.Running"}
 
 named, sizes = prove.libraries()
 prove.libraries = lambda: (named + [(name, at + "/src") for name, at in PASSES], {**sizes, "passes": len(named) + len(PASSES)})
@@ -111,7 +121,7 @@ def layer_of(crate, library, build, reads_model):
     """The top layer for a crate that asks for all of the original's logic, and for each that uses such a one here."""
     if crate not in library:
         if os.path.exists(build) and re.search(r'\n    logic = "//compiler:logic"', open(build).read()): return "passes"
-        if {"flat", "specializer", "specializer_rules", "specializer_passes"} & {crate, *below(crate)}: return "passes"
+        if {"flat", "specializer", "specializer_rules", "specializer_passes", "mac_optimized"} & {crate, *below(crate)}: return "passes"
     return in_lower_layer(crate, library, build, reads_model)
 
 
@@ -212,6 +222,19 @@ WRONG = [
     ("a call that pushes nothing", Q + "src/encode/control.rt", "    out.word(NEXT);\n    out.word(PUSH);\n}", "    out.word(NEXT);\n    out.word(0xD503_201F);\n}", "Control"),
     ("the encoder's calls return to their last word", Q + "src/encode/control.rt", "NEXT: u32 = 0x1000_0070", "NEXT: u32 = 0x1000_0050", "Control"),
     ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Branch26, symbol);", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "Control"),
+]
+
+
+# About the theorem of a build with the passes over MIR (`mac_optimized_program_follows`). Each is refused at the claim that it
+# makes false.
+FOLLOWED = "compiler/backend/build/mac/followed/lemmas/Follows.antt"
+WRONG += [
+    ("an optimized program taken to be safe because the source is, though nothing carries that over", FOLLOWED,
+     """((stands_at (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
+              written_is_safe)""", "written_is_safe", "Follows"),
+    ("a file without the objects of the optimized program", FOLLOWED,
+     "(written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))",
+     "(written_is : definitions_of written ≡ stubs_from 0 (runtime_names ++ rest))", "Follows"),
 ]
 
 
@@ -321,7 +344,13 @@ def left_out(proof):
 sources, is_ours = prove.sources, prove.is_ours
 
 
-def theorems_needed(): return prove.theorems_needed(crates_needed())
+def theorems_needed():
+    """`mac_followed` has no function, and its theorem step is what ../recheck.py reads its theorems of. Not of the crates that
+    only it brings and ../prove.py proves (`arm64_darwin` is one): their theorems are that run's, and here only their contracts
+    are, which `mac_followed` takes as given."""
+    before = {c for g in GOALS if g != "mac_followed" for c in below(g) + [g]}
+    theirs = prove.theorems_needed(crates_needed())
+    return [c for c in crates_needed() if c == "mac_followed" or c in theirs and (c in before or c not in prove.THEOREMS)]
 
 
 def tell(proved, only_stated, originals, found):
@@ -333,7 +362,7 @@ def tell(proved, only_stated, originals, found):
     print(f"accepted, with no code: {whole(only_stated)}")
     for c in both + originals:
         if found[c][1]: print(parts.verdict(c, found))
-    print(f"only contracts, as nothing of ours reaches them: {', '.join(originals) or 'none'}")
+    print(f"only contracts, as nothing of ours reaches them or ../prove.py has their theorem: {', '.join(originals) or 'none'}")
     print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
 
 

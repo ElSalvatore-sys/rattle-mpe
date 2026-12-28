@@ -14,7 +14,7 @@ REPO = tools.ROOT
 TEST = "rattle/compiler/backend/arm64/prove.py"
 MEMORY = "rattle/tools/ci-proofs/own_checks.py"  # it runs AnTT's own tests of its memory, which are in `antt`
 # That test also runs guarded_alone.py, which reads the names that it asks about from two files of the specs.
-ALONE = ("rattle/compiler/backend/arm64/darwin/tests/guarded_alone.py", "rattle/compiler/backend/arm64/darwin/lemmas/System.antt",
+ALONE = ("rattle/compiler/backend/arm64/darwin/tests/guarded_alone.py", "rattle/compiler/backend/arm64/darwin/specs/Spoken.antt",
          "rattle/compiler/backend/runtime/specs/NamedRows.antt")
 FOLDERS = ("antt", "rattle/logic", "rattle/compiler/backend/arm64/model")
 ROOTS = ("hardware", "wrong_model")
