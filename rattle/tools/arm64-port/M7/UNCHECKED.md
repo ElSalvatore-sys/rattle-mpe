@@ -69,6 +69,68 @@ The specializer's build side is `specialized`, which is in part, below. The othe
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## Assumed of macOS: what a start orders (widened 27 December)
+
+`pthread_create_starts` in `arm64/order/specs/Graph.antt`, which every theorem about threads rests on.
+
+- **Old:** what the caller did before a granted `pthread_create` is ordered before everything that the new thread does.
+- **New:** and before everything that the threads do that the new one starts, and so on (`Descends`). And no thread started itself
+  through others (`IsFormed.starts_end`).
+- **Assumed of macOS alone, for every granted call however the thread came to it.** The thread is handed over through locks in
+  the kernel, and what a thread did before it releases a lock is ordered before what the one that acquires it does afterwards.
+  libpthread itself relies on this: it writes the new thread's routine and argument with plain stores, and the new thread reads them
+  with plain loads. Our `DMB ISH` before the call is no part of the reason: the edge is used of runs that may have jumped past it.
+- **Why we believe it (it isn't proved):** `pthread_create` synchronizes with the new thread's start (POSIX.1-2017 XBD 4.12, C11 7.26.5.1), and C11's
+  happens-before is transitive (5.1.2.4). A thread is created before it runs.
+- **Not traced:** the acquire on the core that picks up the child, and whether the shipped macOS matches the published source.
+- **Why it had to change:** a thread that started another with no access of its own before (one that jumped past the `DMB ISH` of
+  a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
+  because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.
+
+## Assumed of the processor, too much until 28 December: a dependency by the other half of STP
+
+`HasWordsDependencies` (`arm64/order/lemmas/ByWords.antt`) and `HasDependencies` (`Followed.antt`) ask the graph for a dependency wherever
+the words carry a load to a plain store, also through the thread's own memory.
+
+- **Assumed too much,** since 24 December (`628d2a10f`, `471c5c923`): that a load which reads a byte that some *step* of the thread stored
+  got what *any access* of that step stored. `LDP` and `STP` have two. So `LDR x1,[x0]; STP x1,x2,[sp]; LDR x3,[sp,#8]; STR x3,[x4]` was
+  given a dependency from the first load to the last store, by the half that stores X1, though X3 is what X2 was. Arm has none, and may
+  do the last store first. No graph of such a run met the premise, so the theorems that take it, `mac_threads_follow` among them, said
+  nothing of that run.
+- **Now:** the access whose value is followed has the byte that the load reads (`ReadsOwn`, `Followed.Keeps`, `RunReadsOwn`). It asks less
+  of the processor. `lemmas/Slots.antt` has the four words: a way by the step (`by_its_step`), none by the access
+  (`not_by_its_access`), and still one with `LDR x3,[sp]`, which reads what X1 was (`same_slot`).
+- **How `STP` is cut into accesses** (`Parts`) isn't computed from the word: whoever applies a theorem chooses it, run by run. A real run
+  meets the premise with each register in an access of its own, and a coarser cut asks more of the graph than Arm gives.
+
+## Assumed of the processor and of macOS: dependencies across a call (added 28 December)
+
+`HasCrossingDependencies` in `arm64/order/lemmas/Crossing.antt`, asked of the graph beside `HasWordsDependencies`. No theorem takes it
+yet: the one that no run jumps past our barriers will.
+
+- **Old:** the graph has a dependency from a load to a later plain store of its thread where the words carry it there, and no call that
+  maps or unmaps lies between the two (`ByWords`). Across such a call the program's barriers order them.
+- **New:** also, where what the load gives decides the way that the thread takes, an address or a size, with no such call between the load
+  and that, the graph has a dependency from the load to every store of the thread from there on: the program's and the kernel's own,
+  plain or atomic. Nothing that a call computes carries a dependency, and a stored value none but as before.
+- **Why it had to change:** a run that jumps into the stub of the mapping call, past its `DMB ISH`, had no order from the load that sent
+  it there to what it stores afterwards. So a second thread could store the stub's address only because it saw that store, the kernel's
+  own included, and the first thread could load it and jump there: no run in turns has it, and Arm forbids it. An address does the same
+  as a branch: a load decides where a store goes, and the thread reads that place back and jumps by what it finds.
+- **Why it's true of the processor:** Arm's `ctrl; [Exp & W]` and `addr; [Exp & M]; po; [Exp & W]` (`aarch64hwreqs.cat`, `dob`) hold for
+  every store later in program order, whatever stands between.
+- **Assumed of the kernel's own stores:** the exception entry is later in program order on the same thread, and a thread that moves to
+  another core does so under the kernel's locks.
+- **Assumed of a new page's zeros,** which may have been written beforehand on another core: nobody *sees* them at the new address before
+  the way or the address is settled, since the page table's entry that shows them is written after that. Nothing is said of when the bytes
+  were written.
+- **Assumed of a size** that a call takes from a register, for which Arm has no rule: the kernel branches on it, or forms addresses from
+  it, before it stores. The same is assumed of the address of a call that touches no byte.
+- **A compare-exchange** that finds another value may store nothing, and `Needs` doesn't follow that. Nothing more is assumed for it: the
+  word after `CASAL` is `DMB ISHLD`, which orders every earlier load before all that is later.
+- **A run that keeps its barriers stays allowed** (`fenced_call_allowed` in `order/lemmas/Example.antt`), and so do runs in turns, whose
+  graphs have every dependency. That without the order it is refused is what `never_from_nothing` and `circle_with_one` there show.
+
 ## The calls that threads make (`CallsReach`)
 
 `arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all nine words that stand for a call of libSystem

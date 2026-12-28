@@ -1,0 +1,441 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **No run makes a bad step if no run in turns does.** Here is the first part: the outermost thread that made one, with its first, above any
+-- store that comes after one, and what of the run is before the first such store. Nothing here knows what a bad step is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Begun, Descends, Graph, In, IsFormed, Stores, begun_by, directly, initial, plain_store, release_store, swap_store, through,
+    unstarted, up_to
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Staged use pick, pick_no, pick_yes
+from native.Decide use ℕ_discrete, dec_le, dec_lt
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `by_` and `at_` are a graph's `started_by` and `started_at`. `bad u m` says that step `m` of thread `u` was a bad one.
+mod _ (by_ at_ : (thread : ℕ) → ℕ) (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m)) where
+  -- A thread's first bad step before `s`.
+  pub record First (u s : ℕ) : Type 0 where
+    pub step : ℕ
+    pub below : step < s
+    pub it : bad u step
+    pub clean : (j : ℕ) → j < step → bad u j → ⊥
+
+  pub first_bad : (u s : ℕ) → First u s ⊎ ((j : ℕ) → j < s → bad u j → ⊥)
+  first_bad _ zero = inr (λ _ low _. omega only low)
+  first_bad u (suc s) =
+      elim (first_bad u s) [
+        | inl found ↦ inl (record {
+            step = found.step;
+            below = omega only found.below;
+            it = found.it;
+            clean = found.clean;
+          })
+        | inr none ↦
+            elim (is_bad u s) [
+              | yes is_it ↦ inl (record { step = s; below = omega; it = is_it; clean = none; })
+              | no isn't ↦ inr (λ j low wrong.
+                  elim (ℕ_discrete j s) [
+                    | yes same ↦ isn't (subst (bad u) same wrong)
+                    | no other ↦ none j (omega only (low, other)) wrong
+                  ])
+            ]
+      ]
+
+  -- **What comes after a bad step** of position `s` of thread `u`: a bad step of the thread before it, or one that the thread that started
+  -- this one made before the start, and so on.
+  pub data Late : (u s : ℕ) → Type 0 where
+    own : {u s : ℕ} → (m : ℕ) → m < s → bad u m → Late u s
+    above : {u s p : ℕ} → at_ u ≡ suc p → Late (by_ u) p → Late u s
+
+  -- Step `k` of thread `u` is at or before position `s` of thread `v`: in one thread, or `v` comes from a start that `u` made from step
+  -- `k` on.
+  abbrev pub Reaches : (u k v s : ℕ) → Type 0
+  Reaches u k v s = ((v ≡ u) × k ≤ s) ⊎ Descends by_ at_ u k v
+
+  pub later_in_thread : {u s s' : ℕ} → s ≤ s' → Late u s → Late u s'
+  later_in_thread le (own m low it) = own m (omega only (low, le)) it
+  later_in_thread _ (above started before) = above started before
+
+  -- All of a thread that comes from a start after a bad step is after it.
+  whole_is_late : {u k v : ℕ} → Descends by_ at_ u k v → Late u k → (s : ℕ) → Late v s
+  whole_is_late {u} {k} {v} (directly parent low) late s = go (at_ v) refl
+    where
+      go : (at : ℕ) → at_ v ≡ at → Late v s
+      go zero none = absurd (omega only (low, none))
+      go (suc p) started =
+          above started (later_in_thread (omega only (low, started)) (subst (λ t. Late t k) parent late))
+  whole_is_late {u} {k} {v} (through started_it before) late s =
+      go (λ p. whole_is_late before late p) (at_ v) refl
+    where
+      go : ((p : ℕ) → Late (by_ v) p) → (at : ℕ) → at_ v ≡ at → Late v s
+      go _ zero none = absurd (omega only (started_it, none))
+      go parent (suc p) started = above started (parent p)
+
+  pub late_up : {u k v s : ℕ} → Reaches u k v s → Late u k → Late v s
+  late_up (inl same) late = subst⁻¹ (λ t. Late t _) same.0 (later_in_thread same.1 late)
+  late_up (inr comes) late = whole_is_late comes late _
+
+  -- The first bad step of the outermost thread that made one: nothing before it is after a bad step.
+  pub record Outermost (t m : ℕ) : Type 0 where
+    pub it : bad t m
+    pub clean : Late t m → ⊥
+
+  -- Such a step above a position, if the position is after a bad step at all.
+  pub search : (u s : ℕ) → Begun by_ at_ u
+      → ((t : ℕ) × (m : ℕ) × Outermost t m × Reaches t (suc m) u s) ⊎ (Late u s → ⊥)
+  search u s (unstarted none) = alone
+    where
+      alone : ((t : ℕ) × (m : ℕ) × Outermost t m × Reaches t (suc m) u s) ⊎ (Late u s → ⊥)
+      alone =
+          elim (first_bad u s) [
+            | inl found ↦
+                inl (u, found.step, record {
+                  it = found.it;
+                  clean = λ late. elim late [
+                    | own j low wrong ↦ found.clean j low wrong
+                    | above started _ ↦ omega only (started, none)
+                  ];
+                }, inl (refl, omega only found.below))
+            | inr clean ↦ inr (λ late. elim late [
+                | own j low wrong ↦ clean j low wrong
+                | above started _ ↦ omega only (started, none)
+              ])
+          ]
+  search u s (begun_by parent) = go (λ p. search (by_ u) p parent) (at_ u) refl
+    where
+      go : ((p : ℕ) → ((t : ℕ) × (m : ℕ) × Outermost t m × Reaches t (suc m) (by_ u) p) ⊎ (Late (by_ u) p → ⊥))
+          → (at : ℕ) → at_ u ≡ at → ((t : ℕ) × (m : ℕ) × Outermost t m × Reaches t (suc m) u s) ⊎ (Late u s → ⊥)
+      go _ zero none =
+          elim (first_bad u s) [
+            | inl found ↦
+                inl (u, found.step, record {
+                  it = found.it;
+                  clean = λ late. elim late [
+                    | own j low wrong ↦ found.clean j low wrong
+                    | above started _ ↦ omega only (started, none)
+                  ];
+                }, inl (refl, omega only found.below))
+            | inr clean ↦ inr (λ late. elim late [
+                | own j low wrong ↦ clean j low wrong
+                | above started _ ↦ omega only (started, none)
+              ])
+          ]
+      go searched (suc p) started =
+          elim (searched p) [
+            | inl found ↦
+                let reached : Reaches found.0 (suc found.1) u s =
+                  inr (elim found.3 [
+                    | inl same ↦ directly (sym same.0) (omega only (same.1, started))
+                    | inr comes ↦ through (omega only started) comes
+                  ]) in
+                inl (found.0, found.1, found.2, reached)
+            | inr clean_above ↦
+                let no_above : (q : ℕ) → at_ u ≡ suc q → Late (by_ u) q → ⊥ =
+                  λ q also late.
+                    clean_above (subst (λ n. Late (by_ u) n) (omega only (also, started)) late) in
+                elim (first_bad u s) [
+                  | inl found ↦
+                      inl (u, found.step, record {
+                        it = found.it;
+                        clean = λ late. elim late [
+                          | own j low wrong ↦ found.clean j low wrong
+                          | above also before ↦ no_above _ also before
+                        ];
+                      }, inl (refl, omega only found.below))
+                  | inr clean ↦ inr (λ late. elim late [
+                      | own j low wrong ↦ clean j low wrong
+                      | above also before ↦ no_above _ also before
+                    ])
+                ]
+          ]
+
+  -- ## How far into a thread a position reaches
+
+  -- What grows out of what grows out of a step grows out of it.
+  pub composed : {a i b k c : ℕ} → Descends by_ at_ a i b → Descends by_ at_ b k c → Descends by_ at_ a i c
+  composed first (directly parent low) = through (omega only low) (subst (λ t. Descends by_ at_ _ _ t) parent first)
+  composed first (through started before) = through started (composed first before)
+
+  -- A started thread comes from the start that its parent made.
+  pub from_parent : (u p : ℕ) → at_ u ≡ suc p → Descends by_ at_ (by_ u) p u
+  from_parent _ _ started = directly refl (omega only started)
+
+  -- No thread comes from a start of its own.
+  pub none_from_itself : (u : ℕ) → Begun by_ at_ u → (k : ℕ) → Descends by_ at_ u k u → ⊥
+  none_from_itself _ (unstarted none) _ (directly _ low) = omega only (low, none)
+  none_from_itself _ (unstarted none) _ (through started _) = omega only (started, none)
+  none_from_itself u (begun_by parent) k (directly is_parent low) =
+      none_from_itself (by_ u) parent k
+        (subst (λ t. Descends by_ at_ t k t) is_parent (directly is_parent low))
+  none_from_itself u (begun_by parent) k (through started before) =
+      go (λ p. none_from_itself (by_ u) parent p) (at_ u) refl
+    where
+      go : ((p : ℕ) → Descends by_ at_ (by_ u) p (by_ u) → ⊥) → (at : ℕ) → at_ u ≡ at → ⊥
+      go _ zero none = omega only (started, none)
+      go parents (suc p) is_at = parents p (composed (from_parent u p is_at) before)
+
+  -- One more than the last step of `u` that is at or before position `s` of `v`, or 0.
+  pub reach : (u v s : ℕ) → Begun by_ at_ v → ℕ
+  reach u v s (unstarted _) = pick (ℕ_discrete v u) (suc s) 0
+  reach u v s (begun_by parent) =
+      pick (ℕ_discrete v u) (suc s) (pick (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0)
+
+  pub reach_complete : (u k v s : ℕ) (begun : Begun by_ at_ v) → Reaches u k v s → k < reach u v s begun
+  unfolding reach
+  reach_complete u k v s (unstarted none) (inl same) =
+      let is = pick_yes (ℕ_discrete v u) (suc s) 0 same.0 in
+      omega only (is, same.1)
+  reach_complete _ _ _ _ (unstarted none) (inr (directly _ low)) = absurd (omega only (low, none))
+  reach_complete _ _ _ _ (unstarted none) (inr (through started _)) = absurd (omega only (started, none))
+  reach_complete u k v s (begun_by parent) (inl same) =
+      let is = pick_yes (ℕ_discrete v u) (suc s) (pick (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0) same.0 in
+      omega only (is, same.1)
+  reach_complete u k v s (begun_by parent) (inr comes) =
+      let apart : v ≡ u → ⊥ =
+        λ same.
+          let loop : Descends by_ at_ v k v = subst⁻¹ (λ n. Descends by_ at_ n k v) same comes in
+          none_from_itself v (begun_by parent) k loop in
+      let other = pick_no (ℕ_discrete v u) (suc s) (pick (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0) apart in
+      let started : 0 < at_ v = was_started comes in
+      let up = pick_yes (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0 started in
+      let above = reach_complete u k (by_ v) (at_ v - 1) parent (before_start comes) in
+      omega only (other, up, above)
+    where
+      was_started : Descends by_ at_ u k v → 0 < at_ v
+      was_started (directly _ low) = omega only low
+      was_started (through started _) = started
+
+      before_start : Descends by_ at_ u k v → Reaches u k (by_ v) (at_ v - 1)
+      before_start (directly is_parent low) = inl (sym is_parent, omega only low)
+      before_start (through _ before) = inr before
+
+  pub reach_sound : (u k v s : ℕ) (begun : Begun by_ at_ v) → k < reach u v s begun → Reaches u k v s
+  unfolding reach
+  reach_sound u k v s (unstarted _) low =
+      elim (ℕ_discrete v u) [
+        | yes same ↦
+            let is = pick_yes (ℕ_discrete v u) (suc s) 0 same in
+            inl (same, omega only (low, is))
+        | no apart ↦
+            let is = pick_no (ℕ_discrete v u) (suc s) 0 apart in
+            absurd (omega only (low, is))
+      ]
+  reach_sound u k v s (begun_by parent) low =
+      elim (ℕ_discrete v u) [
+        | yes same ↦
+            let is = pick_yes (ℕ_discrete v u) (suc s) (pick (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0) same in
+            inl (same, omega only (low, is))
+        | no apart ↦
+            let other = pick_no (ℕ_discrete v u) (suc s) (pick (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0) apart in
+            elim (dec_lt 0 (at_ v)) [
+              | yes started ↦
+                  let up = pick_yes (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0 started in
+                  elim (reach_sound u k (by_ v) (at_ v - 1) parent (omega only (low, other, up))) [
+                    | inl same ↦ inr (directly (sym same.0) (omega only (same.1, started)))
+                    | inr comes ↦ inr (through started comes)
+                  ]
+              | no none ↦
+                  let up = pick_no (dec_lt 0 (at_ v)) (reach u (by_ v) (at_ v - 1) parent) 0 none in
+                  absurd (omega only (low, other, up))
+            ]
+      ]
+
+-- ## What of the run is before the first store after a bad step
+--
+-- For a run that ends. Its stores have places in one order that keeps to `Ob`.
+mod _ (g : Graph) (formed : IsFormed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m)) where
+  abbrev pub After : (u s : ℕ) → Type 0
+  After = Late g.started_by g.started_at bad is_bad
+
+  -- A store of a thread that comes after a bad step.
+  abbrev pub Tainted : (x : ℕ) → Type 0
+  Tainted x = Stores g x × (g.kind x ≡ initial → ⊥) × After (g.thread x) (g.slot x)
+
+  under : (x : ℕ) → x < number → In x g.size
+  under x low = subst⁻¹ (In x) is_finite low
+
+  pub is_under : (x : ℕ) → In x g.size → x < number
+  is_under x there = subst (In x) is_finite there
+
+  dec_after : (u s : ℕ) → Dec (After u s)
+  dec_after u s =
+      elim (search g.started_by g.started_at bad is_bad u s (formed.starts_end u)) [
+        | inl found ↦ yes (late_up g.started_by g.started_at bad is_bad found.3 (own found.1 omega found.2.it))
+        | inr none ↦ no none
+      ]
+
+  dec_writes : (x : ℕ) → Dec ((g.kind x ≡ initial) ⊎ (g.kind x ≡ plain_store) ⊎ (g.kind x ≡ release_store)
+      ⊎ (g.kind x ≡ swap_store))
+  dec_writes x =
+      elim (is (g.kind x) initial) [
+        | yes it ↦ yes (inl it)
+        | no one ↦
+            elim (is (g.kind x) plain_store) [
+              | yes it ↦ yes (inr (inl it))
+              | no two ↦
+                  elim (is (g.kind x) release_store) [
+                    | yes it ↦ yes (inr (inr (inl it)))
+                    | no three ↦
+                        elim (is (g.kind x) swap_store) [
+                          | yes it ↦ yes (inr (inr (inr it)))
+                          | no four ↦ no λ it. elim it [
+                              | inl a ↦ one a
+                              | inr (inl b) ↦ two b
+                              | inr (inr (inl c)) ↦ three c
+                              | inr (inr (inr d)) ↦ four d
+                            ]
+                        ]
+                  ]
+            ]
+      ]
+
+  -- A store by a thread's step, which has a number under `number`.
+  abbrev pub Made : (x : ℕ) → Type 0
+  Made x = Stores g x × (g.kind x ≡ initial → ⊥)
+
+  dec_made : (x : ℕ) → x < number → Dec (Made x)
+  dec_made x low =
+      elim (is (g.kind x) initial) [
+        | yes first ↦ no λ it. it.1 first
+        | no other ↦
+            elim (dec_writes x) [
+              | yes writes ↦ yes ((under x low, writes), other)
+              | no none ↦ no λ it. none it.0.1
+            ]
+      ]
+
+  -- The one that is placed first, of the tainted ones with a number under `count`.
+  pub record Least (count : ℕ) : Type 0 where
+    pub store : ℕ
+    pub it : Tainted store
+    pub is_first : (x : ℕ) → x < count → Tainted x → at.place store ≤ at.place x
+
+  pub least : (count : ℕ) → count ≤ number → Least count ⊎ ((x : ℕ) → x < count → Tainted x → ⊥)
+  least zero _ = inr (λ _ low _. omega only low)
+  least (suc count) low =
+      let here : count < number = omega only low in
+      let earlier = least count (omega only low) in
+      elim (dec_made count here) [
+        | no not ↦ skip (λ it. not (it.0, it.1)) earlier
+        | yes made ↦
+            elim (dec_after (g.thread count) (g.slot count)) [
+              | no clean ↦ skip (λ it. clean it.2) earlier
+              | yes late ↦ take (made.0, made.1, late) earlier
+            ]
+      ]
+    where
+      skip : (Tainted count → ⊥) → Least count ⊎ ((x : ℕ) → x < count → Tainted x → ⊥)
+          → Least (suc count) ⊎ ((x : ℕ) → x < suc count → Tainted x → ⊥)
+      skip not (inl found) =
+          inl (record {
+            store = found.store;
+            it = found.it;
+            is_first = λ x under_it tainted.
+              elim (ℕ_discrete x count) [
+                | yes same ↦ absurd (not (subst Tainted same tainted))
+                | no other ↦ found.is_first x (omega only (under_it, other)) tainted
+              ];
+          })
+      skip not (inr none) =
+          inr (λ x under_it tainted. elim (ℕ_discrete x count) [
+            | yes same ↦ not (subst Tainted same tainted)
+            | no other ↦ none x (omega only (under_it, other)) tainted
+          ])
+
+      take : Tainted count → Least count ⊎ ((x : ℕ) → x < count → Tainted x → ⊥)
+          → Least (suc count) ⊎ ((x : ℕ) → x < suc count → Tainted x → ⊥)
+      take tainted (inr none) =
+          inl (record {
+            store = count;
+            it = tainted;
+            is_first = λ x under_it other_one.
+              elim (ℕ_discrete x count) [
+                | yes same ↦ omega only (ap at.place same)
+                | no other ↦ absurd (none x (omega only (under_it, other)) other_one)
+              ];
+          })
+      take tainted (inl found) =
+          elim (dec_lt (at.place count) (at.place found.store)) [
+            | yes sooner ↦
+                inl (record {
+                  store = count;
+                  it = tainted;
+                  is_first = λ x under_it other_one.
+                    elim (ℕ_discrete x count) [
+                      | yes same ↦ omega only (ap at.place same)
+                      | no other ↦
+                          let le = found.is_first x (omega only (under_it, other)) other_one in
+                          omega only (sooner, le)
+                    ];
+                })
+            | no later ↦
+                inl (record {
+                  store = found.store;
+                  it = found.it;
+                  is_first = λ x under_it other_one.
+                    elim (ℕ_discrete x count) [
+                      | yes same ↦ omega only (later, ap at.place same)
+                      | no other ↦ found.is_first x (omega only (under_it, other)) other_one
+                    ];
+                })
+          ]
+
+  -- Placed before every tainted store. The store that a load before it reads from is then no tainted one.
+  abbrev pub Early : (x : ℕ) → Type 0
+  Early x = (w : ℕ) → Tainted w → at.place x < at.place w
+
+  pub early_clean : (x : ℕ) → Made x → Early x → After (g.thread x) (g.slot x) → ⊥
+  early_clean x made early late =
+      let below = early x (made.0, made.1, late) in
+      omega only below
+
+  -- The bad step that the run is cut after: the outermost one above the first tainted store, if there is one.
+  pub record Anchor : Type 0 where
+    pub thread : ℕ
+    pub step : ℕ
+    pub is_outermost : Outermost g.started_by g.started_at bad is_bad thread step
+    pub above_first : (x : ℕ) → (Early x → ⊥) → (w : ℕ) × Tainted w × (at.place w ≤ at.place x)
+        × Reaches g.started_by g.started_at bad is_bad thread (suc step) (g.thread w) (g.slot w)
+
+  pub anchor : (u m : ℕ) → bad u m → Anchor
+  anchor u m wrong =
+      elim (least number omega) [
+        | inl first ↦
+            elim (search g.started_by g.started_at bad is_bad (g.thread first.store) (g.slot first.store)
+                (formed.starts_end (g.thread first.store))) [
+              | inl found ↦ record {
+                  thread = found.0;
+                  step = found.1;
+                  is_outermost = found.2;
+                  above_first = λ x not_early.
+                    (first.store, first.it, not_below first x not_early, found.3);
+                }
+              | inr clean ↦ absurd (clean first.it.2)
+            ]
+        | inr none ↦
+            elim (search g.started_by g.started_at bad is_bad u (suc m) (formed.starts_end u)) [
+              | inl found ↦ record {
+                  thread = found.0;
+                  step = found.1;
+                  is_outermost = found.2;
+                  above_first = λ x not_early.
+                    absurd (not_early (λ w tainted.
+                      absurd (none w (is_under w tainted.0.0) tainted)));
+                }
+              | inr clean ↦ absurd (clean (own m omega wrong))
+            ]
+      ]
+    where
+      not_below : (first : Least number) (x : ℕ) → (Early x → ⊥) → at.place first.store ≤ at.place x
+      not_below first x not_early =
+          elim (dec_le (at.place first.store) (at.place x)) [
+            | yes it ↦ it
+            | no sooner ↦
+                absurd (not_early (λ w tainted.
+                  let le = first.is_first w (is_under w tainted.0.0) tainted in
+                  omega only (sooner, le)))
+          ]

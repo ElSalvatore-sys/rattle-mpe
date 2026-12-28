@@ -1,0 +1,208 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A SLICE (branch m7-no-jump), used by nothing: from what a host says of its entries, and of the words before its protected
+-- places, to the BLR of a call through a register and the RET of a return, under `landing_chip`.
+
+from Arm64.Decode use Instr, decode, richer
+use Arm64.Execute
+from Arm64.Execute use execute, signed, wrap
+from Arm64.Richer use call_register, return
+from Arm64.State use Registers, reg, with_pc, with_reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_processor.specs.Chip use HasWord, IsNext, MayAccess, arm64_chip, cpu_of, is_ordinary, machine_of
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_call_to, is_next_word, is_orr, is_pop, is_push, is_return, number-lt
+from Rattle.arm64_processor.specs.Lemmas.Lands use Lands, landing_chip
+from Rattle.arm64_processor.specs.Lemmas.Operands use moves_on, same_load, scratch_isn't_ours
+from Rattle.arm64_theory.specs.Lemmas.Memory use finished
+from Rattle.arm64_theory.specs.Lemmas.Registers use Site, sets
+from Rattle.arm64_processor.specs.Lemmas.Steps use
+    HasWords, Stands, goes_one_way, is_no_hole, may_run, no_hole, reads_register, register-lt, same_word, then, word_at, writes_aside
+from Rattle.arm64_theory.specs.Lemmas.Control use goes_to, push_address, pushes
+from Rattle.assembler.specs.Encoding use number, words_of
+from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
+from Rattle.assembler.specs.Instructions use CallIndirect, Instruction, Register, Ret, Rsp
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+use Rattle.assembler.specs.Machine as Small
+from Rattle.assembler.specs.Machine use Core, set_register
+from Rattle.assembler.specs.Lemmas.Running use set_register-same
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.object.types use symbol-Symbol as Symbol
+from RattleFunction.Processor use Cpu, Image, Rights, plain, reads, writes
+from RattleLanguage.Bytes use range
+from native.Bits use zero-bit_or
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What a host owes
+
+-- Of entries as a class, and of the place after a call: a check of the linked image meets both.
+pub record Guards (linked : Linked) (image : Image) (protected : ℕ → Bool) : Type 0 where
+  pub entries : (symbol : Symbol) → protected (linked.address symbol) ≡ false
+  pub behind : (at word n : ℕ) → HasWord image at word → decode word ≡ some (richer (call_register n))
+      → protected (at + 4) ≡ false
+
+-- ## One step
+
+abbrev pub GoesLanding : (protected : ℕ → Bool) (image : Image) → Rights → (Then : Cpu Registers → Type 0)
+    → Cpu Registers → Type 0
+GoesLanding protected image rights Then now =
+    (landing_chip protected).MayRun image rights now
+    × ((after : Cpu Registers) → (landing_chip protected).Step image rights now after
+        → Runs (landing_chip protected) image rights Then after)
+
+abbrev state_of : {hole : ℕ} {s : Core} {pc : ℕ} {now : Cpu Registers} → Stands hole s pc now → Cpu Registers
+state_of {now = now} _ = now
+
+-- `Shows` names its chip, though the two chips read registers alike.
+lift : {protected : ℕ → Bool} {i : Instruction} {to : ℕ} {s : Core} {after : Cpu Registers}
+    → HasExecuted arm64_chip i to s after → HasExecuted (landing_chip protected) i to s after
+lift (result, gives, shows, has_bytes) =
+    (result, gives, record {
+      is_at = shows.is_at;
+      register = shows.register;
+      xmm = shows.xmm;
+      wide = shows.wide;
+      flags = shows.flags;
+    }, has_bytes)
+
+pub onward : {protected : ℕ → Bool} {image : Image} {rights : Rights} {Then : Cpu Registers → Type 0}
+    {now : Cpu Registers}
+    → GoesLanding protected image rights Then now
+    → Runs (landing_chip protected) image rights Then now
+onward goes = Runs.advances goes.0 goes.1
+
+mod _ {protected : ℕ → Bool} {image : Image} {rights : Rights} {Then : Cpu Registers → Type 0}
+    {now : Cpu Registers} {i : Instr} {word : ℕ}
+    (has_word : HasWord image now.registers.pc word) (is_aligned : now.registers.pc % 4 ≡ 0)
+    (means : decode word ≡ some i) (can_predict : is_ordinary i ≡ true) where
+  only_one : (j : Instr) → IsNext image now.registers j → j ≡ i
+  only_one j its = cc only (its.means, means, ap decode (same_word its.has_word has_word))
+
+  pub step_lands : MayAccess rights i now.registers
+      → Runs (landing_chip protected) image rights Then (cpu_of (execute i (machine_of now)))
+      → Lands protected i now.registers
+      → GoesLanding protected image rights Then now
+  step_lands allowed rest lands =
+      let (other, keeps, but) =
+        may_run {rights = rights} {now = now} has_word is_aligned means can_predict allowed in
+      ((other, keeps, but, subst (λ j. Lands protected j now.registers) (sym (only_one other but.0)) lands),
+        λ after went.
+          subst⁻¹ (Runs (landing_chip protected) image rights Then)
+            (goes_one_way {rights = rights} {now = now} has_word is_aligned means can_predict after went)
+            rest)
+
+-- ## What the code generator's side gives
+
+-- At the site of a call through a descriptor, `rax` has the address of a symbol.
+pub symbol_entry : {linked : Linked} {image : Image} {protected : ℕ → Bool} (guards : Guards linked image protected)
+    (symbol : Symbol) (t : Core)
+    → protected ((set_register Register.Rax (linked.address symbol) t).register Register.Rax) ≡ false
+symbol_entry {linked} {protected = protected} guards symbol t =
+    subst⁻¹ (λ (at : ℕ). protected at ≡ false) (set_register-same Register.Rax (linked.address symbol) t)
+      (guards.entries symbol)
+
+-- A return goes to the place after a call, which the code of the call shows.
+pub back_lands : {linked : Linked} {image : Image} {protected : ℕ → Bool} (guards : Guards linked image protected)
+    (r : Register) (pc : ℕ)
+    → HasWords image pc (words_of (CallIndirect r))
+    → protected (pc + 16) ≡ false
+back_lands {protected = protected} guards r pc (then _ (then _ (then _ (then fourth _)))) =
+    subst⁻¹ (λ (at : ℕ). protected at ≡ false) (omega only [])
+      (guards.behind (pc + 4 + 4 + 4) 0xD63F0220 17 fourth is_call_to)
+
+-- ## A call through a register
+
+mod _ {linked : Linked} {image : Image} {protected : ℕ → Bool} {readable writable : (address : ℕ) → Bool}
+    (guards : Guards linked image protected) where
+  abbrev Landing : (i : Instruction) (to : ℕ) (s : Core) → Cpu Registers → Type 0
+  Landing i to s now =
+      GoesLanding protected image (plain readable writable) (HasExecuted (landing_chip protected) i to s) now
+
+  pub call_lands : (r : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → protected (s.register r) ≡ false
+      → Site image readable writable (CallIndirect r) pc to s now
+      → Landing (CallIndirect r) to s now
+  call_lands r pc to s now entry site = by_words site.words
+    where
+      here : now.registers.pc ≡ pc
+      here = site.stands.is_at
+
+      sizes : (pc % 4 ≡ 0) × (pc + 16 ≡ to) × (to < 2 ^ 47)
+      sizes = omega only (site.ends, site.sizes)
+
+      target : ℕ
+      target = bit_or 0 (reg now.registers (number r))
+
+      is_target : target % 2 ^ 64 ≡ s.register r
+      is_target =
+          rw (zero-bit_or (reg now.registers (number r)), reads_register r (is_no_hole r) site.stands)
+            (omega only (register-lt r site.stands))
+
+      by_words : HasWords image pc (words_of (CallIndirect r)) → Landing (CallIndirect r) to s now
+      by_words (then first (then second (then third (then fourth _)))) =
+          let one = moves_on 17 target (scratch_isn't_ours (omega only)) (omega only sizes) site.stands in
+          let next = wrap (wrap (now.registers.pc + 4) + signed 21 12) in
+          let is_next : next ≡ to = grind_qf only (here, sizes) in
+          let two = moves_on 16 next (scratch_isn't_ours (omega only)) (omega only sizes) one in
+          let has_room = site.can_execute.1 in
+          let called = pushes to (omega only sizes) (omega only (is_next, sizes)) has_room two in
+          step_lands {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} {now = now} (word_at here first) (omega only (here, sizes))
+            (is_orr 17 31 (number r) (omega only (number-lt r))) refl tt
+            (onward {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} (step_lands {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} {now = (state_of one)} (word_at one.is_at second) (omega only (one.is_at, sizes)) is_next_word.0 refl tt
+              (onward {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} (step_lands {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} {now = (state_of two)} (word_at two.is_at third) (omega only (two.is_at, sizes)) is_push refl
+                (subst⁻¹ (λ at. Allows (plain readable writable) (some (writes (range at 8))))
+                  (push_address two has_room) site.allowed)
+                (onward {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} (step_lands {protected = protected} {Then = HasExecuted (landing_chip protected) (CallIndirect r) to s} {now = (state_of called)} (word_at called.is_at fourth) (omega only (called.is_at, sizes))
+                  is_call_to refl tt
+                  (Runs.arrives (lift {protected = protected} {i = CallIndirect r} {to = to} {s = s} (finished (CallIndirect r) to s _ tt refl (
+                    goes_to (s.register r) (target % 2 ^ 64) is_target
+                      (writes_aside 30 (wrap ((state_of called).registers.pc + 4)) (pc + 4 + 4 + 4) (scratch_isn't_ours (omega only)) called)))))
+                  (subst⁻¹ (λ (at : ℕ). protected at ≡ false) is_target entry)))
+                tt))
+              tt))
+            tt
+
+-- ## A return
+
+  pub return_lands : (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → protected (Small.load 8 (s.register Rsp) s.bytes) ≡ false
+      → Site image readable writable Ret pc to s now
+      → Landing Ret to s now
+  return_lands pc to s now entry site = by_words site.words
+    where
+      here : now.registers.pc ≡ pc
+      here = site.stands.is_at
+
+      stack : now.registers.x 4 % 2 ^ 64 ≡ s.register Rsp
+      stack = site.stands.register Rsp refl
+
+      target : ℕ
+      target = Execute.load 8 (now.registers.x 4 % 2 ^ 64) now.bytes
+
+      is_target : target % 2 ^ 64 ≡ Small.load 8 (s.register Rsp) s.bytes
+      is_target =
+          rw (stack, site.stands.bytes, same_load 8 (s.register Rsp) s.bytes)
+            (omega only (load-lt 8 (s.register Rsp) s.bytes))
+
+      by_words : HasWords image pc (words_of Ret) → Landing Ret to s now
+      by_words (then first (then second _)) =
+          let popped : Stands no_hole (set_register Rsp (s.register Rsp + 8) s) (pc + 4)
+                (record {
+                  registers = with_pc (wrap (now.registers.pc + 4))
+                    (with_reg 4 (wrap (now.registers.x 4 % 2 ^ 64 + signed 9 8)) now.registers);
+                  bytes = now.bytes;
+                }) =
+            sets Rsp (s.register Rsp + 8) (wrap (now.registers.x 4 % 2 ^ 64 + signed 9 8)) refl
+              (omega only (site.ends, site.sizes))
+              (rw stack (grind_qf only site.allowed.is_low)) site.stands in
+          let loaded = writes_aside 16 target (wrap (now.registers.pc + 4)) (scratch_isn't_ours (omega only)) popped in
+          let next : wrap (now.registers.pc + 4) ≡ pc + 4 = omega only (here, site.ends, site.sizes) in
+          step_lands {protected = protected} {Then = HasExecuted (landing_chip protected) Ret to s} {now = now} (word_at here first) (omega only (here, site.sizes)) is_pop refl
+            (subst⁻¹ (λ at. Allows (plain readable writable) (some (reads (range at 8)))) stack site.allowed)
+            (onward {protected = protected} {Then = HasExecuted (landing_chip protected) Ret to s} (step_lands {protected = protected} {Then = HasExecuted (landing_chip protected) Ret to s} {now = (state_of loaded)} (word_at next second) (omega only (next, site.sizes)) is_return refl tt
+              (Runs.arrives (lift {protected = protected} {i = Ret} {to = to} {s = s} (finished Ret to s _ tt refl (
+                goes_to (Small.load 8 (s.register Rsp) s.bytes) (target % 2 ^ 64) is_target loaded))))
+              (subst⁻¹ (λ (at : ℕ). protected at ≡ false) is_target entry)))
+            tt

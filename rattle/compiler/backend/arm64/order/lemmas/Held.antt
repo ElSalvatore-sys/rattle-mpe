@@ -1,0 +1,299 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a run keeps** when it is cut after the outermost bad step above the first store after one (`Landed`): each thread up to that
+-- step, and up to every store placed before all stores after a bad step. Every load that decides something in what is kept is itself
+-- placed before them, so it gives what it gave.
+
+from Arm64.State use Registers
+from std.Option use Option, some
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Descends, Graph, In, IsFormed, Loads, Ob, Size, Stores, directly, fence, initial, through, up_to
+from Rattle.arm64_order.specs.Lemmas.Crossing use AcrossCalls, Decides, HasCrossingDependencies, decides_later
+from Rattle.arm64_order.specs.Lemmas.Earlier use
+    BarredAfter, BarredBefore, Clean, Since, descends_earlier, in_call_ob, made_by, ordered, over_fence
+from Rattle.arm64_order.specs.Lemmas.Landed use
+    After, Anchor, Early, Late, Made, Reaches, Tainted, composed, early_clean, late_up, none_from_itself, own
+from Rattle.arm64_order.specs.Lemmas.OfRun use
+    HasUnfenced, IsRun, Kept, Run, does_here, gave, in_all, in_the_step, is_first_of_three, is_second_of_three, state_is
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, at_slot, both_true, code, covered, does_load, loads, not_both, quiet, remakes, stores, updates
+from native.Decide use dec_lt
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A step that loads is no second step of the mapping call.
+pub second_loads_nothing : (d : Does) → is_second_of_three d ≡ true → does_load d ≡ true → ⊥
+second_loads_nothing quiet _ it = not_both it refl
+second_loads_nothing (stores false _ _) _ it = not_both it refl
+second_loads_nothing (stores true _ _) second _ = not_both second refl
+second_loads_nothing (loads _ _ _) second _ = not_both second refl
+second_loads_nothing (updates _ _) second _ = not_both second refl
+second_loads_nothing (remakes _ _) second _ = not_both second refl
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    {spawns : Registers → Option ℕ} (has : HasUnfenced (arm64 word_at) start parts g r first spawns)
+    (formed : IsFormed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m))
+    (anchor : Anchor g formed at number is_finite bad is_bad) where
+  -- What comes out of a step of a thread of the run shows that the thread ran that far.
+  pub descends_ran : (u n v : ℕ) → Descends g.started_by g.started_at (suc u) n v → (p : ℕ) × (n ≤ p) × r.ran u p
+  descends_ran u n v (directly parent low) =
+      let it = has.started_from v (omega only low) in
+      let t = it.0 in
+      let m = it.1 in
+      let k = it.2 in
+      let is = has.starts_it t m k it.3 it.4 in
+      let by_v : g.started_by v ≡ suc t = subst⁻¹ (λ x. g.started_by x ≡ suc t) it.5 is.0 in
+      let at_v : g.started_at v ≡ suc m = subst⁻¹ (λ x. g.started_at x ≡ suc m) it.5 is.1 in
+      let same : t ≡ u = omega only (parent, by_v) in
+      (m, omega only (low, at_v), subst (λ x. r.ran x m) same it.3)
+  descends_ran u n _ (through _ before) = descends_ran u n _ before
+
+  -- Thread `u` of the run keeps its steps as far as `k`.
+  abbrev pub Held : (u k : ℕ) → Type 0
+  Held u k =
+      Reaches g.started_by g.started_at bad is_bad (suc u) k anchor.thread anchor.step
+      ⊎ ((e : ℕ) × Made g formed at number is_finite bad is_bad e × Early g formed at number is_finite bad is_bad e
+          × Reaches g.started_by g.started_at bad is_bad (suc u) k (g.thread e) (g.slot e))
+
+  pub reaches_earlier : (u n k v s : ℕ) → n ≤ k → Reaches g.started_by g.started_at bad is_bad u k v s
+      → Reaches g.started_by g.started_at bad is_bad u n v s
+  reaches_earlier u n k v s le (inl same) = inl (same.0, omega only (le, same.1))
+  reaches_earlier u n k v s le (inr comes) = inr (descends_earlier comes le)
+
+  pub held_earlier : (u n k : ℕ) → n ≤ k → Held u k → Held u n
+  held_earlier u n k le (inl it) = inl (reaches_earlier (suc u) n k anchor.thread anchor.step le it)
+  held_earlier u n k le (inr it) =
+      inr (it.0, it.1, it.2, reaches_earlier (suc u) n k (g.thread it.0) (g.slot it.0) le it.3)
+
+  -- Nothing that is kept is after a bad step.
+  pub held_not_after : (u k : ℕ) → Held u k → After g formed at number is_finite bad is_bad (suc u) k → ⊥
+  held_not_after u k (inl it) late =
+      anchor.is_outermost.clean (late_up g.started_by g.started_at bad is_bad it late)
+  held_not_after u k (inr it) late =
+      early_clean g formed at number is_finite bad is_bad it.0 it.1 it.2 (late_up g.started_by g.started_at bad is_bad it.3 late)
+
+  pub held_clean : (u k : ℕ) → Held u k → Clean word_at start parts g r is_run first has bad is_bad u k
+  held_clean u k held m low wrong = held_not_after u k held (own m low wrong)
+
+  -- The thread ran as far as it is kept. `bad_ran`: a bad step is one that was run.
+  pub held_ran : ((t m : ℕ) → bad (suc t) m → r.ran t m) → ((u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t))
+      → (u n c : ℕ) → Held u n → c < n → r.ran u c
+  held_ran bad_ran bad_real u n c held low =
+      elim held [
+        | inl it ↦ below anchor.thread anchor.step anchor_ran it
+        | inr it ↦
+            let mine = has.belongs it.0 it.1.0 it.1.1 in
+            let writer = has.stores_it mine.0 mine.1 (g.location it.0) mine.2 mine.3 mine.4 in
+            below (g.thread it.0) (g.slot it.0)
+              (λ t is.
+                let same : mine.0 ≡ t =
+                  omega only (is, subst (λ x. g.thread x ≡ suc mine.0) mine.5 writer.2.0) in
+                let slot : g.slot it.0 ≡ mine.1 = subst (λ x. g.slot x ≡ mine.1) mine.5 writer.2.1 in
+                subst (λ x. r.ran x (g.slot it.0)) same (subst⁻¹ (r.ran mine.0) slot mine.2))
+              it.3
+      ]
+    where
+      anchor_ran : (t : ℕ) → anchor.thread ≡ suc t → r.ran t anchor.step
+      anchor_ran t is = bad_ran t anchor.step (subst (λ x. bad x anchor.step) is anchor.is_outermost.it)
+
+      below : (v s : ℕ) → ((t : ℕ) → v ≡ suc t → r.ran t s) → Reaches g.started_by g.started_at bad is_bad (suc u) n v s → r.ran u c
+      below v s ran_it (inl same) =
+          is_run.from_the_start u s c (ran_it u same.0) (omega only (low, same.1))
+      below v s ran_it (inr comes) =
+          let it = descends_ran u n v comes in
+          is_run.from_the_start u it.0 c it.2 (omega only (low, it.1))
+
+  mod _ (deps : HasCrossingDependencies word_at start parts g r is_run first has)
+      (barred_before : BarredBefore word_at start parts g r is_run first has bad is_bad)
+      (barred_after : BarredAfter word_at start parts g r is_run first has bad is_bad)
+      -- A bad step is one of the program's own, with a barrier between it and every call before it.
+      (bad_after_barrier : (t c m : ℕ) → r.ran t m → bad (suc t) m → Clean word_at start parts g r is_run first has bad is_bad t m → c ≤ m
+          → (arm64 word_at).calls (r.before t c) ≡ true
+          → (f : ℕ) × (c < f) × (f < m) × ((arm64 word_at).orders (r.before t f) ≡ some fence))
+      (bad_ran : (t m : ℕ) → bad (suc t) m → r.ran t m)
+      (bad_real : (u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t)) where
+    -- A load of the kernel's in a call is before a later store of its thread that the barriers around calls keep apart from it.
+    pub kept_ob : (u i s loaded load w : ℕ) → Kept (arm64 word_at) start parts g r u i s → i < s → r.ran u i → r.ran u s
+        → (arm64 word_at).calls (r.before u i) ≡ true
+        → does_load (does_here (arm64 word_at) start parts g r u i) ≡ true
+        → in_all parts.limit (does_here (arm64 word_at) start parts g r u i) loaded ≡ true
+        → r.load u i loaded ≡ load
+        → Stores g w → (g.kind w ≡ initial → ⊥) → g.thread w ≡ suc u → g.slot w ≡ s → Ob g load w
+    kept_ob u i s loaded load w kept rises ran_i ran_s call_i does_it has_byte is_load writes made mine at_s =
+        elim kept [
+          | inl (m, after, until, is_dmb) ↦
+              let load_it = has.loads_it u i loaded ran_i does_it has_byte in
+              over_fence word_at start parts g r is_run first has bad is_bad u m load w (is_run.from_the_start u s m ran_s (omega only until)) is_dmb
+                (inl (subst (Loads g) is_load load_it.0)) (inr writes) (subst (λ x. g.thread x ≡ suc u) is_load load_it.2.0) mine
+                (subst⁻¹ (λ a. a < m) (subst (λ x. g.slot x ≡ i) is_load load_it.2.1) after) (omega only (until, at_s))
+          | inr call ↦
+              elim call [
+                | inl (next, _, call_s, shape) ↦
+                    in_call_ob word_at start parts g r is_run first has bad is_bad u i s loaded load w ran_i ran_s call_i call_s does_it has_byte
+                      is_load writes made mine at_s (inl (next, shape))
+                | inr (before, head, _, _, later, _, _, call_s, third, which) ↦
+                    elim which [
+                      | inl it ↦
+                          in_call_ob word_at start parts g r is_run first has bad is_bad u i s loaded load w ran_i ran_s call_i call_s does_it
+                            has_byte is_load writes made mine at_s
+                            (inr (later ∙ ap (λ k. suc (suc k)) (sym it.0), it.1, third))
+                      | inr it ↦ absurd (second_loads_nothing _ it.1 does_it)
+                    ]
+              ]
+        ]
+
+    -- **Every load that decides something in what is kept is placed before all stores after a bad step**, and so does what decides
+    -- the last kept step of the thread that the run is cut after.
+    pub decided_early : (u from n loaded load : ℕ) → Decides word_at start parts g r is_run first has u from n
+        → (code (arm64 word_at) start parts).reads u from (gave (arm64 word_at) start parts g r u) loaded ≡ true
+        → r.load u (parts.number u from) loaded ≡ load
+        → Held u n ⊎ ((suc u ≡ anchor.thread) × n ≤ suc anchor.step)
+        → Early g formed at number is_finite bad is_bad load
+    decided_early u from n loaded load decides does_read is_load within w tainted =
+        elim (dec_lt (at.place load) (at.place w)) [
+          | yes sooner ↦ sooner
+          | no later ↦
+              let above = anchor.above_first load (λ early. later (early w tainted)) in
+              let w0 = above.0 in
+              let before = ordered_before w0 above.1 above.3 in
+              absurd (omega only (before, above.2, later))
+        ]
+      where
+        i : ℕ
+        i = parts.number u from
+
+        -- The load is before the first store after a bad step, which comes after the cut.
+        ordered_before : (w0 : ℕ) → Tainted g formed at number is_finite bad is_bad w0
+            → Reaches g.started_by g.started_at bad is_bad anchor.thread (suc anchor.step) (g.thread w0) (g.slot w0)
+            → at.place load < at.place w0
+        ordered_before w0 tainted0 past =
+            elim within [
+              | inl held ↦
+                  elim held [
+                    | inl it ↦
+                        elim it [
+                          | inl same ↦ at.keeps (cut (sym same.0, omega only (same.1)))
+                          | inr comes ↦ at.keeps (under comes)
+                        ]
+                    | inr it ↦ by_store it.0 it.1 it.2 it.3 (inr it)
+                  ]
+              | inr it ↦ at.keeps (cut it)
+            ]
+          where
+            -- What the load's step does, by the machine and not by the history.
+            machine : r.ran u i → (does_load (does_here (arm64 word_at) start parts g r u i) ≡ true)
+                × (in_all parts.limit (does_here (arm64 word_at) start parts g r u i) loaded ≡ true)
+            machine ran_i =
+                let here : does_here (arm64 word_at) start parts g r u i
+                    ≡ (arm64 word_at).does (at_slot (arm64 word_at) start parts u from (gave (arm64 word_at) start parts g r u)) =
+                  ap (arm64 word_at).does
+                    (sym (state_is (arm64 word_at) start parts g r is_run u i
+                      (λ m less. is_run.from_the_start u i m ran_i (omega only less)))) in
+                let two = both_true _ _ (subst⁻¹ (λ d. (does_load d && covered (arm64 word_at) start parts u from d loaded) ≡ true)
+                    here does_read) in
+                (two.0, in_the_step parts.limit (does_here (arm64 word_at) start parts g r u i) (parts.offset u from) (parts.size u from)
+                  loaded two.1)
+
+            -- What the load's event is.
+            read_at : r.ran u i → Loads g load × (g.thread load ≡ suc u) × (g.slot load ≡ i)
+            read_at ran_i =
+                let read = machine ran_i in
+                let it = has.loads_it u i loaded ran_i read.0 read.1 in
+                (subst (Loads g) is_load it.0, subst (λ x. g.thread x ≡ suc u) is_load it.2.0, subst (λ x. g.slot x ≡ i) is_load it.2.1)
+
+            -- The load's thread started the one that the run is cut after, from step `n` on or later.
+            under : Descends g.started_by g.started_at (suc u) n anchor.thread → Ob g load w0
+            under comes =
+                let since : Since word_at start parts g r is_run first has bad is_bad u n w0 =
+                  inr (elim past [
+                    | inl same ↦ subst⁻¹ (Descends g.started_by g.started_at (suc u) n) same.0 comes
+                    | inr further ↦ composed g.started_by g.started_at bad is_bad comes further
+                  ]) in
+                let held : Held u n = inl (inr comes) in
+                ordered word_at start parts g r is_run first has bad is_bad deps barred_before u from n loaded load w0 decides
+                  does_read is_load (λ c low. held_ran bad_ran bad_real u n c held low)
+                  (λ c low. held_clean u c (held_earlier u c n (omega only low) held))
+                  tainted0.0 tainted0.1 since
+                  (λ _ mine _. absurd (never mine))
+              where
+                -- Then `w0` is in another thread.
+                never : g.thread w0 ≡ suc u → ⊥
+                never mine =
+                    let loop : Descends g.started_by g.started_at (suc u) n (suc u) =
+                      elim past [
+                        | inl same ↦ subst (Descends g.started_by g.started_at (suc u) n) (sym same.0 ∙ mine) comes
+                        | inr further ↦
+                            subst (Descends g.started_by g.started_at (suc u) n) mine
+                              (composed g.started_by g.started_at bad is_bad comes further)
+                      ] in
+                    none_from_itself g.started_by g.started_at bad is_bad (suc u) (formed.starts_end (suc u)) n loop
+
+            -- The load's thread is the one that the run is cut after.
+            cut : (suc u ≡ anchor.thread) × n ≤ suc anchor.step → Ob g load w0
+            cut it =
+                let s = anchor.step in
+                let is_bad_one : bad (suc u) s = subst⁻¹ (λ x. bad x s) it.0 anchor.is_outermost.it in
+                let ran_s : r.ran u s = bad_ran u s is_bad_one in
+                let clean : Clean word_at start parts g r is_run first has bad is_bad u s =
+                  λ m less wrong. anchor.is_outermost.clean
+                    (subst (λ x. Late g.started_by g.started_at bad is_bad x s) it.0 (own m less wrong)) in
+                let since : Since word_at start parts g r is_run first has bad is_bad u n w0 =
+                  elim past [
+                    | inl same ↦ inl (same.0 ∙ sym it.0, omega only (it.1, same.1))
+                    | inr further ↦ inr (subst⁻¹ (λ x. Descends g.started_by g.started_at x n (g.thread w0)) it.0
+                        (descends_earlier further it.1))
+                  ] in
+                ordered word_at start parts g r is_run first has bad is_bad deps barred_before u from n loaded load w0 decides
+                  does_read is_load (λ c low. is_run.from_the_start u s c ran_s (omega only (low, it.1)))
+                  (λ c low m less wrong. clean m (omega only (low, less, it.1)) wrong)
+                  tainted0.0 tainted0.1 since
+                  (λ calls mine _.
+                    let rises = decides_later word_at start parts g r is_run first has decides in
+                    let past_s : suc s ≤ g.slot w0 =
+                      elim past [
+                        | inl same ↦ same.1
+                        | inr further ↦ absurd (none_from_itself g.started_by g.started_at bad is_bad (suc u)
+                            (formed.starts_end (suc u)) (suc s)
+                            (subst (Descends g.started_by g.started_at (suc u) (suc s)) mine
+                              (subst⁻¹ (λ x. Descends g.started_by g.started_at x (suc s) (g.thread w0)) it.0 further)))
+                      ] in
+                    let fenced = bad_after_barrier u i s ran_s is_bad_one clean (omega only (rises, it.1)) calls in
+                    let f = fenced.0 in
+                    let ran_i : r.ran u i = is_run.from_the_start u s i ran_s (omega only (rises, it.1)) in
+                    let read = read_at ran_i in
+                    over_fence word_at start parts g r is_run first has bad is_bad u f load w0
+                      (is_run.from_the_start u s f ran_s (omega only fenced.2)) fenced.3 (inl read.0) (inr tainted0.0) read.1 mine
+                      (subst⁻¹ (λ a. a < f) read.2 fenced.1) (omega only (fenced.2, past_s)))
+
+            -- The thread is kept as far as a store that is placed before every store after a bad step.
+            by_store : (e : ℕ) → Made g formed at number is_finite bad is_bad e → Early g formed at number is_finite bad is_bad e
+                → Reaches g.started_by g.started_at bad is_bad (suc u) n (g.thread e) (g.slot e) → Held u n
+                → at.place load < at.place w0
+            by_store e made early reaches held =
+                let rises = decides_later word_at start parts g r is_run first has decides in
+                let to_e : Ob g load e =
+                  ordered word_at start parts g r is_run first has bad is_bad deps barred_before u from n loaded load e decides
+                    does_read is_load (λ c low. held_ran bad_ran bad_real u n c held low)
+                    (λ c low. held_clean u c (held_earlier u c n (omega only low) held))
+                    made.0 made.1 reaches
+                    (λ calls mine above.
+                      let s = g.slot e in
+                      let at_e = made_by word_at start parts g r is_run first has bad is_bad u e made.0 made.1 mine in
+                      let ran_s : r.ran u s = at_e.0 in
+                      let ran_i : r.ran u i = is_run.from_the_start u s i ran_s (omega only (rises, above)) in
+                      let read = machine ran_i in
+                      let clean : Clean word_at start parts g r is_run first has bad is_bad u s =
+                        λ m less wrong. early_clean g formed at number is_finite bad is_bad e made early
+                          (subst⁻¹ (λ x. Late g.started_by g.started_at bad is_bad x s) mine (own m less wrong)) in
+                      let kept = barred_after u i s (g.location e) ran_s (omega only (rises, above)) calls clean at_e.2 in
+                      kept_ob u i s loaded load e kept (omega only (rises, above)) ran_i ran_s calls read.0 read.1 is_load made.0 made.1
+                        mine refl) in
+                let sooner = at.keeps to_e in
+                let next = early w0 tainted0 in
+                omega only (sooner, next)

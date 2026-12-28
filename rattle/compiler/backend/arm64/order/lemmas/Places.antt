@@ -5,7 +5,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
     InOneCall, in_the_call, Observed, in_one, same_place, In, Size, endless, up_to, LoadFences, after_load_fence, before_load_fence, load_fence,
-    Accesses, Acquires, Apart, Before, Fences, Graph, IsAllowed, IsFormed, Kind, Loads, Misses, Ob,
+    Accesses, Acquires, Apart, Before, Begun, Descends, Fences, Graph, begun_by, directly, through, unstarted, IsAllowed, IsFormed, Kind, Loads, Misses, Ob,
     Overwrites, Pair, ReadsFrom, Releases, Stores, acquire_load, after_acquire, after_fence,
     after_swap, before_fence, before_release, depended, fence, initial, missed, overwritten, plain_load,
     plain_store, release_acquire, release_store, seen, pthread_create_starts, swap_load, swap_store, swaps, then_ob
@@ -262,8 +262,33 @@ mod _ (g : Graph) where
               (ℕ_discrete (g.location r) (g.location w)))))
 
   abbrev pub Starts : ℕ → ℕ → Type 0
-  Starts x y =
-      (g.thread x ≡ g.started_by (g.thread y)) × g.slot x < g.started_at (g.thread y)
+  Starts x y = Descends g.started_by g.started_at (g.thread x) (g.slot x) (g.thread y)
+
+  -- Going up the starts from a thread comes to an end, so whether it comes from a start can be told.
+  unfoldable pub descends : (parent slot own : ℕ) → Begun g.started_by g.started_at own
+      → Dec (Descends g.started_by g.started_at parent slot own)
+  descends parent slot own (unstarted none) =
+      no (λ it. elim it [
+        | directly _ low ↦ absurd (omega only (low, none))
+        | through started _ ↦ absurd (omega only (started, none))
+      ])
+  descends parent slot own (begun_by rest) =
+      elim (both (ℕ_discrete parent (g.started_by own)) (dec_lt slot (g.started_at own))) [
+        | yes it ↦ yes (directly it.0 it.1)
+        | no not ↦ elim (dec_lt 0 (g.started_at own)) [
+            | no never ↦ no (λ it. elim it [
+                | directly by low ↦ absurd (not (by, low))
+                | through started _ ↦ absurd (never started)
+              ])
+            | yes started ↦ elim (descends parent slot (g.started_by own) rest) [
+                | yes under ↦ yes (through started under)
+                | no none ↦ no (λ it. elim it [
+                    | directly by low ↦ absurd (not (by, low))
+                    | through _ under ↦ absurd (none under)
+                  ])
+              ]
+          ]
+      ]
 
   unfoldable pub observed : (x y : ℕ) → Dec (Observed g x y)
   observed x y =
@@ -317,8 +342,9 @@ mod _ (g : Graph) where
     | inr (inr over) ↦ over.1.0
   ])
 
-  unfoldable pub steps : (n : ℕ) → g.size ≡ up_to n → (x y : ℕ) → Dec (Step x y)
-  steps n is_n x y =
+  unfoldable pub steps : ((u : ℕ) → Begun g.started_by g.started_at u) → (n : ℕ) → g.size ≡ up_to n
+      → (x y : ℕ) → Dec (Step x y)
+  steps ends n is_n x y =
       either (both (reads_from x y) (apart x y))
         (either (both (both (reads_from (g.source x) x) (overwrites (g.source x) y)) (apart x y))
           (either (both (overwrites x y) (apart x y))
@@ -334,8 +360,7 @@ mod _ (g : Graph) where
                         (either (all_three (fences x) (before x y) (accesses y))
                           (either
                             (all_three (dec_in x g.size)
-                              (both (ℕ_discrete (g.thread x) (g.started_by (g.thread y)))
-                                (dec_lt (g.slot x) (g.started_at (g.thread y))))
+                              (descends (g.thread x) (g.slot x) (g.thread y) (ends (g.thread y)))
                               (dec_in y g.size))
                             (either
                               (map_dec (λ it. (it.0, it.1.0, it.1.1, it.1.2)) (λ it. (it.0, (it.1, it.2, it.3)))
@@ -384,7 +409,7 @@ mod _ (g : Graph) where
   within (after_swap a _ _ b) = (a.1, low _ b)
   within (before_fence a _ b) = (low _ a, b.0)
   within (after_fence a _ b) = (a.0, low _ b)
-  within (pthread_create_starts a _ _ b) = (a, b)
+  within (pthread_create_starts a _ b) = (a, b)
   within (depended a b _ _) = (a.0, b.0)
   within (before_load_fence a _ b) = (a.0, b.0)
   within (after_load_fence a _ b) = (a.0, low _ b)
@@ -409,8 +434,8 @@ mod _ (g : Graph) where
       one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c))))))))))
   by_steps Rel one more (after_fence a b c) =
       one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c)))))))))))
-  by_steps Rel one more (pthread_create_starts a b c d) =
-      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, (b, c), d))))))))))))
+  by_steps Rel one more (pthread_create_starts a b d) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, d))))))))))))
   by_steps Rel one more (depended a b c d) =
       one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c, d)))))))))))))
   by_steps Rel one more (before_load_fence a b c) =
@@ -440,7 +465,7 @@ mod _ (g : Graph) (formed : IsFormed g) where
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inl it))))))))) = before_fence it.0 it.1 it.2
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it)))))))))) = after_fence it.0 it.1 it.2
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it))))))))))) =
-      pthread_create_starts it.0 it.1.0 it.1.1 it.2
+      pthread_create_starts it.0 it.1 it.2
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it)))))))))))) =
       depended it.0 it.1 it.2 it.3
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it))))))))))))) = before_load_fence it.0 it.1 it.2
@@ -454,16 +479,16 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (n : ℕ) (is_n 
   low_n x it = subst (In x) is_n it
 
   a_step : ℕ → ℕ → Bool
-  a_step x y = holds (steps g n is_n x y)
+  a_step x y = holds (steps g formed.starts_end n is_n x y)
 
   mod _ where
     unfolding a_step
 
     is_step : (x y : ℕ) → Step g x y → a_step x y ≡ true
-    is_step x y = takes (steps g n is_n x y)
+    is_step x y = takes (steps g formed.starts_end n is_n x y)
 
     of_step : (x y : ℕ) → a_step x y ≡ true → Ob g x y
-    of_step x y it = orders g formed x y (gives (steps g n is_n x y) it)
+    of_step x y it = orders g formed x y (gives (steps g formed.starts_end n is_n x y) it)
 
   leads : ℕ → ℕ → Bool
   leads = via a_step n

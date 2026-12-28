@@ -182,7 +182,9 @@ no theorem says which programs keep to these calls. We read the list off the wor
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
-has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. `lemmas/Meets.antt` has
+has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. A run that has the registers of a pair
+in one piece asks more than Arm gives (each register would depend on what either half depends on), so a pair is to be cut at its registers;
+bytes of two pieces may still be `is_one`. `lemmas/Meets.antt` has
 an LDP of two.
 
 Only runs that threads can really have count (`can` in `Threads`). How each step falls into accesses is given for the one run on ARM64, so
@@ -526,7 +528,8 @@ are of aligned words.
   a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
   to do that.
 - **How a thread starts.** `pthread_create_starts` in `Graph` orders what the caller did before a granted call before everything
-  that the new thread does. It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
+  that the new thread does, and before what the threads do that it starts, and so on: also through a thread that loads and stores
+  nothing before it starts another. No thread started itself through others (`starts_end`). It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
   [darwin](../darwin/README.md#what-is-assumed)). Nothing is assumed of what the caller does after the call: the theorem takes that
   from the runtime's own `DMB ISH` before it (`barrier_at`). It asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see

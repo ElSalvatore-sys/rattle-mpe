@@ -1,0 +1,376 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A load reads what the access that has the byte stored, not what any access of its step stored.** Four words: `LDR x1,[x0]`,
+-- `STP x1,x2,[sp]`, `LDR x3,[sp,#8]`, `STR x3,[x4]`. X3 is what X2 was, so Arm has no dependency from the first load to the last
+-- store. Taking "a byte that the store's step stores" for "a byte that the access stores" gives one, by the first half of STP
+-- (`by_its_step`); `ByWords` asks the second, and then there is none (`not_by_its_access`). With `LDR x3,[sp]` X3 is what X1 was,
+-- and the dependency is still there (`same_slot`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
+use Arm64.RicherRuns
+use Arm64.Execute
+from Arm64.State use Registers, reg
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, blank, by_register, place_of_q, place_of_x, size_in
+from Rattle.arm64_order.specs.Lemmas.Needs use
+    LoadsInto, Needs, Reaches, Spot, TakesFrom, by_address, by_branch, by_size, by_value, carry, counter, felt, in_part,
+    is_other as isn't_one, kept, leaves, loaded, negative, not_q, not_x1, overflow, place_of, q, stack, stored_at, x as gp, zeroed
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from Prim.Native.Nat use ◌%◌, ◌/◌, ◌^◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The words, with the third as given.
+abbrev pub word_of : (third step : ℕ) → ℕ
+word_of _ zero = 0xF9400001
+word_of _ (suc zero) = 0xA9000BE1
+word_of third (suc (suc zero)) = third
+word_of _ (suc (suc (suc zero))) = 0xF9000083
+word_of _ (suc (suc (suc (suc _)))) = 0xD503201F
+
+abbrev step_of : (slot : ℕ) → ℕ
+step_of zero = 0
+step_of (suc zero) = 1
+step_of (suc (suc zero)) = 1
+step_of (suc (suc (suc n))) = suc (suc n)
+
+abbrev first_of : (step : ℕ) → ℕ
+first_of zero = 0
+first_of (suc zero) = 1
+first_of (suc (suc n)) = suc (suc (suc n))
+
+-- Slot 1 and slot 2 are the two halves of STP.
+abbrev offset_of : (slot : ℕ) → ℕ
+offset_of zero = 0
+offset_of (suc zero) = 0
+offset_of (suc (suc zero)) = 8
+offset_of (suc (suc (suc _))) = 0
+
+abbrev pub parts : Parts
+parts = record {
+  first = λ _ n. first_of n;
+  number = λ _ j. step_of j;
+  offset = λ _ j. offset_of j;
+  size = λ _ _. 8;
+  limit = 64;
+  is_first = λ _. refl;
+  numbers_rise = λ _ i j low. rising i j low;
+  rises = λ _ n. first_rises n;
+  is_begun = λ _ j. begun j;
+  is_in = λ _ n j from to. inside n j from to;
+  apart = λ _ j later less same. one_by_one j later less same;
+}
+  where
+    begun : (j : ℕ) → first_of (step_of j) ≤ j
+    begun zero = omega
+    begun (suc zero) = omega
+    begun (suc (suc zero)) = omega
+    begun (suc (suc (suc _))) = omega
+
+    first_rises : (n : ℕ) → first_of n ≤ first_of (suc n)
+    first_rises zero = omega
+    first_rises (suc zero) = omega
+    first_rises (suc (suc _)) = omega
+
+    rising : (i j : ℕ) → i ≤ j → step_of i ≤ step_of j
+    rising zero _ _ = omega
+    rising (suc zero) zero low = absurd (omega only low)
+    rising (suc zero) (suc zero) _ = omega
+    rising (suc zero) (suc (suc zero)) _ = omega
+    rising (suc zero) (suc (suc (suc _))) _ = omega
+    rising (suc (suc zero)) zero low = absurd (omega only low)
+    rising (suc (suc zero)) (suc zero) low = absurd (omega only low)
+    rising (suc (suc zero)) (suc (suc zero)) _ = omega
+    rising (suc (suc zero)) (suc (suc (suc _))) _ = omega
+    rising (suc (suc (suc _))) zero low = absurd (omega only low)
+    rising (suc (suc (suc _))) (suc zero) low = absurd (omega only low)
+    rising (suc (suc (suc _))) (suc (suc zero)) low = absurd (omega only low)
+    rising (suc (suc (suc _))) (suc (suc (suc _))) low = omega only low
+
+    inside : (n j : ℕ) → first_of n ≤ j → j < first_of (suc n) → step_of j ≡ n
+    inside zero zero _ _ = refl
+    inside zero (suc _) _ to = absurd (omega only to)
+    inside (suc zero) zero from _ = absurd (omega only from)
+    inside (suc zero) (suc zero) _ _ = refl
+    inside (suc zero) (suc (suc zero)) _ _ = refl
+    inside (suc zero) (suc (suc (suc _))) _ to = absurd (omega only to)
+    inside (suc (suc n)) zero from _ = absurd (omega only from)
+    inside (suc (suc n)) (suc zero) from _ = absurd (omega only from)
+    inside (suc (suc n)) (suc (suc zero)) from _ = absurd (omega only from)
+    inside (suc (suc n)) (suc (suc (suc m))) from to = omega only (from, to)
+
+    one_by_one : (j later : ℕ) → j < later → step_of j ≡ step_of later → offset_of j + 8 ≤ offset_of later
+    one_by_one _ zero less _ = absurd (omega only less)
+    one_by_one zero (suc zero) _ same = absurd (omega only same)
+    one_by_one zero (suc (suc zero)) _ same = absurd (omega only same)
+    one_by_one zero (suc (suc (suc _))) _ same = absurd (omega only same)
+    one_by_one (suc _) (suc zero) less same = absurd (omega only (less, same))
+    one_by_one (suc zero) (suc (suc zero)) _ _ = omega
+    one_by_one (suc (suc _)) (suc (suc zero)) less _ = absurd (omega only less)
+    one_by_one (suc zero) (suc (suc (suc _))) _ same = absurd (omega only same)
+    one_by_one (suc (suc zero)) (suc (suc (suc _))) _ same = absurd (omega only same)
+    one_by_one (suc (suc (suc _))) (suc (suc (suc _))) less same = absurd (omega only (less, same))
+
+-- The access, or all that its step touches, has the byte. SP and every address register hold 0.
+abbrev pub covers : (third slot a : ℕ) → Bool
+covers third slot a = in_part (word_of third (step_of slot)) 64 (offset_of slot) 8 blank a
+
+abbrev pub step_stores : (third slot a : ℕ) → Bool
+step_stores third slot a = in_part (word_of third (step_of slot)) 64 0 16 blank a
+
+-- `ReadsOwn`, with what a run would give put in: the later load reads a byte that is left by the step of `store`,
+abbrev pub OfStep : (third store later : ℕ) → Type 0
+OfStep third store later = (a : ℕ) × (covers third later a ≡ true) × (step_stores third store a ≡ true)
+
+-- and by access `store` itself.
+abbrev pub OfAccess : (third store later : ℕ) → Type 0
+OfAccess third store later =
+    (a : ℕ) × (covers third later a ≡ true) × (step_stores third store a ≡ true) × (covers third store a ≡ true)
+
+-- A store leaves what is past it, and where two memories have the same byte it leaves the same.
+stored_past : (count address word : ℕ) (old : ℕ → ℕ) (a : ℕ) → address + count ≤ a
+    → Arm64.Execute.stored count address word old a ≡ old a
+unfolding Arm64.Execute.stored
+stored_past zero _ _ _ _ _ = refl
+stored_past (suc count) address word old a low =
+    let past : eqb a address ≡ false = grind_qf only low in
+    ap (λ (c : Bool). cond c (word % 256) (Arm64.Execute.stored count (address + 1) (word / 256) old a)) past
+    ∙ stored_past count (address + 1) (word / 256) old a (omega only low)
+
+stored_same : (count address word : ℕ) (old new : ℕ → ℕ) (a : ℕ) → old a ≡ new a
+    → Arm64.Execute.stored count address word old a ≡ Arm64.Execute.stored count address word new a
+unfolding Arm64.Execute.stored
+stored_same zero _ _ _ _ _ same = same
+stored_same (suc count) address word old new a same =
+    ap (λ (later : ℕ). cond (eqb a address) (word % 256) later) (stored_same count (address + 1) (word / 256) old new a same)
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  first_load : LoadsInto (word_of 0 0) 64 0 8 (gp 1)
+  first_load = record {
+    registers = blank;
+    one = λ _. 0;
+    other = λ a. cond (eqb a 0) 1 0;
+    elsewhere = λ a it. grind_qf only it;
+    differs = λ alike. grind only alike;
+  }
+
+  -- What the third word loads at `from` goes to X3.
+  third_of_eight : LoadsInto 0xF94007E3 64 0 8 (gp 3)
+  third_of_eight = record {
+    registers = blank;
+    one = λ _. 0;
+    other = λ a. cond (eqb a 8) 1 0;
+    elsewhere = λ a it. grind_qf only it;
+    differs = λ alike. grind only alike;
+  }
+
+  third_of_zero : LoadsInto 0xF94003E3 64 0 8 (gp 3)
+  third_of_zero = record {
+    registers = blank;
+    one = λ _. 0;
+    other = λ a. cond (eqb a 0) 1 0;
+    elsewhere = λ a it. grind_qf only it;
+    differs = λ alike. grind only alike;
+  }
+
+  pair_stores_x1 : Feels (stored_at 0xA9000BE1 (λ _. 0) 0) 1
+  pair_stores_x1 = by_register (stored_at 0xA9000BE1 (λ _. 0) 0) 1 omega (λ alike. grind only alike)
+
+  last_stores_x3 : Feels (stored_at 0xF9000083 (λ _. 0) 0) 3
+  last_stores_x3 = by_register (stored_at 0xF9000083 (λ _. 0) 0) 3 omega (λ alike. grind only alike)
+
+  -- The way through the first half of STP, for either third word, as long as the third word gives X3 and the load reads what that
+  -- half has.
+  way : (third : ℕ) (keeps : (store load : ℕ) → Type 0) → keeps 1 3 → LoadsInto (word_of third 2) 64 0 8 (gp 3)
+      → Needs parts 0 (word_of third) keeps 0 4
+  way third keeps it gives =
+      by_value {from = gp 3}
+        (kept {store = 1} {later = 3} (loaded first_load)
+          (record { bytes = λ _. 0; far = 0; not_before = omega; not_after = omega; feels = pair_stores_x1; })
+          it omega gives)
+        (record { bytes = λ _. 0; far = 0; not_before = omega; not_after = omega; feels = last_stores_x3; })
+
+  pub by_its_step : Needs parts 0 (word_of 0xF94007E3) (OfStep 0xF94007E3) 0 4
+  by_its_step = way 0xF94007E3 (OfStep 0xF94007E3) (8, refl, refl) third_of_eight
+
+  pub same_slot : Needs parts 0 (word_of 0xF94003E3) (OfAccess 0xF94003E3) 0 4
+  same_slot = way 0xF94003E3 (OfAccess 0xF94003E3) (0, refl, refl, refl) third_of_zero
+
+  -- ## With the access, there is no way
+
+  gives_x1 : (spot : Spot) → LoadsInto (word_of 0xF94007E3 0) 64 0 8 spot → spot ≡ gp 1
+  gives_x1 (gp number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → gp number ≡ gp 1
+      go (yes same_one) = ap gp same_one
+      go (no other) = absurd (it.differs (rw (isn't_one number other) refl))
+  gives_x1 (q _) it = absurd (it.differs refl)
+  gives_x1 stack it = absurd (it.differs refl)
+  gives_x1 counter it = absurd (it.differs refl)
+  gives_x1 negative it = absurd (it.differs refl)
+  gives_x1 zeroed it = absurd (it.differs refl)
+  gives_x1 carry it = absurd (it.differs refl)
+  gives_x1 overflow it = absurd (it.differs refl)
+
+  pair_keeps : (bytes : ℕ → ℕ) (to : Spot) → Feels (leaves (word_of 0xF94007E3 1) bytes to) 1 → to ≡ gp 1
+  pair_keeps bytes (gp number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → gp number ≡ gp 1
+      go (yes same_one) = ap gp same_one
+      go (no other) =
+          absurd (it.differs ((it.same (place_of_x number) (not_x1 number other)).x number refl))
+  pair_keeps _ (q number) it = absurd (it.differs ((it.same (place_of_q number) (not_q number)).q number refl))
+  pair_keeps _ stack it = absurd (it.differs ((it.same 64 omega).sp refl))
+  pair_keeps _ counter it = absurd (it.differs (rw ((it.same 65 omega).pc refl) refl))
+  pair_keeps _ negative it = absurd (it.differs (rw ((it.same 66 omega).n refl) refl))
+  pair_keeps _ zeroed it = absurd (it.differs (rw ((it.same 67 omega).z refl) refl))
+  pair_keeps _ carry it = absurd (it.differs (rw ((it.same 68 omega).c refl) refl))
+  pair_keeps _ overflow it = absurd (it.differs (rw ((it.same 69 omega).v refl) refl))
+
+  load_keeps : (bytes : ℕ → ℕ) (to : Spot) → Feels (leaves (word_of 0xF94007E3 2) bytes to) 1 → to ≡ gp 1
+  load_keeps bytes (gp number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → gp number ≡ gp 1
+      go (yes same_one) = ap gp same_one
+      go (no other) =
+          absurd (it.differs (rw ((it.same 64 omega).sp refl, (it.same (place_of_x number) (not_x1 number other)).x number refl) refl))
+  load_keeps _ (q number) it = absurd (it.differs ((it.same (place_of_q number) (not_q number)).q number refl))
+  load_keeps _ stack it = absurd (it.differs ((it.same 64 omega).sp refl))
+  load_keeps _ counter it = absurd (it.differs (rw ((it.same 65 omega).pc refl) refl))
+  load_keeps _ negative it = absurd (it.differs (rw ((it.same 66 omega).n refl) refl))
+  load_keeps _ zeroed it = absurd (it.differs (rw ((it.same 67 omega).z refl) refl))
+  load_keeps _ carry it = absurd (it.differs (rw ((it.same 68 omega).c refl) refl))
+  load_keeps _ overflow it = absurd (it.differs (rw ((it.same 69 omega).v refl) refl))
+
+  -- The second half of STP stores X2, over whatever the first half left there.
+  abbrev base : Registers → ℕ
+  base s = address_in 0xA9000BE1 (λ _. 0) s
+
+  as_stores : (far : ℕ) (bytes : ℕ → ℕ) (s : Registers)
+      → stored_at 0xA9000BE1 bytes far s
+        ≡ Arm64.Execute.stored 8 ((base s + 8) % 2 ^ 64) (reg s 2) (Arm64.Execute.stored 8 (base s) (reg s 1) bytes) (base s + far)
+  as_stores _ _ _ = refl
+
+  second_feels_no_x1 : (far : ℕ) (bytes : ℕ → ℕ) → 8 ≤ far → Feels (stored_at 0xA9000BE1 bytes far) 1 → ⊥
+  second_feels_no_x1 far bytes from it =
+      let two : it.one.x 2 ≡ it.other.x 2 = (it.same 2 omega).x 2 refl in
+      let stack_same : it.one.sp ≡ it.other.sp = (it.same 64 omega).sp refl in
+      let at : ℕ = base it.other in
+      let based : base it.one ≡ at = ap (λ (v : ℕ). base (record it.other { sp = v })) stack_same in
+      let second : ℕ = (at + 8) % 2 ^ 64 in
+      let value : reg it.one 2 ≡ reg it.other 2 = ap (λ (v : ℕ). reg (record it.one { x = λ _. v }) 2) two in
+      let past : (word : ℕ) → Arm64.Execute.stored 8 at word bytes (at + far) ≡ bytes (at + far) =
+        λ word. stored_past 8 at word bytes (at + far) (omega only (from)) in
+      it.differs
+        (as_stores far bytes it.one
+          ∙ ap (λ (b : ℕ). Arm64.Execute.stored 8 ((b + 8) % 2 ^ 64) (reg it.one 2)
+              (Arm64.Execute.stored 8 b (reg it.one 1) bytes) (b + far)) based
+          ∙ ap (λ (v : ℕ). Arm64.Execute.stored 8 second v (Arm64.Execute.stored 8 at (reg it.one 1) bytes) (at + far)) value
+          ∙ stored_same 8 second (reg it.other 2) (Arm64.Execute.stored 8 at (reg it.one 1) bytes)
+              (Arm64.Execute.stored 8 at (reg it.other 1) bytes) (at + far) (past (reg it.one 1) ∙ sym (past (reg it.other 1)))
+          ∙ sym (as_stores far bytes it.other))
+
+  -- STR stores X3, where X4 points.
+  abbrev at_last : Registers → ℕ
+  at_last s = address_in 0xF9000083 (λ _. 0) s
+
+  as_last : (far : ℕ) (bytes : ℕ → ℕ) (s : Registers)
+      → stored_at 0xF9000083 bytes far s ≡ Arm64.Execute.stored 8 (at_last s) (reg s 3) bytes (at_last s + far)
+  as_last _ _ _ = refl
+
+  last_feels_no_x1 : (far : ℕ) (bytes : ℕ → ℕ) → Feels (stored_at 0xF9000083 bytes far) 1 → ⊥
+  last_feels_no_x1 far bytes it =
+      let three : it.one.x 3 ≡ it.other.x 3 = (it.same 3 omega).x 3 refl in
+      let four : it.one.x 4 ≡ it.other.x 4 = (it.same 4 omega).x 4 refl in
+      let at : ℕ = at_last it.other in
+      let based : at_last it.one ≡ at = ap (λ (v : ℕ). at_last (record it.other { x = λ _. v })) four in
+      let value : reg it.one 3 ≡ reg it.other 3 = ap (λ (v : ℕ). reg (record it.one { x = λ _. v }) 3) three in
+      it.differs
+        (as_last far bytes it.one
+          ∙ ap (λ (b : ℕ). Arm64.Execute.stored 8 b (reg it.one 3) bytes (b + far)) based
+          ∙ ap (λ (v : ℕ). Arm64.Execute.stored 8 at v bytes (at + far)) value
+          ∙ sym (as_last far bytes it.other))
+
+  address_feels_no_x1 : (n : ℕ) → 0 < n → n < 4 → (bytes : ℕ → ℕ) → Feels (address_in (word_of 0xF94007E3 n) bytes) 1 → ⊥
+  address_feels_no_x1 zero none_yet _ _ _ = absurd (omega only none_yet)
+  address_feels_no_x1 (suc zero) _ _ _ it = it.differs (rw ((it.same 64 omega).sp refl) refl)
+  address_feels_no_x1 (suc (suc zero)) _ _ _ it = it.differs (rw ((it.same 64 omega).sp refl) refl)
+  address_feels_no_x1 (suc (suc (suc zero))) _ _ _ it = it.differs (rw ((it.same 4 omega).x 4 refl) refl)
+  address_feels_no_x1 (suc (suc (suc (suc _)))) _ high _ _ = absurd (omega only high)
+
+  size_feels_none : (n : ℕ) → n < 4 → (bytes : ℕ → ℕ) (place : ℕ) → Feels (size_in (word_of 0xF94007E3 n) bytes) place → ⊥
+  size_feels_none zero _ _ _ it = it.differs refl
+  size_feels_none (suc zero) _ _ _ it = it.differs refl
+  size_feels_none (suc (suc zero)) _ _ _ it = it.differs refl
+  size_feels_none (suc (suc (suc zero))) _ _ _ it = it.differs refl
+  size_feels_none (suc (suc (suc (suc _)))) high _ _ _ = absurd (omega only high)
+
+  -- Neither half of STP takes X1 to a load of the third word: the first half doesn't have its bytes, and the second doesn't store X1.
+  nothing_kept : (store later : ℕ) (bytes : ℕ → ℕ) (far : ℕ) → step_of store ≡ 1 → step_of later ≡ 2
+      → offset_of store ≤ far → far < offset_of store + 8 → Feels (stored_at 0xA9000BE1 bytes far) 1
+      → OfAccess 0xF94007E3 store later → ⊥
+  nothing_kept zero _ _ _ wrong _ _ _ _ _ = absurd (omega only wrong)
+  nothing_kept (suc (suc (suc _))) _ _ _ wrong _ _ _ _ _ = absurd (omega only wrong)
+  nothing_kept (suc (suc zero)) _ bytes far _ _ low _ it _ = second_feels_no_x1 far bytes (omega only low) it
+  nothing_kept (suc zero) zero _ _ _ wrong _ _ _ _ = absurd (omega only wrong)
+  nothing_kept (suc zero) (suc zero) _ _ _ wrong _ _ _ _ = absurd (omega only wrong)
+  nothing_kept (suc zero) (suc (suc zero)) _ _ _ wrong _ _ _ _ = absurd (omega only wrong)
+  nothing_kept (suc zero) (suc (suc (suc (suc _)))) _ _ _ wrong _ _ _ _ = absurd (omega only wrong)
+  nothing_kept (suc zero) (suc (suc (suc zero))) _ _ _ _ _ _ _ (a, read, _, has) =
+      apart (ltb a 8) refl
+    where
+      low_half : covers 0xF94007E3 1 a ≡ true → a < 8
+      low_half it = grind_qf only it
+
+      high_half : covers 0xF94007E3 3 a ≡ true → 8 ≤ a
+      high_half it = grind_qf only it
+
+      apart : (b : Bool) → ltb a 8 ≡ b → ⊥
+      apart _ _ = absurd (omega only (low_half has, high_half read))
+
+  abbrev Gets : (step : ℕ) → Spot → Type 0
+  Gets = Reaches parts 0 (word_of 0xF94007E3) (OfAccess 0xF94007E3) 0
+
+  is_in_x1 : (step : ℕ) (spot : Spot) → step < 4 → Gets step spot → (0 < step) × (spot ≡ gp 1)
+  is_in_x1 _ spot low (loaded it) = (omega, gives_x1 spot it)
+  is_in_x1 _ to low (felt {step = step} {from = from} bytes before feels) =
+      let was = is_in_x1 step from (omega only low) before in
+      (omega, passes step was.0 (omega only low)
+        (subst (λ s. Feels (leaves (word_of 0xF94007E3 step) bytes to) (place_of s)) was.1 feels))
+    where
+      passes : (n : ℕ) → 0 < n → n < 3 → Feels (leaves (word_of 0xF94007E3 n) bytes to) 1 → to ≡ gp 1
+      passes zero none_yet _ _ = absurd (omega only none_yet)
+      passes (suc zero) _ _ it = pair_keeps bytes to it
+      passes (suc (suc zero)) _ _ it = load_keeps bytes to it
+      passes (suc (suc (suc _))) _ high _ = absurd (omega only high)
+  is_in_x1 _ _ low (kept {store = store} {later = later} {from = from} before takes it less _) =
+      let later_low : step_of later < 3 = omega only (low) in
+      let store_low : step_of store < 4 = omega only (less, later_low) in
+      let was = is_in_x1 (step_of store) from store_low before in
+      let one : step_of store ≡ 1 = omega only (was.0, less, later_low) in
+      let two : step_of later ≡ 2 = omega only (was.0, less, later_low) in
+      absurd (nothing_kept store later takes.bytes takes.far one two takes.not_before takes.not_after
+        (subst (λ s. Feels (stored_at 0xA9000BE1 takes.bytes takes.far) (place_of s)) was.1
+          (subst (λ n. Feels (stored_at (word_of 0xF94007E3 n) takes.bytes takes.far) (place_of from)) one takes.feels))
+        it)
+
+  pub not_by_its_access : ¬ Needs parts 0 (word_of 0xF94007E3) (OfAccess 0xF94007E3) 0 4
+  not_by_its_access (by_value {from = from} reaches takes) =
+      let is_x1 = (is_in_x1 3 from omega reaches).1 in
+      last_feels_no_x1 takes.far takes.bytes
+        (subst (λ s. Feels (stored_at 0xF9000083 takes.bytes takes.far) (place_of s)) is_x1 takes.feels)
+  not_by_its_access (by_address {step = step} {from = from} bytes low reaches feels) =
+      let was = is_in_x1 step from (omega only low) reaches in
+      address_feels_no_x1 step was.0 (omega only low) bytes
+        (subst (λ s. Feels (address_in (word_of 0xF94007E3 step) bytes) (place_of s)) was.1 feels)
+  not_by_its_access (by_size {step = step} {from = from} bytes low _ feels) =
+      size_feels_none step (omega only low) bytes (place_of from) feels
+  not_by_its_access (by_branch {step = step} low reaches) = is_no_register (is_in_x1 step counter (omega only low) reaches).1
+    where
+      is_no_register : counter ≡ gp 1 → ⊥
+      is_no_register it = subst (λ s. elim s [ | counter ↦ Unit | _ ↦ ⊥ ]) it tt
