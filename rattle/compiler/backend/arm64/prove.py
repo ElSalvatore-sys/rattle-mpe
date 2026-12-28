@@ -1617,6 +1617,9 @@ WRONG_MACOS = [
     ("filling call: a `getentropy` of more than 256 bytes is a right call", "darwin/lemmas/Strict.antt", [
         ("(cond (same name getentropy_symbol) (may_ask_row getentropy_row (argument s) && has_room c_getentropy (argument s)) true)",
          "(cond (same name getentropy_symbol) (true && has_room c_getentropy (argument s)) true)")], "Strict"),
+    ("filling call: a `clock_gettime` of a clock above 16 is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name clock_gettime_symbol) (may_ask_row clock_gettime_row (argument s)) true)",
+         "(cond (same name clock_gettime_symbol) true true)")], "Strict"),
 ]
 
 
