@@ -88,6 +88,20 @@ The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build re
   a start) passed nothing on. So a run in which the first thread reads what only a grandchild stores, and starts the child that way
   because it read it, was allowed (`thin_air_refused` in `order/lemmas/Example.antt`). No run in turns has it.
 
+## Assumed of the processor, too much until 28 December: a dependency by the other half of STP
+
+`HasWordsDependencies` (`arm64/order/lemmas/ByWords.antt`) and `HasDependencies` (`Followed.antt`) ask the graph for a dependency wherever
+the words carry a load to a plain store, also through the thread's own memory.
+
+- **Assumed too much,** since 24 December (`628d2a10f`, `471c5c923`): that a load which reads a byte that some *step* of the thread stored
+  got what *any access* of that step stored. `LDP` and `STP` have two. So `LDR x1,[x0]; STP x1,x2,[sp]; LDR x3,[sp,#8]; STR x3,[x4]` was
+  given a dependency from the first load to the last store, by the half that stores X1, though X3 is what X2 was. Arm has none, and may
+  do the last store first. No graph of such a run met the premise, so the theorems that take it, `mac_threads_follow` among them, said
+  nothing of that run.
+- **Now:** the access whose value is followed has the byte that the load reads (`ReadsOwn`, `Followed.Keeps`, `RunReadsOwn`). It asks less
+  of the processor. `lemmas/Slots.antt` has the four words: a way by the step (`by_its_step`), none by the access
+  (`not_by_its_access`), and still one with `LDR x3,[sp]`, which reads what X1 was (`same_slot`).
+
 ## Assumed of the processor and of macOS: dependencies across a call (added 28 December)
 
 `HasCrossingDependencies` in `arm64/order/lemmas/Crossing.antt`, asked of the graph beside `HasWordsDependencies`. No theorem takes it
