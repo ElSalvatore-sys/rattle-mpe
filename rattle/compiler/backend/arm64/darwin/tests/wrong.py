@@ -443,6 +443,18 @@ wrong |= {
         "[ (4, floor - 40), (14, 0), (15, floor - size + parts.reserved reserve) ]", "calling"),
     "a start that can't give up": ("lemmas/Composed.antt", "gave_up_starting : last.ended ≡ some overflowed", "gave_up_starting : last.ended ≡ none", "start_runs"),
 }
+# A program with declared C functions: what the build's record gives, and what is assumed of two names at one address.
+OB, PD = "lemmas/OfBuild.antt", "lemmas/ProcessDeclared.antt"
+wrong |= {
+    "a declared function's stub reads the next place": (OB, "slot = 8 * (place_of names given.function.symbol.now tabled).index;",
+        "slot = 8 * (place_of names given.function.symbol.now tabled).index + 8;", "are_built"),
+    "a declared function's stub is its `_call_c`": (OB, "stub = stub_id given.function.symbol.now;", "stub = call_c;", "are_built"),
+    "a table of names of more than a page": (OB, "→ length names ≤ 512\n    → (call_c : ℕ) (givens",
+        "→ length names ≤ 4096\n    → (call_c : ℕ) (givens", "are_named"),
+    "two names at two addresses with different answers aren't apart": (PD,
+        "→ address_of one.name ≡ address_of other.name → ¬ (one.does ≡ other.does)",
+        "→ address_of one.name ≤ address_of other.name → ¬ (one.does ≡ other.does)", "two_answers_are_not_apart"),
+}
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #0`,", "-- `BRK #0`;"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 # Where the proof only hands a premise on, a change in the premise is refused because the types differ, and that shows
 # nothing. Here the same step is given to the solver, which has to find numbers for which the claim is false.

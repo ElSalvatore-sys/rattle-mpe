@@ -484,3 +484,20 @@ the statics and of the table space passes for the MIR that the passes made, and 
 command line hands the writer these objects and the stubs of libSystem is trusted, as for a plain build. The theorem says
 that a run of the source which explains what was seen exists, not which run. It is accepted with stored results only; no
 lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
+
+## Declared C functions of integers and bools (`mac_declared_program_follows`, 28 December)
+
+A verified program may declare C functions of at most 8 integers or `bool`s with one result (none of them `usize`,
+`isize`, `u128` or `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
+(`mac_objects`' `IsDeclaredBuilt`), the image step's check that each name has a stub (`image_declared`) and
+`OfBuild.are_built` give the theorem what it takes of the build. Limits:
+
+- The program has one thread.
+- Assumed of each C function: what its contract says, that it computes a value of its arguments (`IsTrueOf`), and that
+  two names at one address answer alike (`AreApart`). A contract that is false voids the theorem.
+- Not covered: callbacks, C that reads or writes the program's memory, `errno`, other signatures, a C function's
+  address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
+- No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
+  `getgid`) takes both as given.
+- That the command line hands the builder the program's units and declarations, and the image step its names, is
+  trusted, as for other builds.
