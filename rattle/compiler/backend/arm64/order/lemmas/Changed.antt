@@ -5,40 +5,45 @@
 -- asks of where the loads now read from.
 
 from Arm64.State use Registers
-from std.Option use Option, some
+from std.Option use Option, none, some
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
-    Before, Descends, Graph, In, IsAllowed, IsFormed, Loads, Ob, Stores, initial, pthread_create_starts, overwritten, plain_load, release_store, seen, swap_load,
+    Before, Descends, Graph, In, IsAllowed, IsFormed, LoadFences, Loads, Ob, Stores, acquire_load, after_load_fence, before_load_fence, load_fence, initial, pthread_create_starts, overwritten, plain_load, release_store, seen, swap_load,
     fence, plain_store, swap_store, then_ob, up_to
 from Rattle.arm64_order.specs.Lemmas.Choice use cut_plain, held_low, low_held, early_kept, starts_kept, steps
 from Rattle.arm64_order.specs.Lemmas.ByWords use HasWordsDependencies
 from Rattle.arm64_order.specs.Lemmas.Crossing use HasCrossingDependencies
-from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clean, descends_earlier
+from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clean, descends_earlier, made_by, over_fence
 from Rattle.arm64_order.specs.Lemmas.Firsts use
     firsts_allowed, firsts_formed, firsts_placed, has_first, kind_old, loads_back, loads_new, location_old, old_ob, old_of,
     one_new, one_old, placed_old, slot_old, stores_back, system_old, thread_old, with_firsts
 from Rattle.arm64_order.specs.Lemmas.Held use Held
 from Rattle.arm64_order.specs.Lemmas.Landed use Anchor, Early, Made, Reaches, Tainted, composed
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run, does_here, gave, in_all, load_kind, state_is
-from Rattle.arm64_order.specs.Lemmas.Calls use op_of
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, is_known
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run, does_here, gave, in_all, got, is_update, load_kind, may_store, state_is, store_kind
+from Rattle.arm64_order.specs.Lemmas.Calls use op_of, to_create
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall, is_op
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, barrier_is_quiet, barrier_of, does, is_casal, is_known, is_memory_call, spawns_at
 from Rattle.arm64_order.specs.Lemmas.Threads use History
-from Rattle.arm64_order.specs.Lemmas.Torn use torn, torn_is_run, torn_run
+from Rattle.arm64_order.specs.Lemmas.Torn use byte_of, dec_tears, first_byte, is_torn, torn, torn_is_run, torn_run
+from Rattle.arm64_order.specs.Lemmas.ByTurns use is_store, loads_keep
 from Rattle.arm64_order.specs.Lemmas.Order use Placed
 from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.Staged use above, above_all
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, alike_found, both_true, code, covered, does_load, finds, found, found_value, in_the_step, not_both, state, state_first, state_next,
+    Does, Parts, alike_found, both_true, code, covered, does_load, finds, found, found_value, in_the_step, not_both, quiet, state, state_first, state_next,
     touches
 from Rattle.arm64_order.specs.Lemmas.Values use
     does_gave, early_good, gives, pick_under, rounds, rounds_more, same_value, stable, steered, value, value_is, value_other,
-    value_was, value_zero, worth, wrote
+    value_was, value_zero, finds_got, pick_over, worth, wrote
 from Rattle.arm64_order.specs.Lemmas.Relinked use
-    Cut, KeptEvent, goes_up, relinked, relinked_allowed, relinked_formed, relinked_source, source_cut, source_is_kept, source_kept_as,
+    Cut, KeptEvent, goes_up, relinked, relinked_allowed, relinked_formed, relinked_source, source_cut, source_is_kept, source_kept_as, kept, kind_in, location_in, location_out, one_in, real, slot_in, started_in, started_real, system_in, thread_in, value_out,
     spot, spot_alone, value_in
 from native.Decide use ℕ_discrete, dec_lt
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
 from std.Logic use inl, inr, ◌⊎◌
+from native.Bool use eqb
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
@@ -843,6 +848,158 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     frozen_leaves m a low =
         same_leaves t m (history t) (went t) (λ i a' less. frozen c (omega only) enough i a' (omega only (less, low))) a
 
+  -- ## The graph has the changed run's accesses
+  --
+  -- Still asked of the words, all true of every run of them: a start is by the call, a thread comes to it over `DMB ISH` and `BL`
+  -- (`FromRun`), and the word after a CASAL is `DMB ISHLD`.
+  mod _ (spawns_are : (s : Registers) → spawns s ≡ spawns_at word_at s)
+      (barrier_at : (place : ℕ) → ℕ)
+      (is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place))
+      (to_call : (place : ℕ) → word_at place ≡ to_create
+        → ComesFrom {word_at = word_at} r is_run place (barrier_at place + 4))
+      (to_link : (place : ℕ) → word_at place ≡ to_create
+        → ComesFrom {word_at = word_at} r is_run (barrier_at place + 4) (barrier_at place))
+      (fenced : (t n : ℕ) → r.ran t n → (arm64 word_at).is_fenced (r.before t n) ≡ true) where
+    nothing_there : (t n a : ℕ) → D t n ≡ quiet → in_all parts.limit (D t n) a ≡ true → ⊥
+    nothing_there t n a idle touched = absurd (false≢true (sym (ap (λ d. in_all parts.limit d a) idle) ∙ touched))
+
+    -- The step of a load that the thread made.
+    the_load : (t i a : ℕ) → r.ran t (parts.number t i) → (code (arm64 word_at) start parts).reads t i (went t) a ≡ true
+        → (does_load (D t (parts.number t i)) ≡ true) × (in_all parts.limit (D t (parts.number t i)) a ≡ true)
+          × Loads g (r.load t (parts.number t i) a) × (g.thread (r.load t (parts.number t i) a) ≡ suc t)
+          × (g.slot (r.load t (parts.number t i) a) ≡ parts.number t i)
+    the_load t i a ran rd =
+        let n = parts.number t i in
+        let two = both_true (does_load (D t n)) (covered (arm64 word_at) start parts t i (D t n) a)
+            (subst (λ d. (does_load d && covered (arm64 word_at) start parts t i d a) ≡ true)
+              (does_gave word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor deps words
+                barred_before barred_after bad_after_barrier bad_ran bad_real source' rank rest rank_up t n ran) rd) in
+        let byte = in_the_step parts.limit (D t n) (parts.offset t i) (parts.size t i) a two.1 in
+        let it = has.loads_it t n a ran two.0 byte in
+        (two.0, byte, it.0, it.2.0, it.2.1)
+
+    ran_below : (t n : ℕ) → r.ran t n → (m : ℕ) → m < suc n → r.ran t m
+    ran_below t n ran m less = is_run.from_the_start t n m ran (omega only less)
+
+    -- The `BL` of the call loads nothing.
+    link_quiet : (t m : ℕ) {at : ℕ} → word_at (r.before t m).pc ≡ word_at (at + 4) → IsBarredCall word_at at → D t m ≡ quiet
+    unfolding decode decode_more Richer.decode_richer
+    link_quiet t m word its =
+        subst⁻¹ (λ op. does op (r.before t m) ≡ quiet) (ap op_of word ∙ is_op _ _ its.is_word its.is_call) refl
+
+    -- **The thread comes to a start with all its registers as they were.**
+    spawn_same : (t c : ℕ) → r.ran t c → c < stp (suc t) → word_at (r.before t c).pc ≡ to_create → now t c ≡ r.before t c
+    spawn_same t c ran low place =
+        let p = (r.before t c).pc in
+        let call = to_call p place t c ran refl in
+        let m = call.0 in
+        let m_low : m ≤ c = omega only (call.1) in
+        let ran_m : r.ran t m = is_run.from_the_start t c m ran m_low in
+        let link = to_link p place t m ran_m call.2 in
+        let f = link.0 in
+        let f_low : f ≤ c = omega only (call.1, link.1) in
+        let ran_f : r.ran t f = is_run.from_the_start t c f ran f_low in
+        let form = is_form p place in
+        let at_f : word_at (r.before t f).pc ≡ 0xD5033BBF = ap word_at link.2 ∙ form.has_barrier in
+        let orders : (arm64 word_at).orders (r.before t f) ≡ some fence =
+          subst⁻¹ (λ w. barrier_of w ≡ some fence) at_f refl in
+        let quiet_f : D t f ≡ quiet =
+          subst⁻¹ (λ w. does (op_of w) (r.before t f) ≡ quiet) at_f (barrier_is_quiet 0xD5033BBF (r.before t f) fence refl) in
+        let quiet_m : D t m ≡ quiet = link_quiet t m (ap word_at call.2) form in
+        let held = held_kept t c low in
+        let early : (i a : ℕ) → parts.number t i < c → r.ran t (parts.number t i)
+            → (code (arm64 word_at) start parts).reads t i (went t) a ≡ true
+            → Early g formed at number is_finite bad is_bad (r.load t (parts.number t i) a) =
+          λ i a less ran_i rd.
+            let n = parts.number t i in
+            let it = the_load t i a ran_i rd in
+            let l = r.load t n a in
+            let not_f : ¬ (n ≡ f) = λ same.
+              nothing_there t f a quiet_f (subst (λ j. in_all parts.limit (D t j) a ≡ true) same it.1) in
+            let not_m : ¬ (n ≡ m) = λ same.
+              nothing_there t m a quiet_m (subst (λ j. in_all parts.limit (D t j) a ≡ true) same it.1) in
+            let before_f : n < f = omega only (less, call.1, link.1, not_f, not_m) in
+            early_before t c l held it.2.0 it.3 (subst⁻¹ (λ s. s ≤ c) it.4 (omega only less))
+              (λ w writes _ mine past.
+                over_fence word_at start parts g r is_run first has bad is_bad t f l w ran_f orders (inl it.2) (inr writes)
+                  it.3 mine (subst⁻¹ (λ s. s < f) it.4 before_f) (omega only (past, call.1, link.1))) in
+        frozen_state t c (omega only (low)) (λ j less. is_run.from_the_start t c j ran (omega only less)) early c omega
+
+    -- The place that a step spawns from is that of the call.
+    spawning : (s : Registers) (k : ℕ) → spawns s ≡ some k → word_at s.pc ≡ to_create
+    spawning s k it = go (eqb (word_at s.pc) to_create) refl
+      where
+        go : (b : Bool) → eqb (word_at s.pc) to_create ≡ b → word_at s.pc ≡ to_create
+        go true is = grind_qf only is
+        go false is =
+            let nothing : spawns_at word_at s ≡ none = rw is refl in
+            absurd (grind only (nothing, sym (spawns_are s) ∙ it))
+
+    -- A kept step starts a thread in the changed run just where it did.
+    spawns_same : (t n k : ℕ) → r.ran t n → n < stp (suc t) → word_at (r.before t n).pc ≡ to_create
+        → spawns (now t n) ≡ spawns (r.before t n)
+    spawns_same t n _ ran low place = ap spawns (spawn_same t n ran low place)
+
+    -- **And a compare-exchange that stored nothing finds what it found.**
+    mod _ (t n : ℕ) (ran : r.ran t n) (low : n < stp (suc t)) (can : (arm64 word_at).may_fail (r.before t n) ≡ true)
+        (nothing : r.stores_too t n ≡ false) where
+      after_it : ((arm64 word_at).orders
+              ((arm64 word_at).next (r.before t n) (got (arm64 word_at) start parts g r t n)) ≡ some load_fence)
+            × ((arm64 word_at).does ((arm64 word_at).next (r.before t n) (got (arm64 word_at) start parts g r t n)) ≡ quiet)
+      after_it = (arm64 word_at).next_is_fence (r.before t n) (got (arm64 word_at) start parts g r t n) can (fenced t n ran)
+
+      cas_early : (i a : ℕ) → parts.number t i < suc n → r.ran t (parts.number t i)
+          → (code (arm64 word_at) start parts).reads t i (went t) a ≡ true
+          → Early g formed at number is_finite bad is_bad (r.load t (parts.number t i) a)
+      cas_early i a less ran_i rd =
+          let it = the_load t i a ran_i rd in
+          let l = r.load t (parts.number t i) a in
+          early_before t n l (held_kept t n low) it.2.0 it.3 (subst⁻¹ (λ s. s ≤ n) it.4 (omega only less))
+            (λ w writes made mine past. past_fence l w it.2 it.3 (subst⁻¹ (λ s. s ≤ n) it.4 (omega only less))
+              writes made mine past)
+        where
+          past_fence : (l w : ℕ) → Loads g l → g.thread l ≡ suc t → g.slot l ≤ n → Stores g w → (g.kind w ≡ initial → ⊥)
+              → g.thread w ≡ suc t → n ≤ g.slot w → Ob g l w
+          past_fence l w loads mine_l before writes made mine past =
+              let it = made_by word_at start parts g r is_run first has bad is_bad t w writes made mine in
+              let s_ = g.slot w in
+              let not_n : ¬ (s_ ≡ n) = λ same.
+                false≢true (sym nothing ∙ subst (λ j. r.stores_too t j ≡ true) same it.1) in
+              let ran_next : r.ran t (suc n) = is_run.from_the_start t s_ (suc n) it.0 (omega only (past, not_n)) in
+              let next_is = is_run.goes_on t n ran in
+              let quiet_next : D t (suc n) ≡ quiet = ap (arm64 word_at).does next_is ∙ after_it.1 in
+              let not_next : ¬ (s_ ≡ suc n) = λ same.
+                nothing_there t (suc n) (g.location w) quiet_next
+                  (subst (λ j. in_all parts.limit (D t j) (g.location w) ≡ true) same it.2) in
+              let is_dmb : (arm64 word_at).orders (r.before t (suc n)) ≡ some load_fence =
+                ap (arm64 word_at).orders next_is ∙ after_it.0 in
+              let f_ = has.fences_it t (suc n) load_fence ran_next is_dmb in
+              let f = f_.0 in
+              let fences : LoadFences g f = (f_.1, f_.2) in
+              then_ob
+                (before_load_fence loads (mine_l ∙ sym f_.3, omega only (before, f_.4)) fences)
+                (after_load_fence fences (f_.3 ∙ sym mine, omega only (f_.4, past, not_n, not_next)) (inr writes))
+
+      cas_leaves : (a : ℕ) → left_of (history t) t n a ≡ left_of (went t) t n a
+      cas_leaves a =
+          frozen_leaves t (suc n) (omega only (low)) (ran_below t n ran) cas_early n a omega
+
+      cas_finds : (a : ℕ) → finds (arm64 word_at) start parts t n (now t n) (history t) a
+          ≡ got (arm64 word_at) start parts g r t n a
+      cas_finds a =
+          same_finds t (suc n) (history t) (went t)
+            (λ i a' less. frozen t (suc n) (omega only (low)) (ran_below t n ran) cas_early (suc n) omega
+              enough i a' less)
+            n (now t n) omega a
+          ∙ ap (λ s. finds (arm64 word_at) start parts t n s (went t) a)
+              (frozen_state t (suc n) (omega only (low)) (ran_below t n ran) cas_early n omega
+                ∙ sym (were t n ran))
+          ∙ finds_got word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor deps words
+              barred_before barred_after bad_after_barrier bad_ran bad_real source' rank rest rank_up stp
+              (early_kept word_at start parts g r is_run first has formed allowed at number is_finite bad is_bad anchor no_start)
+              own_earlier source_same t n ran a
+          ∙ refl
+
   -- A kept load finds what its new source holds now.
   holds_found : (t n a : ℕ) → r.ran t n → n < stp (suc t) → does_load (D t n) ≡ true → in_all parts.limit (D t n) a ≡ true
       → changed.value (changed.source (r.load t n a)) ≡ holds_now (source' (r.load t n a))
@@ -905,26 +1062,28 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
                 in_the_step parts.limit (D t n) (parts.offset t piece) (parts.size t piece) a two.1) refl) nothing))
             (inr refl)
 
+  -- What a kept step finds is what the changed graph's loads read.
+  pub now_got : (t n : ℕ) → r.ran t n → n < stp (suc t) → (a : ℕ)
+      → finds (arm64 word_at) start parts t n (now t n) (history t) a
+        ≡ cond (does_load (D t n) && in_all parts.limit (D t n) a) (changed.value (changed.source (r.load t n a))) 0
+  now_got t n ran low a = now_found t n ran low a ∙ sym (go (does_load (D t n) && in_all parts.limit (D t n) a) refl)
+    where
+      go : (all_of_it : Bool) → does_load (D t n) && in_all parts.limit (D t n) a ≡ all_of_it
+          → cond (does_load (D t n) && in_all parts.limit (D t n) a) (changed.value (changed.source (r.load t n a))) 0
+            ≡ cond (does_load (D t n) && in_all parts.limit (D t n) a) (holds_now (source' (r.load t n a))) 0
+      go true it =
+          let two = both_true (does_load (D t n)) (in_all parts.limit (D t n) a) it in
+          ap (λ v. cond (does_load (D t n) && in_all parts.limit (D t n) a) v 0) (holds_found t n a ran low two.0 two.1)
+      go false nothing =
+          subst⁻¹ (λ c. cond c (changed.value (changed.source (r.load t n a))) 0
+              ≡ cond c (holds_now (source' (r.load t n a))) 0) nothing refl
+
   now_goes : (t n : ℕ) → r.ran t n → n < stp (suc t)
       → now t (suc n) ≡ (arm64 word_at).next (now t n)
           (λ a. cond (does_load (D t n) && in_all parts.limit (D t n) a) (changed.value (changed.source (r.load t n a))) 0)
   now_goes t n ran low =
       state_next (arm64 word_at) start parts t n (history t)
-      ∙ ap (λ (bytes : ℕ → ℕ). (arm64 word_at).next (now t n) bytes) (fun_ext same)
-    where
-      same : (a : ℕ) → finds (arm64 word_at) start parts t n (now t n) (history t) a
-          ≡ cond (does_load (D t n) && in_all parts.limit (D t n) a) (changed.value (changed.source (r.load t n a))) 0
-      same a = now_found t n ran low a ∙ sym (go (does_load (D t n) && in_all parts.limit (D t n) a) refl)
-        where
-          go : (all_of_it : Bool) → does_load (D t n) && in_all parts.limit (D t n) a ≡ all_of_it
-              → cond (does_load (D t n) && in_all parts.limit (D t n) a) (changed.value (changed.source (r.load t n a))) 0
-                ≡ cond (does_load (D t n) && in_all parts.limit (D t n) a) (holds_now (source' (r.load t n a))) 0
-          go true it =
-              let two = both_true (does_load (D t n)) (in_all parts.limit (D t n) a) it in
-              ap (λ v. cond (does_load (D t n) && in_all parts.limit (D t n) a) v 0) (holds_found t n a ran low two.0 two.1)
-          go false nothing =
-              subst⁻¹ (λ c. cond c (changed.value (changed.source (r.load t n a))) 0
-                  ≡ cond c (holds_now (source' (r.load t n a))) 0) nothing refl
+      ∙ ap (λ (bytes : ℕ → ℕ). (arm64 word_at).next (now t n) bytes) (fun_ext (now_got t n ran low))
 
   now_knows : (t n : ℕ) → r.ran t n → n < stp (suc t) → (arm64 word_at).knows (now t n) ≡ true
   now_knows t n ran low =
