@@ -16,6 +16,7 @@ ghost { from std.List use map };
 use crate::ids::Ids;
 use crate::{bodies, config, notes};
 use backend::{Built, Config, Program, Retry, Scope};
+use base::ItemId;
 use chosen::Chosen;
 use cli::arguments::{Arguments, Level};
 use cli::{disk, messages, mir_file, steps};
@@ -27,6 +28,7 @@ use pool::Pool;
 use prover::Verdict;
 use rewrite::Rewrite;
 use runtime::RuntimeConfig;
+use specializer::Hint;
 use std::fs::File;
 use std::io;
 
@@ -106,7 +108,7 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
 }
 
 /// For arm64 macOS. It compiles the MIR that the verdict verified, and no source. With --baseline, `mac_objects`: the baseline
-/// generator writes the code. With -O3, `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's,
+/// generator writes the code. With neither option, a dev build, `quick_mac_objects`: the specializer and `flat`. With -O3, `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's,
 /// Quick's or the baseline's code, in that order. The theorems of both say what the objects that they return hold. `image`'s
 /// contract covers from the objects that it is given to the bytes handed to `disk::write_executable`; the unconfined driver
 /// code that passes these objects on to it, writes the file and prints the line is trusted. A failure is tried again with
@@ -131,14 +133,59 @@ pub fn write_mach_program(
     // `mac_optimized_program_follows`, which is about the MIR that the passes made. Each call of `mac_objects` sets it
     // anew, so after a try that failed it says what the returned objects are.
     let mut covered = Ok(());
-    let objects = if let Level::O3 = arguments.level() {
-        optimized_objects(arguments, verdict, &hints, &mut covered, sizes, pool)?
-    } else {
-        let mut none: Vec<NoBackend> = Vec::new();
-        mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut none, &mut covered, pool)
+    let objects = match arguments.level() {
+        Level::O3 => optimized_objects(arguments, verdict, &hints, &mut covered, sizes, pool)?,
+        Level::Dev => quick_objects(arguments, verdict, &hints, &mut covered, sizes, pool)?,
+        Level::Baseline => {
+            let mut none: Vec<NoBackend> = Vec::new();
+            mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut none, &mut covered, pool)
+        }
     };
     ids.with_own()?;
     steps::write_mach_program(arguments, worded(arguments, objects)?, true, Some(&covered), pool)
+}
+
+/// The objects of a quick build: the specializer and `flat`, which write no code of their own for the library's
+/// functions first, as a build for Linux does.
+#[never_panics]
+#[unconfined]
+fn quick_objects(
+    arguments: &Arguments<'_>,
+    verdict: &Verdict,
+    hints: &[Bodies],
+    covered: &mut Result<(), Vec<u8>>,
+    sizes: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Result<Vec<Object>, BuildError>, String> {
+    let mut hinted: Vec<(ItemId, Hint)> = Vec::new();
+    for bodies in hints {
+        for function in bodies.functions() {
+            hinted.push((function.id, backend::hint_of(function)));
+        }
+    }
+    // As `build` has it: a compiler without Quick's A64 encoder for dev builds gives it no fuel.
+    let Some(policy) = config::of_whole_build(arguments).quick_policy() else {
+        return Err(String::from("error: this is no dev build"));
+    };
+    let outcome = mac_quick::quick_mac_objects(
+        verdict.crates(),
+        &hinted,
+        verdict.main(),
+        policy,
+        verdict.limits(),
+        sizes,
+        covered,
+        pool,
+    );
+    let it = match outcome {
+        Ok(it) => it,
+        Err(error) => return Ok(Err(error)),
+    };
+    if arguments.refuses_fallback && !it.fallbacks.is_empty() {
+        return Err(String::from("error: a pass gave up on a function, and `--no-fallback` allows that in none"));
+    }
+    notes::of_functions(&it.fallbacks, arguments.wants_notes())?;
+    Ok(Ok(it.objects))
 }
 
 /// The objects of an -O3 build, after as many tries as it takes. The notes are of the last try.

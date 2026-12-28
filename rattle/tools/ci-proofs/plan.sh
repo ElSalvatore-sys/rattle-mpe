@@ -15,10 +15,11 @@ check() {
 if [ -n "$(git status --porcelain)" ]; then echo "FAILED: the tree has changes that no commit has, so this would say nothing about one"; exit 1; fi
 echo "commit $(git rev-parse HEAD), parts $parts"
 check "every reference to a result, a text or a name holds" python3 -B $own/preflight.py
-if [ "${PUT_TOGETHER:-no}" = yes ]; then check "the pinned checker is still the one to check this commit with" python3 -B $own/pin.py guard; fi
+if [ "${PUT_TOGETHER:-no}" = yes ] || [ "${DAILY:-no}" = yes ]; then check "the pinned checker is still the one to check this commit with" python3 -B $own/pin.py guard; fi
 check "every step that has to have a result" python3 -B $own/ci_proofs.py expected "$parts"
 check "the list of crates that depend on the target is right" python3 -B rattle/compiler/backend/arm64/targets.py
-check "the jobs together run what prove.py runs" python3 -B $own/test_ci_proofs.py
+# The workflow runs these tests in a job of their own, `tool-tests`, beside the builds, and the verdict needs it. Here they are still part of the plan.
+if [ "${TESTS_APART:-no}" != yes ]; then check "the jobs together run what prove.py runs" python3 -B $own/test_ci_proofs.py; fi
 test=rattle/compiler/backend/arm64/quick/test_prove.py
 if [ -e $test ]; then check "what quick/prove.py says that it will run fits together" python3 -B $test; fi
 # The ARM64 scripts' own tests, each a few seconds. test_quick.py takes minutes, so the workflow arm64-quick runs it, beside this
