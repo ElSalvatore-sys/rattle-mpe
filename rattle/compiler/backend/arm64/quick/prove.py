@@ -228,6 +228,17 @@ WRONG = [
 ]
 
 
+# Where a jump through a register goes, in an image with protected places.
+WRONG += [
+    ("a RET that takes its Lands from nothing", Q + "emission/lemmas/Calls/Leaving.antt",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 lands restoring.fits",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 tt restoring.fits", "flat_emission/Leaving"),
+    ("a call that leaves out that its return address may be gone to", Q + "emission/lemmas/Calls/Handing.antt",
+     """subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to)
+                (shown_return_address (processor it) shown last_fits.2) lands;""", "tt;", "flat_emission/Handing"),
+]
+
+
 # About the theorem of a build with the passes over MIR (`mac_optimized_program_follows`). Each is refused at the claim that it
 # makes false.
 FOLLOWED = "compiler/backend/build/mac/followed/lemmas/Follows.antt"
