@@ -23,6 +23,7 @@ from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use code_is_loaded
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use symbol_stays
+from Rattle.arm64_darwin.specs.Lemmas.Beside use HoldsBeside
 from Rattle.arm64_darwin.specs.Lemmas.NamedMade use from_any
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from Rattle.arm64_darwin.specs.Lemmas.MemorySide use at_index
@@ -250,8 +251,10 @@ use Rattle.arm64_darwin.specs.Lemmas.MacClosed as MacClosed
 -- The data layout that the source's meaning is given over: pointers of 8 bytes, little endian, and atomics up to 8
 -- bytes, as on arm64 macOS. The page size is Linux's 4096 (see `statement_of`).
 from Rattle.arm64_darwin.specs.Called use AreApart, Called
+from Rattle.arm64_darwin.specs.SliceLayout use SliceIsLaid
 from Rattle.arm64_darwin.specs.Declared use
-    Declared, IsTrueOf, SliceIsLaid, any_takes_slice, called_of, trees_of, c_words
+    Declared, IsTrueOf, Parameter, any_takes_slice, byte_slice, called_of, reads_of, single, takes_slice, trees_of,
+    c_words
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredHolds use AreDeclared, declared_holds, trees_ask
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredImports use CCalls, IsNamed
@@ -309,6 +312,35 @@ both_of definitions (first ∷ rest) (built, others) (true_of, rest_true) =
     (record { code = built.0; helpers = built.1; is_adapter = built.2; is_true = true_of },
       both_of definitions rest others rest_true)
 
+-- A function that reads anything takes a slice.
+reading_takes : (x : ℕ → ℕ) (at : ℕ) (parameters : List Parameter)
+    → ¬ (reads_of x at parameters ≡ []) → takes_slice parameters ≡ true
+reading_takes _ _ [] reads = absurd (reads refl)
+reading_takes _ _ (byte_slice ∷ _) _ = refl
+reading_takes x at (single _ ∷ rest) reads = reading_takes x (suc at) rest reads
+
+-- What the declared functions ask of the declarations, from the fact about those that take a slice.
+laid_for : (declared : List Declared) → AreTrue declared → (declarations : Declarations)
+    → (any_takes_slice declared ≡ true → SliceIsLaid declarations)
+    → LaidFor (called_of declared) declarations
+laid_for [] _ _ _ = λ _ never. absurd never
+laid_for (first ∷ rest) (true_of, rest_true) declarations laid = λ it inside reads.
+    elim inside [
+      | inl same ↦
+          let takes = reading_takes (λ _. 0) 0 first.parameters (λ empty.
+                reads (subst⁻¹ (λ (that : Called). that.does.reads (λ _. 0) ≡ []) same
+                  (true_of.reads_are (λ _. 0) ∙ empty))) in
+          laid (ap (λ (one : Bool). one || any_takes_slice rest) takes)
+      | inr later ↦
+          laid_for rest rest_true declarations
+            (λ any. laid (ap (λ (more : Bool). takes_slice first.parameters || more) any ∙ or_true _))
+            it later reads
+    ]
+  where
+    or_true : (one : Bool) → (one || true) ≡ true
+    or_true true = refl
+    or_true false = refl
+
 pub in_front : {X : Type 0} (x : X) (first second : List X) → IsIn x first → IsIn x (first ++ second)
 in_front _ [] _ inside = elim inside [ ]
 in_front x (_ ∷ rest) second (inl same) = inl same
@@ -320,14 +352,17 @@ abbrev pub c_calls : (declared : List Declared) (address_of : Name → ℕ) (may
     → AreTrue declared
     → ((it : Called) → IsIn it (called_of declared) → IsNamed (runtime_names ++ rest) it)
     → AreApart address_of (called_of declared)
-    → CCalls address_of may_call (runtime_names ++ rest) (definitions_of written)
+    → (declarations : Declarations)
+    → (any_takes_slice declared ≡ true → SliceIsLaid declarations)
+    → CCalls address_of may_call (runtime_names ++ rest) (definitions_of written) declarations
 c_calls declared address_of may_call written rest built
-    true_of named apart = record {
+    true_of named apart declarations slices_laid = record {
   code = trees_of declared;
   called = called_of declared;
   holds =
       declared_holds address_of may_call declared (definitions_of written)
         (both_of (definitions_of written) declared built true_of);
+  laid = laid_for declared true_of declarations slices_laid;
   named = named;
   apart = apart;
   asks = λ allows. trees_ask allows declared;
@@ -414,8 +449,9 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
 
   abbrev pub calls : CCalls process.address_of (threads_may_call process.stack stack_of) (runtime_names ++ rest)
       (definitions_of written)
+      (link lp64_little_endian limits macos_calls (map code_of crates)).declarations
   calls = c_calls declared process.address_of (threads_may_call process.stack stack_of) written rest declared_built
-      declared_true is_named apart
+      declared_true is_named apart _ slices_laid
 
   -- The two things that the verdict is used for: the linked program is closed, and the launched program is safe.
   abbrev pub closed_here : IsClosed (link lp64_little_endian limits macos_calls (map code_of crates))
@@ -502,7 +538,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
   fills = MacClosed.fills built no_input tables written_is linked_file loaded program_is_low launch given arguments_given
       environment_given stack_of closed_here calls safe_here
 
-  abbrev pub foreign : HoldsForeign (suiting address_of may_call called) source.program.foreign
+  abbrev pub foreign : HoldsBeside address_of may_call called source.program
       (definitions_of written)
   foreign = MacClosed.foreign built no_input tables written_is linked_file loaded program_is_low launch given arguments_given
       environment_given stack_of closed_here calls safe_here
