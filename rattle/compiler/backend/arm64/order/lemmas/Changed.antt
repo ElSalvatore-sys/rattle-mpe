@@ -6,7 +6,7 @@
 
 from Arm64.State use Registers
 from std.Option use Option, none, some
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.arm64_order.specs.Graph use
     Before, Descends, Graph, In, IsAllowed, IsFormed, LoadFences, Loads, Ob, Stores, acquire_load, after_load_fence, before_load_fence, load_fence, initial, pthread_create_starts, overwritten, plain_load, release_store, seen, swap_load,
     fence, plain_store, swap_store, then_ob, up_to
@@ -24,7 +24,8 @@ from Rattle.arm64_order.specs.Lemmas.Held use Held, held_clean, held_not_after
 from Rattle.arm64_order.specs.Lemmas.Landed use After, Anchor, Early, Made, Reaches, Tainted, composed
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, HasUnfenced, IsRun, Kept, Run, does_here, gave, in_all, got, is_first_of_three, is_second_of_three,
     is_third_of_three, is_update, load_kind, may_store, state_is, store_kind, table_and_page
-from Rattle.arm64_order.specs.Lemmas.Calls use op_of, to_create
+from Rattle.arm64_order.specs.Lemmas.Calls use macos, op_of, sizes_of, table_at, to_create
+from Rattle.arm64_order.specs.Lemmas.Table use mem_placed, AtTable
 from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
 from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall, is_op
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, barrier_is_quiet, barrier_of, does, is_casal, is_known, is_memory_call, spawns_at
@@ -36,7 +37,7 @@ from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.Staged use above, above_all, pick_no, pick_yes
 from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, alike_found, both_true, code, covered, does_load, finds, found, found_value, in_the_step, not_both, quiet, state, state_first, state_next,
-    touches
+    touches, is_order, is_remake
 from Rattle.arm64_order.specs.Lemmas.Values use
     does_gave, early_good, gives, pick_under, rounds, rounds_more, same_value, stable, steered, value, value_is, value_other,
     value_was, value_zero, finds_got, pick_over, worth, wrote, Keeps, new_ob
@@ -2023,6 +2024,154 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
         let place = spawning (r.before u m) t creating in
         let same = spawn_same u m it.2 (omega only (under)) place in
         (u, m, (it.2, under), subst⁻¹ (λ (s : Registers). spawns_at word_at s ≡ some t) same it.3)
+
+  -- ## The kernel's table swap stays before what the thread stores there afterwards
+  --
+  -- No store of the program's reaches the table, and no call updates it twice: so a lost source there is an update by a later call, and a
+  -- barrier lies between, unless a bad step comes first, and then the barrier before it (`bad_after_barrier`).
+
+  -- The first bad step of thread `u` under `m`, or none.
+  first_bad : (u m : ℕ) → ((k : ℕ) → k < m → bad (suc u) k → ⊥)
+        ⊎ ((b : ℕ) × (b < m) × bad (suc u) b × ((k : ℕ) → k < b → bad (suc u) k → ⊥))
+  first_bad u zero = inl (λ k low _. absurd (omega only low))
+  first_bad u (suc m) =
+      elim (first_bad u m) [
+        | inr it ↦ inr (it.0, omega only (it.1), it.2, it.3)
+        | inl clean ↦
+            elim (is_bad (suc u) m) [
+              | yes it ↦ inr (m, omega, it, clean)
+              | no not ↦
+                  inl (λ k low is_it.
+                    elim (ℕ_discrete k m) [
+                      | yes same ↦ not (subst (bad (suc u)) same is_it)
+                      | no other ↦ clean k (omega only (low, other)) is_it
+                    ])
+            ]
+      ]
+
+  pub table_cut : ((address : ℕ) → sizes_of (word_at address) ≡ macos)
+      → (l v : ℕ) → Loads g l → g.slot l < stp (g.thread l) → (SourceKept l → ⊥) → Stores g v
+      → ((g.kind v ≡ initial) ⊎ (g.slot v < stp (g.thread v))) → Before g v (g.source l)
+      → g.location v ≡ g.location (g.source l) → g.kind v ≡ swap_store → g.by_system v ≡ true
+      → at.place v < at.place (g.source l)
+  table_cut real l v loads _ lost stores_v kept_v before same_location swap system =
+      let s = g.source l in
+      let not_first_v : g.kind v ≡ initial → ⊥ = λ is_first. grind only (is_first, swap) in
+      let some_thread : g.thread v ≡ 0 → ⊥ = λ zeroth. not_first_v ((formed.initial_apart v stores_v.0).1 zeroth) in
+      let u = g.thread v - 1 in
+      let mine_v : g.thread v ≡ suc u = omega only (some_thread) in
+      let mine_s : g.thread s ≡ suc u = sym before.0 ∙ mine_v in
+      let st_s : Stores g s = (formed.has_source l loads).0 in
+      let not_first_s : g.kind s ≡ initial → ⊥ = λ is_first. lost (inl is_first) in
+      let made_s = made_by word_at start parts g r is_run first has bad is_bad u s st_s not_first_s mine_s in
+      let made_v = made_by word_at start parts g r is_run first has bad is_bad u v stores_v not_first_v mine_v in
+      let n = g.slot v in
+      let m = g.slot s in
+      let a = g.location v in
+      let later : n < m = before.1 in
+      let ran_n = made_v.0 in
+      let ran_m = made_s.0 in
+      -- `v` is by a call, and updates the table.
+      let calls_n : (arm64 word_at).calls (r.before u n) ≡ true =
+        sym (has.stores_by u n a ran_n made_v.1 made_v.2) ∙ ap g.by_system made_v.3 ∙ system in
+      let kind_n : store_kind (D u n) ≡ swap_store =
+        sym (has.stores_it u n a ran_n made_v.1 made_v.2).1 ∙ ap g.kind made_v.3 ∙ swap in
+      let remade : is_remake (D u n) ≡ true =
+        sym ((arm64 word_at).in_calls (r.before u n) (ordered_swap (D u n) kind_n
+          (subst (λ (w : Bool). may_store (D u n) w) made_v.1 (has.which_store u n ran_n)))) ∙ calls_n in
+      let placed_n : AtTable (D u n) =
+        mem_placed (word_at (r.before u n).pc) (r.before u n) (real (r.before u n).pc) calls_n in
+      let high : table_at macos ≤ a = at_table (D u n) remade placed_n made_v.2 in
+      -- What a call stores there is its update.
+      let byte_m : in_all parts.limit (D u m) a ≡ true =
+        subst⁻¹ (λ (b : ℕ). in_all parts.limit (D u m) b ≡ true) same_location made_s.2 in
+      let not_stored : (arm64 word_at).calls (r.before u m) ≡ true → (rel : Bool) (address size : ℕ)
+          → D u m ≡ Does.stores rel address size → ⊥ =
+        λ call_m rel address size is.
+          let placed_m : AtTable (D u m) =
+            mem_placed (word_at (r.before u m).pc) (r.before u m) (real (r.before u m).pc) call_m in
+          let under_table : address + size ≤ 2 ^ 65 = subst AtTable is placed_m in
+          let inside : in_all parts.limit (Does.stores rel address size) a ≡ true =
+            subst (λ (d : Does). in_all parts.limit d a ≡ true) is byte_m in
+          let below : a < address + size = grind only (inside) in
+          omega only (below, under_table, high) in
+      let ordered_by : (f : ℕ) → n < f → f < m → (arm64 word_at).orders (r.before u f) ≡ some fence → at.place v < at.place s =
+        λ f after until orders.
+          at.keeps (over_fence word_at start parts g r is_run first has bad is_bad u f v s
+            (is_run.from_the_start u m f ran_m (omega only until)) orders (inr stores_v) (inr st_s) mine_v mine_s after until) in
+      elim (first_bad u m) [
+        | inl clean ↦
+            let kept : Kept (arm64 word_at) start parts g r u n m =
+              barred_after u n m a ran_m later calls_n clean byte_m in
+            elim kept [
+              | inl (f, after, until, orders) ↦ ordered_by f after until orders
+              | inr more ↦
+                  elim more [
+                    | inl (next, _, call_m, pair) ↦
+                        absurd (of_pair (D u n) (D u m) remade pair (not_stored call_m))
+                    | inr (_, _, _, _, _, _, _, call_m, third, _) ↦
+                        absurd (of_third (D u m) third (not_stored call_m))
+                  ]
+            ]
+        | inr (b, below, is_it, clean) ↦
+            -- `v` is kept, so no bad step is before it.
+            let held : HeldAt u n =
+              held_kept_of u n (elim kept_v [
+                | inl is_first ↦ absurd (not_first_v is_first)
+                | inr it ↦ subst (λ (t : ℕ). n < stp t) mine_v it
+              ]) in
+            let not_before : n ≤ b = by_order (dec_lt b n) held is_it in
+            let it = bad_after_barrier u n b (bad_ran u b is_it) is_it clean not_before calls_n in
+            ordered_by it.0 it.1 (omega only (it.2, below)) it.3
+      ]
+    where
+      held_kept_of : (t n : ℕ) → n < stp (suc t) → HeldAt t n
+      held_kept_of t n low =
+          low_held word_at start parts g r is_run first has formed allowed at number is_finite bad is_bad anchor no_start t n low
+
+      by_order : {u n b : ℕ} → Dec (b < n) → HeldAt u n → bad (suc u) b → n ≤ b
+      by_order {u} {n} {b} (yes low) held is_it =
+          absurd (held_clean word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor u n held b low is_it)
+      by_order (no not) _ _ = omega only (not)
+
+      ordered_swap : (d : Does) → store_kind d ≡ swap_store → may_store d true → is_order d ≡ true
+      ordered_swap (Does.updates _ _) _ _ = refl
+      ordered_swap (Does.remakes _ _) _ _ = refl
+      ordered_swap (Does.stores true _ _) _ _ = refl
+      ordered_swap (Does.stores false _ _) wrong _ = absurd (grind only wrong)
+      ordered_swap quiet _ may = absurd (grind only may)
+      ordered_swap (Does.loads _ _ _) _ may = absurd (grind only may)
+
+      at_table : (d : Does) {limit a : ℕ} → is_remake d ≡ true → AtTable d → in_all limit d a ≡ true → table_at macos ≤ a
+      at_table (Does.remakes address size) {a = a} _ is inside =
+          let from : address ≤ a = grind only (inside) in
+          omega only (from, is)
+      at_table quiet wrong _ _ = absurd (grind only wrong)
+      at_table (Does.loads _ _ _) wrong _ _ = absurd (grind only wrong)
+      at_table (Does.stores _ _ _) wrong _ _ = absurd (grind only wrong)
+      at_table (Does.updates _ _) wrong _ _ = absurd (grind only wrong)
+
+      of_pair : (d e : Does) → is_remake d ≡ true → table_and_page d e ≡ true
+          → ((rel : Bool) (address size : ℕ) → e ≡ Does.stores rel address size → ⊥) → ⊥
+      of_pair (Does.remakes _ _) (Does.stores false address size) _ _ never = never false address size refl
+      of_pair (Does.remakes _ _) (Does.stores true _ _) _ wrong _ = grind only wrong
+      of_pair (Does.remakes _ _) quiet _ wrong _ = grind only wrong
+      of_pair (Does.remakes _ _) (Does.loads _ _ _) _ wrong _ = grind only wrong
+      of_pair (Does.remakes _ _) (Does.updates _ _) _ wrong _ = grind only wrong
+      of_pair (Does.remakes _ _) (Does.remakes _ _) _ wrong _ = grind only wrong
+      of_pair quiet _ wrong _ _ = grind only wrong
+      of_pair (Does.loads _ _ _) _ wrong _ _ = grind only wrong
+      of_pair (Does.stores _ _ _) _ wrong _ _ = grind only wrong
+      of_pair (Does.updates _ _) _ wrong _ _ = grind only wrong
+
+      of_third : (e : Does) → is_third_of_three e ≡ true
+          → ((rel : Bool) (address size : ℕ) → e ≡ Does.stores rel address size → ⊥) → ⊥
+      of_third (Does.stores false address size) _ never = never false address size refl
+      of_third (Does.stores true _ _) wrong _ = grind only wrong
+      of_third quiet wrong _ = grind only wrong
+      of_third (Does.loads _ _ _) wrong _ = grind only wrong
+      of_third (Does.updates _ _) wrong _ = grind only wrong
+      of_third (Does.remakes _ _) wrong _ = grind only wrong
 
   -- A kept update of the kernel's table is placed before what its thread stores to the same place afterwards. Still to be shown of
   -- the words: no address of the program's is in the table.
