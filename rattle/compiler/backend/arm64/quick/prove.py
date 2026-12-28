@@ -198,7 +198,7 @@ WRONG = [
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
     ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
-        (REACHING, "_ spelled has_line unprotected aligned", "_ spelled _ unprotected aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
+        (REACHING, "_ spelled has_line calls aligned", "_ spelled _ calls aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
         (COVERED, "λ _ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
     ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
