@@ -14,20 +14,20 @@ from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌, false≢true
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from RattleLemmas.Proofs.Bits.Masks use bit_and_field
-from Rattle.assembler.specs.Assembler use Is, Placement
+from Rattle.assembler.specs.Assembler use Is, JumpsFar, Placement
 from Rattle.assembler.specs.Encoding use
     code_bytes, encode, inverted_code, move_word, next_word, number, push_word, three_registers, FitsTypes
 from Rattle.assembler.specs.Follows use CodeLands, HasCode, HasInsn, IsFetched, Lands, LandsAt
 from Rattle.assembler.specs.Instructions use
     Above, AboveOrEqual, Below, BelowOrEqual, Call, CallIndirect, Condition, Equal, FarCall, FarJump, FarJumpIf,
-    Greater, GreaterOrEqual, Instruction, Less, LessOrEqual, NoParity, NotEqual, Parity, R10, R11, R12, R13, R14, R15,
+    Greater, GreaterOrEqual, Instruction, LoadAddress, Rorx, Less, LessOrEqual, NoParity, NotEqual, Parity, R10, R11, R12, R13, R14, R15,
     R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Relative, Rsi, Rsp
 from Rattle.assembler.specs.Loaded use HasText, Image, Linked, displace, sign_extend
 from Rattle.object.specs.Code use little_endian
 from std.Option use some
 from Rattle.macho_image.specs.Guarded use
     IsGuarded, after_ok, answered_ok, before_ok, branch_ok, create_ok, far_ok, falls_nowhere, in_recipe, is_b, is_bl, is_blr,
-    is_br, is_far_call, is_far_jump, is_protected, next_ok, plus, signed, word_of, word_ok
+    is_br, is_far_call, is_far_jump, is_protected, is_veneer, next_ok, plus, signed, word_of, word_ok
 
 both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
 both true true _ = (refl, refl)
@@ -203,16 +203,23 @@ mod _ {text stubs : List ℕ} {recipes : List (ℕ × ℕ)} (guarded : IsGuarded
     pub next : next_ok text stubs recipes o ≡ true
     pub far : far_ok text stubs recipes o ≡ true
     pub before : before_ok text recipes o ≡ true
+    pub no_veneer : is_veneer text o ≡ false
 
   asked : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false → Asked o
   asked o aligned inside outside =
       let all = guarded.words_are o aligned inside outside in
-      let six = both _ _ all in
+      let seven = both _ _ all in
+      let six = both _ _ seven.0 in
       let five = both _ _ six.0 in
       let four = both _ _ five.0 in
       let three = both _ _ four.0 in
       let two = both _ _ three.0 in
-      record { next = two.1; far = three.1; before = six.1 }
+      record { next = two.1; far = three.1; before = six.1; no_veneer = no_of _ seven.1 }
+
+  -- No veneer starts outside the recipes.
+  pub no_veneer_at : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → is_veneer text o ≡ false
+  no_veneer_at o aligned inside outside = (asked o aligned inside outside).no_veneer
 
   -- Nothing runs on into a recipe.
   pub runs_on : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
@@ -717,6 +724,66 @@ mod _ {text stubs : List ℕ} {recipes : List (ℕ × ℕ)} (guarded : IsGuarded
           (λ _. sym (ap (is_protected text stubs recipes) back) ∙ found.2) in
       (sym (ap image.protected goes) ∙ open_lands to below open,
         sym (ap image.protected (omega only (is_at) : from + 24 ≡ base + (o + 24))) ∙ behind)
+
+  -- ### The veneer's form, which the check finds nowhere outside the recipes
+
+  no_veneer_here : (from low : ℕ) → from % 4 ≡ 0 → Plain from → low < 2 ^ 32 → HasCode image linked
+      → HasText linked.text from (code_bytes [ 0x100000B0, 0x98000071, 0x8B110200, 0x14000002, low ])
+      → HasText linked.text (from + 20) (code_bytes [ 0xD28003F1, 0x9AD12C00 ])
+      → ⊥
+  no_veneer_here from low aligned outside few code here after =
+      let one = peel from 0x100000B0 _ code here in
+      let two = peel (from + 4) 0x98000071 _ code one.behind in
+      let three = peel (from + 4 + 4) 0x8B110200 _ code two.behind in
+      let four_ = peel (from + 4 + 4 + 4) 0x14000002 _ code three.behind in
+      let five = peel (from + 20) 0xD28003F1 _ code after in
+      let six = peel (from + 20 + 4) 0x9AD12C00 [] code five.behind in
+      let spot = placed guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            from (aligned_fetch from aligned one.fetched) in
+      let o = spot.o in
+      let is_at = spot.is_at in
+      let w0 = read from 0x100000B0 o aligned one.fetched one.word (omega) is_at in
+      let w1 = read (from + 4) 0x98000071 (o + 4) (omega only (aligned)) two.fetched two.word (omega)
+            (omega only (is_at)) in
+      let w2 = read (from + 4 + 4) 0x8B110200 (o + 4 + 4) (omega only (aligned)) three.fetched three.word (omega)
+            (omega only (is_at)) in
+      let w3 = read (from + 4 + 4 + 4) 0x14000002 (o + 4 + 4 + 4) (omega only (aligned)) four_.fetched four_.word
+            (omega) (omega only (is_at)) in
+      let w5 = read (from + 20) 0xD28003F1 (o + 20) (omega only (aligned)) five.fetched five.word (omega)
+            (omega only (is_at)) in
+      let w6 = read (from + 20 + 4) 0x9AD12C00 (o + 20 + 4) (omega only (aligned)) six.fetched six.word (omega)
+            (omega only (is_at)) in
+      let form : is_veneer text o ≡ true =
+        pair_of _ _
+          (pair_of _ _
+            (four _ _ _ _ _ _ _ _ w0.0
+              (ap (word_of text) (omega only (w0.1, fits) : plus o 4 ≡ o + 4) ∙ w1.0)
+              (ap (word_of text) (omega only (w1.1, fits) : plus o 8 ≡ o + 4 + 4) ∙ w2.0)
+              (ap (word_of text) (omega only (w2.1, fits) : plus o 12 ≡ o + 4 + 4 + 4) ∙ w3.0))
+            (same_is _ _ (ap (word_of text) (omega only (w3.1, w5.1, fits) : plus o 20 ≡ o + 20) ∙ w5.0)))
+          (same_is _ _ (ap (word_of text) (omega only (w5.1, fits) : plus o 24 ≡ o + 20 + 4) ∙ w6.0)) in
+      let none_there = no_veneer_at guarded fits o spot.aligned spot.inside (outside o is_at) in
+      absurd (false≢true (sym none_there ∙ form))
+
+  -- So no code of the linked program jumps by one.
+  pub no_far_jumps : (target : ℕ) (at : Placement) (from to : ℕ) → at.image ≡ linked → HasCode image at.image
+      → JumpsFar target at from to → ⊥
+  unfolding encode code_bytes little_endian
+  no_far_jumps target at from to same code jumps =
+      let loads = jumps.first.code in
+      let load = loads.first in
+      let turn = loads.rest.first in
+      let is_code = ap (λ (l : Linked). HasCode image l) (sym same) ∙ code in
+      let first_text = subst (λ (l : Linked). HasText l.text from
+            (encode (Relative (LoadAddress Rax) jumps.first.low))) same load.has_text in
+      let after : loads.middle ≡ from + 20 = load.ends ∙ (omega only) in
+      let turn_text = subst (λ (l : Linked). HasText l.text (from + 20) (encode (Rorx Rax 31))) same
+            (subst (λ (place : ℕ). HasText at.image.text place (encode (Rorx Rax 31))) after turn.has_text) in
+      let data : linked.is_data from ≡ false = sym (ap (λ (l : Linked). l.is_data from) same) ∙ load.is_code in
+      let one = peel from 0x100000B0 _ is_code first_text in
+      no_veneer_here from jumps.first.low load.is_aligned
+        (from_data from (aligned_fetch from load.is_aligned one.fetched) data) load.in_range.0 is_code first_text
+        turn_text
 
   -- ### Every form
 
