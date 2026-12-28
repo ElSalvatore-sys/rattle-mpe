@@ -1,0 +1,1214 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What the decoder does with a word that the image's text check has classed** (`macho_image`'s `Guarded`: `goes`,
+-- `target_of`, `is_bl`). `decoded_fits` is by the shape of the decoder: each of its tests asks for a field of the word,
+-- and either that field is one that no direct branch of the check has (`quiet`, decided by computation from the field's
+-- place and value) or the test is one of the six direct branches', and then the check has the same word as one. So:
+--
+-- * `step_elsewhere`: a word that the check doesn't call a direct branch never sets pc from itself: it goes on to pc+4
+--   or jumps through a register (or isn't decoded, and then nothing runs);
+-- * `step_direct`: a word that it calls one goes to `target_of` or pc+4 and nowhere else, and only `BL` writes X30.
+
+from Arm64.Decode use
+    Instr, bits_from, choose, decode, decode_more, indexed, ldr, str, br, branch, branch_if, branch_nonzero,
+    add_stack, richer, when
+from Arm64.Decode use addv_8b, adr, arithmetic, bfm, casal, ccmp, cfinv, clz, cmeq_2d, cnt_8b, csel, csinc, dup_2d, extr, fcmp, fcvt, fcvtzs, fmadd, fmov_from_d, fmov_from_s, fmov_to_d, hint, ldaddal, ldrsw_literal, ldur_q, logic, madd, movk, movz, mrs_nzcv, msr_nzcv, msub, rbit, sbfm, scvtf, sdiv, shift_by, single, stur_q, sub_immediate, sum, swpal, ubfm, udiv, umov_d, umulh
+from Arm64.Execute use Machine, execute, holds, next_pc, signed
+from Arm64.Richer use Richer, decode_richer, first, on_registers, on_code, on_memory, on_floats, on_lanes, on_mixes,
+    on_parts, on_float_lanes, by_stack_pointer, on_pairs, on_few, logical_constant, repeated
+from Arm64.RicherRuns use extended, next_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.NeverRun use is_indirect
+from Rattle.macho_image.specs.Guarded use goes, target_of, is_b, is_bl, is_conditional, is_bit_test
+from RattleLemmas.Proofs.Bits.Masks use bit_and_field
+from RattleLemmas.Proofs.Tests use le_of_leb
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, eq_of_test_bit-eq, test_bit, test_bit-div-two-pow, test_bit-mod-two-pow
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from std.Bool use Bool, false, false≢true, not, true, true≢false, ◌&&◌, ◌||◌, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, none-ne-some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+same_some : {A : Type 0} → {x y : A} → some x ≡ some y → x ≡ y
+same_some {x = x} is = ap (λ o. elim o [ none ↦ x | some z ↦ z ]) is
+
+-- ## Booleans and fields
+
+and_left : (a b : Bool) → a && b ≡ true → a ≡ true
+and_left true _ _ = refl
+and_left false _ is = absurd (false≢true is)
+
+and_right : (a b : Bool) → a && b ≡ true → b ≡ true
+and_right true _ is = is
+and_right false _ is = absurd (false≢true is)
+
+andl : {a b : Bool} → a && b ≡ true → a ≡ true
+andl {a = a} {b = b} is = and_left a b is
+
+andr : {a b : Bool} → a && b ≡ true → b ≡ true
+andr {a = a} {b = b} is = and_right a b is
+
+or_true : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+or_true true _ _ = inl refl
+or_true false _ is = inr is
+
+not_true : (a : Bool) → not a ≡ true → a ≡ false
+not_true true is = absurd (false≢true is)
+not_true false _ = refl
+
+either : (b : Bool) → (x y one other : ℕ) → x ≡ one → y ≡ other → (cond b x y ≡ one) ⊎ (cond b x y ≡ other)
+either true _ _ _ _ is _ = inl is
+either false _ _ _ _ _ is = inr is
+
+cond_eq : (a b : Bool) → (p q p' q' : ℕ) → a ≡ b → (b ≡ true → p ≡ p') → (b ≡ false → q ≡ q')
+    → cond a p q ≡ cond b p' q'
+cond_eq a b p q p' q' same holds1 fails1 = subst (λ c. cond c p q ≡ cond b p' q') (sym same) (by b refl)
+  where
+    by : (c : Bool) → b ≡ c → cond b p q ≡ cond b p' q'
+    by true is = subst (λ d. cond d p q ≡ cond d p' q') (sym is) (holds1 is)
+    by false is = subst (λ d. cond d p q ≡ cond d p' q') (sym is) (fails1 is)
+
+-- A window of a window.
+window : (n low count a b : ℕ) → a + b ≤ count → bits_from n low count / 2 ^ a % 2 ^ b ≡ bits_from n (low + a) b
+window n low count a b fits =
+    eq_of_test_bit-eq _ _ λ i.
+      let x = n / 2 ^ low % 2 ^ count in
+      let left : test_bit (x / 2 ^ a % 2 ^ b) i ≡ (ltb i b && (ltb (a + i) count && test_bit n (low + (a + i)))) =
+        test_bit-mod-two-pow b (x / 2 ^ a) i
+          ∙ ap (λ t. ltb i b && t)
+            (test_bit-div-two-pow a x i ∙ test_bit-mod-two-pow count (n / 2 ^ low) (a + i)
+              ∙ ap (λ t. ltb (a + i) count && t) (test_bit-div-two-pow low n (a + i))) in
+      let right : test_bit (n / 2 ^ (low + a) % 2 ^ b) i ≡ (ltb i b && test_bit n ((low + a) + i)) =
+        test_bit-mod-two-pow b (n / 2 ^ (low + a)) i ∙ ap (λ t. ltb i b && t) (test_bit-div-two-pow (low + a) n i) in
+      left ∙ by i (ltb i b) refl ∙ sym right
+  where
+    by : (i : ℕ) → (t : Bool) → ltb i b ≡ t
+        → (ltb i b && (ltb (a + i) count && test_bit n (low + (a + i)))) ≡ (ltb i b && test_bit n ((low + a) + i))
+    by i false is = subst (λ c. (c && (ltb (a + i) count && test_bit n (low + (a + i)))) ≡ (c && test_bit n ((low + a) + i)))
+        (sym is) refl
+    by i true is =
+        let small : i < b = grind_qf is in
+        let inside : ltb (a + i) count ≡ true = grind_qf in
+        let same : low + (a + i) ≡ (low + a) + i = omega in
+        ap (λ c. ltb i b && c) (ap (λ c. c && test_bit n (low + (a + i))) inside ∙ ap (test_bit n) same)
+
+-- ## The top byte of a direct branch, and the tests that ask for another
+
+abbrev classes : List ℕ
+classes = [ 20, 21, 22, 23, 148, 149, 150, 151, 84, 52, 53, 180, 181, 54, 55, 182, 183 ]
+
+abbrev member : (h : ℕ) → List ℕ → Bool
+member _ [] = false
+member h (x ∷ rest) = eqb h x || member h rest
+
+quad : (r : ℕ) → r < 4 → member (20 + r) classes ≡ true
+quad zero _ = refl
+quad (suc zero) _ = refl
+quad (suc (suc zero)) _ = refl
+quad (suc (suc (suc zero))) _ = refl
+quad (suc (suc (suc (suc _)))) small = absurd (omega small)
+
+quad_link : (r : ℕ) → r < 4 → member (148 + r) classes ≡ true
+quad_link zero _ = refl
+quad_link (suc zero) _ = refl
+quad_link (suc (suc zero)) _ = refl
+quad_link (suc (suc (suc zero))) _ = refl
+quad_link (suc (suc (suc (suc _)))) small = absurd (omega small)
+
+at_place : (x y : ℕ) → x ≡ y → member x classes ≡ true → member y classes ≡ true
+at_place x y same is = subst (λ z. member z classes ≡ true) same is
+
+pairs_of : (base : ℕ) → member base classes ≡ true → member (base + 1) classes ≡ true
+    → member (base + 128) classes ≡ true → member (base + 129) classes ≡ true
+    → (h : ℕ) → h < 256 → h / 2 % 64 ≡ base / 2 → base % 2 ≡ 0 → base < 128
+    → member h classes ≡ true
+pairs_of base one two three four h small half even low = by (h % 2) (h / 128) refl refl
+  where
+    by : (i j : ℕ) → h % 2 ≡ i → h / 128 ≡ j → member h classes ≡ true
+    by zero zero a b = at_place base h omega one
+    by (suc zero) zero a b = at_place (base + 1) h omega two
+    by zero (suc zero) a b = at_place (base + 128) h omega three
+    by (suc zero) (suc zero) a b = at_place (base + 129) h omega four
+    by (suc (suc _)) _ a _ = absurd (omega)
+    by _ (suc (suc _)) _ b = absurd (omega)
+
+and_field : (w j k : ℕ) → bit_and w (2 ^ (j + k) - 2 ^ k) ≡ bits_from w k j * 2 ^ k
+and_field w j k = bit_and_field w j k
+
+value_of : (x y : ℕ) → eqb x y ≡ true → x ≡ y
+value_of x y is = (eqb-eq-true_iff x y).0 is
+
+goes_member : (w : ℕ) → goes w ≡ true → member (bits_from w 24 8) classes ≡ true
+goes_member w is = by (or_true _ _ is)
+  where
+    h : ℕ
+    h = bits_from w 24 8
+
+    bit_test : is_bit_test w ≡ true → member h classes ≡ true
+    bit_test is =
+        let field : bits_from w 25 6 * 2 ^ 25 ≡ 0x36000000 =
+          sym (and_field w 6 25) ∙ value_of (bit_and w 0x7E000000) 0x36000000 is in
+        pairs_of 54 refl refl refl refl h omega omega refl omega
+
+    zero_branch : eqb (bit_and w 0x7E000000) 0x34000000 ≡ true → member h classes ≡ true
+    zero_branch is =
+        let field : bits_from w 25 6 * 2 ^ 25 ≡ 0x34000000 =
+          sym (and_field w 6 25) ∙ value_of (bit_and w 0x7E000000) 0x34000000 is in
+        pairs_of 52 refl refl refl refl h omega omega refl omega
+
+    conditional : eqb (bit_and w 0xFF000010) 0x54000000 ≡ true → member h classes ≡ true
+    conditional is =
+        let all : bit_and w 0xFF000010 ≡ 0x54000000 = value_of (bit_and w 0xFF000010) 0x54000000 is in
+        let top : bit_and (w / 2 ^ 24) 255 ≡ 84 =
+          sym (bit_and-div-two-pow 24 w 0xFF000010) ∙ ap (λ x. x / 2 ^ 24) all in
+        let field : bit_and (w / 2 ^ 24) 255 ≡ bits_from (w / 2 ^ 24) 0 8 * 1 = and_field (w / 2 ^ 24) 8 0 in
+        let at : h ≡ 84 = omega in
+        subst (λ x. member x classes ≡ true) (sym at) refl
+
+    plain : (bits_from w 26 6 * 2 ^ 26 ≡ 0x14000000) → member h classes ≡ true
+    plain field = at_place (20 + h % 4) h omega (quad (h % 4) omega)
+
+    linked : (bits_from w 26 6 * 2 ^ 26 ≡ 0x94000000) → member h classes ≡ true
+    linked field = at_place (148 + h % 4) h omega (quad_link (h % 4) omega)
+
+    of_conditional : is_conditional w ≡ true → member h classes ≡ true
+    of_conditional is = by_two (or_true _ _ is)
+      where
+        by_two : (eqb (bit_and w 0xFF000010) 0x54000000 ≡ true) ⊎ (eqb (bit_and w 0x7E000000) 0x34000000 ≡ true)
+            → member h classes ≡ true
+        by_two (inl is) = conditional is
+        by_two (inr is) = zero_branch is
+
+    of_b : is_b w ≡ true → member h classes ≡ true
+    of_b is = plain (sym (and_field w 6 26) ∙ value_of (bit_and w 0xFC000000) 0x14000000 is)
+
+    of_bl : is_bl w ≡ true → member h classes ≡ true
+    of_bl is = linked (sym (and_field w 6 26) ∙ value_of (bit_and w 0xFC000000) 0x94000000 is)
+
+    three : (is_b w || is_bl w || is_conditional w ≡ true) → member h classes ≡ true
+    three is = by_outer (or_true _ _ is)
+      where
+        by_inner : (is_b w ≡ true) ⊎ (is_bl w ≡ true) → member h classes ≡ true
+        by_inner (inl is) = of_b is
+        by_inner (inr is) = of_bl is
+
+        by_outer : (is_b w || is_bl w ≡ true) ⊎ (is_conditional w ≡ true) → member h classes ≡ true
+        by_outer (inl is) = by_inner (or_true _ _ is)
+        by_outer (inr is) = of_conditional is
+
+    by : (is_b w || is_bl w || is_conditional w ≡ true) ⊎ (is_bit_test w ≡ true) → member h classes ≡ true
+    by (inl is) = three is
+    by (inr is) = bit_test is
+
+-- Where a field at `low` of `count` bits overlaps the top byte: its own first bit and the byte's, and how many.
+abbrev from_bit : (low : ℕ) → ℕ
+from_bit low = cond (leb 24 low) low 24
+
+abbrev to_bit : (low count : ℕ) → ℕ
+to_bit low count = cond (leb (low + count) 32) (low + count) 32
+
+abbrev shared : (low count : ℕ) → ℕ
+shared low count = to_bit low count - from_bit low
+
+abbrev agrees : (low count value h : ℕ) → Bool
+agrees low count value h =
+    eqb (value / 2 ^ (from_bit low - low) % 2 ^ shared low count) (h / 2 ^ (from_bit low - 24) % 2 ^ shared low count)
+
+abbrev never : (low count value : ℕ) → List ℕ → Bool
+never _ _ _ [] = true
+never low count value (h ∷ rest) = not (agrees low count value h) && never low count value rest
+
+abbrev inside : (low count : ℕ) → Bool
+inside low count =
+    leb ((from_bit low - low) + shared low count) count && leb ((from_bit low - 24) + shared low count) 8
+      && eqb (low + (from_bit low - low)) (24 + (from_bit low - 24))
+
+abbrev clash : (low count value : ℕ) → Bool
+clash low count value = inside low count && never low count value classes
+
+found : (low count value h : ℕ) → (list : List ℕ) → never low count value list ≡ true → member h list ≡ true
+    → agrees low count value h ≡ false
+found _ _ _ _ [] _ is = absurd (false≢true is)
+found low count value h (x ∷ rest) none_does is =
+    by (eqb h x) refl (λ there. found low count value h rest (andr none_does) there)
+  where
+    by : (b : Bool) → eqb h x ≡ b → (member h rest ≡ true → agrees low count value h ≡ false)
+        → agrees low count value h ≡ false
+    by true same _ =
+        subst (λ y. agrees low count value y ≡ false) (sym (value_of h x same))
+          (not_true _ (andl none_does))
+    by false other further = further (subst (λ b. b || member h rest ≡ true) other is)
+
+pub quiet : (w low count value : ℕ) → eqb (bits_from w low count) value ≡ true → clash low count value ≡ true
+    → goes w ≡ false
+quiet w low count value is apart = by (goes w) refl
+  where
+    by : (b : Bool) → goes w ≡ b → goes w ≡ false
+    by false is_not = is_not
+    by true does =
+        let whole : inside low count ≡ true = andl apart in
+        let fits : (from_bit low - low) + shared low count ≤ count =
+          le_of_leb _ _ (andl (andl whole)) in
+        let fits_top : (from_bit low - 24) + shared low count ≤ 8 = le_of_leb _ _ (andr (andl whole)) in
+        let same : low + (from_bit low - low) ≡ 24 + (from_bit low - 24) = value_of _ _ (andr whole) in
+        let differ : agrees low count value (bits_from w 24 8) ≡ false =
+          found low count value (bits_from w 24 8) classes (andr apart) (goes_member w does) in
+        let as_field : bits_from w low count ≡ value = value_of (bits_from w low count) value is in
+        let equal : value / 2 ^ (from_bit low - low) % 2 ^ shared low count
+              ≡ bits_from w 24 8 / 2 ^ (from_bit low - 24) % 2 ^ shared low count =
+          ap (λ v. v / 2 ^ (from_bit low - low) % 2 ^ shared low count) (sym as_field)
+            ∙ window w low count (from_bit low - low) (shared low count) fits
+            ∙ ap (λ j. bits_from w j (shared low count)) same
+            ∙ sym (window w 24 8 (from_bit low - 24) (shared low count) fits_top) in
+        let agree : agrees low count value (bits_from w 24 8) ≡ true =
+          (eqb-eq-true_iff (value / 2 ^ (from_bit low - low) % 2 ^ shared low count)
+            (bits_from w 24 8 / 2 ^ (from_bit low - 24) % 2 ^ shared low count)).1 equal in
+        absurd (true≢false (sym agree ∙ differ))
+
+quiet_either : (w low count one other : ℕ) → (b : Bool) → eqb (bits_from w low count) (cond b one other) ≡ true
+    → clash low count one ≡ true → clash low count other ≡ true → goes w ≡ false
+quiet_either w low count one _ true is apart _ = quiet w low count one is apart
+quiet_either w low count _ other false is _ apart = quiet w low count other is apart
+
+quiet_word : (w value : ℕ) → eqb w value ≡ true → goes value ≡ false → goes w ≡ false
+quiet_word w value is closed = ap goes (value_of w value is) ∙ closed
+
+quiet_words : (w one other : ℕ) → eqb w one || eqb w other ≡ true → goes one ≡ false → goes other ≡ false
+    → goes w ≡ false
+quiet_words w one other is first_closed second_closed = by (or_true _ _ is)
+  where
+    by : (eqb w one ≡ true) ⊎ (eqb w other ≡ true) → goes w ≡ false
+    by (inl is) = quiet_word w one is first_closed
+    by (inr is) = quiet_word w other is second_closed
+
+-- `PRFM` of a register without an offset.
+quiet_prefetch : (w : ℕ) → eqb w (0xF9800000 + 32 * bits_from w 5 5) ≡ true → goes w ≡ false
+quiet_prefetch w is =
+    let as_word : w ≡ 0xF9800000 + 32 * bits_from w 5 5 = value_of w (0xF9800000 + 32 * bits_from w 5 5) is in
+    let small : bits_from w 5 5 < 32 = omega in
+    let top : bits_from w 24 8 ≡ 249 = omega in
+    quiet w 24 8 249 ((eqb-eq-true_iff (bits_from w 24 8) 249).1 top) refl
+
+-- ## What fits
+
+-- The six direct branches of the model.
+abbrev pub direct : Instr → Bool
+direct (branch _) = true
+direct (branch_if _ _) = true
+direct (branch_nonzero _ _) = true
+direct (richer (Richer.call _)) = true
+direct (richer (Richer.branch_zero _ _ _)) = true
+direct (richer (Richer.branch_bit _ _ _ _)) = true
+direct _ = false
+
+-- The one that writes X30.
+abbrev pub links : Instr → Bool
+links (richer (Richer.call _)) = true
+links _ = false
+
+abbrev pub Fits : (w : ℕ) → Instr → Type 0
+Fits w i = (direct i ≡ goes w) × (links i ≡ is_bl w)
+    × (direct i ≡ true → (s : Registers) → (next_pc i s ≡ target_of w s.pc) ⊎ (next_pc i s ≡ (s.pc + 4) % 2 ^ 64))
+
+abbrev R : (w : ℕ) → Richer → Type 0
+R w x = Fits w (richer x)
+
+not_linked : (w : ℕ) → goes w ≡ false → is_bl w ≡ false
+not_linked w quiet = by (is_bl w) refl
+  where
+    by : (b : Bool) → is_bl w ≡ b → is_bl w ≡ false
+    by false is = is
+    by true is =
+        let does : goes w ≡ true =
+          subst (λ b. is_b w || b || is_conditional w || is_bit_test w ≡ true) (sym is) (under (is_b w)) in
+        absurd (true≢false (sym does ∙ quiet))
+      where
+        under : (a : Bool) → a || true || is_conditional w || is_bit_test w ≡ true
+        under true = refl
+        under false = refl
+
+quietly : (w : ℕ) → {i : Instr} → goes w ≡ false → direct i ≡ false → links i ≡ false → Fits w i
+quietly w quiet not_direct not_link =
+    (not_direct ∙ sym quiet, not_link ∙ sym (not_linked w quiet),
+      λ is. absurd (true≢false (sym is ∙ not_direct)))
+
+-- ## Where a direct branch goes, in the check's words and the model's
+
+sign_of : (x : ℕ) → (half size : ℕ) → x < 2 * half → size ≡ 4 * half → ltb (4 * x) size ≡ ltb x half → ℕ
+sign_of x _ _ _ _ _ = x
+
+same_test : (a b c d : ℕ) → (a < b → c < d) → (c < d → a < b) → ltb a b ≡ ltb c d
+same_test a b c d there back = grind_qf
+
+far26 : (v x : ℕ) → v % 67108864 ≡ x → signed 28 (4 * x) ≡ Rattle.macho_image.specs.Guarded.distance_of v 67108864
+far26 v x is =
+    let small : x < 67108864 = omega in
+    let whole : 4 * x % 2 ^ 28 ≡ 4 * x = omega in
+    cond_eq (ltb (4 * x % 2 ^ 28) (2 ^ 27)) (ltb (v % 67108864) 33554432) (4 * x % 2 ^ 28)
+      (4 * x % 2 ^ 28 + (2 ^ 64 - 2 ^ 28)) (4 * (v % 67108864)) ((2 ^ 64 + 4 * (v % 67108864)) - 4 * 67108864)
+      (same_test (4 * x % 2 ^ 28) (2 ^ 27) (v % 67108864) 33554432 (λ less. omega) (λ less. omega))
+      (λ _. omega) (λ _. omega)
+
+far19 : (v x : ℕ) → v % 524288 ≡ x → signed 21 (4 * x) ≡ Rattle.macho_image.specs.Guarded.distance_of v 524288
+far19 v x is =
+    let small : x < 524288 = omega in
+    let whole : 4 * x % 2 ^ 21 ≡ 4 * x = omega in
+    cond_eq (ltb (4 * x % 2 ^ 21) (2 ^ 20)) (ltb (v % 524288) 262144) (4 * x % 2 ^ 21)
+      (4 * x % 2 ^ 21 + (2 ^ 64 - 2 ^ 21)) (4 * (v % 524288)) ((2 ^ 64 + 4 * (v % 524288)) - 4 * 524288)
+      (same_test (4 * x % 2 ^ 21) (2 ^ 20) (v % 524288) 262144 (λ less. omega) (λ less. omega))
+      (λ _. omega) (λ _. omega)
+
+-- The same for the richer instructions, whose sign is read the other way round.
+turned : (a half add small : ℕ) → (x : ℕ) → a ≡ x
+    → cond (leb half a) (a + add) a ≡ cond (ltb a half) a (x + add)
+turned a half add _ x is = by (ltb a half) refl
+  where
+    by : (b : Bool) → ltb a half ≡ b → cond (leb half a) (a + add) a ≡ cond (ltb a half) a (x + add)
+    by true less =
+        let not_above : leb half a ≡ false = grind_qf less in
+        subst (λ c. cond c (a + add) a ≡ cond (ltb a half) a (x + add)) (sym not_above)
+          (subst (λ c. a ≡ cond c a (x + add)) (sym less) refl)
+    by false more =
+        let above : leb half a ≡ true = grind_qf more in
+        subst (λ c. cond c (a + add) a ≡ cond (ltb a half) a (x + add)) (sym above)
+          (subst (λ c. a + add ≡ cond c a (x + add)) (sym more) (ap (λ y. y + add) is))
+
+far26_signed : (v x : ℕ) → v % 67108864 ≡ x
+    → cond (ltb (4 * x) (2 ^ 27)) (4 * x) (4 * x + (2 ^ 64 - 2 ^ 28))
+      ≡ Rattle.macho_image.specs.Guarded.distance_of v 67108864
+far26_signed v x is =
+    let small : x < 67108864 = omega in
+    cond_eq (ltb (4 * x) (2 ^ 27)) (ltb (v % 67108864) 33554432) (4 * x) (4 * x + (2 ^ 64 - 2 ^ 28))
+      (4 * (v % 67108864)) ((2 ^ 64 + 4 * (v % 67108864)) - 4 * 67108864)
+      (same_test (4 * x) (2 ^ 27) (v % 67108864) 33554432 (λ less. omega) (λ less. omega))
+      (λ _. omega) (λ _. omega)
+
+long26 : (v x : ℕ) → v % 67108864 ≡ x → extended 28 64 (4 * x) ≡ Rattle.macho_image.specs.Guarded.distance_of v 67108864
+long26 v x is =
+    let small : x < 67108864 = omega in
+    cond_eq (leb (2 ^ 27) (4 * x)) (leb (2 ^ 27) (4 * x)) (4 * x + (2 ^ 64 - 2 ^ 28)) (4 * x)
+      (4 * x + (2 ^ 64 - 2 ^ 28)) (4 * x) refl (λ _. refl) (λ _. refl)
+      ∙ turned (4 * x) (2 ^ 27) (2 ^ 64 - 2 ^ 28) 0 (4 * x) refl ∙ far26_signed v x is
+
+long19 : (v x : ℕ) → v % 524288 ≡ x → extended 21 64 (4 * x) ≡ Rattle.macho_image.specs.Guarded.distance_of v 524288
+long19 v x is =
+    let small : x < 524288 = omega in
+    turned (4 * x) (2 ^ 20) (2 ^ 64 - 2 ^ 21) 0 (4 * x) refl
+      ∙ cond_eq (ltb (4 * x) (2 ^ 20)) (ltb (v % 524288) 262144) (4 * x) (4 * x + (2 ^ 64 - 2 ^ 21))
+        (4 * (v % 524288)) ((2 ^ 64 + 4 * (v % 524288)) - 4 * 524288)
+        (same_test (4 * x) (2 ^ 20) (v % 524288) 262144 (λ less. omega) (λ less. omega))
+        (λ _. omega) (λ _. omega)
+
+long14 : (v x : ℕ) → v % 16384 ≡ x → extended 16 64 (4 * x) ≡ Rattle.macho_image.specs.Guarded.distance_of v 16384
+long14 v x is =
+    let small : x < 16384 = omega in
+    turned (4 * x) (2 ^ 15) (2 ^ 64 - 2 ^ 16) 0 (4 * x) refl
+      ∙ cond_eq (ltb (4 * x) (2 ^ 15)) (ltb (v % 16384) 8192) (4 * x) (4 * x + (2 ^ 64 - 2 ^ 16))
+        (4 * (v % 16384)) ((2 ^ 64 + 4 * (v % 16384)) - 4 * 16384)
+        (same_test (4 * x) (2 ^ 15) (v % 16384) 8192 (λ less. omega) (λ less. omega))
+        (λ _. omega) (λ _. omega)
+
+-- ## The check's class from the field that the decoder asked for
+
+b_is : (w : ℕ) → bits_from w 26 6 ≡ 5 → is_b w ≡ true
+b_is w field = ap (λ x. eqb x 0x14000000) (and_field w 6 26 ∙ ap (λ y. y * 2 ^ 26) field)
+
+bl_is : (w : ℕ) → bits_from w 26 6 ≡ 37 → is_bl w ≡ true
+bl_is w field = ap (λ x. eqb x 0x94000000) (and_field w 6 26 ∙ ap (λ y. y * 2 ^ 26) field)
+
+b_isn't : (w : ℕ) → ¬ (bits_from w 26 6 ≡ 5) → is_b w ≡ false
+b_isn't w other = by (is_b w) refl
+  where
+    by : (b : Bool) → is_b w ≡ b → is_b w ≡ false
+    by false is = is
+    by true is =
+        let field : bits_from w 26 6 * 2 ^ 26 ≡ 0x14000000 =
+          sym (and_field w 6 26) ∙ value_of (bit_and w 0xFC000000) 0x14000000 is in
+        absurd (other (omega))
+
+bl_isn't : (w : ℕ) → ¬ (bits_from w 26 6 ≡ 37) → is_bl w ≡ false
+bl_isn't w other = by (is_bl w) refl
+  where
+    by : (b : Bool) → is_bl w ≡ b → is_bl w ≡ false
+    by false is = is
+    by true is =
+        let field : bits_from w 26 6 * 2 ^ 26 ≡ 0x94000000 =
+          sym (and_field w 6 26) ∙ value_of (bit_and w 0xFC000000) 0x94000000 is in
+        absurd (other (omega))
+
+zero_is : (w : ℕ) → bits_from w 25 6 ≡ 26 → is_conditional w ≡ true
+zero_is w field =
+    let second : eqb (bit_and w 0x7E000000) 0x34000000 ≡ true =
+      ap (λ x. eqb x 0x34000000) (and_field w 6 25 ∙ ap (λ y. y * 2 ^ 25) field) in
+    subst (λ b. eqb (bit_and w 0xFF000010) 0x54000000 || b ≡ true) (sym second) (any (eqb (bit_and w 0xFF000010) 0x54000000))
+  where
+    any : (a : Bool) → a || true ≡ true
+    any true = refl
+    any false = refl
+
+condition_is : (w : ℕ) → bits_from w 24 8 ≡ 84 → bits_from w 4 1 ≡ 0 → is_conditional w ≡ true
+condition_is w top bit4 =
+    let x = bit_and w 0xFF000010 in
+    let high : x / 2 ^ 24 ≡ 84 =
+      bit_and-div-two-pow 24 w 0xFF000010 ∙ and_field (w / 2 ^ 24) 8 0 ∙ omega in
+    let low : x % 2 ^ 24 ≡ 0 =
+      bit_and-mod-two-pow 24 w 0xFF000010 ∙ and_field (w % 2 ^ 24) 1 4 ∙ omega in
+    let whole : x ≡ 0x54000000 = omega in
+    ap (λ y. eqb y 0x54000000 || eqb (bit_and w 0x7E000000) 0x34000000) whole
+
+not_conditional : (w : ℕ) → bits_from w 25 6 ≡ 27 → is_conditional w ≡ false
+not_conditional w field = by (is_conditional w) refl
+  where
+    by : (b : Bool) → is_conditional w ≡ b → is_conditional w ≡ false
+    by false is = is
+    by true is = absurd (two (or_true _ _ is))
+      where
+        two : (eqb (bit_and w 0xFF000010) 0x54000000 ≡ true) ⊎ (eqb (bit_and w 0x7E000000) 0x34000000 ≡ true) → ⊥
+        two (inl is) =
+            let all : bit_and w 0xFF000010 ≡ 0x54000000 = value_of (bit_and w 0xFF000010) 0x54000000 is in
+            let top : bit_and (w / 2 ^ 24) 255 ≡ 84 =
+              sym (bit_and-div-two-pow 24 w 0xFF000010) ∙ ap (λ x. x / 2 ^ 24) all in
+            let byte : bit_and (w / 2 ^ 24) 255 ≡ bits_from (w / 2 ^ 24) 0 8 * 1 = and_field (w / 2 ^ 24) 8 0 in
+            omega
+        two (inr is) =
+            let other : bits_from w 25 6 * 2 ^ 25 ≡ 0x34000000 =
+              sym (and_field w 6 25) ∙ value_of (bit_and w 0x7E000000) 0x34000000 is in
+            omega
+
+test_is : (w : ℕ) → bits_from w 25 6 ≡ 27 → is_bit_test w ≡ true
+test_is w field = ap (λ x. eqb x 0x36000000) (and_field w 6 25 ∙ ap (λ y. y * 2 ^ 25) field)
+
+goes_by : (w : ℕ) → (is_b w ≡ true) ⊎ ((is_bl w ≡ true) ⊎ ((is_conditional w ≡ true) ⊎ (is_bit_test w ≡ true)))
+    → goes w ≡ true
+goes_by w which = by (is_b w) (is_bl w) (is_conditional w) (is_bit_test w) which
+  where
+    by : (a b c d : Bool) → (a ≡ true) ⊎ ((b ≡ true) ⊎ ((c ≡ true) ⊎ (d ≡ true))) → a || b || c || d ≡ true
+    by true _ _ _ _ = refl
+    by false true _ _ _ = refl
+    by false false true _ _ = refl
+    by false false false true _ = refl
+    by false false false false (inl is) = absurd (false≢true is)
+    by false false false false (inr (inl is)) = absurd (false≢true is)
+    by false false false false (inr (inr (inl is))) = absurd (false≢true is)
+    by false false false false (inr (inr (inr is))) = absurd (false≢true is)
+
+-- `target_of` in each of its three cases.
+wide_target : (w at : ℕ) → is_b w || is_bl w ≡ true
+    → target_of w at ≡ (at + Rattle.macho_image.specs.Guarded.distance_of w 67108864) % 2 ^ 64
+wide_target w at is =
+    subst (λ b. cond b
+        (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of w 67108864))
+        (cond (is_conditional w)
+          (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288))
+          (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)))
+      ≡ (at + Rattle.macho_image.specs.Guarded.distance_of w 67108864) % 2 ^ 64) (sym is) refl
+
+near_target : (w at : ℕ) → is_b w ≡ false → is_bl w ≡ false → (conditional : Bool) → is_conditional w ≡ conditional
+    → target_of w at
+      ≡ (at + cond conditional (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288)
+          (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)) % 2 ^ 64
+near_target w at not_b not_bl conditional is =
+    subst (λ b. cond (b || is_bl w)
+        (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of w 67108864))
+        (cond (is_conditional w)
+          (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288))
+          (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)))
+      ≡ (at + cond conditional (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288)
+          (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)) % 2 ^ 64) (sym not_b)
+      (subst (λ b. cond b
+          (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of w 67108864))
+          (cond (is_conditional w)
+            (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288))
+            (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)))
+        ≡ (at + cond conditional (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288)
+            (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)) % 2 ^ 64) (sym not_bl)
+        (subst (λ b. cond b
+            (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288))
+            (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384))
+          ≡ (at + cond conditional (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288)
+              (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)) % 2 ^ 64) (sym is) (same conditional)))
+  where
+    same : (c : Bool)
+        → cond c (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288))
+            (Rattle.macho_image.specs.Guarded.plus at (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384))
+          ≡ (at + cond c (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 524288)
+              (Rattle.macho_image.specs.Guarded.distance_of (w / 32) 16384)) % 2 ^ 64
+    same true = refl
+    same false = refl
+
+-- ## The six direct branches
+
+branch_fits : (w : ℕ) → eqb (bits_from w 26 6) 0b000101 ≡ true → Fits w (branch (bits_from w 0 26))
+branch_fits w is =
+    let field : bits_from w 26 6 ≡ 5 = value_of (bits_from w 26 6) 5 is in
+    let b : is_b w ≡ true = b_is w field in
+    let not_bl : is_bl w ≡ false = bl_isn't w (λ other. omega) in
+    (sym (goes_by w (inl b)), sym not_bl,
+      λ _ s. inl (ap (λ d. (s.pc + d) % 2 ^ 64) (far26 w (bits_from w 0 26) omega)
+        ∙ sym (wide_target w s.pc (subst (λ c. c || is_bl w ≡ true) (sym b) refl))))
+
+call_fits : (w : ℕ) → eqb (bits_from w 26 6) 0b100101 ≡ true → Fits w (richer (Richer.call (bits_from w 0 26)))
+call_fits w is =
+    let field : bits_from w 26 6 ≡ 37 = value_of (bits_from w 26 6) 37 is in
+    let bl : is_bl w ≡ true = bl_is w field in
+    let either_is : is_b w || is_bl w ≡ true = subst (λ c. is_b w || c ≡ true) (sym bl) (any (is_b w)) in
+    (sym (goes_by w (inr (inl bl))), sym bl,
+      λ _ s. inl (ap (λ d. (s.pc + d) % 2 ^ 64) (long26 w (bits_from w 0 26) omega) ∙ sym (wide_target w s.pc either_is)))
+  where
+    any : (a : Bool) → a || true ≡ true
+    any true = refl
+    any false = refl
+
+if_fits : (w : ℕ) → eqb (bits_from w 24 8) 0b01010100 && eqb (bits_from w 4 1) 0 ≡ true
+    → Fits w (branch_if (bits_from w 0 4) (bits_from w 5 19))
+if_fits w is =
+    let top : bits_from w 24 8 ≡ 84 = value_of (bits_from w 24 8) 84 (andl is) in
+    let bit4 : bits_from w 4 1 ≡ 0 = value_of (bits_from w 4 1) 0 (andr is) in
+    let conditional : is_conditional w ≡ true = condition_is w top bit4 in
+    let not_b : is_b w ≡ false = b_isn't w (λ other. omega) in
+    let not_bl : is_bl w ≡ false = bl_isn't w (λ other. omega) in
+    (sym (goes_by w (inr (inr (inl conditional)))), sym not_bl,
+      λ _ s. either (holds (bits_from w 0 4) s) _ _ _ _
+        (ap (λ d. (s.pc + d) % 2 ^ 64) (far19 (w / 32) (bits_from w 5 19) omega)
+          ∙ sym (near_target w s.pc not_b not_bl true conditional)) refl)
+
+nonzero_fits : (w : ℕ) → eqb (bits_from w 24 8) 0b10110101 ≡ true
+    → Fits w (branch_nonzero (bits_from w 0 5) (bits_from w 5 19))
+nonzero_fits w is =
+    let top : bits_from w 24 8 ≡ 181 = value_of (bits_from w 24 8) 181 is in
+    let conditional : is_conditional w ≡ true = zero_is w omega in
+    let not_b : is_b w ≡ false = b_isn't w (λ other. omega) in
+    let not_bl : is_bl w ≡ false = bl_isn't w (λ other. omega) in
+    (sym (goes_by w (inr (inr (inl conditional)))), sym not_bl,
+      λ _ s. swap (either (eqb (Arm64.State.reg s (bits_from w 0 5)) 0) _ _ _ _ refl
+        (ap (λ d. (s.pc + d) % 2 ^ 64) (far19 (w / 32) (bits_from w 5 19) omega)
+          ∙ sym (near_target w s.pc not_b not_bl true conditional))))
+  where
+    swap : {A B : Type 0} → A ⊎ B → B ⊎ A
+    swap (inl a) = inr a
+    swap (inr b) = inl b
+
+zero_fits : (w : ℕ) → eqb (bits_from w 24 7) 0b0110100 ≡ true
+    → Fits w (richer (Richer.branch_zero (eqb (bits_from w 31 1) 1) (bits_from w 5 19) (bits_from w 0 5)))
+zero_fits w is =
+    let top : bits_from w 24 7 ≡ 52 = value_of (bits_from w 24 7) 52 is in
+    let conditional : is_conditional w ≡ true = zero_is w omega in
+    let not_b : is_b w ≡ false = b_isn't w (λ other. omega) in
+    let not_bl : is_bl w ≡ false = bl_isn't w (λ other. omega) in
+    (sym (goes_by w (inr (inr (inl conditional)))), sym not_bl,
+      λ _ s. either (eqb (Arm64.RicherRuns.low (eqb (bits_from w 31 1) 1) s (bits_from w 0 5)) 0) _ _ _ _
+        (ap (λ d. (s.pc + d) % 2 ^ 64) (long19 (w / 32) (bits_from w 5 19) omega)
+          ∙ sym (near_target w s.pc not_b not_bl true conditional)) refl)
+
+bit_fits : (w : ℕ) → eqb (bits_from w 25 6) 0b011011 ≡ true
+    → Fits w (richer (Richer.branch_bit (eqb (bits_from w 24 1) 1) (bits_from w 31 1 * 32 + bits_from w 19 5)
+        (bits_from w 5 14) (bits_from w 0 5)))
+bit_fits w is =
+    let field : bits_from w 25 6 ≡ 27 = value_of (bits_from w 25 6) 27 is in
+    let test : is_bit_test w ≡ true = test_is w field in
+    let not_b : is_b w ≡ false = b_isn't w (λ other. omega) in
+    let not_bl : is_bl w ≡ false = bl_isn't w (λ other. omega) in
+    let none_of : is_conditional w ≡ false = not_conditional w field in
+    (sym (goes_by w (inr (inr (inr test)))), sym not_bl,
+      λ _ s. either _ _ _ _ _
+        (ap (λ d. (s.pc + d) % 2 ^ 64) (long14 (w / 32) (bits_from w 5 14) omega)
+          ∙ sym (near_target w s.pc not_b not_bl false none_of)) refl)
+
+abbrev bit_of : (w place : ℕ) → Bool
+bit_of w place = eqb (bits_from w place 1) 1
+
+-- ## The shape of the decoder
+
+w_step : (P : Instr → Type 0) → {test : Bool} → {it : Instr} → {other : Option Instr} → {i : Instr}
+    → when test it other ≡ some i → (test ≡ true → P it) → (other ≡ some i → P i) → P i
+w_step P {test = true} is y1 _ = subst P (same_some is) (y1 refl)
+w_step P {test = false} is _ n1 = n1 is
+
+cond_inv : {P : Type 0} → {test : Bool} → {one other : Option Instr} → {i : Instr}
+    → cond test one other ≡ some i → (test ≡ true → one ≡ some i → P) → (other ≡ some i → P) → P
+cond_inv {test = true} is y1 _ = y1 refl is
+cond_inv {test = false} is _ n1 = n1 is
+
+abbrev pub Sound : (P : Richer → Type 0) → Option Richer → Type 0
+Sound P o = (x : Richer) → o ≡ some x → P x
+
+abbrev pub AllSound : (P : Richer → Type 0) → List (Option Richer) → Type 0
+AllSound P [] = Unit
+AllSound P (o ∷ rest) = Sound P o × AllSound P rest
+
+s_first : (P : Richer → Type 0) → (list : List (Option Richer)) → AllSound P list → Sound P (first list)
+s_first P [] _ x is = absurd (none-ne-some _ is)
+s_first P (none ∷ rest) all x is = s_first P rest all.1 x is
+s_first P (some it ∷ rest) all x is = all.0 x is
+
+hit : (P : Richer → Type 0) → {test : Bool} → {it x : Richer} → cond test (some it) none ≡ some x
+    → (test ≡ true → P it) → P x
+hit P {test = true} is y1 = subst P (same_some is) (y1 refl)
+hit P {test = false} is _ = absurd (none-ne-some _ is)
+
+skip : (w : ℕ) → {test : Bool} → {it x : Richer} → cond test (some it) none ≡ some x
+    → (test ≡ true → goes w ≡ false) → direct (richer it) ≡ false → links (richer it) ≡ false → Fits w (richer x)
+skip w is closed not_direct not_link =
+    hit (R w) is (λ t. quietly w {i = richer _} (closed t) not_direct not_link)
+
+hit_cond : {P : Type 0} → {test : Bool} → {o : Option Richer} → {x : Richer} → cond test o none ≡ some x
+    → (test ≡ true → o ≡ some x → P) → P
+hit_cond {test = true} is y1 = y1 refl is
+hit_cond {test = false} is _ = absurd (none-ne-some _ is)
+
+s_opt : (P : Richer → Type 0) → {A : Type 0} → {m : Option A} → {make : A → Richer} → {x : Richer}
+    → elim m [
+        | none ↦ none
+        | some a ↦ some (make a)
+      ] ≡ some x
+    → ((a : A) → P (make a)) → P x
+s_opt P {m = none} is _ = absurd (none-ne-some _ is)
+s_opt P {m = some a} is all = subst P (same_some is) (all a)
+
+opt_skip : (w : ℕ) → {A : Type 0} → {m : Option A} → {make : A → Richer} → {x : Richer}
+    → elim m [
+        | none ↦ none
+        | some a ↦ some (make a)
+      ] ≡ some x
+    → goes w ≡ false → ((a : A) → direct (richer (make a)) ≡ false) → ((a : A) → links (richer (make a)) ≡ false)
+    → Fits w (richer x)
+opt_skip w is closed not_direct not_link =
+    s_opt (R w) is (λ a. quietly w {i = richer _} closed (not_direct a) (not_link a))
+
+step_skip : (w : ℕ) → {test : Bool} → {it : Instr} → {other : Option Instr} → {i : Instr}
+    → when test it other ≡ some i → (test ≡ true → goes w ≡ false) → direct it ≡ false → links it ≡ false
+    → (other ≡ some i → Fits w i) → Fits w i
+step_skip w is closed not_direct not_link rest =
+    w_step (Fits w) is (λ t. quietly w {i = _} (closed t) not_direct not_link) rest
+
+indexed_inv : (P : Instr → Type 0) → (w : ℕ) → (make : Arm64.Decode.Size → Arm64.Decode.Index → (t n imm9 : ℕ) → Instr)
+    → ((size : Arm64.Decode.Size) → (index : Arm64.Decode.Index) → (t n imm9 : ℕ) → P (make size index t n imm9))
+    → (i : Instr) → indexed w make ≡ some i → P i
+indexed_inv P w make all i is =
+    let it = λ (index : Arm64.Decode.Index).
+      make (Arm64.Decode.size_of (bits_from w 30 2)) index (bits_from w 0 5) (bits_from w 5 5) (bits_from w 12 9) in
+    let third = when (eqb (bits_from w 10 2) 3) (it Arm64.Decode.Index.pre) none in
+    let second = when (eqb (bits_from w 10 2) 1) (it Arm64.Decode.Index.post) third in
+    w_step P {test = eqb (bits_from w 10 2) 0} {it = it Arm64.Decode.Index.unscaled} {other = second} is
+      (λ _. all _ _ _ _ _)
+      (λ is. w_step P {test = eqb (bits_from w 10 2) 1} {it = it Arm64.Decode.Index.post} {other = third} is
+        (λ _. all _ _ _ _ _)
+        (λ is. w_step P {test = eqb (bits_from w 10 2) 3} {it = it Arm64.Decode.Index.pre} {other = none} is
+          (λ _. all _ _ _ _ _) (λ is. absurd (none-ne-some _ is))))
+
+richer_fits : (w : ℕ) → (it : Richer) → decode_richer w ≡ some it → Fits w (richer it)
+unfolding Arm64.Richer.decode_richer logical_constant repeated
+richer_fits w it is =
+    s_first (R w) [ first (Arm64.Richer.on_registers w), Arm64.Richer.by_constant w, first (Arm64.Richer.on_code w), first (Arm64.Richer.on_memory w), first (Arm64.Richer.on_floats w), first (Arm64.Richer.on_lanes w), first (Arm64.Richer.on_mixes w), first (Arm64.Richer.on_parts w), first (Arm64.Richer.on_float_lanes w), first (Arm64.Richer.by_stack_pointer w), first (Arm64.Richer.on_pairs w), first (Arm64.Richer.on_few w) ]
+    (s_first (R w) (Arm64.Richer.on_registers w) (λ x is. skip w is (λ t. (quiet w 24 5 0xA (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xB (andl (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 8 0x59 (andl (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x22 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 8 0xD0 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x25 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x26 (andl (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 8 0x27 (andl (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 10 0xD6 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 10 0xD6 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 10 0xD8 t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x4D9 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x4DD (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x4DA (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x4DE (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 12 19 0x5AC00 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet_either w 10 21 0x16B003 0x16B002 (bit_of w 31) t refl refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 21 0x16B004 t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 8 0xD4 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 10 0x3D2 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x5D0 (andl (andl t)) refl)) refl refl,
+      record {}))))))))))))))))))))),
+      (λ x is. hit_cond is (λ t found. opt_skip w found (quiet w 23 6 0x24 (andl t) refl) (λ _. refl) (λ _. refl)),
+      (s_first (R w) (Arm64.Richer.on_code w) (λ x is. skip w is (λ t. (quiet w 24 5 0x10 (andl t) refl)) refl refl,
+      (λ x is. hit (R w) is (λ t. call_fits w t),
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x358FC0 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x3597C0 (andl t) refl)) refl refl,
+      (λ x is. hit (R w) is (λ t. zero_fits w t),
+      record {}))))),
+      (s_first (R w) (Arm64.Richer.on_memory w) (λ x is. hit_cond is (λ t found. opt_skip w found (quiet w 25 5 0x1C (andl (andl t)) refl) (λ _. refl) (λ _. refl)),
+      (λ x is. hit_cond is (λ t found. opt_skip w found (quiet w 25 5 0x1E (andl t) refl) (λ _. refl) (λ _. refl)),
+      (λ x is. skip w is (λ t. (quiet w 10 20 0x237FF t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 20 0x227FF t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet_prefetch w t)) refl refl,
+      record {}))))),
+      (s_first (R w) (Arm64.Richer.on_floats w) (λ x is. skip w is (λ t. (quiet w 23 9 0x3C (andl (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 8 0x3C (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 8 0x3C (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x789C0 t refl)) refl refl,
+      record {})))),
+      (s_first (R w) (Arm64.Richer.on_lanes w) (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x275 (andl t) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      record {}))))))))))))))))))))))),
+      (s_first (R w) (Arm64.Richer.on_mixes w) (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 8 0x4E (andl (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x370 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x1B8816 t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x13A802 t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x139C6E t refl)) refl refl,
+      record {})))))))))))))))))))),
+      (s_first (R w) (Arm64.Richer.on_parts w) (λ x is. skip w is (λ t. (quiet w 23 6 0x1E (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x1E (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x1E (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x1E (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 23 6 0x1E (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x270 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x138203 t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 11 0x370 (andl (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x3808F t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 19 11 0x1E0 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 19 11 0x1E0 (andl (andl t)) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 19 11 0x1E0 (andl (andl t)) refl)) refl refl,
+      record {})))))))))))),
+      (s_first (R w) (Arm64.Richer.on_float_lanes w) (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl (andl t))))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 24 5 0xE (andr (andl (andl (andl t)))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x3985E t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 10 22 0x3985A t refl)) refl refl,
+      record {}))))))))))))))))),
+      (s_first (R w) (Arm64.Richer.by_stack_pointer w) (λ x is. skip w is (λ t. (quiet w 23 6 0x22 (andr (andl (andl t))) refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 21 8 0x59 (andr (andl t)) refl)) refl refl,
+      record {})),
+      (s_first (R w) (Arm64.Richer.on_pairs w) (λ x is. hit_cond is (λ t found. opt_skip w found (quiet w 25 7 0x54 t refl) (λ _. refl) (λ _. refl)),
+      (λ x is. hit_cond is (λ t found. opt_skip w found (quiet w 25 7 0x56 t refl) (λ _. refl) (λ _. refl)),
+      record {})),
+      (s_first (R w) (Arm64.Richer.on_few w) (λ x is. skip w is (λ t. (quiet_words w 0xD5033BBF 0xD5033FDF t refl refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet_word w 0xD50339BF t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet_word w 0xD500405F t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 5 27 0x3780720 t refl)) refl refl,
+      (λ x is. skip w is (λ t. (quiet w 19 13 0xDE0 (andl t) refl)) refl refl,
+      (λ x is. hit (R w) is (λ t. bit_fits w t),
+      (λ x is. skip w is (λ t. (quiet w 23 9 0xBC (andl (andl t)) refl)) refl refl,
+      record {}))))))),
+      record {})))))))))))) it is
+
+last_fits : (w : ℕ) → (j : Instr)
+    → elim (decode_richer w) [
+        | some it ↦ some (richer it)
+        | none ↦
+            when (eqb (bits_from w 22 10) 0b1001000100 && (eqb (bits_from w 0 5) 31 || eqb (bits_from w 5 5) 31))
+              (add_stack (bits_from w 0 5) (bits_from w 5 5) (bits_from w 10 12)) none
+      ] ≡ some j
+    → Fits w j
+last_fits w j is = by (decode_richer w) refl is
+  where
+    by : (o : Option Richer) → decode_richer w ≡ o
+        → elim o [
+            | some it ↦ some (richer it)
+            | none ↦
+                when (eqb (bits_from w 22 10) 0b1001000100 && (eqb (bits_from w 0 5) 31 || eqb (bits_from w 5 5) 31))
+                  (add_stack (bits_from w 0 5) (bits_from w 5 5) (bits_from w 10 12)) none
+          ] ≡ some j
+        → Fits w j
+    by (some it) found is = subst (Fits w) (same_some is) (richer_fits w it found)
+    by none _ is =
+        step_skip w is (λ t. (quiet w 22 10 0x244 (andl t) refl)) refl refl (λ none_is. absurd (none-ne-some _ none_is))
+
+more_fits : (w : ℕ) → (i : Instr) → decode_more w ≡ some i → Fits w i
+unfolding Arm64.Decode.decode_more
+more_fits w i is =
+    (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1F (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x1E (andl (andl (andl (andl t)))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x9E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x9E (andl (andl (andl t))) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x79890 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x788B0 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 5 27 0x6A9DA10 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 5 27 0x6A8DA10 t refl)) refl refl
+      (λ is. (w_step (Fits w) is (λ t. nonzero_fits w t)
+      (λ is. (step_skip w is (λ t. (quiet w 22 10 0x344 (andl (andl t)) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x7D2 (andl (andl t)) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x38816 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x38C6E t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 9 0x1C7 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 9 0x1C7 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 9 0x47 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x5D0 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x7D0 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D8 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4DE (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D4 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x49E t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x36B004 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x36B000 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 16 16 0xB340 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet_words w 0xD503201F 0xD503203F t refl refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x1E6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x1E4 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x377 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x138201 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x13820F t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x13860F t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x2799C0 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x279980 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x78980 t refl)) refl refl
+      (λ is. last_fits w i is))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+pub decoded_fits : (w : ℕ) → (i : Instr) → decode w ≡ some i → Fits w i
+unfolding Arm64.Decode.decode
+decoded_fits w i is =
+    (step_skip w is (λ t. (quiet w 21 11 0x450 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x550 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x650 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x750 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x458 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x558 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x658 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x758 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D6 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D8 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 21 11 0x4D4 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 23 9 0x1A5 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 23 9 0x1E5 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 16 16 0xD340 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 16 16 0x9340 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 8 0x98 t refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet w 24 5 0x10 (andl t) refl)) refl refl
+      (λ is. (w_step (Fits w) is (λ t. branch_fits w t)
+      (λ is. (w_step (Fits w) is (λ t. if_fits w t)
+      (λ is. (step_skip w is (λ t. (quiet w 10 22 0x3587C0 (andl t) refl)) refl refl
+      (λ is. (step_skip w is (λ t. (quiet_word w 0xD500401F t refl)) refl refl
+      (λ is. (cond_inv is
+      (λ t found. indexed_inv (Fits w) w ldr (λ size index x n imm9. quietly w {i = ldr size index x n imm9} (quiet w 21 9 0x1C2 t refl) refl refl) i found)
+      (λ is. cond_inv is
+        (λ t found. indexed_inv (Fits w) w str (λ size index x n imm9. quietly w {i = str size index x n imm9} (quiet w 21 9 0x1C0 t refl) refl refl) i found)
+        (λ is. more_fits w i is)))))))))))))))))))))))))))))))))))))))))))))))))
+
+goes_on_richer : (it : Richer) → direct (richer it) ≡ false → (s : Registers)
+    → (is_indirect (richer it) ≡ true) ⊎ (next_richer it s ≡ (s.pc + 4) % 2 ^ 64)
+goes_on_richer (Richer.bitwise _ _ _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.bitwise_constant _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.sum _ _ _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.sum_of_half _ _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.sum_constant _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.sum_carry _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.move_wide _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.field _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.extract _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.shift_by _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.product _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.long_product _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.high_product _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.quotient _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.turn _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.select _ _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.compare_constant _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.set_flags _ _ _) _ s = inr refl
+goes_on_richer (Richer.page_address _ _) _ s = inr refl
+goes_on_richer (Richer.call _) is s = absurd (true≢false is)
+goes_on_richer (Richer.call_register n) _ s = inl refl
+goes_on_richer (Richer.return n) _ s = inl refl
+goes_on_richer (Richer.branch_zero wide imm19 t) is s = absurd (true≢false is)
+goes_on_richer (Richer.branch_bit is_set place imm14 t) is s = absurd (true≢false is)
+goes_on_richer Richer.prefetch _ s = inr refl
+goes_on_richer (Richer.moves _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.moves_vector _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.load_acquire _ _ _) _ s = inr refl
+goes_on_richer (Richer.store_release _ _ _) _ s = inr refl
+goes_on_richer (Richer.compare_floats_if _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.float_of_int _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.int_of_float _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.float_of_word _ _) _ s = inr refl
+goes_on_richer (Richer.lanewise _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.add_pairs _ _ _) _ s = inr refl
+goes_on_richer (Richer.shuffle_table _ _ _) _ s = inr refl
+goes_on_richer (Richer.add_long_pairs _ _ _) _ s = inr refl
+goes_on_richer (Richer.shuffle _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.whole _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.whole_not _ _) _ s = inr refl
+goes_on_richer (Richer.alone _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.reverse_words _ _) _ s = inr refl
+goes_on_richer (Richer.cut _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.long _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.grow _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.shift_left _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.shift_right _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.shift_right_signed _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.repeat _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.repeat_word _ _) _ s = inr refl
+goes_on_richer (Richer.put_lane _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.take_half _ _) _ s = inr refl
+goes_on_richer (Richer.join_at _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.fill _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.sum_halves _ _) _ s = inr refl
+goes_on_richer (Richer.floats _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.fused_floats _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.float_alone _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.widen_floats _ _) _ s = inr refl
+goes_on_richer (Richer.narrow_floats _ _) _ s = inr refl
+goes_on_richer (Richer.sum_constant_at _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.sum_extended _ _ _ _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.pair _ _ _ _) _ s = inr refl
+goes_on_richer (Richer.pair_vector _ _ _ _) _ s = inr refl
+goes_on_richer Richer.barrier _ s = inr refl
+goes_on_richer Richer.flags_of_floats _ s = inr refl
+goes_on_richer (Richer.equal_floats _ _ _ _) _ s = inr refl
+
+goes_on : (i : Instr) → direct i ≡ false → (s : Registers)
+    → (is_indirect i ≡ true) ⊎ (next_pc i s ≡ (s.pc + 4) % 2 ^ 64)
+goes_on (logic _ _ _ _) _ s = inr refl
+goes_on (sum _ _ _ _) _ s = inr refl
+goes_on (shift_by _ _ _ _) _ s = inr refl
+goes_on (madd _ _ _ _) _ s = inr refl
+goes_on (msub _ _ _ _) _ s = inr refl
+goes_on (umulh _ _ _) _ s = inr refl
+goes_on (sdiv _ _ _) _ s = inr refl
+goes_on (udiv _ _ _) _ s = inr refl
+goes_on (csel _ _ _ _) _ s = inr refl
+goes_on (csinc _ _ _ _) _ s = inr refl
+goes_on (clz _ _) _ s = inr refl
+goes_on (rbit _ _) _ s = inr refl
+goes_on (extr _ _ _ _) _ s = inr refl
+goes_on (movz _ _ _) _ s = inr refl
+goes_on (movk _ _ _) _ s = inr refl
+goes_on (ubfm _ _ _) _ s = inr refl
+goes_on (sbfm _ _ _) _ s = inr refl
+goes_on (bfm _ _ _) _ s = inr refl
+goes_on (ldr _ _ _ _ _) _ s = inr refl
+goes_on (str _ _ _ _ _) _ s = inr refl
+goes_on (ldrsw_literal _ _) _ s = inr refl
+goes_on (adr _ _) _ s = inr refl
+goes_on (branch _) is s = absurd (true≢false is)
+goes_on (branch_if condition imm19) is s = absurd (true≢false is)
+goes_on (br n) _ s = inl refl
+goes_on (branch_nonzero t imm19) is s = absurd (true≢false is)
+goes_on (sub_immediate _ _ _) _ s = inr refl
+goes_on (ccmp _ _ _ _) _ s = inr refl
+goes_on cfinv _ s = inr refl
+goes_on (swpal _ _ _ _) _ s = inr refl
+goes_on (ldaddal _ _ _ _) _ s = inr refl
+goes_on (casal _ _ _ _) _ s = inr refl
+goes_on hint _ s = inr refl
+goes_on (ldur_q _ _ _) _ s = inr refl
+goes_on (stur_q _ _ _) _ s = inr refl
+goes_on (cmeq_2d _ _ _) _ s = inr refl
+goes_on (dup_2d _ _) _ s = inr refl
+goes_on (umov_d _ _ _) _ s = inr refl
+goes_on (cnt_8b _ _) _ s = inr refl
+goes_on (addv_8b _ _) _ s = inr refl
+goes_on (arithmetic _ _ _ _ _) _ s = inr refl
+goes_on (single _ _ _ _) _ s = inr refl
+goes_on (fmadd _ _ _ _ _) _ s = inr refl
+goes_on (fcmp _ _ _) _ s = inr refl
+goes_on (scvtf _ _ _) _ s = inr refl
+goes_on (fcvtzs _ _ _) _ s = inr refl
+goes_on (fcvt _ _ _) _ s = inr refl
+goes_on (mrs_nzcv _) _ s = inr refl
+goes_on (msr_nzcv _) _ s = inr refl
+goes_on (fmov_to_d _ _) _ s = inr refl
+goes_on (fmov_from_d _ _) _ s = inr refl
+goes_on (fmov_from_s _ _) _ s = inr refl
+goes_on (add_stack _ _ _) _ s = inr refl
+goes_on (richer it) is s = goes_on_richer it is s
+
+-- ## What a step does with the word
+
+-- A word that the check doesn't call a direct branch never sets pc from itself. (Where it isn't decoded nothing runs.)
+pub step_elsewhere : (w : ℕ) → (i : Instr) → decode w ≡ some i → goes w ≡ false → (s : Registers)
+    → (is_indirect i ≡ true) ⊎ (next_pc i s ≡ (s.pc + 4) % 2 ^ 64)
+step_elsewhere w i is closed s = goes_on i ((decoded_fits w i is).0 ∙ closed) s
+
+-- One that it calls a direct branch goes to the check's target or on, and only `BL` writes X30, with pc+4.
+pub step_direct : (w : ℕ) → (i : Instr) → decode w ≡ some i → goes w ≡ true → (now : Machine)
+    → ((execute i now).registers.pc ≡ target_of w now.registers.pc)
+        ⊎ ((execute i now).registers.pc ≡ (now.registers.pc + 4) % 2 ^ 64)
+step_direct w i is does now = (decoded_fits w i is).2 ((decoded_fits w i is).0 ∙ does) now.registers
+
+linked : (i : Instr) → direct i ≡ true → (now : Machine)
+    → (execute i now).registers.x 30
+      ≡ cond (links i) ((now.registers.pc + 4) % 2 ^ 64) (now.registers.x 30)
+linked (branch _) _ now = refl
+linked (branch_if _ _) _ now = refl
+linked (branch_nonzero _ _) _ now = refl
+linked (richer (Richer.call _)) _ now = refl
+linked (richer (Richer.branch_zero _ _ _)) _ now = refl
+linked (richer (Richer.branch_bit _ _ _ _)) _ now = refl
+linked (logic _ _ _ _) is _ = absurd (false≢true is)
+linked (sum _ _ _ _) is _ = absurd (false≢true is)
+linked (shift_by _ _ _ _) is _ = absurd (false≢true is)
+linked (madd _ _ _ _) is _ = absurd (false≢true is)
+linked (msub _ _ _ _) is _ = absurd (false≢true is)
+linked (umulh _ _ _) is _ = absurd (false≢true is)
+linked (sdiv _ _ _) is _ = absurd (false≢true is)
+linked (udiv _ _ _) is _ = absurd (false≢true is)
+linked (csel _ _ _ _) is _ = absurd (false≢true is)
+linked (csinc _ _ _ _) is _ = absurd (false≢true is)
+linked (clz _ _) is _ = absurd (false≢true is)
+linked (rbit _ _) is _ = absurd (false≢true is)
+linked (extr _ _ _ _) is _ = absurd (false≢true is)
+linked (movz _ _ _) is _ = absurd (false≢true is)
+linked (movk _ _ _) is _ = absurd (false≢true is)
+linked (ubfm _ _ _) is _ = absurd (false≢true is)
+linked (sbfm _ _ _) is _ = absurd (false≢true is)
+linked (bfm _ _ _) is _ = absurd (false≢true is)
+linked (ldr _ _ _ _ _) is _ = absurd (false≢true is)
+linked (str _ _ _ _ _) is _ = absurd (false≢true is)
+linked (ldrsw_literal _ _) is _ = absurd (false≢true is)
+linked (adr _ _) is _ = absurd (false≢true is)
+linked (br n) is _ = absurd (false≢true is)
+linked (sub_immediate _ _ _) is _ = absurd (false≢true is)
+linked (ccmp _ _ _ _) is _ = absurd (false≢true is)
+linked cfinv is _ = absurd (false≢true is)
+linked (swpal _ _ _ _) is _ = absurd (false≢true is)
+linked (ldaddal _ _ _ _) is _ = absurd (false≢true is)
+linked (casal _ _ _ _) is _ = absurd (false≢true is)
+linked hint is _ = absurd (false≢true is)
+linked (ldur_q _ _ _) is _ = absurd (false≢true is)
+linked (stur_q _ _ _) is _ = absurd (false≢true is)
+linked (cmeq_2d _ _ _) is _ = absurd (false≢true is)
+linked (dup_2d _ _) is _ = absurd (false≢true is)
+linked (umov_d _ _ _) is _ = absurd (false≢true is)
+linked (cnt_8b _ _) is _ = absurd (false≢true is)
+linked (addv_8b _ _) is _ = absurd (false≢true is)
+linked (arithmetic _ _ _ _ _) is _ = absurd (false≢true is)
+linked (single _ _ _ _) is _ = absurd (false≢true is)
+linked (fmadd _ _ _ _ _) is _ = absurd (false≢true is)
+linked (fcmp _ _ _) is _ = absurd (false≢true is)
+linked (scvtf _ _ _) is _ = absurd (false≢true is)
+linked (fcvtzs _ _ _) is _ = absurd (false≢true is)
+linked (fcvt _ _ _) is _ = absurd (false≢true is)
+linked (mrs_nzcv _) is _ = absurd (false≢true is)
+linked (msr_nzcv _) is _ = absurd (false≢true is)
+linked (fmov_to_d _ _) is _ = absurd (false≢true is)
+linked (fmov_from_d _ _) is _ = absurd (false≢true is)
+linked (fmov_from_s _ _) is _ = absurd (false≢true is)
+linked (add_stack _ _ _) is _ = absurd (false≢true is)
+linked (richer (Richer.bitwise _ _ _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.bitwise_constant _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum _ _ _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum_of_half _ _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum_constant _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum_carry _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.move_wide _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.field _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.extract _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.shift_by _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.product _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.long_product _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.high_product _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.quotient _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.turn _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.select _ _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.compare_constant _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.set_flags _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.page_address _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.call_register n)) is _ = absurd (false≢true is)
+linked (richer (Richer.return n)) is _ = absurd (false≢true is)
+linked (richer Richer.prefetch) is _ = absurd (false≢true is)
+linked (richer (Richer.moves _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.moves_vector _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.load_acquire _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.store_release _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.compare_floats_if _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.float_of_int _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.int_of_float _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.float_of_word _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.lanewise _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.add_pairs _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.shuffle_table _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.add_long_pairs _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.shuffle _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.whole _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.whole_not _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.alone _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.reverse_words _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.cut _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.long _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.grow _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.shift_left _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.shift_right _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.shift_right_signed _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.repeat _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.repeat_word _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.put_lane _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.take_half _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.join_at _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.fill _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum_halves _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.floats _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.fused_floats _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.float_alone _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.widen_floats _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.narrow_floats _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum_constant_at _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.sum_extended _ _ _ _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.pair _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer (Richer.pair_vector _ _ _ _)) is _ = absurd (false≢true is)
+linked (richer Richer.barrier) is _ = absurd (false≢true is)
+linked (richer Richer.flags_of_floats) is _ = absurd (false≢true is)
+linked (richer (Richer.equal_floats _ _ _ _)) is _ = absurd (false≢true is)
+
+pub links_only : (w : ℕ) → (i : Instr) → decode w ≡ some i → goes w ≡ true → (now : Machine)
+    → (execute i now).registers.x 30
+      ≡ cond (is_bl w) ((now.registers.pc + 4) % 2 ^ 64) (now.registers.x 30)
+links_only w i is does now =
+    let fits = decoded_fits w i is in
+    linked i (fits.0 ∙ does) now ∙ ap (λ b. cond b ((now.registers.pc + 4) % 2 ^ 64) (now.registers.x 30)) fits.1
+
