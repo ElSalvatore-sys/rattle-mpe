@@ -983,6 +983,7 @@ MAC_ASSUMED = "darwin/specs/MacAssumed.antt"
 ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
 IMAGE_WRITER = "../macho/image/src/lib.rt"
+IMAGE_GUARD = "../macho/image/src/guard.rt"
 TO_END = ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 END_ALONE = ["arm64_darwin contracts"]
 END_REFUSED = [
@@ -992,6 +993,23 @@ END_REFUSED = [
     # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
+    # The check of the linked text for the calls that order memory (`macho_image/specs/Guarded.antt`).
+    ("an image accepted with a call that maps memory and has no barrier after it", "after_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
+         "!memory || word(text, at.wrapping_add(4)) == word(text, at.wrapping_add(4))")]),
+    ("an image accepted with a definition that starts at a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, at) {", "if !guard::start_ok(text, stubs, at) && false {")]),
+    ("an image accepted with a reference that isn't a branch to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to) {", "if !guard::start_ok(text, stubs, to) && false {")]),
+    ("an image accepted with a static's pointer to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) {",
+         "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) && false {")]),
+    ("an image accepted without a look at its definitions", "guards", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_WRITER, "if !object_ok(text, &stubs, layout, calls, object) {",
+         "if !object_ok(text, &stubs, layout, calls, object) && false {")]),
+    ("a start that calls mmap without a barrier before it", "asks_pages", RUNTIME, [
+        ("../runtime/src/macos_arm64/begin.rt", "    w.put(runtime_words::dmb_ish());\n    w.call(Target::Foreign(\"mmap\"));",
+         "    w.call(Target::Foreign(\"mmap\"));")]),
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
     ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
@@ -1057,6 +1075,8 @@ END_CONTROLS = [
         (ITEMS_WORDS, "-- With no static to fill in, the start runs no recipe", "-- Where no static has to be filled in, the start runs no recipe")]),
     ("control, only a comment on the check of the table space", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "/// The theorem about the program's start is of the default space", "/// The theorem about the program's start holds for the default space")]),
+    ("control, only a comment on the check of the text", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "/// The words of a stub, in bytes.", "/// The size of a stub's words, in bytes.")]),
     ("control, only a comment on the check of the code's size", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "/// Whether every branch in a text section", "/// Whether each branch in a text section")]),
     ("control, only a comment on what one build gives", END_ALONE, [

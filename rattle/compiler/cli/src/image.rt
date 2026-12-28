@@ -18,7 +18,7 @@ ghost { from native.List use length };
 ghost { from std.Bool use true };
 
 
-use object::{Object, Rope};
+use object::{Object, Rope, Symbol, foreign_id};
 use pool::Pool;
 use runtime::macos_arm64::stubs;
 
@@ -28,7 +28,12 @@ pub struct Made {
     pub objects: Vec<Object>,
     pub names: Vec<Vec<u8>>,
     pub file: Result<Rope, macho_image::Error>,
+    /// Whether the file's text enters the calls that order memory as the runtime does. Else why not, in words.
+    pub barriers: Result<(), Vec<u8>>,
 }
+
+/// The calls of libSystem that order memory, in the order that `macho_image`'s check takes them.
+const ORDERING: [&str; 4] = ["mmap", "munmap", "_kernelrpc_mach_vm_map_trap", "pthread_create"];
 
 /// Leaves the imports that nothing uses out of `objects`, puts a stub for each function of libSystem beside them, and
 /// has `macho_image` write the file. The contract also says that the file's values are bytes. The error is the number of foreign functions, where it is too large for stubs.
@@ -56,12 +61,22 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
         table.push(name.as_slice());
     }
     objects.push(Object::new(definitions, Vec::new()));
-    let file = match macho_image::write(objects.as_slice(), table.as_slice(), identifier, pool) {
-        Ok(bytes) => Ok(Rope::from_vec(bytes)),
+    let calls = [
+        Symbol::Function(foreign_id(ORDERING[0])),
+        Symbol::Function(foreign_id(ORDERING[1])),
+        Symbol::Function(foreign_id(ORDERING[2])),
+        Symbol::Function(foreign_id(ORDERING[3])),
+    ];
+    let mut barriers = Ok(());
+    let file = match macho_image::write_guarded(objects.as_slice(), table.as_slice(), identifier, &calls, pool) {
+        Ok((bytes, answer)) => {
+            barriers = answer;
+            Ok(Rope::from_vec(bytes))
+        }
         Err(error) => Err(error),
     };
     drop(table);
-    Ok(Made { objects, names, file })
+    Ok(Made { objects, names, file, barriers })
 }
 
 /// Whether each of the declared names has a stub among `names`, which are `Made`'s, and the table of the names is no

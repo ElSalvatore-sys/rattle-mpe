@@ -342,11 +342,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `SWPAL` that enters `main`. A lock in Rattle code is MIR code of the program, covered in the same way.
     Loads, stores and bounds checks of one thread are part of each generator's own theorem (M7.1 and M7.2).
     **Of a built Mac program** there is a theorem about threads: `mac_threads_follow` in
-    [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted with stored results only. It takes
+    [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750). It takes
     the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
-    that nobody jumps into the middle of the `spawn` routine is assumed of the run of the words, in both halves (`to_call`,
-    `to_link`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
+    the theorem assumes of our own code, of the run of the words and in both halves, that each run goes through the barriers
+    around the runtime's calls: at the start of a thread (`to_call`, `to_link`), and before and after `mmap`, `munmap` and
+    the mapping call (`is_fenced_before` and `is_fenced_after` in the premise `HasEvents`); a thread is followed to the step before its first call of libSystem that has no stand-in, or to its first
     failed call, so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
     that, and that the thread is gone isn't said; nothing is said of what is written or of the exit status (M7.8); and no
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
@@ -383,9 +384,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       weaken what a proof is given, and show only that it is used.
       Since that run the theorem has lost two premises (the next box, and the one on closed pages). That form is accepted with stored
       results only.
-    - [ ] **Atomics of different sizes need no premise.** `never_mixes` is gone from `source_theorem` and what it rests on: the two pairs
+    - [x] **Atomics of different sizes need no premise.** `never_mixes` is gone from `source_theorem` and what it rests on: the two pairs
       of different sizes that MIR lets pass both read, and [`order`](../compiler/backend/arm64/order/README.md) counts no such pair as a
-      race. Proved, and not ticked: accepted with stored results only.
+      race. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750).
     - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
       ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). For threads that are started as the run goes, see "Thread starts" below:
       `guard_turns` meets every premise inside the finite part of the theorem about threads, for schedules over words as data, and no run
@@ -401,7 +402,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
       `order` from the words as linked). `order`'s premise on a run (`IsCompiled.calls` in [`Fenced.antt`](../compiler/backend/arm64/order/lemmas/Fenced.antt)) is
       asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
-      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). Accepted with stored
+      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). `mac_threads_follow` doesn't get its events
+      from that: it takes `HasEvents` as a premise, whose `is_fenced_before` and `is_fenced_after` assume of the run that
+      there is a barrier on both sides of each such call. Accepted with stored
       results only. What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
@@ -409,14 +412,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
       `from_run_built` in [`SpawnWords.antt`](../compiler/backend/arm64/darwin/lemmas/SpawnWords.antt) gives `barrier_at` and `is_form`
       from two words of the routine as linked, and `spawn_barred` and `spawn_from_run` in
-      [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt) apply it to every built program (stored results).
+      [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt) apply it to every built program.
       `to_call` and `to_link`, that no jump leads in between the two, stay assumed.
-    - [ ] **Pages that a call has closed.** What memory holds there is what was there before, and the turns have what the words of the
+    - [x] **Pages that a call has closed.** What memory holds there is what was there before, and the turns have what the words of the
       closing store. The theorems say nothing of the bytes out of use (`IsOut` in [`Landed.antt`](../compiler/backend/arm64/theorems/lemmas/Landed.antt):
       not loaded, not mapped, no thread has them), so no premise says what `mprotect` stores. No thread sees the difference: a new grant,
       which zeros such a byte, is the only way back to it. Instead `to_system` says that the way to a call maps no closed page and makes
-      none of its bytes stable. So `ClosesKeep`, the premise about what `mprotect` stores, is gone. Proved, and not ticked: accepted with
-      stored results only.
+      none of its bytes stable. So `ClosesKeep`, the premise about what `mprotect` stores, is gone. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750).
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
       The theorem above takes a program that does this: the process's calls and the kernel's table are joined (`Tabled.antt`, `InProcess.antt`). Accepted
@@ -462,7 +464,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
       run meets all that it takes ([`Handed.antt`](../compiler/backend/arm64/order/lemmas/Handed.antt)), and with its store after the call
       there is a race ([`Late.antt`](../compiler/backend/arm64/order/lemmas/Late.antt)). An earlier form of this, and of the theorem from a safe
-      source below, was accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027); the present one with stored results only.
+      source below, was accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027), and so was [the present one](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750).
       **From a safe source, on macOS** (`source_theorem` in [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt)):
       for a program whose calls start threads as it goes, and a run of its words with an end, there are turns of the words as they lie,
       without gates, that the process of the source follows and that have no data race. It takes `IsDarwin`, that each call that starts a
@@ -500,16 +502,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     definition's whole list of relocations, filled in one after another, that they do if every relocation fills in an instruction, lies
     inside the code and passed that look (`relocated_low`); they need not lie apart. Not covered: that this is what each writer's caller has,
     data words among the code, relocations that Apple's `ld` fills in, the ELF linker and relinking, routines written by hand, and C.
-  - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
+  - [x] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
+    **The tick is about** a file that `macho_image` writes and `dyld` loads, for the programs that `mac_program_follows` takes; what is outside
+    is listed below. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750) on `e9beb3442`, with its wrong variants refused.
     Programs that link in C: M7.6 (moved there 27 December 2026).
     **What `macho_image` writes.** `write` ensures [`IsLinked`](../compiler/backend/macho/image/specs/Image.antt) of every file that it
     returns: `link`'s layout with 16 KiB pages, its relocations filled in, every branch reaching its target, and the file byte for
-    byte. It has no count of pointers, and no size limit but 128 MiB of code, 4 KiB of thread locals and 4 GiB of file. An earlier
-    form was accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027); the present one, with the bound on code, with stored results only.
+    byte. It has no count of pointers, and no size limit but 128 MiB of code, 4 KiB of thread locals and 4 GiB of file.
     **What the loaded program does.** `mac_program_follows`
     ([`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt)) is proved, with no lemma open: a verified program that
-    `macho_image` wrote and `dyld` loaded does only what its source allows. Accepted from nothing on our Mac (`a7e18b2e4`).
+    `macho_image` wrote and `dyld` loaded does only what its source allows.
     [`ProcessMac.antt`](../compiler/backend/arm64/darwin/lemmas/ProcessMac.antt) shows that what it assumes of `dyld` and macOS can
     all hold at once for every built program, and applies it, and the fair form, there (`theorem_applies`,
     `fair_theorem_applies`); no lemma builds a program that meets `built` and `verified`. Both take two premises beyond the
@@ -554,7 +557,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     It accepted the ARM64 theorems of 22 crates for the proved baseline and the x86-64 theorems of the 13 main crates, with the contracts they need and the `typing` step after each.
     It refused 17 wrong variants of the ARM64 baseline and six errors in the model of ARM64. It doesn't cover what the compiler itself writes for ARM64, nor the compiler that we ship.
     For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` had no theorem at that commit. The x86-64 theorems of the other crates weren't run.
-    **The latest check on GitHub** passed on 25 December, of commit f81e74d1e: [2797 steps in 55 jobs, no faults](https://github.com/punnerud/rattle-mpe/actions/runs/51739668030), for the baseline, Quick and O3 on
+    **The latest full check on GitHub** passed on 27 December, of commit e9beb3442: [3621 steps in 61 jobs, no faults](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750), for the baseline, Quick and O3 on ARM64, the
+    compiler's shared crates and the library's. It took no step from an earlier run. Some crates are accepted in part; the run's verdict lists their modules.
+    **An earlier check** passed on 25 December, of commit f81e74d1e: [2797 steps in 55 jobs, no faults](https://github.com/punnerud/rattle-mpe/actions/runs/51739668030), for the baseline, Quick and O3 on
     ARM64, for the compiler's shared crates, and for the theorems of the library's crates. The compiler's code and the proofs here are that commit's.
     It is put together: 1959 steps are taken from [a run from nothing on commit 0f23a77e3](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802), which had proved them with the same input. All wrong
     variants and the second checks ran again. That earlier run isn't green, for two jobs: one wrong variant of O3's was itself written wrongly, and our list for the second checker had an old
