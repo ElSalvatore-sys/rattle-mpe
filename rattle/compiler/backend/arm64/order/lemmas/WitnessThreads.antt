@@ -1,0 +1,752 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run with two threads that meets the premises of `Turned.none_is_bad`**: the first stores a word, orders the store, and starts a
+-- thread that loads it.
+--
+--     0      str    x19, [x20]     X19 is 9, X20 is 4096
+--     4      dmb    ish
+--     8      bl     pthread_create  to 65536; X2 is 100, the new thread's routine, and X3 is 4096, its argument
+--     12     dmb    ish
+--     65536  the create stub, two steps: the start, and the thread's number (1) is stored to X0, which is 8192
+--
+--     100    ldr    x1, [x0]        the new thread
+--
+-- `bad` is of the shape that the glue asks: any way into the stub from elsewhere than the `BL`, into the `BL` from elsewhere than the
+-- barrier in front of it, and into the stub with a routine in X2 that is one of these places. This run makes no such step, so the
+-- conclusion says nothing of it; what is shown is that all the premises can be met for a program with a thread that loads what its
+-- parent stored before the start: in particular that of races and barriers, which is asked of turns in the order of the starts alone
+-- (`Turned.Quiet`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed
+from Arm64.Execute use wrap
+from Rattle.arm64_order.specs.Lemmas.Blocks use block_start
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Turns, block, conf, run, is_run, events, threads_start, parts, graph, formed, allowed
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_pages, macos, sizes_of, table_at, table_size, to_create, to_map, to_tell, op_of
+from Rattle.arm64_order.specs.Lemmas.Concrete use all_from, and_left, and_right, asked_of, comes, nth, one_of_all, turns_of, walk
+from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts
+from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall, IsCompiled, Begins
+from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start, granting, opens
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Paired use could
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, is_casal, is_known, is_memory_call, spawns_at, numbered
+from Rattle.arm64_order.specs.Lemmas.Places use placed
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, both_true, code, each_true, finds, first_rises, knows_it, puts, state, state_first, state_next, touches, within
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Code, Done, History, run as run_in_turns
+from Rattle.arm64_order.specs.Lemmas.Turned use Quiet, WordsRun, bound_of, its_code, none_is_bad, wide_of
+from Rattle.arm64_order.specs.Lemmas.Witness use either, idle, never_runs, no_spawn
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 0) 0xF9000293 (cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0x94003FFE (cond (eqb pc 12) 0xD5033BBF
+      (cond (eqb pc 65536) to_create (cond (eqb pc (65536 + 2 ^ 64)) to_tell (cond (eqb pc 100) 0xF9400001 0))))))
+
+abbrev pub main_registers : Registers
+main_registers = record blank {
+  x = λ n. cond (eqb n 0) 8192 (cond (eqb n 2) 100 (cond (eqb n 3) 4096 (cond (eqb n 19) 9 (cond (eqb n 20) 4096
+      (cond (eqb n 199) 1 0)))));
+  sp = 16384;
+}
+
+abbrev pub memory : (address : ℕ) → ℕ
+memory _ = 0
+
+abbrev pub limit : ℕ
+limit = 2 ^ 65 + 2 ^ 33
+
+abbrev pub total : ℕ
+total = 7
+
+-- The first thread takes six turns, then the new one takes one.
+abbrev pub who : (turn : ℕ) → ℕ
+who j = cond (ltb j 6) 0 1
+
+-- ## What is asked of each turn
+
+-- To the stub from its `BL`, to the `BL` from the barrier before it, and to the second step from the first.
+abbrev pub arrivals : List (ℕ × ℕ)
+arrivals = [ (65536, 8), (8, 4), (65536 + 2 ^ 64, 65536) ]
+
+-- A place that a thread must not begin at.
+abbrev pub protected : (pc : ℕ) → Bool
+protected pc = eqb pc 4 || eqb pc 8 || eqb pc 65536
+
+abbrev pub asked : (s : Registers) (count next : ℕ) → Bool
+asked s count next =
+    all_from arrivals s count next
+      && (cond (eqb s.pc 65536) (eqb (s.x 2) 100 && eqb (s.x 3) 4096 && eqb (s.x 199) 1) true
+      && cond (eqb next 65536) (eqb (s.x 2) 100) true)
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub checked : walk word_at who total main_registers idle memory limit asked total 0
+      (conf word_at who total main_registers idle memory limit 0) ≡ true
+  checked = refl
+
+pub turns : Turns word_at who total main_registers idle memory limit
+turns = turns_of word_at who total main_registers idle memory limit asked checked
+
+abbrev pub the_start : (thread : ℕ) → Registers
+the_start = threads_start word_at who total main_registers idle memory limit turns
+
+abbrev pub the_parts : Parts
+the_parts = parts word_at who total main_registers idle memory limit turns
+
+abbrev pub the_graph : Graph
+the_graph = graph word_at who total main_registers idle memory limit
+
+abbrev pub the_run : Run (arm64 word_at) the_start the_parts the_graph
+the_run = run word_at who total main_registers idle memory limit turns
+
+abbrev pub the_is_run : IsRun (arm64 word_at) the_start the_parts the_graph the_run
+the_is_run = is_run word_at who total main_registers idle memory limit turns
+
+pub ran_dec : (t n : ℕ) → Dec (the_run.ran t n)
+ran_dec t n = dec_lt n ((conf word_at who total main_registers idle memory limit total).count t)
+
+-- ## It is the run that is meant
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub stores_the_word : (arm64 word_at).does (the_run.before 0 0) ≡ Does.stores false 4096 8
+  stores_the_word = refl
+
+  pub loads_the_word : (arm64 word_at).does (the_run.before 1 0) ≡ Does.loads false 4096 8
+  loads_the_word = refl
+
+  pub starts_one : spawns_at word_at (the_run.before 0 3) ≡ some 1
+  starts_one = refl
+
+  pub first_goes_in : ((the_run.before 0 2).pc ≡ 8) × ((the_run.before 0 3).pc ≡ 65536)
+  first_goes_in = (refl, refl)
+
+  pub both_run : the_run.ran 0 5 × the_run.ran 1 0
+  both_run = ((let low : 5 < 6 = omega in low), (let low : 0 < 1 = omega in low))
+
+-- ## The words
+
+abbrev pub Harmless : (word : ℕ) → Type 0
+Harmless w =
+    (is_casal (op_of w) ≡ false) × (is_memory_call w ≡ false) × (is_for_pages w ≡ false) × (¬ (w ≡ to_map))
+      × (¬ (w ≡ 0x100000006))
+
+pub harmless : (address : ℕ) → Harmless (word_at address)
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+harmless a =
+    either Harmless (eqb a 0) _ _ (small refl omega) (either Harmless (eqb a 4) _ _ (small refl omega)
+      (either Harmless (eqb a 8) _ _ (small refl omega) (either Harmless (eqb a 12) _ _ (small refl omega)
+        (either Harmless (eqb a 65536) _ _ (refl, refl, refl, (λ it. grind only it), (λ it. grind only it))
+          (either Harmless (eqb a (65536 + 2 ^ 64)) _ _ (refl, refl, refl, (λ it. grind only it), (λ it. grind only it))
+            (either Harmless (eqb a 100) _ _ (small refl omega) (small refl omega)))))))
+  where
+    small : {w : ℕ} → is_casal (op_of w) ≡ false → (w < 0x100000002) → Harmless w
+    small {w = w} casal low =
+        (casal, grind only low, grind only low, (λ it. grind only (it, low)), (λ it. grind only (it, low)))
+
+-- The words that stand for a call that maps or unmaps.
+abbrev pub begins : (word : ℕ) → Bool
+begins word = eqb word 0x100000002 || eqb word 0x100000004 || eqb word 0x100000012 || eqb word 0x100000014
+
+is_begun_word : {word : ℕ} → Begins word → begins word ≡ true
+is_begun_word Begins.a_mapping = refl
+is_begun_word Begins.an_unmapping = refl
+is_begun_word Begins.a_small_mapping = refl
+is_begun_word Begins.a_small_unmapping = refl
+
+pub not_begun_here : (address : ℕ) → begins (word_at address) ≡ false
+not_begun_here a =
+    either (λ w. begins w ≡ false) (eqb a 0) _ _ refl (either (λ w. begins w ≡ false) (eqb a 4) _ _ refl
+      (either (λ w. begins w ≡ false) (eqb a 8) _ _ refl (either (λ w. begins w ≡ false) (eqb a 12) _ _ refl
+        (either (λ w. begins w ≡ false) (eqb a 65536) _ _ refl (either (λ w. begins w ≡ false) (eqb a (65536 + 2 ^ 64)) _ _ refl
+          (either (λ w. begins w ≡ false) (eqb a 100) _ _ refl refl))))))
+
+-- Only the stub holds the word of `pthread_create`.
+pub only_stub : (a : ℕ) → word_at a ≡ to_create → a ≡ 65536
+only_stub a is = go (eqb a 65536) refl
+  where
+    go : (b : Bool) → eqb a 65536 ≡ b → a ≡ 65536
+    go true at = grind_qf only at
+    go false at = absurd (other is)
+      where
+        other : ¬ (word_at a ≡ to_create)
+        other =
+            either (λ w. ¬ (w ≡ to_create)) (eqb a 0) _ _ (λ it. grind only it)
+              (either (λ w. ¬ (w ≡ to_create)) (eqb a 4) _ _ (λ it. grind only it)
+                (either (λ w. ¬ (w ≡ to_create)) (eqb a 8) _ _ (λ it. grind only it)
+                  (either (λ w. ¬ (w ≡ to_create)) (eqb a 12) _ _ (λ it. grind only it)
+                    (subst⁻¹ (λ c. ¬ (cond c to_create (cond (eqb a (65536 + 2 ^ 64)) to_tell (cond (eqb a 100) 0xF9400001 0))
+                          ≡ to_create)) at
+                      (either (λ w. ¬ (w ≡ to_create)) (eqb a (65536 + 2 ^ 64)) _ _ (λ it. grind only it)
+                        (either (λ w. ¬ (w ≡ to_create)) (eqb a 100) _ _ (λ it. grind only it) (λ it. grind only it))))))) 
+
+pub compiled : IsCompiled {word_at = word_at} the_run the_is_run
+compiled = record {
+  calls = λ t n _ is. absurd (grind only (is_begun_word is, not_begun_here (the_run.before t n).pc));
+  mappings = λ t n _ is. absurd ((harmless (the_run.before t n).pc).3 is);
+  are_words = λ pc _. inr (inr (inr (inl (harmless pc).1)));
+}
+
+pub the_events : HasEvents (arm64 word_at) the_start the_parts the_graph the_run memory (spawns_at word_at)
+the_events = events word_at who total main_registers idle memory limit turns compiled
+
+abbrev pub number : ℕ
+number = block_start (block word_at who total main_registers idle memory limit) (suc total)
+
+pub wide_enough : table_at macos + table_size macos ≤ the_parts.limit
+wide_enough = omega
+
+pub is_clear : (address : ℕ) → the_parts.limit ≤ address → memory address ≡ 0
+is_clear _ _ = refl
+
+pub the_formed : IsFormed the_graph
+the_formed = formed word_at who total main_registers idle memory limit turns
+
+pub the_allowed : IsAllowed the_graph
+the_allowed = allowed word_at who total main_registers idle memory limit turns
+
+-- ## Where each thread begins
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub first_thread : the_start 0 ≡ main_registers
+  first_thread = refl
+
+  pub new_thread : ((the_start 1).pc ≡ 100) × ((the_start 1).x 0 ≡ 4096)
+  new_thread = (refl, refl)
+
+  -- A thread that nothing starts.
+  pub rest : (t : ℕ) → eqb t 0 ≡ false → eqb t 1 ≡ false → the_start t ≡ idle t
+  rest t zero_ one_ = rw (zero_, one_) refl
+
+pub others_stop : (t : ℕ) → ¬ (t ≡ 0) → ¬ (t ≡ 1) → is_known (op_of (word_at (the_start t).pc)) ≡ false
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+others_stop t other second =
+    let zero_ : eqb t 0 ≡ false = grind only other in
+    let one_ : eqb t 1 ≡ false = grind only second in
+    ap (λ s. is_known (op_of (word_at s.pc))) (rest t zero_ one_) ∙ refl
+
+-- ## The bad step
+
+-- The transition that no run in turns may make, of the registers before a step and after it.
+abbrev pub Wrong : (s s' : Registers) → Type 0
+Wrong s s' =
+    ((s'.pc ≡ 65536) × ¬ (s.pc ≡ 8))
+      ⊎ (((s'.pc ≡ 8) × ¬ (s.pc ≡ 4))
+      ⊎ ((s'.pc ≡ 65536) × (protected (s'.x 2) ≡ true)))
+
+abbrev pub bad : (thread step : ℕ) → Type 0
+bad u m = (t : ℕ) × (u ≡ suc t) × (the_run.ran t m) × Wrong (the_run.before t m) (the_run.before t (suc m))
+
+by_routine : (s s' : Registers) → s'.pc ≡ 65536 → s.pc ≡ 8 → (b : Bool) → protected (s'.x 2) ≡ b → Dec (Wrong s s')
+by_routine _ _ stub _ true is = yes (inr (inr (stub, is)))
+by_routine _ _ stub from_call false is =
+    no (λ wrong_. elim wrong_ [
+     | inl it ↦ it.1 from_call
+     | inr (inl it) ↦ absurd (grind only (it.0, stub))
+     | inr (inr it) ↦ absurd (grind only (it.1, is))
+    ])
+
+is_wrong : (s s' : Registers) → Dec (Wrong s s')
+is_wrong s s' = elim (ℕ_discrete s'.pc 65536) [
+  | yes stub ↦ elim (ℕ_discrete s.pc 8) [
+      | no other ↦ yes (inl (stub, other))
+      | yes from_call ↦ by_routine s s' stub from_call (protected (s'.x 2)) refl
+    ]
+  | no elsewhere ↦ elim (ℕ_discrete s'.pc 8) [
+      | yes at_call ↦ elim (ℕ_discrete s.pc 4) [
+          | no other ↦ yes (inr (inl (at_call, other)))
+          | yes from_barrier ↦
+              no (λ wrong_. elim wrong_ [
+               | inl it ↦ elsewhere it.0
+               | inr (inl it) ↦ it.1 from_barrier
+               | inr (inr it) ↦ elsewhere it.0
+              ])
+        ]
+      | no not_call ↦
+          no (λ wrong_. elim wrong_ [
+           | inl it ↦ elsewhere it.0
+           | inr (inl it) ↦ not_call it.0
+           | inr (inr it) ↦ elsewhere it.0
+          ])
+    ]
+]
+
+pub is_bad : (u m : ℕ) → Dec (bad u m)
+is_bad zero m = no (λ it. absurd (omega only it.1))
+is_bad (suc t) m = elim (ran_dec t m) [
+  | no never_ran ↦
+      no (λ it.
+          let same : it.0 ≡ t = omega only it.1 in
+          never_ran (subst (λ u. the_run.ran u m) same it.2))
+  | yes did ↦ elim (is_wrong (the_run.before t m) (the_run.before t (suc m))) [
+      | yes wrong ↦ yes (t, refl, did, wrong)
+      | no right ↦
+          no (λ it.
+              let same : it.0 ≡ t = omega only it.1 in
+              right (subst (λ u. Wrong (the_run.before u m) (the_run.before u (suc m))) same it.3))
+    ]
+]
+
+-- ## The premises about the run
+
+asked_here : (t n : ℕ) → the_run.ran t n → asked (the_run.before t n) n (the_run.before t (suc n)).pc ≡ true
+asked_here t n ran = asked_of word_at who total main_registers idle memory limit asked checked turns t n ran
+
+parts_of : (s : Registers) (count next : ℕ) → asked s count next ≡ true
+    → (all_from arrivals s count next ≡ true)
+      × (cond (eqb s.pc 65536) (eqb (s.x 2) 100 && eqb (s.x 3) 4096 && eqb (s.x 199) 1) true ≡ true)
+      × (cond (eqb next 65536) (eqb (s.x 2) 100) true ≡ true)
+parts_of s count next it =
+    let outer = both_true _ _ it in
+    let inner = both_true _ _ outer.1 in
+    (outer.0, inner.0, inner.1)
+
+pub arrives : (i to from : ℕ) → nth arrivals i ≡ some (to, from)
+    → ComesFrom {word_at = word_at} the_run the_is_run to from
+arrives i to from found =
+    comes word_at who total main_registers idle memory limit asked checked turns to from
+      (λ s count next it. one_of_all arrivals i to from found s count next (parts_of s count next it).0)
+
+-- The `BL` leaves X2.
+keeps_x2 : (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ 8 → ((arm64 word_at).next s bytes).x 2 ≡ s.x 2
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+keeps_x2 s bytes at = rw at refl
+
+-- **The run makes no bad step.**
+pub no_bad : (u m : ℕ) → bad u m → ⊥
+no_bad u m (t, _, ran, wrong) =
+    let s = the_run.before t m in
+    let s' = the_run.before t (suc m) in
+    let facts = parts_of s m s'.pc (asked_here t m ran) in
+    -- A step that ends at the stub comes from the `BL`, and one that ends at the `BL` from the barrier.
+    let from_call : s'.pc ≡ 65536 → s.pc ≡ 8 =
+      λ at.
+        let both = one_of_all arrivals 0 65536 8 refl s m s'.pc facts.0 in
+        let same : eqb s'.pc 65536 ≡ true = grind_qf only at in
+        let is : eqb s.pc 8 ≡ true = subst (λ b. cond b (eqb s.pc 8) true ≡ true) same (and_right _ _ both) in
+        grind_qf only is in
+    let from_barrier : s'.pc ≡ 8 → s.pc ≡ 4 =
+      λ at.
+        let both = one_of_all arrivals 1 8 4 refl s m s'.pc facts.0 in
+        let same : eqb s'.pc 8 ≡ true = grind_qf only at in
+        let is : eqb s.pc 4 ≡ true = subst (λ b. cond b (eqb s.pc 4) true ≡ true) same (and_right _ _ both) in
+        grind_qf only is in
+    elim wrong [
+      | inl it ↦ it.1 (from_call it.0)
+      | inr (inl it) ↦ it.1 (from_barrier it.0)
+      | inr (inr it) ↦
+          let same : eqb s'.pc 65536 ≡ true = grind_qf only (it.0) in
+          let is : eqb (s.x 2) 100 ≡ true = subst (λ b. cond b (eqb (s.x 2) 100) true ≡ true) same facts.2 in
+          let routine : s.x 2 ≡ 100 = grind_qf only is in
+          let kept : s'.x 2 ≡ 100 =
+            ap (λ r. r.x 2) (the_is_run.goes_on t m ran) ∙ keeps_x2 s _ (from_call it.0) ∙ routine in
+          absurd (grind only (subst (λ v. protected v ≡ true) kept it.1))
+    ]
+
+-- ## No races and no unfenced access, in turns in the order of the starts
+
+-- The registers of the first thread before its step `n`: it loads nothing that it goes by.
+abbrev pub before_first : (n : ℕ) → Registers
+before_first zero = main_registers
+before_first (suc n) = (arm64 word_at).next (before_first n) (λ _. 0)
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  -- The place of each.
+  pub first_places : ((before_first 0).pc ≡ 0) × ((before_first 1).pc ≡ 4) × ((before_first 2).pc ≡ 8)
+      × ((before_first 3).pc ≡ 65536) × ((before_first 4).pc ≡ 65536 + 2 ^ 64) × ((before_first 5).pc ≡ 12)
+  first_places = (refl, refl, refl, refl, refl, refl)
+
+  pub first_goes : (n : ℕ) → n < 6 → (bytes : ℕ → ℕ)
+      → (arm64 word_at).next (before_first n) bytes ≡ before_first (suc n)
+  first_goes zero _ _ = refl
+  first_goes (suc zero) _ _ = refl
+  first_goes (suc (suc zero)) _ _ = refl
+  first_goes (suc (suc (suc zero))) _ _ = refl
+  first_goes (suc (suc (suc (suc zero)))) _ _ = refl
+  first_goes (suc (suc (suc (suc (suc zero))))) _ _ = refl
+  first_goes (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+  -- It ends after its sixth step.
+  pub first_ends : (arm64 word_at).knows (before_first 6) ≡ false
+  first_ends = refl
+
+  -- It stores at its step 0 and its step 4 alone.
+  quiet_steps : ((arm64 word_at).does (before_first 1) ≡ Does.quiet) × ((arm64 word_at).does (before_first 2) ≡ Does.quiet)
+      × ((arm64 word_at).does (before_first 3) ≡ Does.quiet) × ((arm64 word_at).does (before_first 5) ≡ Does.quiet)
+  quiet_steps = (refl, refl, refl, refl)
+
+  no_put : (d : Does) → d ≡ Does.quiet → (cov : Bool) (new old v : ℕ) → puts d cov new old ≡ some v → ⊥
+  no_put d is cov new old v it =
+      let none_ : none ≡ some v = subst (λ d. puts d cov new old ≡ some v) is it in
+      absurd (none-ne-some _ none_)
+
+  pub does_first : (n : ℕ) → n < 6 → (d : Does) → d ≡ (arm64 word_at).does (before_first n) → (cov : Bool) (new old v : ℕ)
+      → puts d cov new old ≡ some v → (n ≡ 0) ⊎ (n ≡ 4)
+  does_first zero _ _ _ _ _ _ _ _ = inl refl
+  does_first (suc zero) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.0) cov new old v it)
+  does_first (suc (suc zero)) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.1) cov new old v it)
+  does_first (suc (suc (suc zero))) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.2) cov new old v it)
+  does_first (suc (suc (suc (suc zero)))) _ _ _ _ _ _ _ _ = inr refl
+  does_first (suc (suc (suc (suc (suc zero))))) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.3) cov new old v it)
+  does_first (suc (suc (suc (suc (suc (suc n)))))) low _ _ _ _ _ _ _ = absurd (omega only (low))
+
+  pub first_stores : ((arm64 word_at).does (before_first 0) ≡ Does.stores false 4096 8)
+      × ((arm64 word_at).does (before_first 4) ≡ Does.stores false 8192 8)
+  first_stores = (refl, refl)
+
+  -- The new thread's one step: a load, after which it stands at no instruction.
+  pub does_new : (arm64 word_at).does (the_start 1) ≡ Does.loads false 4096 8
+  does_new = refl
+
+  pub new_ends : (bytes : ℕ → ℕ) → (arm64 word_at).knows ((arm64 word_at).next (the_start 1) bytes) ≡ false
+  new_ends _ = refl
+
+within_access : (lim address size offset part a : ℕ) → within lim address size offset part a ≡ true
+    → (address ≤ a) × (a < address + size)
+within_access lim address size offset part a it = (grind_qf only it, grind_qf only it)
+
+mod _ (P : Parts) where
+  abbrev pub c : Code
+  c = code (arm64 word_at) the_start P
+
+  -- A thread that can go on knows each step up to that of its slot.
+  knows_to : (u j : ℕ) (h : History) → c.can u j h ≡ true → (n : ℕ) → n < suc (P.number u j)
+      → (arm64 word_at).knows (state (arm64 word_at) the_start P u n h) ≡ true
+  knows_to u j h can n low =
+      let all_ = (both_true _ _ can).0 in
+      let here = each_true (suc (P.number u j))
+          (λ n. knows_it (arm64 word_at) the_start P u n (state (arm64 word_at) the_start P u n h)) all_ n low in
+      (both_true _ _ here).0
+
+  first_state : (n : ℕ) → n < 7 → (h : History) → state (arm64 word_at) the_start P 0 n h ≡ before_first n
+  first_state zero _ h = state_first (arm64 word_at) the_start P 0 h ∙ first_thread
+  first_state (suc n) low h =
+      let here = finds (arm64 word_at) the_start P 0 n (state (arm64 word_at) the_start P 0 n h) h in
+      state_next (arm64 word_at) the_start P 0 n h
+      ∙ ap (λ s. (arm64 word_at).next s (finds (arm64 word_at) the_start P 0 n s h)) (first_state n (omega only (low)) h)
+      ∙ first_goes n (omega only (low)) (finds (arm64 word_at) the_start P 0 n (before_first n) h)
+
+  first_under : (j : ℕ) (h : History) → c.can 0 j h ≡ true → P.number 0 j < 6
+  first_under j h can = elim (dec_lt (P.number 0 j) 6) [
+    | yes low ↦ low
+    | no high ↦
+        let known = knows_to 0 j h can 6 (omega only (high)) in
+        let is : (arm64 word_at).knows (before_first 6) ≡ true =
+          subst (λ s. (arm64 word_at).knows s ≡ true) (first_state 6 (omega) h) known in
+        absurd (grind only (is, first_ends))
+  ]
+
+  new_under : (j : ℕ) (h : History) → c.can 1 j h ≡ true → P.number 1 j ≡ 0
+  new_under j h can = elim (ℕ_discrete (P.number 1 j) 0) [
+    | yes is ↦ is
+    | no other ↦
+        let known = knows_to 1 j h can 1 (omega only (other)) in
+        let after : (arm64 word_at).knows ((arm64 word_at).next (the_start 1)
+              (finds (arm64 word_at) the_start P 1 0 (the_start 1) h)) ≡ true =
+          subst (λ s. (arm64 word_at).knows s ≡ true)
+            (state_next (arm64 word_at) the_start P 1 0 h
+              ∙ ap (λ s. (arm64 word_at).next s (finds (arm64 word_at) the_start P 1 0 s h))
+                  (state_first (arm64 word_at) the_start P 1 h))
+            known in
+        absurd (grind only (after, new_ends (finds (arm64 word_at) the_start P 1 0 (the_start 1) h)))
+  ]
+
+  -- Only the two ever can go on.
+  two_alone : (u j : ℕ) (h : History) → c.can u j h ≡ true → (u ≡ 0) ⊎ (u ≡ 1)
+  two_alone u j h can = elim (ℕ_discrete u 0) [
+    | yes is ↦ inl is
+    | no other ↦
+        elim (ℕ_discrete u 1) [
+          | yes is ↦ inr is
+          | no second ↦
+              let known = knows_to u j h can 0 (omega) in
+              let at_start : (arm64 word_at).knows (the_start u) ≡ true =
+                subst (λ s. (arm64 word_at).knows s ≡ true) (state_first (arm64 word_at) the_start P u h) known in
+              let is : is_known (op_of (word_at (the_start u).pc)) ≡ true = at_start in
+              absurd (grind only (is, others_stop u other second))
+        ]
+  ]
+
+  -- What the first thread's slot does.
+  first_does : (j : ℕ) (h : History) → c.can 0 j h ≡ true
+      → state (arm64 word_at) the_start P 0 (P.number 0 j) h ≡ before_first (P.number 0 j)
+  first_does j h can =
+      let low = first_under j h can in
+      first_state (P.number 0 j) (omega only (low)) h
+
+  new_does : (j : ℕ) (h : History) → c.can 1 j h ≡ true
+      → state (arm64 word_at) the_start P 1 (P.number 1 j) h ≡ the_start 1
+  new_does j h can =
+      ap (λ n. state (arm64 word_at) the_start P 1 n h) (new_under j h can)
+      ∙ state_first (arm64 word_at) the_start P 1 h
+
+  put_covers : (d : Does) (address : ℕ) → d ≡ Does.stores false address 8 → (cov : Bool) (new old v : ℕ)
+      → puts d cov new old ≡ some v → cov ≡ true
+  put_covers d address is true _ _ _ _ = refl
+  put_covers d address is false new old v it =
+      let none_ : none ≡ some v = subst (λ d. puts d false new old ≡ some v) is it in
+      absurd (none-ne-some _ none_)
+
+  load_puts : (d : Does) → d ≡ Does.loads false 4096 8 → (cov : Bool) (new old v : ℕ) → puts d cov new old ≡ some v → ⊥
+  load_puts d is cov new old v it =
+      let none_ : none ≡ some v = subst (λ d. puts d cov new old ≡ some v) is it in
+      absurd (none-ne-some _ none_)
+
+  -- **The new thread writes nothing.**
+  new_writes : (j : ℕ) (now : History) (a v : ℕ) → P.number 1 j ≡ 0 → c.writes 1 j now a ≡ some v → ⊥
+  new_writes j now a v first_step it =
+      let stands : state (arm64 word_at) the_start P 1 (P.number 1 j) now ≡ the_start 1 =
+        ap (λ n. state (arm64 word_at) the_start P 1 n now) first_step ∙ state_first (arm64 word_at) the_start P 1 now in
+      let is : (arm64 word_at).does (state (arm64 word_at) the_start P 1 (P.number 1 j) now) ≡ Does.loads false 4096 8 =
+        ap (arm64 word_at).does stands ∙ does_new in
+      load_puts _ is _ _ _ v it
+
+  -- **Where the first writes**: the word at its step 0, or the number at its step 4.
+  first_writes : (j : ℕ) (now : History) (a v : ℕ) → P.number 0 j < 6 → c.writes 0 j now a ≡ some v
+      → ((P.number 0 j ≡ 0) × (a < 4104)) ⊎ (8192 ≤ a)
+  first_writes j now a v low it =
+      let n = P.number 0 j in
+      let stands : state (arm64 word_at) the_start P 0 n now ≡ before_first n = first_state n (omega only (low)) now in
+      let is : (arm64 word_at).does (state (arm64 word_at) the_start P 0 n now) ≡ (arm64 word_at).does (before_first n) =
+        ap (arm64 word_at).does stands in
+      elim (does_first n low _ is _ _ _ v it) [
+        | inl zero_ ↦
+            let stores_ : (arm64 word_at).does (state (arm64 word_at) the_start P 0 n now) ≡ Does.stores false 4096 8 =
+              is ∙ ap (λ n. (arm64 word_at).does (before_first n)) zero_ ∙ first_stores.0 in
+            let covered_ = put_covers _ 4096 stores_ _ _ _ v it in
+            let there : touches P.limit (Does.stores false 4096 8) (P.offset 0 j) (P.size 0 j) a ≡ true =
+              subst (λ d. touches P.limit d (P.offset 0 j) (P.size 0 j) a ≡ true) stores_ covered_ in
+            inl (zero_, (within_access P.limit 4096 8 (P.offset 0 j) (P.size 0 j) a there).1)
+        | inr four ↦
+            let stores_ : (arm64 word_at).does (state (arm64 word_at) the_start P 0 n now) ≡ Does.stores false 8192 8 =
+              is ∙ ap (λ n. (arm64 word_at).does (before_first n)) four ∙ first_stores.1 in
+            let covered_ = put_covers _ 8192 stores_ _ _ _ v it in
+            let there : touches P.limit (Does.stores false 8192 8) (P.offset 0 j) (P.size 0 j) a ≡ true =
+              subst (λ d. touches P.limit d (P.offset 0 j) (P.size 0 j) a ≡ true) stores_ covered_ in
+            inr (within_access P.limit 8192 8 (P.offset 0 j) (P.size 0 j) a there).0
+      ]
+
+  -- **Where the new thread reads**: the word.
+  new_reads : (j : ℕ) (now : History) (a : ℕ) → P.number 1 j ≡ 0 → c.reads 1 j now a ≡ true → (4096 ≤ a) × (a < 4104)
+  new_reads j now a first_step it =
+      let stands : state (arm64 word_at) the_start P 1 (P.number 1 j) now ≡ the_start 1 =
+        ap (λ n. state (arm64 word_at) the_start P 1 n now) first_step ∙ state_first (arm64 word_at) the_start P 1 now in
+      let is : (arm64 word_at).does (state (arm64 word_at) the_start P 1 (P.number 1 j) now) ≡ Does.loads false 4096 8 =
+        ap (arm64 word_at).does stands ∙ does_new in
+      let covered_ = (both_true _ _ it).1 in
+      let there : touches P.limit (Does.loads false 4096 8) (P.offset 1 j) (P.size 1 j) a ≡ true =
+        subst (λ d. touches P.limit d (P.offset 1 j) (P.size 1 j) a ≡ true) is covered_ in
+      within_access P.limit 4096 8 (P.offset 1 j) (P.size 1 j) a there
+
+  -- The call is the first thread's step 3.
+  at_the_stub : (n : ℕ) → n < 6 → (before_first n).pc ≡ 65536 → n ≡ 3
+  at_the_stub zero _ is = let at = first_places.0 in absurd (omega only (is, at))
+  at_the_stub (suc zero) _ is = let at = first_places.1 in absurd (omega only (is, at))
+  at_the_stub (suc (suc zero)) _ is = let at = first_places.2 in absurd (omega only (is, at))
+  at_the_stub (suc (suc (suc zero))) _ _ = refl
+  at_the_stub (suc (suc (suc (suc zero)))) _ is = let at = first_places.4 in absurd (omega only (is, at))
+  at_the_stub (suc (suc (suc (suc (suc zero))))) _ is = let at = first_places.5 in absurd (omega only (is, at))
+  at_the_stub (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+  -- A turn that opens a gate is at the stub.
+  opened : (bound : ℕ) (u j g : ℕ) (now : History) → opens word_at the_start P bound u j now ≡ some g
+      → word_at (state (arm64 word_at) the_start P u (P.number u j) now).pc ≡ to_create
+  opened bound u j g now it = by (eqb j (P.first u (P.number u j))) refl
+    where
+      here : Registers
+      here = state (arm64 word_at) the_start P u (P.number u j) now
+
+      call : (b : Bool) → eqb (word_at here.pc) to_create ≡ b → eqb j (P.first u (P.number u j)) ≡ true
+          → word_at here.pc ≡ to_create
+      call true is _ = grind_qf only is
+      call false is first_ =
+          let closed : opens word_at the_start P bound u j now ≡ none = rw (first_, is) refl in
+          absurd (none-ne-some _ (sym closed ∙ it))
+
+      by : (first_ : Bool) → eqb j (P.first u (P.number u j)) ≡ first_ → word_at here.pc ≡ to_create
+      by true is = call (eqb (word_at here.pc) to_create) refl is
+      by false is =
+          let closed : opens word_at the_start P bound u j now ≡ none = rw is refl in
+          absurd (none-ne-some _ (sym closed ∙ it))
+
+  -- **A started thread comes after the store**: the first thread is past its step 0.
+  past_store : (bound : ℕ) (turns_ : List ℕ) → Allowed c memory turns_ → IsStarted word_at the_start P bound memory turns_ 1
+      → (j : ℕ) → c.can 0 j ((run_in_turns c memory turns_).gave 0) ≡ true → P.number 0 j ≡ 0
+      → (run_in_turns c memory turns_).slot 0 ≡ j → ⊥
+  past_store bound turns_ allowed_ (u, i, g, done, opens_, gate) j can first_step here =
+      let now = (run_in_turns c memory turns_).gave u in
+      let could_ : c.can u i now ≡ true = could c memory turns_ allowed_ u i done in
+      let word = opened bound u i g now opens_ in
+      let at : (state (arm64 word_at) the_start P u (P.number u i) now).pc ≡ 65536 = only_stub _ word in
+      elim (two_alone u i now could_) [
+        | inl first_ ↦
+            let low = first_under i ((run_in_turns c memory turns_).gave 0)
+                  (subst (λ u. c.can u i ((run_in_turns c memory turns_).gave u) ≡ true) first_ could_) in
+            let stands : state (arm64 word_at) the_start P 0 (P.number 0 i) now ≡ before_first (P.number 0 i) =
+              first_state (P.number 0 i) (omega only (low)) now in
+            let at_first_ : (before_first (P.number 0 i)).pc ≡ 65536 =
+              sym (ap (λ s. s.pc) stands) ∙ subst (λ u. (state (arm64 word_at) the_start P u (P.number u i) now).pc ≡ 65536) first_ at in
+            let third : P.number 0 i ≡ 3 = at_the_stub (P.number 0 i) low at_first_ in
+            let begun : P.first 0 3 ≤ i = subst (λ n. P.first 0 n ≤ i) third (P.is_begun 0 i) in
+            let under : j < P.first 0 1 =
+              let both = (both_true _ _ can).1 in
+              let is : ltb j (P.first 0 (suc (P.number 0 j))) ≡ true = both in
+              subst (λ n. j < P.first 0 (suc n)) first_step (grind_qf only is) in
+            let rises = first_rises P 0 1 3 (omega) in
+            let done_ : i < (run_in_turns c memory turns_).slot 0 =
+              subst (λ u. i < (run_in_turns c memory turns_).slot u) first_ done in
+            absurd (omega only (begun, under, rises, done_, here))
+        | inr second ↦
+            let stands : state (arm64 word_at) the_start P 1 (P.number 1 i) now ≡ the_start 1 =
+              new_does i now (subst (λ u. c.can u i now ≡ true) second could_) in
+            let at_new : (the_start 1).pc ≡ 65536 =
+              sym (ap (λ s. s.pc) stands) ∙ subst (λ u. (state (arm64 word_at) the_start P u (P.number u i) now).pc ≡ 65536) second at in
+            let place = new_thread.0 in
+            absurd (omega only (at_new, place))
+      ]
+
+-- **What is asked of the words, run in turns in the order of the starts**: no race, whatever pieces the steps are cut in.
+pub quiet : (w : WordsRun word_at the_start memory limit) → Quiet word_at the_start memory limit w
+quiet w = record {
+  no_races = λ turns_ allowed_ _ race one_started other_started.
+      let P = wide_of word_at the_start memory limit w in
+      let now = run_in_turns (c P) memory turns_ in
+      let bound = bound_of word_at the_start memory limit w in
+      elim (two_alone P race.one (now.slot race.one) (now.gave race.one) race.one_can) [
+        | inr writer_new ↦
+            let can = subst (λ u. (c P).can u (now.slot u) (now.gave u) ≡ true) writer_new race.one_can in
+            let step0 = new_under P (now.slot 1) (now.gave 1) can in
+            let writes_ = subst (λ u. next_writes (c P) memory u now race.address ≡ some race.value) writer_new race.writes in
+            new_writes P (now.slot 1) _ race.address race.value step0 writes_
+        | inl writer_first ↦
+            elim (two_alone P race.other (now.slot race.other) (now.gave race.other) race.other_can) [
+              | inl same ↦ race.differ (writer_first ∙ sym same)
+              | inr reader_new ↦
+                  let can0 = subst (λ u. (c P).can u (now.slot u) (now.gave u) ≡ true) writer_first race.one_can in
+                  let can1 = subst (λ u. (c P).can u (now.slot u) (now.gave u) ≡ true) reader_new race.other_can in
+                  let step0 = new_under P (now.slot 1) (now.gave 1) can1 in
+                  let writes_ = subst (λ u. next_writes (c P) memory u now race.address ≡ some race.value) writer_first race.writes in
+                  let touches_ = subst (λ u. NextTouches (c P) memory u now race.address) reader_new race.touches in
+                  let low = first_under P (now.slot 0) (now.gave 0) can0 in
+                  let read_ : (4096 ≤ race.address) × (race.address < 4104) =
+                    elim touches_ [
+                      | inl reads_ ↦ new_reads P (now.slot 1) (now.gave 1) race.address step0 reads_
+                      | inr (v, writes1) ↦ absurd (new_writes P (now.slot 1) _ race.address v step0 writes1)
+                    ] in
+                  elim (first_writes P (now.slot 0) _ race.address race.value low writes_) [
+                    | inl at_store ↦
+                        let started : IsStarted word_at the_start P bound memory turns_ 1 =
+                          elim (subst (λ u. (u ≡ 0) ⊎ IsStarted word_at the_start P bound memory turns_ u) reader_new other_started) [
+                            | inl first_ ↦ absurd (omega only (first_))
+                            | inr it ↦ it
+                          ] in
+                        past_store P bound turns_ allowed_ started (now.slot 0) can0 at_store.0 refl
+                    | inr number_ ↦ absurd (omega only (number_, read_.1))
+                  ]
+            ]
+      ];
+  barriers = λ turns_ _ _ t _ _.
+      let P = wide_of word_at the_start memory limit w in
+      let now = run_in_turns (c P) memory turns_ in
+      let s = state (arm64 word_at) the_start P t (P.number t (now.slot t)) (now.gave t) in
+      let not_casal : is_casal (op_of (word_at s.pc)) ≡ false = (harmless s.pc).0 in
+      ap (λ b. not b || eqb (word_at (wrap (s.pc + 4))) 0xD50339BF) not_casal;
+}
+
+-- ## The other premises
+
+the_number_is : (s : Registers) (k : ℕ) → s.x 199 ≡ 1 → spawns_at word_at s ≡ some k → k ≡ 1
+the_number_is s k one it = go (eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0) refl
+  where
+    go : (b : Bool) → eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0 ≡ b → k ≡ 1
+    go true is =
+        let number_ : answer s 71 ≡ 1 = one in
+        let found : spawns_at word_at s ≡ some 1 = rw (is, number_) refl in
+        sym (some-injective _ _ (sym found ∙ it))
+    go false is =
+        let nothing : spawns_at word_at s ≡ none = rw is refl in
+        absurd (none-ne-some _ (sym nothing ∙ it))
+
+-- The one call starts thread 1 with the routine and argument that it begins with.
+start_asked : (t n k : ℕ) → the_run.ran t n → spawns_at word_at (the_run.before t n) ≡ some k
+    → asks_to_start (the_run.before t n) (the_start k) ≡ true
+start_asked t n k ran it = elim (ℕ_discrete (the_run.before t n).pc 65536) [
+  | no other ↦ absurd (no_spawn word_at (the_run.before t n) k (λ is. other (only_stub _ is)) it)
+  | yes stub ↦
+      let s = the_run.before t n in
+      let facts = parts_of s n (the_run.before t (suc n)).pc (asked_here t n ran) in
+      let same : eqb s.pc 65536 ≡ true = grind_qf only stub in
+      let all_ : eqb (s.x 2) 100 && eqb (s.x 3) 4096 && eqb (s.x 199) 1 ≡ true =
+        subst (λ b. cond b (eqb (s.x 2) 100 && eqb (s.x 3) 4096 && eqb (s.x 199) 1) true ≡ true) same facts.1 in
+      let routine : s.x 2 ≡ 100 = grind_qf only all_ in
+      let argument : s.x 3 ≡ 4096 = grind_qf only all_ in
+      let one : s.x 199 ≡ 1 = grind_qf only all_ in
+      let thread : k ≡ 1 = the_number_is s k one it in
+      let asks : asks_to_start s (the_start 1) ≡ true = rw (routine, argument, new_thread.0, new_thread.1) refl in
+      subst⁻¹ (λ k. asks_to_start s (the_start k) ≡ true) thread asks
+]
+-- Only the second thread runs beside the first, and the first started it at its step 3.
+all_started : (t n : ℕ) → the_run.ran t n → ¬ (t ≡ 0)
+    → (u : ℕ) × (m : ℕ) × (the_run.ran u m) × (spawns_at word_at (the_run.before u m) ≡ some t)
+all_started t n ran other = elim (ℕ_discrete t 1) [
+  | yes is ↦
+      (0, 3, (let low : 3 < 6 = omega in low), subst⁻¹ (λ t. spawns_at word_at (the_run.before 0 3) ≡ some t) is starts_one)
+  | no second ↦
+      absurd (never_runs word_at the_start the_run the_is_run t n (others_stop t other second) ran)
+]
+
+-- The call at 8, over the barrier at 4.
+the_call : IsBarredCall word_at 4
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+the_call = record { has_barrier = refl; is_word = omega; offset = 16382; is_call = refl; }
+
+-- **All premises of `none_is_bad`, met by a run with two threads.** Its conclusion says nothing here (`no_bad`).
+pub applied : (u m : ℕ) → bad u m → ⊥
+applied u m wrong =
+    none_is_bad word_at the_start the_parts the_graph the_run the_is_run memory the_events.unfenced the_formed the_allowed
+      (placed the_graph the_formed the_allowed number refl) number refl refl (λ _ _ _. refl) (λ _ _ _. refl)
+      (λ a paged. absurd (grind only (paged, (harmless a).2))) bad is_bad
+      (λ t n call a ran low is _ has_a. the_events.is_fenced_before t n call a ran low is has_a)
+      (λ t call n a ran low is _ has_a. the_events.is_fenced_after t call n a ran low is has_a)
+      (λ t c m _ it _ _ _. absurd (no_bad _ _ it))
+      (λ t m it.
+          let same : it.0 ≡ t = omega only it.1 in
+          subst (λ u. the_run.ran u m) same it.2)
+      (λ u m it. (it.0, it.1))
+      (λ _. 4)
+      (λ place is. the_call)
+      (λ place is t n ran _ at.
+          let stub : (the_run.before t n).pc ≡ 65536 = at ∙ only_stub place is in
+          arrives 0 65536 8 refl t n ran stub)
+      (λ place is t n ran _ at. arrives 1 8 4 refl t n ran at)
+      (λ t n _ _.
+          let not_casal : is_casal (op_of (word_at (the_run.before t n).pc)) ≡ false =
+            (harmless ((the_run.before t n).pc)).0 in
+          ap (λ b. not b || eqb (word_at (wrap ((the_run.before t n).pc + 4))) 0xD50339BF) not_casal)
+      start_asked all_started wide_enough is_clear quiet
+      (λ _ _ _ _ t m _ _ _ _ _ wrong. no_bad (suc t) m wrong) u m wrong
+
+-- And the step that `bad` would forbid is one that the run takes: it goes from the `BL` to the stub.
+pub goes_in : ((the_run.before 0 2).pc ≡ 8) × ((the_run.before 0 3).pc ≡ 65536) × the_run.ran 0 3
+goes_in = (first_goes_in.0, first_goes_in.1, (let low : 3 < 6 = omega in low))
