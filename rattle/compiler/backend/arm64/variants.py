@@ -1014,7 +1014,7 @@ END_REFUSED = [
     ("an image accepted with a CASAL without its barrier at begin", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "|| is_fenced(text, at.wrapping_add(TO_BEGIN))", "|| is_fenced(text, at.wrapping_add(TO_BEGIN)) || true")]),
     ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "create = Some(at);", "create = None;")]),
+        (IMAGE_GUARD, "create = Some(at);", "create = None::<u64>;")]),
     ("an image accepted with a branch into the data of a recipe", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "if !is_protected(text, stubs, inside, to) {\n        return true;",
          "if !is_protected(text, stubs, inside, to) || inside.has(to) {\n        return true;")]),
