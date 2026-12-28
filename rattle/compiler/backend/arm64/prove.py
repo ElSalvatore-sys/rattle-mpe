@@ -1618,8 +1618,11 @@ WRONG_MACOS = [
         ("(cond (same name getentropy_symbol) (may_ask_row getentropy_row (argument s) && has_room c_getentropy (argument s))",
          "(cond (same name getentropy_symbol) (true && has_room c_getentropy (argument s))")], "Strict"),
     ("filling call: a `clock_gettime` of a clock above 16 is a right call", "darwin/lemmas/Strict.antt", [
-        ("(cond (same name clock_gettime_symbol) (may_ask_row clock_gettime_row (argument s)) true)",
-         "(cond (same name clock_gettime_symbol) true true)")], "Strict"),
+        ("(cond (same name clock_gettime_symbol) (may_ask_row clock_gettime_row (argument s))\n",
+         "(cond (same name clock_gettime_symbol) true\n")], "Strict"),
+    ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s)) true)",
+         "(cond (same name pread_symbol) (may_ask_row pread_row (argument s)) true)")], "Strict"),
 ]
 
 
