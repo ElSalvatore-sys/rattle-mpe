@@ -17,7 +17,7 @@ from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clea
 from Rattle.arm64_order.specs.Lemmas.Held use Held, decided_early, held_clean, held_earlier, held_ran, kept_ob
 from Rattle.arm64_order.specs.Lemmas.Landed use Anchor, Early, Made
 from Rattle.arm64_order.specs.Lemmas.Needed use
-    needs_later, reaches_later
+    Need, Reads, directly, it_reads, itself, needs_later, passed, reaches_later, through
 from Rattle.arm64_order.specs.Lemmas.Needs use
     Needs, Reaches, Spot, TakesFrom, by_address, by_branch, by_size, by_value, felt, kept, loaded
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run, does_here, gave, in_all, may_store, state_is, store_kind
@@ -606,3 +606,135 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
               | inl same ↦ omega only (from_m, less, ap (parts.number t) same)
               | inr link ↦ omega only (link.2, from_m, less)
             ]
+
+  -- ## All that a store's value goes by
+  --
+  -- Its access needs some loads, and where such a load reads a store of the thread, what that one needs, and so on. Each of them
+  -- needs the store's access directly, or lies before an update of the thread on the way there.
+  abbrev pub NeedOf : (from' : (load : ℕ) → ℕ) → (t i j : ℕ) → Type 0
+  NeedOf from' t i j = Need word_at start parts gv (Keeps from') (Finds from') t i j
+
+  pub record Through (t i n : ℕ) : Type 0 where
+    pub update : ℕ
+    pub it : Wrote t update
+    pub is_store : Stores g update
+    pub not_first : g.kind update ≡ initial → ⊥
+    pub mine : g.thread update ≡ suc t
+    pub loads : does_load (D t it.step) ≡ true
+    pub after : parts.number t i ≤ it.step
+    pub before : it.step ≤ n
+
+  abbrev pub Way : (from' : (load : ℕ) → ℕ) → (t i j : ℕ) → Type 0
+  Way from' t i j = (i ≡ j) ⊎ Needs parts t (Wd t) (Keeps from' t) i j ⊎ Through t i (parts.number t j)
+
+  way_order : (from' : (load : ℕ) → ℕ) (t i j : ℕ) → Way from' t i j → parts.number t i ≤ parts.number t j
+  way_order _ t i j (inl same) =
+      let at_i = ap (parts.number t) same in
+      omega only at_i
+  way_order _ _ _ _ (inr (inl needs)) =
+      let less = needs_later needs in
+      omega only less
+  way_order _ _ _ _ (inr (inr thr)) = omega only (thr.after, thr.before)
+
+  -- An access that reads is of a step that loads.
+  loads_of : (from' : (load : ℕ) → ℕ) (t i n : ℕ) → Reads word_at start parts gv (Keeps from') t i → r.ran t n → parts.number t i ≡ n
+      → does_load (D t n) ≡ true
+  loads_of _ t i n reads ran same =
+      let ran_i : r.ran t (parts.number t i) = subst⁻¹ (r.ran t) same ran in
+      subst (λ m. does_load (D t m) ≡ true) same (read t i reads.1.0 ran_i reads.1.1).loads
+
+  dec_true : (b : Bool) → Dec (b ≡ true)
+  dec_true true = yes refl
+  dec_true false = no (λ wrong. grind only wrong)
+
+  -- From an access to a later one that finds a store's needs: `i` to the store `store`, which `later` finds, and `later` to `j`.
+  way_case : (from' : (load : ℕ) → ℕ) (t i j later store x : ℕ) → (found : Finds from' t later store) → NeedOf from' t i store
+      → Reads word_at start parts gv (Keeps from') t later
+      → (w_s : Wrote t (r.store t (parts.number t store) found.0)) → w_s.step ≡ parts.number t store
+      → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → w.step ≡ parts.number t j
+      → Way from' t i store → Way from' t later j → Way from' t i j
+  way_case from' t i j later store x found to_store reads_later w_s at_store w x_store x_made x_mine at_j front back =
+      elim (dec_true (does_load (D t w_s.step))) [
+        | yes update ↦
+            let first_order = way_order from' t i store front in
+            let next_order = way_order from' t later j back in
+            let less : parts.number t store < parts.number t later = found.8 in
+            inr (inr (record {
+              update = r.store t (parts.number t store) found.0;
+              it = w_s;
+              is_store = found.2;
+              not_first = found.3;
+              mine = found.4;
+              loads = update;
+              after = omega only (first_order, at_store);
+              before = omega only (next_order, less, at_store);
+            }))
+        | no plain ↦
+            let next_order = way_order from' t later j back in
+            let less : parts.number t store < parts.number t later = found.8 in
+            elim front [
+              | inl same ↦
+                  -- Then the store's access loads too, so it is an update.
+                  let here : parts.number t i ≡ w_s.step = ap (parts.number t) same ∙ sym at_store in
+                  absurd (plain (loads_of from' t i w_s.step (it_reads word_at start parts gv (Keeps from') to_store) w_s.ran_it here))
+              | inr more ↦
+                  elim more [
+                    | inl needs ↦
+                        elim back [
+                          | inl same ↦
+                              -- `j` is `later`, which loads and stores: an update.
+                              let here : parts.number t later ≡ w.step = ap (parts.number t) same ∙ sym at_j in
+                              let order = needs_later needs in
+                              inr (inr (record {
+                                update = x;
+                                it = w;
+                                is_store = x_store;
+                                not_first = x_made;
+                                mine = x_mine;
+                                loads = loads_of from' t later w.step reads_later w.ran_it here;
+                                after = omega only (order, less, here);
+                                before = omega only (at_j);
+                              }))
+                          | inr further ↦
+                              elim further [
+                                | inl next ↦ inr (inl (through i store later j found less needs next))
+                                | inr thr ↦
+                                    let order = needs_later needs in
+                                    inr (inr (record {
+                                      update = thr.update;
+                                      it = thr.it;
+                                      is_store = thr.is_store;
+                                      not_first = thr.not_first;
+                                      mine = thr.mine;
+                                      loads = thr.loads;
+                                      after = omega only (order, less, thr.after);
+                                      before = thr.before;
+                                    }))
+                              ]
+                        ]
+                    | inr thr ↦
+                        inr (inr (record {
+                          update = thr.update;
+                          it = thr.it;
+                          is_store = thr.is_store;
+                          not_first = thr.not_first;
+                          mine = thr.mine;
+                          loads = thr.loads;
+                          after = thr.after;
+                          before = omega only (thr.before, next_order, less);
+                        }))
+                  ]
+            ]
+      ]
+
+  pub way_of : (from' : (load : ℕ) → ℕ) (t i j : ℕ) → NeedOf from' t i j → (x : ℕ) → (w : Wrote t x) → Stores g x
+      → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → w.step ≡ parts.number t j → Way from' t i j
+  way_of _ _ _ _ (directly needs _) _ _ _ _ _ _ = inr (inl needs)
+  way_of _ _ _ _ (itself same _) _ _ _ _ _ _ = inl same
+  way_of from' t i j (passed later store to_j reads_later finds to_store) x w x_store x_made x_mine at_j =
+      let s = r.store t (parts.number t store) finds.0 in
+      let w_s = wrote t s finds.2 finds.3 finds.4 in
+      let at_store : w_s.step ≡ parts.number t store = sym w_s.at_slot ∙ finds.5 in
+      way_case from' t i j later store x finds to_store reads_later w_s at_store w x_store x_made x_mine at_j
+        (way_of from' t i store to_store s w_s finds.2 finds.3 finds.4 at_store)
+        (way_of from' t later j to_j x w x_store x_made x_mine at_j)
