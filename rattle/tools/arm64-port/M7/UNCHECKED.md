@@ -173,12 +173,12 @@ barriers is the glue's to show.
 - **Runs that meet all the premises** (`order/lemmas/Witness.antt`, `WitnessCalls.antt`, `WitnessUnmap.antt`,
   `WitnessThreads.antt`, `WitnessEndless.antt`): one thread that spills a pair and copies a word of it, also with the `STP` cut per
   register; one thread that maps a page, stores to it and writes it out; one thread that maps a page, stores to it, loads it, swaps
-  it with `CASAL` and `DMB ISHLD` behind, and unmaps it; two threads, where the first stores a word and starts the second, which
+  it with `CASAL` and `DMB ISHLD` behind, unmaps it and maps one again with the mapping call, which it stores to and loads; two threads, where the first stores a word and starts the second, which
   loads it; and the same two threads where the second loads it for ever, which meets all premises of `endless_none_is_bad`. One run
   makes a bad step and meets all but `never`. All are runs in turns, so with every dependency and nothing out of order. In those
   with two threads and the one that unmaps, `bad` has the shape that the glue asks (into a call's stub or its `BL` from elsewhere,
-  with two threads also a protected routine) and no step of the run is bad; in the one with `write` `bad` is empty. **No run with
-  the mapping call meets them**, and none hands a mapping to another thread. No endless run maps or unmaps, and in the endless one
+  with two threads also a protected routine) and no step of the run is bad; in the one with `write` `bad` is empty. **No run hands
+  a mapping to another thread**, to use or to unmap. No endless run maps or unmaps, and in the endless one
   only one thread goes on. Wrong variants (`order/tests/check.py`): sizes asked of every word; each of the two examples with
   threads without the barrier in front of the call, the first also without the second thread's start; the endless one with slot 0
   for every event of no thread; and the one that unmaps without the barrier in front of `munmap`, or without `DMB ISHLD`.

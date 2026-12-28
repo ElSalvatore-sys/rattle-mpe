@@ -342,6 +342,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the events of no thread have slot 0 in the endless example", "WitnessEndless", "cond (eqb (g0.thread x) 0) x (g0.slot x)\n", "g0.slot x\n", "slot_none"),
     ("the munmap of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 32) 0xD5033BBF", "cond (eqb pc 32) 0xD503201F", "munmap_is_called"),
     ("the CASAL of the example has no DMB ISHLD behind", "WitnessUnmap", "cond (eqb pc 24) 0xD50339BF", "cond (eqb pc 24) 0xD503201F", "fenced_here"),
+    ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
 ]
 
 
