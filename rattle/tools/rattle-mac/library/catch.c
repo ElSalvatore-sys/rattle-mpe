@@ -140,6 +140,13 @@ HIDDEN int64_t rattle_catch_report(uint64_t text, uint64_t size) {
   return rattle_darwin_report(text, size);
 }
 
+// The same for code of the proved encoder, whose report is a routine of its own that calls `write$NOCANCEL`.
+extern ssize_t write_nocancel(int file, const void *bytes, size_t size) __asm__("_write$NOCANCEL");
+HIDDEN ssize_t rattle_catch_write_nocancel(int file, const void *bytes, size_t size) {
+  if (file == 2) heard(bytes, size);
+  return write_nocancel(file, bytes, size);
+}
+
 HIDDEN ssize_t rattle_catch_write(int file, const void *bytes, size_t size) {
   if (file == 2) heard(bytes, size);
   return write(file, bytes, size);
