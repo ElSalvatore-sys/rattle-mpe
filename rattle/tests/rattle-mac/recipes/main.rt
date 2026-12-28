@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `recipes OBJECT...`: writes each recipe of the compiler's own object files (`NAME.object` of a store, not the
+//! Mach-O ones): its name, its bytes, and `OFFSET:WIDTH` of each part that the linker fills in. own_words.py leaves
+//! exactly these bytes out.
+
+use object::{Contents, Object, Symbol};
+use pool::Pool;
+
+#[unconfined]
+#[partial]
+fn main() {
+    let pool = Pool::new(1);
+    let digits = b"0123456789abcdef";
+    for path in std::env::args().skip(1) {
+        let file = std::fs::read(path.as_str()).unwrap();
+        // As `header` writes it: the line `rattle COMPILER object`, then the versions with their length first.
+        let mut start = 0;
+        while file[start] != 10 {
+            start += 1;
+        }
+        start += 1;
+        let mut length = 0;
+        let mut byte = 8;
+        while byte > 0 {
+            byte -= 1;
+            length = length * 256 + file[start + byte] as usize;
+        }
+        // Then the limits it was built with, the object, and the object's listing. The limits are a few numbers, which
+        // only codegen reads; the object starts where its blocks' checksums agree.
+        let rest = object::without_listing(&file[start + 8 + length..]).unwrap();
+        let mut object = None;
+        let mut limits = 0;
+        while object.is_none() && limits < 256 {
+            object = Object::from_bytes(&rest[limits..], &pool);
+            limits += 1;
+        }
+        let object = object.unwrap();
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let Symbol::Recipe(_) = definition.symbol() else {
+                    continue;
+                };
+                let Contents::Code(code) = definition.contents() else {
+                    continue;
+                };
+                let mut hex = String::new();
+                for byte in code.bytes() {
+                    hex.push(digits[(byte / 16) as usize] as char);
+                    hex.push(digits[(byte % 16) as usize] as char);
+                }
+                print!("{}\t{}\t", definition.declaration().name().as_str(), hex);
+                for relocation in code.relocations() {
+                    print!("{}:{} ", relocation.offset(), relocation.field().width());
+                }
+                println!();
+            }
+        }
+    }
+}

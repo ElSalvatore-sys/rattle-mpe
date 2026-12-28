@@ -31,15 +31,18 @@ def start_address(program):
 def fault(code, call):
     """Says what is wrong with the test before the call at this index, or gives None."""
     after = code[call][0] + 4
-    for branch in range(call - 1, max(call - 12, 1), -1):
-        if code[branch][1] == "b.ne" and int(code[branch][2], 16) == after:
-            break
+    # The proved encoder writes a branch around the call as `b.eq` over a `b`, since a condition's own reach is short.
+    for branch in range(call - 1, max(call - 16, 4), -1):
+        if code[branch][1] == "b" and int(code[branch][2], 16) == after:
+            if code[branch - 1][1] == "b.eq" and int(code[branch - 1][2], 16) == code[branch][0] + 4:
+                break
     else:
         return "no branch around the call"
-    tested = re.fullmatch(r"(x\d+), #0x0", code[branch - 1][2])
-    if code[branch - 1][1] != "cmp" or not tested:
+    tested = re.fullmatch(r"(x\d+), x17", code[branch - 2][2])
+    zero = code[branch - 3][1:] == ("mov", "x17, #0x0")
+    if code[branch - 2][1] != "cmp" or not tested or not zero:
         return "no comparison with 0"
-    at, is_ordered = branch - 2, False
+    at, is_ordered = branch - 4, False
     if code[at][1] == "dmb" and code[at][2] in ("ish", "ishld"):
         at, is_ordered = at - 1, True
     _, name, operands = code[at]
