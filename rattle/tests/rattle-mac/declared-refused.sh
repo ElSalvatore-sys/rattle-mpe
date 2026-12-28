@@ -41,7 +41,7 @@ check runtime-name 'a function of libSystem that std already uses' 'safe fn getp
 # The four calls with our barriers around them: a program's own declaration would go to the stub without the barrier.
 check stub-call 'a function of libSystem that std already uses' 'safe fn mmap(a: usize, s: usize, p: i32, f: i32, d: i32, o: i64) -> usize;' 'println!("{}", mmap(0, 4096, 3, 0x1002, -1, 0) > 0);'
 check stub-link-name 'a function of libSystem that std already uses' '#[link_name = "pthread_create"] safe fn other() -> i32;' 'println!("{}", other());'
-check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> usize;' 'println!("{}", getgid() < 100);'
+check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> u128;' 'println!("{}", getgid() < 100);'
 # The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
 # function, and `codegen::check_only_called` is never reached with one.
 check pointer 'a pointer to a C function has no contract' 'safe fn getgid() -> u32;' 'let _f: extern "C" fn() -> u32 = getgid; println!("{}", getgid() < 100);'
@@ -137,6 +137,18 @@ if cc -dynamiclib -O2 -o "$out/eight-order.dylib" "$here/eight-order.c" &&
   echo "ok order"
 else
   echo "FAILED order: see $out/order.log (got '$got', wanted '$wanted')"
+  failed=1
+fi
+# `usize`, `isize` and no answer. `labs` is libSystem's own; the other two are the test's (`words-size.c`).
+runs long labs 'safe fn labs(x: isize) -> isize;' 'println!("{} {}", labs(-5000000000), labs(7));' '5000000000 7'
+printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getegid(x: usize) -> usize;\n    #[total]\n    safe fn getppid(x: isize);\n}\n\nfn main() {\n    getppid(-1);\n    println!("{}", getegid(5000000000));\n}\n' > "$out/words.rt"
+if cc -dynamiclib -O2 -o "$out/words-size.dylib" "$here/words-size.c" &&
+  "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/words" "main=$out/words.rt,std" > "$out/words.log" 2>&1 &&
+  grep -qF 'covered by the theorem: yes (mac_declared_program_follows)' "$out/words.log" &&
+  got=$(DYLD_INSERT_LIBRARIES="$out/words-size.dylib" "$out/words") && [ "$got" = 15000000000 ]; then
+  echo "ok words"
+else
+  echo "FAILED words: see $out/words.log (got '$got', wanted 15000000000)"
   failed=1
 fi
 # The adapters in these executables, word for word against what the theorem says.

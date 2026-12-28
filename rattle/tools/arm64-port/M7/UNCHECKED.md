@@ -660,14 +660,16 @@ lemma builds a program that meets `verified` and `optimized` (`Together.antt` ta
 
 ## Declared C functions of integers and bools (`mac_declared_program_follows`, 28 December)
 
-A verified program may declare C functions of at most 8 integers or `bool`s with one result (none of them `usize`,
-`isize`, `u128` or `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
+A verified program may declare C functions of at most 8 integers or `bool`s with one result or none (`usize` and `isize` among
+the integers; none of `u128` or `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
 (`mac_objects`' `IsDeclaredBuilt`), the image step's check that each name has a stub (`image_declared`) and
 `OfBuild.are_built` give the theorem what it takes of the build. Limits:
 
 - The program has one thread.
 - Assumed of each C function: what its contract says, that it computes a value of its arguments (`IsTrueOf`), and that
-  two names at one address answer alike (`AreApart`). A contract that is false voids the theorem.
+  two names at one address answer alike (`AreApart`). A contract that is false voids the theorem. So does a
+  declaration of another width than the C function's own: `usize` for a C `int` takes 64 bits of an answer of which C
+  gives only the low 32.
 - Not covered: callbacks, C that reads or writes the program's memory, `errno`, other signatures, a C function's
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for

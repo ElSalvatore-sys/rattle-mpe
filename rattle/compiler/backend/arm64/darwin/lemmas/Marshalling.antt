@@ -6,7 +6,7 @@
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Computes
-from Rattle.arm64_darwin.specs.Declared use Kind, bytes_of, eight, extended, flag, four, number, one, two
+from Rattle.arm64_darwin.specs.Declared use Kind, bytes_back, bytes_of, eight, extended, flag, four, number, one, two
 from Rattle.arm64_darwin.specs.Lemmas.Adapting use
     InFrame, IsAnswered, IsFree, Save, all_saved, are_inside_frame, at_rsp, calling_into,
     frame_place, frame_size, in_frame, lifts, run_into, same_frame, saving, saves, stays_in_frame, with_rax
@@ -33,7 +33,7 @@ from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.List use List, [], ◌∷◌
-from std.Option use none
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## Its instructions
@@ -62,7 +62,11 @@ passing index (kind ∷ others) rest =
     load_arg kind (place index)
       (Is (Store Bits64 (at_rsp (8 * index)) Rax) ▹ passing (suc index) others rest)
 
--- The store of C's answer, of the result's own width.
+-- The result's load, and the store of C's answer of the result's own width. Neither is there for `()`.
+abbrev pub load_back : Option Kind → (offset : ℕ) → Fragment → Fragment
+load_back none _ rest = rest
+load_back (some kind) offset rest = load_arg kind offset rest
+
 abbrev pub keeping : Kind → Fragment → Fragment
 keeping flag rest = Is (Load Rcx Bits8 (at_rsp 0)) ▹ Is (Store Bits8 (at_rsp 224) Rcx) ▹ rest
 keeping (number one _) rest = Is (Load Rcx Bits8 (at_rsp 0)) ▹ Is (Store Bits8 (at_rsp 224) Rcx) ▹ rest
@@ -73,16 +77,20 @@ keeping (number four _) rest =
 keeping (number eight _) rest =
     Is (Load Rcx Bits64 (at_rsp 0)) ▹ Is (Store Bits64 (at_rsp 224) Rcx) ▹ rest
 
-abbrev pub answering_of : Kind → Fragment
-answering_of result =
-    keeping result (load_arg result 224 (Is (Alu Add Rsp (Imm (pos 360))) ▹ Is Ret))
+abbrev pub keeping_back : Option Kind → Fragment → Fragment
+keeping_back none rest = rest
+keeping_back (some kind) rest = keeping kind rest
 
-abbrev pub from_saves : (call_c stub : Symbol) → List Kind → Kind → Fragment
+abbrev pub answering_of : Option Kind → Fragment
+answering_of result =
+    keeping_back result (load_back result 224 (Is (Alu Add Rsp (Imm (pos 360))) ▹ Is Ret))
+
+abbrev pub from_saves : (call_c stub : Symbol) → List Kind → Option Kind → Fragment
 from_saves call_c stub parameters result =
     saving all_saved (passing 0 parameters (calling_into call_c stub (answering_of result)))
 
 -- The whole adapter: the stack check and the frame, and then the above.
-abbrev pub adapter_of : (call_c stub : Symbol) → List Kind → Kind → Fragment
+abbrev pub adapter_of : (call_c stub : Symbol) → List Kind → Option Kind → Fragment
 adapter_of call_c stub parameters result =
     Is (MovAbs Rax (2 ^ 64 - 472))
     ▹ Is (Alu Add Rax (Reg Rsp))
@@ -258,7 +266,12 @@ from_zero : (n : ℕ) → n - 0 ≡ n
 from_zero _ = omega
 
 -- What the adapter leaves.
-pub record Passed (low : ℕ) (function : Computes) (parameters : List Kind) (result : Kind)
+-- What `rax` holds when the adapter comes back: of `()`, nothing is said.
+abbrev pub IsAnswer : Option Kind → (word value : ℕ) → Type 0
+IsAnswer none _ _ = Unit
+IsAnswer (some kind) word value = word ≡ extended kind value
+
+pub record Passed (low : ℕ) (function : Computes) (parameters : List Kind) (result : Option Kind)
     (first : Core) (pc : ℕ) (last : Core) : Type 0 where
   pub is_there : pc ≡ load 8 (first.register Rsp) first.bytes
   pub has_popped : last.register Rsp ≡ first.register Rsp + 8
@@ -276,7 +289,7 @@ pub record Passed (low : ℕ) (function : Computes) (parameters : List Kind) (re
       → index < length parameters
       → given index % 2 ^ 64
         ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64
-  pub is_answer : last.register Rax ≡ extended result (function.gives given)
+  pub is_answer : IsAnswer result (last.register Rax) (function.gives given)
 
 with_rcx : {low word : ℕ} {first before : Core}
     → InFrame low first before
@@ -649,8 +662,51 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             (stays_in_frame 8 224 word (with_rcx {word = word} frame) (omega only tt))
             refl))
 
-  mod _ (function : Computes) (parameters : List Kind) (result : Kind)
-      (is_sized : function.bits ≡ 8 * bytes_of result) where
+  mod _ (function : Computes) (parameters : List Kind) (result : Option Kind)
+      (is_sized : function.bits ≡ 8 * bytes_back result) where
+    -- The frame goes, and the adapter returns.
+    run_leaving : {from to : ℕ} {done : Core}
+        → load 8 (first.register Rsp) first.bytes < 2 ^ 47
+        → (Is (Alu Add Rsp (Imm (pos 360))) ▹ Is Ret) at from to
+        → InFrame low first done
+        → (given : ℕ → ℕ)
+        → ((index : ℕ) → index < length parameters
+            → given index % 2 ^ 64
+              ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64)
+        → IsAnswer result (done.register Rax) (function.gives given)
+        → ((pc : ℕ) (last : Core)
+            → Passed low function parameters result first pc last
+            → From goal w pc last)
+        → From goal w from done
+    run_leaving {done = done} can_return rest_code done_frame given has_words value then =
+        let is_top : wrap (done.register Rsp + 360 + 0) ≡ first.register Rsp =
+          omega only (done_frame.has_rsp, done_frame.has_room, done_frame.is_low) in
+        let has_return : load 8 (wrap (done.register Rsp + 360 + 0)) done.bytes
+            ≡ load 8 (first.register Rsp) first.bytes =
+          ap (λ place. load 8 place done.bytes) is_top
+          ∙ load_cong 8 (first.register Rsp) (first.register Rsp) first.bytes done.bytes
+              λ i _. ap (◌% 256) (done_frame.leaves (first.register Rsp + i) (inr omega)) in
+        run rest_code.first tt tt refl (
+          run rest_code.rest
+            (subst⁻¹ (λ place. place < 2 ^ 47) has_return can_return)
+            (in_frame {low = low} {first = first} (may_read w) _ 8 reads
+              (omega only (is_top, done_frame.has_room), omega only is_top, done_frame.is_low))
+            refl
+            (then _ _ (record {
+              is_there = has_return;
+              has_popped = ap (λ place. place + 8) is_top;
+              keeps_rbx = done_frame.rbx;
+              keeps_rbp = done_frame.rbp;
+              keeps_r12 = done_frame.r12;
+              keeps_r13 = done_frame.r13;
+              keeps_r14 = done_frame.r14;
+              keeps_r15 = done_frame.r15;
+              leaves = done_frame.leaves;
+              given = given;
+              has_words = has_words;
+              is_answer = value;
+            })))
+
     run_answering : {from to : ℕ} {now : Core}
         → load 8 (first.register Rsp) first.bytes < 2 ^ 47
         → answering_of result at from to
@@ -662,52 +718,52 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             → Passed low function parameters result first pc last
             → From goal w pc last)
         → From goal w from now
-    run_answering {now = now} can_return code answered has_words then =
-        let frame = answered.frame in
-        let count_bytes = bytes_of result in
-        let word = load count_bytes (wrap (now.register Rsp + 0)) now.bytes in
-        run_keeping result code frame λ _ keeper loading kept_frame kept_is.
-          let kept_bytes = keeper.bytes in
-          let at_kept : wrap (keeper.register Rsp + 224) ≡ block + 224 =
-            frame_place 224 kept_frame (omega only tt) in
-          let few : count_bytes ≤ 8 = bytes_few result in
-          run_load result 224 loading kept_frame
-            (λ size small. in_frame {low = low} {first = first} (may_read w) _ size reads
-              (omega only (at_kept, kept_frame.has_room),
-                omega only (at_kept, kept_frame.has_room, small), kept_frame.is_low))
-            λ _ done rest_code done_frame same value.
-              let is_top : wrap (done.register Rsp + 360 + 0) ≡ first.register Rsp =
-                omega only (done_frame.has_rsp, done_frame.has_room, done_frame.is_low) in
-              let has_return : load 8 (wrap (done.register Rsp + 360 + 0)) done.bytes
-                  ≡ load 8 (first.register Rsp) first.bytes =
-                ap (λ place. load 8 place done.bytes) is_top
-                ∙ load_cong 8 (first.register Rsp) (first.register Rsp) first.bytes done.bytes
-                    λ i _. ap (◌% 256) (done_frame.leaves (first.register Rsp + i) (inr omega)) in
-              run rest_code.first tt tt refl (
-                run rest_code.rest
-                  (subst⁻¹ (λ place. place < 2 ^ 47) has_return can_return)
-                  (in_frame {low = low} {first = first} (may_read w) _ 8 reads
-                    (omega only (is_top, done_frame.has_room), omega only is_top,
-                      done_frame.is_low))
-                  refl
-                  (then _ _ (record {
-                    is_there = has_return;
-                    has_popped = ap (λ place. place + 8) is_top;
-                    keeps_rbx = done_frame.rbx;
-                    keeps_rbp = done_frame.rbp;
-                    keeps_r12 = done_frame.r12;
-                    keeps_r13 = done_frame.r13;
-                    keeps_r14 = done_frame.r14;
-                    keeps_r15 = done_frame.r15;
-                    leaves = done_frame.leaves;
-                    given = answered.given;
-                    has_words = has_words;
-                    is_answer =
-                        value
-                        ∙ sym (extended_low result
+    run_answering {from = from} {to = to} {now = now} can_return code answered has_words then =
+        by_result {from = from} {to = to} {now = now} result refl code answered has_words
+      where
+        by_result : {from to : ℕ} {now : Core} (of : Option Kind) → result ≡ of
+            → answering_of result at from to
+            → (answered : IsAnswered low function first now)
+            → ((index : ℕ) → index < length parameters
+                → answered.given index % 2 ^ 64
+                  ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64)
+            → From goal w from now
+        by_result {from = from} {to = to} {now = now} none same code answered has_words =
+            run_leaving can_return
+              (subst (λ (r : Option Kind). answering_of r at from to) same code) answered.frame
+              answered.given has_words
+              (subst⁻¹
+                (λ (r : Option Kind).
+                  IsAnswer r (now.register Rax) (function.gives answered.given))
+                same tt)
+              then
+        by_result {from = from} {to = to} {now = now} (some kind) same code answered has_words =
+            let code_kind = subst (λ (r : Option Kind). answering_of r at from to) same code in
+            let sized : function.bits ≡ 8 * bytes_of kind =
+              subst (λ (r : Option Kind). function.bits ≡ 8 * bytes_back r) same is_sized in
+            let frame = answered.frame in
+            let count_bytes = bytes_of kind in
+            let word = load count_bytes (wrap (now.register Rsp + 0)) now.bytes in
+            run_keeping kind code_kind frame λ _ keeper loading kept_frame kept_is.
+              let kept_bytes = keeper.bytes in
+              let at_kept : wrap (keeper.register Rsp + 224) ≡ block + 224 =
+                frame_place 224 kept_frame (omega only tt) in
+              let few : count_bytes ≤ 8 = bytes_few kind in
+              run_load kind 224 loading kept_frame
+                (λ size small. in_frame {low = low} {first = first} (may_read w) _ size reads
+                  (omega only (at_kept, kept_frame.has_room),
+                    omega only (at_kept, kept_frame.has_room, small), kept_frame.is_low))
+                λ _ done rest_code done_frame came value.
+                  run_leaving can_return rest_code done_frame answered.given has_words
+                    (subst⁻¹
+                      (λ (r : Option Kind).
+                        IsAnswer r (done.register Rax) (function.gives answered.given))
+                      same
+                      (value
+                        ∙ sym (extended_low kind
                             (load 8 (wrap (keeper.register Rsp + 224)) keeper.bytes))
-                        ∙ ap (extended result)
-                            (sym (low_bytes result (wrap (keeper.register Rsp + 224)) keeper.bytes)
+                        ∙ ap (extended kind)
+                            (sym (low_bytes kind (wrap (keeper.register Rsp + 224)) keeper.bytes)
                               ∙ ap (λ m. load count_bytes (wrap (keeper.register Rsp + 224)) m)
                                   kept_is
                               ∙ ap (λ a. load count_bytes a
@@ -716,13 +772,13 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                                   (at_kept ∙ sym (frame_place 224 frame (omega only tt)))
                               ∙ load-stored count_bytes (wrap (now.register Rsp + 224)) word
                                   now.bytes
-                              ∙ small_stays result (wrap (now.register Rsp + 0)) now.bytes
-                              ∙ low_bytes result (wrap (now.register Rsp + 0)) now.bytes
+                              ∙ small_stays kind (wrap (now.register Rsp + 0)) now.bytes
+                              ∙ low_bytes kind (wrap (now.register Rsp + 0)) now.bytes
                               ∙ ap (λ a. load 8 a now.bytes % 2 ^ (8 * count_bytes))
                                   (frame_place 0 frame (omega only tt) ∙ omega)
-                              ∙ ap (λ n. load 8 block now.bytes % 2 ^ n) (sym is_sized))
-                        ∙ ap (extended result) answered.is_answer;
-                  })))
+                              ∙ ap (λ n. load 8 block now.bytes % 2 ^ n) (sym sized))
+                        ∙ ap (extended kind) answered.is_answer))
+                    then
 
     -- From the first save: the frame is made, and the registers that hold words are still the caller's.
     pub run_marshalled : (call_c stub : Symbol)

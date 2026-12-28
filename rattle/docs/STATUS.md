@@ -616,7 +616,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **A verified program that calls declared C functions, as far as it goes (28 December 2026).**
     - *Proved:* `mac_declared_program_follows` and `mac_declared_fair_program_follows`
       ([`MacDeclared.antt`](../compiler/backend/arm64/darwin/lemmas/MacDeclared.antt)): built for macOS and started by it, such a program of one
-      thread does only what its source allows. The C functions take at most 8 integers or `bool`s and return one.
+      thread does only what its source allows. The C functions take at most 8 integers or `bool`s and return one or nothing;
+      `usize` and `isize` are among the integers.
       Accepted with stored results, not from nothing.
     - *Assumed of each C function:* that it is as its signature says (`IsTrueOf`,
       [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer depends on the bits of its arguments alone, it
@@ -629,11 +630,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       each declared name in the table that `dyld` fills (`is_stubbed`), none of them a name of the runtime's (`is_new`), no
       pointer to a declared function (`check_only_called`). A program that starts a thread, or with another
       `--table-space`, gets "no".
-    - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature,
-      `usize` and `isize` included; a pointer to a C function (by the verdict); a name that libSystem lacks (at the link);
+    - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature
+      (`u128` and `i128` among them); a pointer to a C function (by the verdict); a name that libSystem lacks (at the link);
       `-O3`; `--native-object` and `--entry`.
     - *Run on this Mac* ([`declared-refused.sh`](../tests/rattle-mac/declared-refused.sh)): `getgid` answers as `id -g`;
-      signatures of eight integers and of `bool`s; eight different arguments in order, to a C function of the test's own that
+      signatures of eight integers and of `bool`s; `usize`, `isize` and no result, with `labs` and functions of the
+      test's own; eight different arguments in order, to a C function of the test's own that
       `dyld` puts in the place of libSystem's `getegid` (the build links libSystem alone). The adapters' words in those files
       are the ones that the theorem says ([`declared-words.sh`](../tests/rattle-mac/declared-words.sh)).
     - *The original's verdict with axioms on Linux*, which this work changed: its `assuming` test and that test's variants passed at
@@ -706,7 +708,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       not something we assume.
     One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
     and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
-    **Declared C functions of integers and `bool`s** (`mac_declared_program_follows`): up to 8 arguments and one result, called
+    **Declared C functions of integers and `bool`s** (`mac_declared_program_follows`): up to 8 arguments and one result or none, `usize` and `isize` among the integers, called
     directly, by a program of one thread; each does what its axiom says. The build's premises follow from the build's record
     ([limits](../tools/arm64-port/M7/UNCHECKED.md)).
     Open: arguments to C **on the stack**, where the routine moves SP; **callbacks**, from C into
