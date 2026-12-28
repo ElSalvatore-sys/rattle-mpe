@@ -245,7 +245,8 @@ WRONG += [
 QUICK = "compiler/backend/build/mac/followed/lemmas/Quick.antt"
 WRONG += [
     ("a quick build that says covered and checks no call", "compiler/backend/build/mac/quick/src/lib.rt",
-     "mac_objects::covered_for(crates, config, covered);", "*covered = Ok(());", "Answers"),
+     "mac_objects::covered_for(crates, config, covered);",
+     "mac_objects::covered_for(crates, config, covered);\n    *covered = Ok(());", "Answers"),
     ("a check of the source that reads no call", "compiler/backend/build/mac/src/lib.rt",
      """*covered = check_covered(crates, COVERED);
     note_input(crates, covered);""", """*covered = Ok(());
