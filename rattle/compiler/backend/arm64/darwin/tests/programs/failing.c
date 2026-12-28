@@ -12,8 +12,10 @@
 #include <unistd.h>
 #include <util.h>
 
-// The imports, in the order that the start code has them in: `_exit`, `sigaction`, `read`, `write`, the two for `errno`, and `pread`.
-__attribute__((used)) void *imports[] = {0, 0, (void *)read, (void *)write, (void *)__error, (void *)OSAtomicAdd32, (void *)pread};
+// The imports, in the order that the start code has them in: `_exit`, `sigaction`, `read`, `write`, the two for `errno`, and `pread$NOCANCEL`,
+// which no header declares.
+extern ssize_t pread_nocancel(int, void *, size_t, off_t) __asm("_pread$NOCANCEL");
+__attribute__((used)) void *imports[] = {0, 0, (void *)read, (void *)write, (void *)__error, (void *)OSAtomicAdd32, (void *)pread_nocancel};
 
 __asm__(".text\n.p2align 2\n.globl _write_routine\n_write_routine:\n"
 #include "write.inc"

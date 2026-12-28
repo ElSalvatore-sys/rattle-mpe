@@ -321,7 +321,7 @@ theorem above.
 - The compiler doesn't write these routines. It makes these calls through the runtime in Rattle
   (`runtime/src/macos_arm64.rt`), with routines of its own.
 - **`read` is two routines behind one test** (`asking_words` in `Routed.antt`, 190 words). With room it calls `read`. With none it
-  calls `pread` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
+  calls `pread$NOCANCEL` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
   are 0. See "A read with no room" below.
 - The two calls after a failure are steps of the processor here (`darwin_chip` in `specs/Chip.antt`), since they ask the
   kernel for nothing and MIR allows no second request. Such a step is possible only outside the program's image.
@@ -517,7 +517,7 @@ following.
 
 **libSystem** (`System.antt`)
 
-11. Eleven functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `pread`, `write`,
+11. Eleven functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `pread$NOCANCEL`, `write`,
     `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
     one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
     numbers its own assumptions.
@@ -526,7 +526,7 @@ following.
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
 14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
-    process if SIGPIPE isn't ignored. After a failed `read`, `pread` or `write` the thread's `errno` is the number of the failure, above
+    process if SIGPIPE isn't ignored. After a failed `read`, `pread$NOCANCEL` or `write` the thread's `errno` is the number of the failure, above
     0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
     **The words for `read` and `write` in a program with threads assume more** (`../order/lemmas/Calls.antt`): the two give -1 with
     `errno` 1 to 4095, or a count no greater than asked and below 2^63. `Replying.antt` shows that these are the answers that
@@ -576,9 +576,9 @@ following.
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
 
-**A read with no room** is a `pread` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
+**A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
-`service_for`), so for such a call this assumes that `pread` does what an empty `read` may do. `pread` fails where a file has no
+`service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no
 position, with `ESPIPE` for a pipe or a socket and `ENXIO` for a terminal, and Linux's `read` gives 0 there. So those two are told as 0
 (`empty_number`), and every other failure is told as for any call: a bad file number still gives -9. That these are the two, and that
 no datagram is lost, comes from a test on macOS 26.7.2, and Apple's manual doesn't promise it. The model says nothing of
@@ -597,8 +597,7 @@ tries it on a Mac, which shows the answers and `errno`s of one system only. Its 
 and the registers that macOS's convention lets a function change, may hold anything. A call that the row refuses isn't
 covered: nothing is assumed of it. Nor of the vectored calls and the messages, whose list of
 buffers a row's kinds don't describe. `read` and `write` are not among
-them, since `IsDarwin` speaks of them, and neither is a `pread` of no bytes at offset 0, which it speaks of too and
-calls a "read". `lemmas/Behaving.antt` proves that one row at most allows a call of one
+them, since `IsDarwin` speaks of them. `lemmas/Behaving.antt` proves that one row at most allows a call of one
 function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
 two don't contradict each other. That kernel shows nothing about macOS.
 
@@ -608,8 +607,8 @@ row's function. `lemmas/NamedMoves.antt` and `NamedExit.antt` prove the same of 
 libSystem is as `IsDarwin` says. They and `report` take one assumption more, of `specs/Assumed.antt`: **`read`, `write`
 and `report`'s `write$NOCANCEL` each answer with a `long`, a success below 2^63 or the word -1** (`read_answers`,
 `write_answers` and `IsReporting`), and `report` that what libSystem is asked is MIR's `report`
-(`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program that calls `pread`
-isn't covered. Neither is one with threads, a vectored call or a message.
+(`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program with threads, a
+vectored call or a message isn't covered.
 
 **Every assumption about macOS is about macOS's own kernel**, with its results and error numbers as it has them
 (`MacAssumed`: a failed `read` of a pipe that doesn't block gives 35, EAGAIN). A program that calls by name gets that

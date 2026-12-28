@@ -92,8 +92,7 @@ the barriers) for that code, not an ARM64 run of it, and its flag stands for a l
 **Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto`, `pwrite`, `nanosleep` and `pread`.**
 A call's word has at most one access, and only one that writes. `recvfrom` as `std` passes it fills the buffer and the
 address and reads and writes the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct
-and may fill another; `pwrite` reads its buffer. `pread` has the premise `called "pread" = false` in both theorems (see
-`is_covered` in `Behaves.antt`). Nothing is said of a thread that calls one of them by name. The theorem about programs
+and may fill another; `pwrite` reads its buffer. `pread` fills its buffer and isn't followed yet. Nothing is said of a thread that calls one of them by name. The theorem about programs
 without threads covers the first four as before.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
@@ -326,8 +325,17 @@ is defined, the theorem says nothing about a Mac for a program whose calls can f
 Left out too:
 
 - Which error a failed `report` had: MIR is told `EIO` for every one.
-- `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
-  assumption can't stand beside it.
+
+## What is assumed of `pread` and `pread$NOCANCEL`
+
+- `_pread` has one meaning: its row (`Behaves`), at every count and offset where the row finds its transfer.
+- `_pread$NOCANCEL` is assumed for one request alone, with count 0 and offset 0 (`reads_nothing` in `IsDarwin`): it does
+  what a `read` with no room of that descriptor does, which MIR's trace calls a `read` (`logic/darwin`, `Pread.antt`).
+  This was assumed of `_pread` there, word for word; nothing is assumed of it at other counts or offsets. It is
+  libSystem's name for `pread` where the call is no cancellation point, exported and documented nowhere, as
+  `write$NOCANCEL` is. `logic/darwin/tests/run.py` asks a Mac: 0 on a file, and -1 on a bad file number (EBADF) and on a
+  pipe (ESPIPE). macOS 26.7.2 (M3) and 26.7.1 (M1) answered so; no other release was tried. Only the runtime's empty
+  `read` of a program on Linux's table calls it.
 
 ## What is assumed of the calls on a list of buffers
 
@@ -405,7 +413,7 @@ calls is macOS's in it.
   of threads takes (the start's extra answers and forks), not of macOS's answers alone. All three follow from the same three
   asked of macOS's own kernel (`darwin/lemmas/Assuming.antt`), for a program in which the functions that they speak of lie apart
   from the places where an answer is added; that they do, as distinct names bound by `dyld` would, is no part of the
-  theorem. Nor do they for a program that calls `read`, `write` or `pread` by name, whose rows' functions are the very
+  theorem. Nor do they for a program that calls `read` or `write` by name, whose rows' functions are the very
   places where an answer is added: for such a program `behaves` of the larger kernel is not yet shown to follow from
   macOS's own (by reading it does, since the added answers are bounded). Until 27 December the added answers to `read` and `write` could be any count, which `assumed` rules out, and `assumed` is
   asked of every program, so the theorem said nothing of any program (`darwin/lemmas/LooserFalse.antt`); the form without
