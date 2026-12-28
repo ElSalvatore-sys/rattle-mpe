@@ -182,7 +182,9 @@ no theorem says which programs keep to these calls. We read the list off the wor
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
-has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. `lemmas/Meets.antt` has
+has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. A run that has the registers of a pair
+in one piece asks more than Arm gives (each register would depend on what either half depends on), so a pair is to be cut at its registers;
+bytes of two pieces may still be `is_one`. `lemmas/Meets.antt` has
 an LDP of two.
 
 Only runs that threads can really have count (`can` in `Threads`). How each step falls into accesses is given for the one run on ARM64, so
