@@ -983,6 +983,8 @@ MAC_FOLLOWS = "darwin/lemmas/MacFollows.antt"
 # The theorem is proved here, over "the program is closed" and "the launched program is safe", which `MacFollows.antt`
 # gives of a verified program.
 MAC_CLOSED = "darwin/lemmas/MacClosed.antt"
+MAC_HELD = "darwin/lemmas/MacHeld.antt"  # where the premises are used
+MAC_BUILT = "darwin/lemmas/MacBuilt.antt"
 MAC_ASSUMED = "darwin/specs/MacAssumed.antt"
 ITEMS_WORDS = "../codegen/specs/Internal/Objects.antt"
 MAC_BUILD = "../build/mac/src/lib.rt"
@@ -1037,16 +1039,15 @@ END_REFUSED = [
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
     ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
-        (MAC_CLOSED, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
+        (MAC_HELD, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
     ("a main stack that may be in the first page", "readable_is_low", END_ALONE, [
         (MAC_ASSUMED, "pub stack_is_above_first_page : 4096 ≤ process.stack.start",
          "pub stack_is_above_first_page : 0 ≤ process.stack.start")]),
     ("a file that leaves out the page of dyld's table", "image_is_there", END_ALONE, [
-        (MAC_CLOSED, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
+        (MAC_HELD, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
          "|| false)")]),
-    ("a link that leaves out the first stub", "items", END_ALONE, [
-        (MAC_CLOSED, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
-         "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
+    ("a link that leaves out the runtime's stubs", "of_program", END_ALONE, [
+        (MAC_BUILT, "stubs_from 0 (runtime_names ++ rest)) where", "stubs_from 0 rest) where")]),
 ]
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.

@@ -97,8 +97,7 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
-                          "specs.Lemmas.Quick.mac_quick_fair_program_follows",
-                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
+                          "specs.Lemmas.Quick.mac_quick_fair_program_follows"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -199,8 +198,8 @@ WRONG = [
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
     ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
-        (REACHING, "_ spelled has_line aligned", "_ spelled _ aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
-        (COVERED, "λ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
+        (REACHING, "_ spelled has_line calls aligned", "_ spelled _ calls aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
+        (COVERED, "λ _ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
     ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
     ("a constant of 64 bits in lanes of 32", SPREADING, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
@@ -228,6 +227,17 @@ WRONG = [
 ]
 
 
+# Where a jump through a register goes, in an image with protected places.
+WRONG += [
+    ("a RET that takes its Lands from nothing", Q + "emission/lemmas/Calls/Leaving.antt",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 lands restoring.fits",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 tt restoring.fits", "flat_emission/Leaving"),
+    ("a call that leaves out that its return address may be gone to", Q + "emission/lemmas/Calls/Handing.antt",
+     """subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to)
+                (shown_return_address (processor it) shown last_fits.2) lands;""", "tt;", "flat_emission/Handing"),
+]
+
+
 # About the theorem of a build with the passes over MIR (`mac_optimized_program_follows`). Each is refused at the claim that it
 # makes false.
 FOLLOWED = "compiler/backend/build/mac/followed/lemmas/Follows.antt"
@@ -246,11 +256,12 @@ WRONG += [
 QUICK = "compiler/backend/build/mac/followed/lemmas/Quick.antt"
 WRONG += [
     ("a quick build that says covered and checks no call", "compiler/backend/build/mac/quick/src/lib.rt",
-     "mac_objects::covered_for(crates, config, covered);", "*covered = Ok(());", "Answers"),
+     "mac_objects::covered_for(crates, config, covered);",
+     "mac_objects::covered_for(crates, config, covered);\n    *covered = Ok(());", "Answers"),
     ("a check of the source that reads no call", "compiler/backend/build/mac/src/lib.rt",
      """*covered = check_covered(crates, COVERED);
     note_input(crates, covered);""", """*covered = Ok(());
-    note_input(crates, covered);""", "mac_objects/Answers"),
+    note_input(crates, covered);""", "mac_objects/Lib"),
     ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
      """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
                 written_is_safe operation one reached)""", "reached", "Quick"),
@@ -321,7 +332,7 @@ def one_wrong(tree, proof, variant):
             open(f"{tree}/rattle/{at}", "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
-            for step in ("contracts", "theorem")[:1 + (crate == "flat")]:
+            for step in ("contracts", "theorem")[:1 + (crate == "flat" or bool(want) and want[:2] == (crate, "theorem"))]:
                 said = check(other, crate, step)
                 if said: break
             if said: break
