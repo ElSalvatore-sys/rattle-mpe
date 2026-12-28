@@ -23,6 +23,10 @@
 from Arm64.Decode use Instr, decode
 from Arm64.Execute use Access, Bytes, Machine, access_of, execute, reads, set_bytes, updates, writes
 from Arm64.State use Registers
+from RattleIntegers.Integer use ℤ
+from Rattle.arm64_order.specs.Lemmas.ByShape use
+    Call, c_close, c_dup2, c_fchdir, c_fchmod, c_fchown, c_fcntl, c_flock, c_fsync, c_ftruncate, c_getpid, c_getuid,
+    c_kqueue, c_listen, c_lseek, c_shutdown, c_socket, error_of, kept_word, result_of, shape_of
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -68,6 +72,7 @@ pub data Op : Type 0 where
   sends : Op  -- a call of `write`, which reads the buffer
   fills : Op  -- a call of `read`, which stores in it
   silently : (gave : ℕ) → Op
+  answers : Call → Op  -- a call by name that touches no memory (`ByShape`)
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
 -- waits for, but nothing is claimed of what it found: a wait may come back at any time, for no reason, as the original's machine lets it
@@ -164,6 +169,60 @@ to_read = 0x100000027
 abbrev pub to_report : ℕ
 to_report = 0x100000028
 
+-- **The calls by name that touch no memory** (`ByShape.antt`): one step each, which orders nothing and goes on as `back_from` says.
+-- The word is `to_call c`; 0x100000200 to 0x10000020F.
+abbrev pub call_base : ℕ
+call_base = 0x100000200
+
+abbrev pub number_of : Call → ℕ
+number_of c_close = 0
+number_of c_lseek = 1
+number_of c_fsync = 2
+number_of c_ftruncate = 3
+number_of c_flock = 4
+number_of c_dup2 = 5
+number_of c_fchmod = 6
+number_of c_fchown = 7
+number_of c_fchdir = 8
+number_of c_fcntl = 9
+number_of c_socket = 10
+number_of c_listen = 11
+number_of c_shutdown = 12
+number_of c_kqueue = 13
+number_of c_getpid = 14
+number_of c_getuid = 15
+
+abbrev pub call_numbered : (number : ℕ) → Call
+call_numbered number =
+    cond (eqb number 0) c_close (cond (eqb number 1) c_lseek (cond (eqb number 2) c_fsync (cond (eqb number 3) c_ftruncate
+      (cond (eqb number 4) c_flock (cond (eqb number 5) c_dup2 (cond (eqb number 6) c_fchmod (cond (eqb number 7) c_fchown
+      (cond (eqb number 8) c_fchdir (cond (eqb number 9) c_fcntl (cond (eqb number 10) c_socket (cond (eqb number 11) c_listen
+      (cond (eqb number 12) c_shutdown (cond (eqb number 13) c_kqueue (cond (eqb number 14) c_getpid c_getuid))))))))))))))
+
+abbrev pub to_call : Call → ℕ
+to_call c = call_base + number_of c
+
+abbrev pub is_answered : (word : ℕ) → Bool
+is_answered word = ltb (call_base - 1) word && ltb word (call_base + 16)
+
+pub numbered : (c : Call) → call_numbered (to_call c - call_base) ≡ c
+numbered c_close = refl
+numbered c_lseek = refl
+numbered c_fsync = refl
+numbered c_ftruncate = refl
+numbered c_flock = refl
+numbered c_dup2 = refl
+numbered c_fchmod = refl
+numbered c_fchown = refl
+numbered c_fchdir = refl
+numbered c_fcntl = refl
+numbered c_socket = refl
+numbered c_listen = refl
+numbered c_shutdown = refl
+numbered c_kqueue = refl
+numbered c_getpid = refl
+numbered c_getuid = refl
+
 abbrev pub to_take : ℕ
 to_take = 0x100000002
 
@@ -206,13 +265,14 @@ op_of word =
           (cond (eqb word to_write) (some sends)
           (cond (eqb word to_read) (some fills)
           (cond (eqb word to_report) (some sends)
-            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))))))))))))
+          (cond (is_answered word) (some (answers (call_numbered (word - call_base))))
+            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))))))))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
 is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
       || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || eqb word to_write || eqb word to_read || eqb word to_report
-      || is_silent word
+      || is_answered word || is_silent word
 
 -- The model has registers past X31 that no word reads or writes. X32 to X127 are left to what the chip keeps there (`Chip.antt`: the thread's
 -- error and its ID), and a call keeps them. From X128 on they are what the system will answer, whatever that is: X128 to X159 say what the
@@ -258,6 +318,18 @@ moved_error s = cond (eqb (moved_count s) (2 ^ 64 - 1)) (answer s 80 % 4095 + 1)
 -- After `write` and `read`: as after the others, with that count and that error.
 abbrev pub moved_back : Registers → Registers
 moved_back s = record (returned_with (moved_count s) s) { x = λ n. cond (eqb n 32) (moved_error s) ((returned_with (moved_count s) s).x n) }
+
+-- The two numbers that the run's answers give a call, the result's and the error's.
+abbrev pub result_for_call : Call → Registers → ℤ
+result_for_call c s = result_of (shape_of c s) (answer s 0) (answer s 80)
+
+-- The registers after the call.
+abbrev pub back_from : Call → Registers → Registers
+back_from c s =
+    record (returned_with (kept_word (shape_of c s) (answer s 0)) s) {
+      x = λ n. cond (eqb n 32) (error_of (shape_of c s) (answer s 0) (answer s 80))
+          ((returned_with (kept_word (shape_of c s) (answer s 0)) s).x n)
+    }
 
 abbrev pub given : (gave : ℕ) → Registers → ℕ
 given gave s =
@@ -416,6 +488,7 @@ accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
 accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
 accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
 accesses_of (silently _) _ = none
+accesses_of (answers _) _ = none
 accesses_of closes s = page_access macos spoils s
 
 -- What a call of `mprotect` stores `offset` bytes into its range: the byte of that number in one answer, so that each byte can be any.
@@ -433,6 +506,7 @@ sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
 sets sends _ bytes = bytes
 sets fills s _ = λ a. kept_byte s (a - s.x 1 % 2 ^ 64)
 sets (silently _) _ bytes = bytes
+sets (answers _) _ bytes = bytes
 sets closes s _ = λ a. kept_byte s (a - s.x 0 % 2 ^ 64)
 
 abbrev pub carries_out : Op → Machine → Machine
@@ -449,6 +523,7 @@ carries_out tells now =
 carries_out sends now = record { registers = moved_back now.registers; bytes = now.bytes }
 carries_out fills now = record { registers = moved_back now.registers; bytes = sets fills now.registers now.bytes }
 carries_out (silently gave) now = record { registers = returned_silently gave now.registers; bytes = now.bytes }
+carries_out (answers c) now = record { registers = back_from c now.registers; bytes = now.bytes }
 carries_out closes now = record { registers = returned now.registers; bytes = sets closes now.registers now.bytes }
 
 -- The first step of `pthread_create` leaves the answers where they are, and the program gets in X0 what decided the start.
