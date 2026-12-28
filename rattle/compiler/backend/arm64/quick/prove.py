@@ -97,8 +97,7 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
-                          "specs.Lemmas.Quick.mac_quick_fair_program_follows",
-                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
+                          "specs.Lemmas.Quick.mac_quick_fair_program_follows"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (

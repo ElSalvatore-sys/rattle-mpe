@@ -557,8 +557,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     objects hold, carried back to the source. It asks what `mac_optimized_program_follows` asks and covers the same, with
     the same limits. The check behind "covered: yes" reads the source's functions; that the program which the objects
     hold asks the system for nothing more is part of what the build's record says.
-    [`QuickTogether.antt`](../compiler/backend/build/mac/followed/lemmas/QuickTogether.antt) shows that the premises about
-    the process can all hold at once.
+    That its premises about the process can all hold at once isn't shown yet.
 
     The contract of the command line tool's `image` covers from the objects that it is given to the exact bytes that are
     handed to `disk::write_executable` (the premise `written_is` and the linked file); it is checked on the x86-64 build.
