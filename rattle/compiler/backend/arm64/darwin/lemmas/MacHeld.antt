@@ -9,16 +9,20 @@
 from Rattle.macho_image.specs.Guarded use IsChecked, checked_calls
 from Rattle.arm64_darwin.specs.OnePass use OnePass
 from Rattle.arm64_darwin.specs.Lemmas.MacGuarded use protected_places
-from Rattle.arm64_darwin.specs.Lemmas.Linked use small_locals
+from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_at, linked_base, small_locals
+use Rattle.arm64_darwin.specs.Lemmas.MacProtected
+from Rattle.link.specs.Internal.Layout use address_in as layout_address
 from Rattle.arm64_darwin.specs.Lemmas.FromFile use image_is_linked
 from Rattle.runtime_theory.specs.Mapped use is_guarded
 from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_unguarded
+from Rattle.arm64_darwin.specs.Spoken use ExitAlone
+from Rattle.arm64_darwin.specs.Lemmas.MainPlace use IsMainIn, main_default
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use code_is_loaded
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use symbol_stays
 from Rattle.arm64_darwin.specs.Lemmas.NamedMade use from_any
 from Rattle.x64_linking.specs.Lemmas.Functions use nothing_protected
-from Rattle.arm64_darwin.specs.Lemmas.ImageLands use MacLands
+from Rattle.arm64_darwin.specs.Lemmas.ImageLands use LibraryLands, MacLands
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from Rattle.arm64_darwin.specs.Lemmas.MemorySide use at_index
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn as InList
@@ -28,6 +32,7 @@ use Rattle.arm64_darwin.specs.Dyld
 use Rattle.arm64_darwin.specs.Lemmas.DeclaredImports
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredImports use CCalls
 from Rattle.codegen.specs.Internal.Copies use with_foreign
+from Rattle.codegen.specs.Internal.Entry use entry_of
 use Rattle.arm64_darwin.specs.Lemmas.LayoutSide
 use Rattle.arm64_darwin.specs.Lemmas.NamedSide
 from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
@@ -142,7 +147,7 @@ from RattleFunction.Processor use Cpu, Image as Image_, plain
 from RattleInstances.Program use initial_memory
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use end_of, in_range, range
-from RattleLanguage.Options use is_some
+from RattleLanguage.Options use is_some, any
 from RattleLanguage.Syntax use FunctionId
 from RattleLinuxInputs.Inputs use input_bounds_id, pointers_to, terminated
 from RattleMachine.Statics use Placement
@@ -225,6 +230,7 @@ from RattleGuarantees.Verified use IsVerified, Loader
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Target use Target, x86_64
 from RattleLinuxInputs.Inputs use Inputs, linux_loader
+from Rattle.runtime.specs.Written use foreign as c_function
 from RattleOwnership.References use RefValue
 from Rattle.runtime.specs.Routines use Hole
 from native.List use get_or
@@ -265,10 +271,12 @@ mod MacHeld {limits : CompilationConfig} {config : RuntimeConfig} {crates : List
         → MayReach (declaring (ProgramSide.launched_over built.functions calls.code limits config crates main_id launch)
               built.instances) operation
         → may_perform (record { calls = covered_called; asks = true; spawns = false }) (inl operation) ≡ true)
-    -- With protected places: the image check's answer of the file, and the one-pass backend's code.
+    -- With protected places: the image check's answer of the file, the one-pass backend's code, that `exit` is
+    -- apart from what is protected, and that `main` begins at code of the program's own objects.
     (owed : guards ≡ true
         → IsChecked written linked_file.layout file (checked_calls (map (λ name. name.now) (runtime_names ++ rest)))
-          × OnePass built.items.code)
+          × OnePass built.items.code × ExitAlone process.address_of
+          × IsMainIn main_default linked_file.layout (definitions_of objects) built.code.entry.symbol)
     where
 
 -- ## What the premises give
@@ -405,6 +413,58 @@ none_protected : guards ≡ false → (place : MacLayouts.Place can image argume
         may_call called place) space).protected address ≡ false
 none_protected off place space address = none_rest off _ address
 
+-- Where the loaded image has a symbol.
+offset_is : (symbol : Symbol) → image.program.base + image.program.offset symbol
+    ≡ (is_in_process linked_file loaded).image.program.base + layout_address linked_file.layout symbol
+offset_is symbol =
+    let same = image_is_linked linked_file loaded in
+    let small = small_locals linked_file in
+    omega only (ap (λ (it : Image written). it.program.base + it.program.offset symbol) same,
+      ap (λ (it : Image written). it.program.base) same,
+      linked_at linked_file loaded small symbol 0, linked_base linked_file loaded small)
+
+abbrev pub shut_places : List ℕ
+shut_places = MacProtected.places {objects = objects} linked_file loaded written_is main_default (record { now = [] })
+
+places_are : guards ≡ true → places ≡ shut_places
+places_are on =
+    ap (λ (answer : Bool). protected_places answer (is_in_process linked_file loaded).image.program.base
+          linked_file.layout file (checked_calls (map (λ name. name.now) (runtime_names ++ rest))) process.address_of)
+        on
+
+-- With threads a place is protected if it is in the list.
+shut_is : guards ≡ true → (place : MacLayouts.Place can image arguments variables most) (space : Space)
+    (address : ℕ)
+    → (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+        may_call called place) space).protected address
+      ≡ any (λ (at : ℕ). eqb address at) shut_places
+shut_is on place space address =
+    ap (λ (stubs : List Symbol). is_guarded (λ symbol. (MacLayouts.there_at can image arguments variables most
+            has_tables source choices address_of may_call called place).program.base
+          + (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+            called place).program.offset symbol) stubs places address) no_stubs
+    ∙ ap (λ (it : List ℕ). any (λ (at : ℕ). eqb address at) it) (places_are on)
+
+-- From a stub a jump may reach libSystem, whose stubs' own places are protected.
+library_from_check : guards ≡ true → (place : MacLayouts.Place can image arguments variables most) (space : Space)
+    → LibraryLands (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) space)
+        (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call called
+          place) address_of
+library_from_check on place space names definitions split c name pc above below lands =
+    let at = offset_is (c_function c) in
+    absurd (MacProtected.library_vacuous {objects = objects} linked_file loaded written_is main_default (record { now = [] }) names
+        definitions split c name pc (omega only (above, at)) (omega only (below, at))
+        (sym (shut_is on place space pc) ∙ lands))
+
+-- `main`'s symbol is no input of Linux's, which a place would have on the stack.
+unmoved : (place : MacLayouts.Place can image arguments variables most) (by_thunk : Bool)
+    → (linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+          called place)).address (entry_of by_thunk main_id)
+      ≡ image.program.base + image.program.offset (entry_of by_thunk main_id)
+unmoved _ true = refl
+unmoved _ false = refl
+
 barred : (answer : Bool) → guards ≡ answer → (place : MacLayouts.Place can image arguments variables most)
     (space : Space)
     → NoneBarred answer
@@ -432,7 +492,7 @@ lands false off place space _ = record {
 -- Step 3 of milestone 7.4, all from `owed on` (the check's answer and the one-pass backend's code).
 lands true on place space is_space = record {
   lands_and_alone = ?lands_and_alone_from_check;
-  library_lands = ?library_lands_from_check;
+  library_lands = library_from_check on place space;
   alike = λ address.
       ap (λ (stubs : List Symbol). is_guarded (λ symbol. (MacLayouts.there_at can image arguments variables most
               has_tables source choices address_of may_call called place).program.base
@@ -607,7 +667,21 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
     main_lands false off = none_protected off base
         (MacLayouts.space_at can image arguments variables most has_tables source choices address_of may_call called base)
         _
-    main_lands true on = ?main_entry_from_check
+    main_lands true on =
+        let address = (linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices
+              address_of may_call called base)).address main_symbol in
+        let at : address ≡ (is_in_process linked_file loaded).image.program.base
+              + layout_address linked_file.layout main_symbol =
+          ap (linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+                may_call called base)).address items.is_entry
+          ∙ unmoved base items.by_thunk
+          ∙ ap (λ (symbol : Symbol). image.program.base + image.program.offset symbol) (sym items.is_entry)
+          ∙ offset_is main_symbol in
+        shut_is on base (MacLayouts.space_at can image arguments variables most has_tables source choices address_of
+            may_call called base) address
+        ∙ ap (λ (it : ℕ). any (λ (shut : ℕ). eqb it shut) shut_places) at
+        ∙ MacProtected.main_unshut {objects = objects} linked_file loaded written_is main_default (record { now = [] }) (owed on).0
+            main_symbol (owed on).3
 
     -- `start_linking`: The start's calls, jumps and addresses are where its words say.
     pub start_linking : StartLinked quiet main_symbol linked load_address start config.stack_size start_tables
