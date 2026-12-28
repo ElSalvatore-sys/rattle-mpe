@@ -1,0 +1,820 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A first value at every place that is loaded.** `Relinked` gives a load whose source is cut a store to read from, and may
+-- need the value from before every thread ran. A graph need not have one. So one is added at each loaded place that has none:
+-- with `number` events in `g`, event `number + l` for the first such load `l` of the place. It is of thread 0, placed before
+-- every event of `g`, and the stores of `g` to its place come after it. Nothing reads it here. The other new events are first
+-- values of places that nothing uses.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Apart, Before, Descends, Fences, Graph, In, InOneCall, IsAllowed, IsFormed, Kind, LoadFences, Loads,
+    Misses, Ob, Observed, Overwrites, Pair, ReadsFrom, Releases, Acquires, Stores, acquire_load, after_acquire, after_fence,
+    after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, fence, in_one, in_the_call,
+    initial, load_fence, missed, overwritten, plain_load, plain_store, pthread_create_starts, release_acquire,
+    release_store, same_place, seen, swap_load, swap_store, swaps, then_ob, up_to
+from Rattle.arm64_order.specs.Lemmas.OfRun use reached_starts
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Staged use above, above_all, pick, pick_no, pick_yes
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The least number below `count` with a property, or none.
+pub search : (p : ℕ → Type 0) (holds : (x : ℕ) → Dec (p x)) (count : ℕ)
+    → ((x : ℕ) × (x < count) × p x × ((y : ℕ) → y < x → p y → ⊥)) ⊎ ((x : ℕ) → x < count → p x → ⊥)
+search p holds zero = inr (λ _ low _. omega only low)
+search p holds (suc count) =
+    elim (search p holds count) [
+      | inl it ↦ inl (it.0, omega only it.1, it.2, it.3)
+      | inr none ↦
+          elim (holds count) [
+            | yes it ↦ inl (count, omega, it, λ y low one. none y low one)
+            | no not ↦
+                inr (λ x low one.
+                  elim (ℕ_discrete x count) [
+                    | yes same ↦ not (subst p same one)
+                    | no other ↦ none x (omega only (low, other)) one
+                  ])
+          ]
+    ]
+
+mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (first : (address : ℕ) → ℕ) (no_start : g.started_at 0 ≡ 0) where
+  under : (x : ℕ) → x < number → In x g.size
+  under x low = subst⁻¹ (In x) is_finite low
+
+  is_under : (x : ℕ) → In x g.size → x < number
+  is_under x there = subst (In x) is_finite there
+
+  abbrev pub InitialAt : (location i : ℕ) → Type 0
+  InitialAt location i = (g.kind i ≡ initial) × (g.location i ≡ location)
+
+  abbrev pub LoadAt : (location x : ℕ) → Type 0
+  LoadAt location x = Loads g x × (g.location x ≡ location)
+
+  dec_initial_at : (location i : ℕ) → Dec (InitialAt location i)
+  dec_initial_at location i =
+      elim (is (g.kind i) initial) [
+        | no not ↦ no λ it. not it.0
+        | yes one ↦
+            elim (ℕ_discrete (g.location i) location) [
+              | no not ↦ no λ it. not it.1
+              | yes two ↦ yes (one, two)
+            ]
+      ]
+
+  dec_loads : (x : ℕ) → Dec (Loads g x)
+  dec_loads x =
+      elim (dec_lt x number) [
+        | no not ↦ no λ it. not (is_under x it.0)
+        | yes low ↦
+            elim (is (g.kind x) plain_load) [
+              | yes one ↦ yes (under x low, inl one)
+              | no first_not ↦
+                  elim (is (g.kind x) acquire_load) [
+                    | yes one ↦ yes (under x low, inr (inl one))
+                    | no second_not ↦
+                        elim (is (g.kind x) swap_load) [
+                          | yes one ↦ yes (under x low, inr (inr one))
+                          | no third_not ↦
+                              no λ it. elim it.1 [
+                                | inl a ↦ first_not a
+                                | inr more ↦ elim more [ | inl b ↦ second_not b | inr c ↦ third_not c ]
+                              ]
+                        ]
+                  ]
+            ]
+      ]
+
+  dec_load_at : (location x : ℕ) → Dec (LoadAt location x)
+  dec_load_at location x =
+      elim (dec_loads x) [
+        | no not ↦ no λ it. not it.0
+        | yes one ↦
+            elim (ℕ_discrete (g.location x) location) [
+              | no not ↦ no λ it. not it.1
+              | yes two ↦ yes (one, two)
+            ]
+      ]
+
+  -- Load `l` is the first one at its place, and the place has no first value.
+  abbrev pub Wanted : (l : ℕ) → Type 0
+  Wanted l =
+      Loads g l × ((i : ℕ) → i < number → InitialAt (g.location l) i → ⊥)
+      × ((y : ℕ) → y < l → LoadAt (g.location l) y → ⊥)
+
+  dec_wanted : (l : ℕ) → Dec (Wanted l)
+  dec_wanted l =
+      elim (dec_loads l) [
+        | no not ↦ no λ it. not it.0
+        | yes loads ↦
+            elim (search (InitialAt (g.location l)) (dec_initial_at (g.location l)) number) [
+              | inl found ↦ no λ it. it.1 found.0 found.1 found.2
+              | inr none ↦
+                  elim (search (LoadAt (g.location l)) (dec_load_at (g.location l)) l) [
+                    | inl found ↦ no λ it. it.2 found.0 found.1 found.2
+                    | inr sooner ↦ yes (loads, none, sooner)
+                  ]
+            ]
+      ]
+
+  pub top : ℕ
+  top = above 0 g.location number
+
+  location_low : (x : ℕ) → x < number → g.location x < top
+  unfolding top
+  location_low x low = above_all 0 g.location number x low
+
+  -- The place of new event `number + k`.
+  pub new_location : (k : ℕ) → ℕ
+  new_location k = pick (dec_wanted k) (g.location k) (top + k)
+
+  wanted_at : (k : ℕ) → Wanted k → new_location k ≡ g.location k
+  unfolding new_location
+  wanted_at k it = pick_yes (dec_wanted k) (g.location k) (top + k) it
+
+  unwanted_at : (k : ℕ) → (Wanted k → ⊥) → new_location k ≡ top + k
+  unfolding new_location
+  unwanted_at k not = pick_no (dec_wanted k) (g.location k) (top + k) not
+
+  -- No new event is at the place of a first value of `g`.
+  new_apart : (k i : ℕ) → i < number → g.kind i ≡ initial → new_location k ≡ g.location i → ⊥
+  new_apart k i low is_first same =
+      elim (dec_wanted k) [
+        | yes it ↦ it.1 i low (is_first, sym same ∙ wanted_at k it)
+        | no not ↦
+            let below = location_low i low in
+            omega only (sym same ∙ unwanted_at k not, below)
+      ]
+
+  -- And no two new events are at one place.
+  new_once : (k m : ℕ) → new_location k ≡ new_location m → k ≡ m
+  new_once k m same =
+      elim (dec_wanted k) [
+        | yes one ↦
+            elim (dec_wanted m) [
+              | yes two ↦
+                  let places : g.location k ≡ g.location m = sym (wanted_at k one) ∙ same ∙ wanted_at m two in
+                  elim (dec_lt k m) [
+                    | yes less ↦ absurd (two.2 k less (one.0, places))
+                    | no not_less ↦
+                        elim (dec_lt m k) [
+                          | yes less ↦ absurd (one.2 m less (two.0, sym places))
+                          | no neither ↦ omega only (not_less, neither)
+                        ]
+                  ]
+              | no other ↦
+                  let below = location_low k (is_under k one.0.0) in
+                  absurd (omega only (sym (wanted_at k one) ∙ same ∙ unwanted_at m other, below))
+            ]
+        | no one ↦
+            elim (dec_wanted m) [
+              | yes two ↦
+                  let below = location_low m (is_under m two.0.0) in
+                  absurd (omega only (sym (unwanted_at k one) ∙ same ∙ wanted_at m two, below))
+              | no two ↦ omega only (sym (unwanted_at k one) ∙ same ∙ unwanted_at m two)
+            ]
+      ]
+
+  -- ## The graph
+
+  abbrev pub with_firsts : Graph
+  with_firsts = record {
+    size = up_to (number + number);
+    kind = λ x. pick (dec_lt x number) (g.kind x) initial;
+    thread = λ x. pick (dec_lt x number) (g.thread x) 0;
+    slot = λ x. pick (dec_lt x number) (g.slot x) x;
+    location = λ x. pick (dec_lt x number) (g.location x) (new_location (x - number));
+    source = g.source;
+    version = λ x. pick (dec_lt x number) (suc (g.version x)) 0;
+    value = λ x. pick (dec_lt x number) (g.value x) (first (new_location (x - number)));
+    depends = g.depends;
+    is_one = λ y z. pick (dec_lt y number) (pick (dec_lt z number) (g.is_one y z) false) false;
+    by_system = λ x. pick (dec_lt x number) (g.by_system x) false;
+    started_by = g.started_by;
+    started_at = g.started_at;
+  }
+
+  pub kind_old : (x : ℕ) → x < number → with_firsts.kind x ≡ g.kind x
+  kind_old x low = pick_yes (dec_lt x number) (g.kind x) initial low
+
+  pub thread_old : (x : ℕ) → x < number → with_firsts.thread x ≡ g.thread x
+  thread_old x low = pick_yes (dec_lt x number) (g.thread x) 0 low
+
+  pub slot_old : (x : ℕ) → x < number → with_firsts.slot x ≡ g.slot x
+  slot_old x low = pick_yes (dec_lt x number) (g.slot x) x low
+
+  pub location_old : (x : ℕ) → x < number → with_firsts.location x ≡ g.location x
+  location_old x low = pick_yes (dec_lt x number) (g.location x) (new_location (x - number)) low
+
+  pub version_old : (x : ℕ) → x < number → with_firsts.version x ≡ suc (g.version x)
+  version_old x low = pick_yes (dec_lt x number) (suc (g.version x)) 0 low
+
+  pub value_old : (x : ℕ) → x < number → with_firsts.value x ≡ g.value x
+  value_old x low = pick_yes (dec_lt x number) (g.value x) (first (new_location (x - number))) low
+
+  pub system_old : (x : ℕ) → x < number → with_firsts.by_system x ≡ g.by_system x
+  system_old x low = pick_yes (dec_lt x number) (g.by_system x) false low
+
+  pub kind_new : (x : ℕ) → ¬ (x < number) → with_firsts.kind x ≡ initial
+  kind_new x not = pick_no (dec_lt x number) (g.kind x) initial not
+
+  pub thread_new : (x : ℕ) → ¬ (x < number) → with_firsts.thread x ≡ 0
+  thread_new x not = pick_no (dec_lt x number) (g.thread x) 0 not
+
+  pub slot_new : (x : ℕ) → ¬ (x < number) → with_firsts.slot x ≡ x
+  slot_new x not = pick_no (dec_lt x number) (g.slot x) x not
+
+  pub location_new : (x : ℕ) → ¬ (x < number) → with_firsts.location x ≡ new_location (x - number)
+  location_new x not = pick_no (dec_lt x number) (g.location x) (new_location (x - number)) not
+
+  pub version_new : (x : ℕ) → ¬ (x < number) → with_firsts.version x ≡ 0
+  version_new x not = pick_no (dec_lt x number) (suc (g.version x)) 0 not
+
+  pub value_new : (x : ℕ) → ¬ (x < number) → with_firsts.value x ≡ first (with_firsts.location x)
+  value_new x not =
+      pick_no (dec_lt x number) (g.value x) (first (new_location (x - number))) not ∙ ap first (sym (location_new x not))
+
+  system_new : (x : ℕ) → ¬ (x < number) → with_firsts.by_system x ≡ false
+  system_new x not = pick_no (dec_lt x number) (g.by_system x) false not
+
+  -- What isn't a first value is one of `g`'s.
+  pub old_of : (x : ℕ) → ¬ (with_firsts.kind x ≡ initial) → x < number
+  old_of x other = elim (dec_lt x number) [ | yes it ↦ it | no not ↦ absurd (other (kind_new x not)) ]
+
+  old_in : (x : ℕ) → x < number → x < number + number
+  old_in x low = omega only low
+
+  -- What isn't of thread 0 is one of `g`'s.
+  old_thread : (x : ℕ) → ¬ (with_firsts.thread x ≡ 0) → x < number
+  old_thread x other = elim (dec_lt x number) [ | yes it ↦ it | no not ↦ absurd (other (thread_new x not)) ]
+
+  stores_back : (x : ℕ) → x < number → Stores with_firsts x → Stores g x
+  stores_back x low stores =
+      (under x low,
+        subst (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)) (kind_old x low) stores.1)
+
+  pub stores_new : (x : ℕ) → Stores g x → Stores with_firsts x
+  stores_new x stores =
+      let low = is_under x stores.0 in
+      (old_in x low,
+        subst⁻¹ (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)) (kind_old x low)
+          stores.1)
+
+  -- A load is one of `g`'s.
+  pub loads_old : (x : ℕ) → Loads with_firsts x → x < number
+  loads_old x loads =
+      old_of x (λ is_first. elim loads.1 [
+          | inl is ↦ grind only (is_first, is)
+          | inr more ↦ elim more [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is) ]
+        ])
+
+  pub loads_back : (x : ℕ) → Loads with_firsts x → Loads g x
+  loads_back x loads =
+      let low = loads_old x loads in
+      (under x low, subst (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (kind_old x low) loads.1)
+
+  pub loads_new : (x : ℕ) → Loads g x → Loads with_firsts x
+  loads_new x loads =
+      let low = is_under x loads.0 in
+      (old_in x low,
+        subst⁻¹ (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (kind_old x low) loads.1)
+
+  accesses_back : (x : ℕ) → x < number → Accesses with_firsts x → Accesses g x
+  accesses_back x _ (inl loads) = inl (loads_back x loads)
+  accesses_back x low (inr stores) = inr (stores_back x low stores)
+
+  accesses_new : (x : ℕ) → Accesses g x → Accesses with_firsts x
+  accesses_new x (inl loads) = inl (loads_new x loads)
+  accesses_new x (inr stores) = inr (stores_new x stores)
+
+  before_back : (x y : ℕ) → x < number → y < number → Before with_firsts x y → Before g x y
+  before_back x y one two before =
+      (sym (thread_old x one) ∙ before.0 ∙ thread_old y two, omega only (before.1, slot_old x one, slot_old y two))
+
+  -- **Every place that a load is at has a first value.**
+  pub has_first : (l : ℕ) → Loads with_firsts l
+      → (i : ℕ) × Stores with_firsts i × (with_firsts.kind i ≡ initial) × (with_firsts.location i ≡ with_firsts.location l)
+  has_first l loads =
+      let old = loads_back l loads in
+      let low = loads_old l loads in
+      let here : with_firsts.location l ≡ g.location l = location_old l low in
+      elim (search (InitialAt (g.location l)) (dec_initial_at (g.location l)) number) [
+        | inl found ↦
+            let i = found.0 in
+            let is_first : with_firsts.kind i ≡ initial = kind_old i found.1 ∙ found.2.0 in
+            (i, (old_in i found.1, inl is_first), is_first, location_old i found.1 ∙ found.2.1 ∙ sym here)
+        | inr none ↦
+            elim (search (LoadAt (g.location l)) (dec_load_at (g.location l)) (suc l)) [
+              | inr no_load ↦ absurd (no_load l omega (old, refl))
+              | inl found ↦
+                  let k = found.0 in
+                  let loads_k = found.2.0 in
+                  let at_k : g.location k ≡ g.location l = found.2.1 in
+                  let wanted : Wanted k =
+                    (loads_k,
+                      λ i i_low first_there. none i i_low (first_there.0, first_there.1 ∙ at_k),
+                      λ y y_low load_there. found.3 y y_low (load_there.0, load_there.1 ∙ at_k)) in
+                  let k_low = is_under k loads_k.0 in
+                  let i = number + k in
+                  let not : ¬ (i < number) = λ wrong. omega only wrong in
+                  let is_first = kind_new i not in
+                  let back : i - number ≡ k = omega in
+                  let at_i : with_firsts.location i ≡ g.location l =
+                    location_new i not ∙ ap new_location back ∙ wanted_at k wanted ∙ at_k in
+                  (i, (omega only k_low, inl is_first), is_first, at_i ∙ sym here)
+            ]
+      ]
+
+  -- ## It is formed
+
+  initial_first_new : (x y : ℕ) → Stores with_firsts x → with_firsts.kind x ≡ initial → Overwrites with_firsts y x → ⊥
+  initial_first_new x y stores is_first over =
+      elim (dec_lt x number) [
+        | no not ↦ omega only (over.3, version_new x not)
+        | yes low ↦
+            let first_x : g.kind x ≡ initial = sym (kind_old x low) ∙ is_first in
+            elim (dec_lt y number) [
+              | yes low_y ↦
+                  formed.initial_first x y (stores_back x low stores) first_x
+                    (stores_back y low_y over.0, stores_back x low over.1,
+                      sym (location_old y low_y) ∙ over.2 ∙ location_old x low,
+                      omega only (over.3, version_old x low, version_old y low_y))
+              | no not ↦
+                  absurd (new_apart (y - number) x low first_x
+                    (sym (location_new y not) ∙ over.2 ∙ location_old x low))
+            ]
+      ]
+
+  -- A store of `g`'s is at no version that a new one has.
+  old_new : (v w : ℕ) → v < number → ¬ (w < number) → with_firsts.version v ≡ with_firsts.version w → ⊥
+  old_new v w low not same = omega only (sym (version_old v low) ∙ same ∙ version_new w not)
+
+  distinct : (v w : ℕ) → Stores with_firsts v → Stores with_firsts w → with_firsts.location v ≡ with_firsts.location w
+      → with_firsts.version v ≡ with_firsts.version w → v ≡ w
+  distinct v w stores_v stores_w place version =
+      elim (dec_lt v number) [
+        | yes low_v ↦
+            elim (dec_lt w number) [
+              | yes low_w ↦
+                  formed.are_distinct v w (stores_back v low_v stores_v) (stores_back w low_w stores_w)
+                    (sym (location_old v low_v) ∙ place ∙ location_old w low_w)
+                    (omega only (version, version_old v low_v, version_old w low_w))
+              | no not ↦ absurd (old_new v w low_v not version)
+            ]
+        | no not_v ↦
+            elim (dec_lt w number) [
+              | yes low_w ↦ absurd (old_new w v low_w not_v (sym version))
+              | no not_w ↦
+                  let same = new_once (v - number) (w - number)
+                    (sym (location_new v not_v) ∙ place ∙ location_new w not_w) in
+                  omega only (same, not_v, not_w)
+            ]
+      ]
+
+  pair_back : (x y : ℕ) → Pair with_firsts x y → Pair g x y × (x < number) × (y < number)
+  pair_back x y pair =
+      let one = old_of x (λ is_first. grind only (is_first, pair.2)) in
+      let two = old_of y (λ is_first. grind only (is_first, pair.3)) in
+      ((under x one, under y two, sym (kind_old x one) ∙ pair.2, sym (kind_old y two) ∙ pair.3,
+          sym (thread_old x one) ∙ pair.4 ∙ thread_old y two, sym (slot_old x one) ∙ pair.5 ∙ slot_old y two,
+          sym (location_old x one) ∙ pair.6 ∙ location_old y two),
+        one, two)
+
+  pair_new : (x y : ℕ) → Pair g x y → Pair with_firsts x y
+  pair_new x y pair =
+      let one = is_under x pair.0 in
+      let two = is_under y pair.1 in
+      (old_in x one, old_in y two, kind_old x one ∙ pair.2, kind_old y two ∙ pair.3,
+        thread_old x one ∙ pair.4 ∙ sym (thread_old y two), slot_old x one ∙ pair.5 ∙ sym (slot_old y two),
+        location_old x one ∙ pair.6 ∙ sym (location_old y two))
+
+  one_old : (y z : ℕ) → with_firsts.is_one y z ≡ true → (y < number) × (z < number) × (g.is_one y z ≡ true)
+  one_old y z one =
+      elim (dec_lt y number) [
+        | no not ↦
+            let off = pick_no (dec_lt y number) (pick (dec_lt z number) (g.is_one y z) false) false not in
+            absurd (grind only (off, one))
+        | yes low_y ↦
+            let outer = pick_yes (dec_lt y number) (pick (dec_lt z number) (g.is_one y z) false) false low_y in
+            elim (dec_lt z number) [
+              | no not ↦
+                  let off = pick_no (dec_lt z number) (g.is_one y z) false not in
+                  absurd (grind only (off, outer, one))
+              | yes low_z ↦
+                  (low_y, low_z,
+                    sym (pick_yes (dec_lt z number) (g.is_one y z) false low_z) ∙ sym outer ∙ one)
+            ]
+      ]
+
+  pub firsts_formed : IsFormed with_firsts
+  firsts_formed = record {
+    initial_apart = λ x low.
+        elim (dec_lt x number) [
+          | yes it ↦
+              let both = formed.initial_apart x (under x it) in
+              (λ is_first. thread_old x it ∙ both.0 (sym (kind_old x it) ∙ is_first),
+                λ zeroth. kind_old x it ∙ both.1 (sym (thread_old x it) ∙ zeroth))
+          | no not ↦ (λ _. thread_new x not, λ _. kind_new x not)
+        ];
+    initial_first = initial_first_new;
+    has_source = λ r loads.
+        let low = loads_old r loads in
+        let from = formed.has_source r (loads_back r loads) in
+        let s = g.source r in
+        let low_s = is_under s from.0.0 in
+        (stores_new s from.0, loads, refl, location_old s low_s ∙ from.3 ∙ sym (location_old r low));
+    are_distinct = distinct;
+    are_paired = λ r w loads stores thread slot place.
+        let low = loads_old r loads in
+        let not_zero : ¬ (with_firsts.thread r ≡ 0) =
+          λ zeroth.
+            let kind = (formed.initial_apart r (under r low)).1 (sym (thread_old r low) ∙ zeroth) in
+            let is_first : with_firsts.kind r ≡ initial = kind_old r low ∙ kind in
+            elim loads.1 [
+              | inl is ↦ grind only (is_first, is)
+              | inr more ↦ elim more [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is) ]
+            ] in
+        let low_w = old_thread w (λ zeroth. not_zero (thread ∙ zeroth)) in
+        let pair = formed.are_paired r w (loads_back r loads) (stores_back w low_w stores)
+          (sym (thread_old r low) ∙ thread ∙ thread_old w low_w)
+          (sym (slot_old r low) ∙ slot ∙ slot_old w low_w)
+          (sym (location_old r low) ∙ place ∙ location_old w low_w) in
+        pair_new r w pair;
+    has_load = λ w low is_swap.
+        let low_w = old_of w (λ is_first. grind only (is_first, is_swap)) in
+        let found = formed.has_load w (under w low_w) (sym (kind_old w low_w) ∙ is_swap) in
+        (found.0, pair_new found.0 w found.1);
+    stores_once = λ v w stores_v stores_w other thread slot place.
+        let low_v = old_of v other in
+        let not_first_v : ¬ (g.kind v ≡ initial) = λ is_first. other (kind_old v low_v ∙ is_first) in
+        let not_zero : ¬ (with_firsts.thread v ≡ 0) =
+          λ zeroth. not_first_v ((formed.initial_apart v (under v low_v)).1 (sym (thread_old v low_v) ∙ zeroth)) in
+        let low_w = old_thread w (λ zeroth. not_zero (thread ∙ zeroth)) in
+        formed.stores_once v w (stores_back v low_v stores_v) (stores_back w low_w stores_w) not_first_v
+          (sym (thread_old v low_v) ∙ thread ∙ thread_old w low_w)
+          (sym (slot_old v low_v) ∙ slot ∙ slot_old w low_w)
+          (sym (location_old v low_v) ∙ place ∙ location_old w low_w);
+    one_access = λ y z low access one.
+        let it = one_old y z one in
+        let z_in = under z it.1 in
+        accesses_new z (formed.one_access y z z_in (accesses_back y it.0 access) it.2);
+    starts_end = formed.starts_end;
+  }
+
+  -- ## It is allowed
+
+  -- What a thread other than thread 0 does comes after in its own thread only.
+  not_initial_thread : (x : ℕ) → x < number → ¬ (g.kind x ≡ initial) → ¬ (with_firsts.thread x ≡ 0)
+  not_initial_thread x low other zeroth =
+      other ((formed.initial_apart x (under x low)).1 (sym (thread_old x low) ∙ zeroth))
+
+  -- Both ends of a step of a thread from something that is no first value.
+  both_old : (x y : ℕ) → x < number → ¬ (g.kind x ≡ initial) → Before with_firsts x y → (y < number) × Before g x y
+  both_old x y low other before =
+      let low_y = old_thread y (λ zeroth. not_initial_thread x low other (before.0 ∙ zeroth)) in
+      (low_y, before_back x y low low_y before)
+
+  -- Both ends of a step of a thread into something that is no first value.
+  from_old : (x y : ℕ) → y < number → ¬ (g.kind y ≡ initial) → Before with_firsts x y → (x < number) × Before g x y
+  from_old x y low other before =
+      let low_x = old_thread x (λ zeroth. not_initial_thread y low other (sym before.0 ∙ zeroth)) in
+      (low_x, before_back x y low_x low before)
+
+  reads_back : (w l : ℕ) → ReadsFrom with_firsts w l → (w < number) × (l < number) × ReadsFrom g w l
+  reads_back w l from =
+      let low = loads_old l from.1 in
+      let loads = loads_back l from.1 in
+      let old = formed.has_source l loads in
+      let same : g.source l ≡ w = from.2 in
+      let stores : Stores g w = subst (Stores g) same old.0 in
+      let low_w = is_under w stores.0 in
+      (low_w, low, (stores, loads, same, subst (λ x. g.location x ≡ g.location l) same old.3))
+
+  reads_new : (w l : ℕ) → ReadsFrom g w l → ReadsFrom with_firsts w l
+  reads_new w l from =
+      let low_w = is_under w from.0.0 in
+      let low = is_under l from.1.0 in
+      (stores_new w from.0, loads_new l from.1, from.2, location_old w low_w ∙ from.3 ∙ sym (location_old l low))
+
+  -- The later store is one of `g`'s: a new one is older than every other. The earlier one is, or is new.
+  over_back : (v w : ℕ) → Overwrites with_firsts v w → (w < number) × ((v < number) → Overwrites g v w)
+  over_back v w over =
+      let low : w < number =
+        elim (dec_lt w number) [
+          | yes it ↦ it
+          | no not ↦ absurd (omega only (over.3, version_new w not))
+        ] in
+      (low, λ low_v.
+          (stores_back v low_v over.0, stores_back w low over.1,
+            sym (location_old v low_v) ∙ over.2 ∙ location_old w low,
+            omega only (over.3, version_old v low_v, version_old w low)))
+
+  over_new : (v w : ℕ) → Overwrites g v w → Overwrites with_firsts v w
+  over_new v w over =
+      let low_v = is_under v over.0.0 in
+      let low_w = is_under w over.1.0 in
+      (stores_new v over.0, stores_new w over.1, location_old v low_v ∙ over.2 ∙ sym (location_old w low_w),
+        omega only (over.3, version_old v low_v, version_old w low_w))
+
+  misses_back : (r w : ℕ) → Misses with_firsts r w → (r < number) × (w < number) × Misses g r w
+  misses_back r w miss =
+      let from = reads_back (g.source r) r miss.0 in
+      let newer = over_back (g.source r) w miss.1 in
+      (from.1, newer.0, (from.2, newer.1 from.0))
+
+  misses_new : (r w : ℕ) → Misses g r w → Misses with_firsts r w
+  misses_new r w miss = (reads_new (g.source r) r miss.0, over_new (g.source r) w miss.1)
+
+  apart_back : (x y : ℕ) → x < number → y < number → Apart with_firsts x y → Apart g x y
+  apart_back x y one two apart same = apart (thread_old x one ∙ same ∙ sym (thread_old y two))
+
+  apart_new : (x y : ℕ) → x < number → y < number → Apart g x y → Apart with_firsts x y
+  apart_new x y one two apart same = apart (sym (thread_old x one) ∙ same ∙ thread_old y two)
+
+  -- What is observed is one of `g`'s, and what observes it is too where the first is.
+  observed_back : (x y : ℕ) → Observed with_firsts x y → (y < number) × ((x < number) → Observed g x y)
+  observed_back x y observed =
+      let apart = observed.1 in
+      elim observed.0 [
+        | inl from ↦
+            let it = reads_back x y from in
+            (it.1, λ low. (inl it.2, apart_back x y low it.1 apart))
+        | inr more ↦
+            elim more [
+              | inl miss ↦
+                  let it = misses_back x y miss in
+                  (it.1, λ low. (inr (inl it.2), apart_back x y low it.1 apart))
+              | inr newer ↦
+                  let it = over_back x y newer in
+                  (it.0, λ low. (inr (inr (it.1 low)), apart_back x y low it.0 apart))
+            ]
+      ]
+
+  -- **An ordering of the new graph goes to one of `g`'s events, and from one of them it is one of `g`'s.**
+  pub to_old : {x y : ℕ} → Ob with_firsts x y → (y < number) × ((x < number) → Ob g x y)
+  to_old (seen {w} {r = l} from apart) =
+      let it = reads_back w l from in
+      (it.1, λ low. seen it.2 (apart_back w l low it.1 apart))
+  to_old (missed {r = l} {w} miss apart) =
+      let it = misses_back l w miss in
+      (it.1, λ low. missed it.2 (apart_back l w low it.1 apart))
+  to_old (overwritten {v} {w} newer apart) =
+      let it = over_back v w newer in
+      (it.0, λ low. overwritten (it.1 low) (apart_back v w low it.0 apart))
+  to_old (in_one {x} {y} {z} observed low one) =
+      let parts = one_old y z one in
+      let seen_it = observed_back x y observed in
+      (parts.1, λ low_x. in_one (seen_it.1 low_x) (under z parts.1) parts.2)
+  to_old (same_place {x} {w} accesses before stores place one two) =
+      let low_w : w < number =
+        elim (dec_lt w number) [
+          | yes it ↦ it
+          | no not ↦
+              let zeroth : with_firsts.thread x ≡ 0 = before.0 ∙ thread_new w not in
+              absurd (elim (dec_lt x number) [
+                  | yes low_x ↦
+                      let is_first = (formed.initial_apart x (under x low_x)).1 (sym (thread_old x low_x) ∙ zeroth) in
+                      new_apart (w - number) x low_x is_first
+                        (sym (location_new w not) ∙ sym place ∙ location_old x low_x)
+                  | no not_x ↦
+                      let same = new_once (x - number) (w - number)
+                        (sym (location_new x not_x) ∙ place ∙ location_new w not) in
+                      omega only (same, not_x, not, before.1, slot_new x not_x, slot_new w not)
+                ])
+        ] in
+      (low_w, λ low_x.
+          same_place (accesses_back x low_x accesses) (before_back x w low_x low_w before) (stores_back w low_w stores)
+            (sym (location_old x low_x) ∙ place ∙ location_old w low_w) (sym (system_old x low_x) ∙ one)
+            (sym (system_old w low_w) ∙ two))
+  to_old (swaps {r = l} {w} pair) =
+      let it = pair_back l w pair in
+      (it.2, λ _. swaps it.0)
+  to_old (before_release {x} {w} accesses before release) =
+      let low : w < number =
+        old_of w (λ is_first. elim release.1 [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is.0) ]) in
+      (low, λ low_x.
+          before_release (accesses_back x low_x accesses) (before_back x w low_x low before)
+            (under w low, elim release.1 [
+              | inl is ↦ inl (sym (kind_old w low) ∙ is)
+              | inr is ↦ inr (sym (kind_old w low) ∙ is.0, sym (system_old w low) ∙ is.1)
+            ]))
+  to_old (after_acquire {r = l} {y} acquire before accesses) =
+      let not_first : ¬ (with_firsts.kind l ≡ initial) =
+        λ is_first. elim acquire.1 [ | inl is ↦ grind only (is_first, is) | inr is ↦ grind only (is_first, is.0) ] in
+      let low_l = old_of l not_first in
+      let it = both_old l y low_l (λ is_first. not_first (kind_old l low_l ∙ is_first)) before in
+      (it.0, λ _.
+          after_acquire
+            (under l low_l, elim acquire.1 [
+              | inl is ↦ inl (sym (kind_old l low_l) ∙ is)
+              | inr is ↦ inr (sym (kind_old l low_l) ∙ is.0, sym (system_old l low_l) ∙ is.1)
+            ])
+            it.1 (accesses_back y it.0 accesses))
+  to_old (release_acquire {w} {r = l} _ is_release before acquire) =
+      let not_first : ¬ (with_firsts.kind w ≡ initial) = λ is_first. grind only (is_first, is_release) in
+      let low_w = old_of w not_first in
+      let it = both_old w l low_w (λ is_first. not_first (kind_old w low_w ∙ is_first)) before in
+      (it.0, λ _.
+          release_acquire (under w low_w) (sym (kind_old w low_w) ∙ is_release) it.1
+            (under l it.0, elim acquire.1 [
+              | inl is ↦ inl (sym (kind_old l it.0) ∙ is)
+              | inr is ↦ inr (sym (kind_old l it.0) ∙ is.0, sym (system_old l it.0) ∙ is.1)
+            ]))
+  to_old (after_swap {r = l} {w} {y} pair by before accesses) =
+      let both = pair_back l w pair in
+      let low_w = both.2 in
+      let not_first : ¬ (g.kind w ≡ initial) = λ is_first. grind only (is_first, both.0.3) in
+      let it = both_old w y low_w not_first before in
+      (it.0, λ _.
+          after_swap both.0 (sym (system_old w low_w) ∙ by) it.1 (accesses_back y it.0 accesses))
+  to_old (before_fence {x} {f} accesses before fences) =
+      let low : f < number = old_of f (λ is_first. grind only (is_first, fences.1)) in
+      (low, λ low_x.
+          before_fence (accesses_back x low_x accesses) (before_back x f low_x low before)
+            (under f low, sym (kind_old f low) ∙ fences.1))
+  to_old (after_fence {f} {y} fences before accesses) =
+      let not_first : ¬ (with_firsts.kind f ≡ initial) = λ is_first. grind only (is_first, fences.1) in
+      let low_f = old_of f not_first in
+      let it = both_old f y low_f (λ is_first. not_first (kind_old f low_f ∙ is_first)) before in
+      (it.0, λ _.
+          after_fence (under f low_f, sym (kind_old f low_f) ∙ fences.1) it.1 (accesses_back y it.0 accesses))
+  to_old (before_load_fence {r = l} {f} loads before fences) =
+      let low : f < number = old_of f (λ is_first. grind only (is_first, fences.1)) in
+      let low_l = loads_old l loads in
+      (low, λ _.
+          before_load_fence (loads_back l loads) (before_back l f low_l low before)
+            (under f low, sym (kind_old f low) ∙ fences.1))
+  to_old (after_load_fence {f} {y} fences before accesses) =
+      let not_first : ¬ (with_firsts.kind f ≡ initial) = λ is_first. grind only (is_first, fences.1) in
+      let low_f = old_of f not_first in
+      let it = both_old f y low_f (λ is_first. not_first (kind_old f low_f ∙ is_first)) before in
+      (it.0, λ _.
+          after_load_fence (under f low_f, sym (kind_old f low_f) ∙ fences.1) it.1 (accesses_back y it.0 accesses))
+  to_old (depended {r = l} {w} loads stores before recorded) =
+      let low_l = loads_old l loads in
+      let kind_not : ¬ (g.kind l ≡ initial) =
+        λ is_first.
+          let off : with_firsts.kind l ≡ initial = kind_old l low_l ∙ is_first in
+          elim loads.1 [
+            | inl is ↦ grind only (off, is)
+            | inr more ↦ elim more [ | inl is ↦ grind only (off, is) | inr is ↦ grind only (off, is) ]
+          ] in
+      let it = both_old l w low_l kind_not before in
+      (it.0, λ _. depended (loads_back l loads) (stores_back w it.0 stores) it.1 recorded)
+  to_old (then_ob one two) =
+      let a = to_old one in
+      let b = to_old two in
+      (b.0, λ low. then_ob (a.1 low) (b.1 a.0))
+  to_old (pthread_create_starts {x} {own} _ comes _) =
+      let low : own < number =
+        old_thread own (λ zeroth.
+          let at_zero = subst (λ t. Descends g.started_by g.started_at (with_firsts.thread x) (with_firsts.slot x) t)
+            zeroth comes in
+          omega only (reached_starts at_zero, no_start)) in
+      (low, λ low_x.
+          let chain : Descends g.started_by g.started_at (g.thread x) (g.slot x) (g.thread own) =
+            subst (λ t. Descends g.started_by g.started_at t (g.slot x) (g.thread own)) (thread_old x low_x)
+              (subst (λ s. Descends g.started_by g.started_at (with_firsts.thread x) s (g.thread own)) (slot_old x low_x)
+                (subst (λ o. Descends g.started_by g.started_at (with_firsts.thread x) (with_firsts.slot x) o)
+                  (thread_old own low) comes)) in
+          pthread_create_starts (under x low_x) chain (under own low))
+  to_old (in_the_call {x} {y} call) =
+      let low_x : x < number =
+        old_of x (λ is_first. elim call.5 [
+            | inl next ↦ elim next.1 [ | inl is ↦ grind only (is_first, is.0) | inr is ↦ grind only (is_first, is.0) ]
+            | inr later_one ↦ grind only (is_first, later_one.1)
+          ]) in
+      let low_y : y < number =
+        old_of y (λ is_first. elim call.5 [
+            | inl next ↦ elim next.1 [ | inl is ↦ grind only (is_first, is.1) | inr is ↦ grind only (is_first, is.1) ]
+            | inr later_one ↦ grind only (is_first, later_one.2)
+          ]) in
+      (low_y, λ _.
+          in_the_call (stores_back x low_x call.0, stores_back y low_y call.1, sym (system_old x low_x) ∙ call.2,
+            sym (system_old y low_y) ∙ call.3, sym (thread_old x low_x) ∙ call.4 ∙ thread_old y low_y,
+            elim call.5 [
+              | inl next ↦
+                  inl (omega only (next.0, slot_old x low_x, slot_old y low_y),
+                    elim next.1 [
+                      | inl is ↦ inl (sym (kind_old x low_x) ∙ is.0, sym (kind_old y low_y) ∙ is.1)
+                      | inr is ↦ inr (sym (kind_old x low_x) ∙ is.0, sym (kind_old y low_y) ∙ is.1)
+                    ])
+              | inr later_one ↦
+                  inr (omega only (later_one.0, slot_old x low_x, slot_old y low_y),
+                    sym (kind_old x low_x) ∙ later_one.1, sym (kind_old y low_y) ∙ later_one.2)
+            ]))
+
+  -- A store that a thread does before another is no first value of a new place.
+  pub firsts_allowed : IsAllowed with_firsts
+  firsts_allowed = record {
+    external = λ x ob.
+        let it = to_old ob in
+        allowed.external x (it.1 it.0);
+    not_later = λ r w from thread slot.
+        let it = reads_back w r from in
+        allowed.not_later r w it.2 (sym (thread_old r it.1) ∙ thread ∙ thread_old w it.0)
+          (omega only (slot, slot_old r it.1, slot_old w it.0));
+    not_missed = λ w r before miss.
+        let it = misses_back r w miss in
+        allowed.not_missed w r (before_back w r it.1 it.0 before) it.2;
+    not_reversed = λ v w before over.
+        -- `w` is older than `v`.
+        let newer = over_back w v over in
+        let low_v = newer.0 in
+        elim (dec_lt w number) [
+          | yes low_w ↦ allowed.not_reversed v w (before_back v w low_v low_w before) (newer.1 low_w)
+          | no not ↦
+              let zeroth : with_firsts.thread v ≡ 0 = before.0 ∙ thread_new w not in
+              let is_first = (formed.initial_apart v (under v low_v)).1 (sym (thread_old v low_v) ∙ zeroth) in
+              new_apart (w - number) v low_v is_first (sym (location_new w not) ∙ over.2 ∙ location_old v low_v)
+        ];
+    atomic = λ r v w pair miss over own_ones.
+        let both = pair_back r w pair in
+        let missed_it = misses_back r v miss in
+        let newer = over_back v w over in
+        allowed.atomic r v w both.0 missed_it.2 (newer.1 missed_it.1)
+          (λ own miss_own over_own.
+            let low_own = is_under own over_own.0.0 in
+            apart_back r own both.1 low_own (own_ones own (misses_new r own miss_own) (over_new own w over_own)));
+  }
+
+  -- ## Its places
+
+  place_of : (x : ℕ) → ℕ
+  place_of x = pick (dec_lt x number) (number + at.place x) (x - number)
+
+  place_old : (x : ℕ) → x < number → place_of x ≡ number + at.place x
+  unfolding place_of
+  place_old x low = pick_yes (dec_lt x number) (number + at.place x) (x - number) low
+
+  place_new : (x : ℕ) → ¬ (x < number) → place_of x ≡ x - number
+  unfolding place_of
+  place_new x not = pick_no (dec_lt x number) (number + at.place x) (x - number) not
+
+  places_apart : (x y : ℕ) → x < number + number → y < number + number → place_of x ≡ place_of y → x ≡ y
+  places_apart x y in_x in_y same =
+      elim (dec_lt x number) [
+        | yes low_x ↦
+            elim (dec_lt y number) [
+              | yes low_y ↦
+                  at.are_apart x y (under x low_x) (under y low_y)
+                    (omega only (same, place_old x low_x, place_old y low_y))
+              | no not ↦ absurd (omega only (same, place_old x low_x, place_new y not, in_y))
+            ]
+        | no not_x ↦
+            elim (dec_lt y number) [
+              | yes low_y ↦ absurd (omega only (same, place_new x not_x, place_old y low_y, in_x))
+              | no not_y ↦ omega only (same, place_new x not_x, place_new y not_y, not_x, not_y)
+            ]
+      ]
+
+  places_keep : (x y : ℕ) → Ob with_firsts x y → place_of x < place_of y
+  places_keep x y ob =
+      let it = to_old ob in
+      let at_y = place_old y it.0 in
+      elim (dec_lt x number) [
+        | yes low ↦
+            let kept_to = at.keeps (it.1 low) in
+            let at_x = place_old x low in
+            omega only (kept_to, at_x, at_y)
+        | no not ↦
+            let bounded : x < number + number = started ob in
+            let at_x = place_new x not in
+            omega only (at_x, at_y, bounded, not)
+      ]
+    where
+      -- What an ordering starts at is an event.
+      started : {a b : ℕ} → Ob with_firsts a b → a < number + number
+      started (seen from _) = from.0.0
+      started (missed miss _) = miss.0.1.0
+      started (overwritten newer _) = newer.0.0
+      started (in_one observed _ _) =
+          elim observed.0 [
+            | inl from ↦ from.0.0
+            | inr more ↦ elim more [ | inl miss ↦ miss.0.1.0 | inr newer ↦ newer.0.0 ]
+          ]
+      started (same_place accesses _ _ _ _ _) = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ]
+      started (swaps pair) = pair.0
+      started (before_release accesses _ _) = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ]
+      started (after_acquire acquire _ _) = acquire.0
+      started (release_acquire low _ _ _) = low
+      started (after_swap pair _ _ _) = pair.1
+      started (before_fence accesses _ _) = elim accesses [ | inl it ↦ it.0 | inr it ↦ it.0 ]
+      started (after_fence fences _ _) = fences.0
+      started (before_load_fence loads _ _) = loads.0
+      started (after_load_fence fences _ _) = fences.0
+      started (depended loads _ _ _) = loads.0
+      started (then_ob one _) = started one
+      started (pthread_create_starts low _ _) = low
+      started (in_the_call call) = call.0.0
+
+  pub firsts_placed : Placed with_firsts
+  firsts_placed = record {
+    place = place_of;
+    are_apart = places_apart;
+    keeps = λ {x} {y} ob. places_keep x y ob;
+  }
