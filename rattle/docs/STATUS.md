@@ -535,8 +535,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     space and no static that holds a number of the input's. It says nothing about the program's getting to `main`: a run is
     either past it or still in our start, or gave up there. That a source run which explains what was seen exists is what
     it says of the source. Trusted: the front end, the thin driver code, `dyld`, macOS and the model of the CPU. The
-    premises about the compiler's hidden fields are unmet on ARM64 (M7.8), and Quick's own build of a program isn't
-    covered. No lemma builds a program that meets `verified` and `optimized`: that is what the build's run says.
+    premises about the compiler's hidden fields are unmet on ARM64 (M7.8). No lemma builds a program that meets `verified`
+    and `optimized`: that is what the build's run says.
+
+    **A dev build** (Quick's code, M7.7) has `mac_quick_program_follows`, with a fair form
+    ([`Quick.antt`](../compiler/backend/build/mac/followed/lemmas/Quick.antt)): the theorem is that of the program that the
+    objects hold, carried back to the source. It asks what `mac_optimized_program_follows` asks and covers the same, with
+    the same limits. The check behind "covered: yes" reads the source's functions; that the program which the objects
+    hold asks the system for nothing more is part of what the build's record says.
+    [`QuickTogether.antt`](../compiler/backend/build/mac/followed/lemmas/QuickTogether.antt) shows that the premises about
+    the process can all hold at once.
 
     The contract of the command line tool's `image` covers from the objects that it is given to the exact bytes that are
     handed to `disk::write_executable` (the premise `written_is` and the linked file); it is checked on the x86-64 build.
