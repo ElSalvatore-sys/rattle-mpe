@@ -17,7 +17,10 @@ from Rattle.codegen.specs.Internal.Copies use AreListed
 from Rattle.arm64_darwin.specs.Called use Called, suiting
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 use Rattle.arm64_darwin.specs.Dyld
+use Rattle.arm64_darwin.specs.Lemmas.DeclaredImports
 use Rattle.arm64_darwin.specs.Lemmas.ItemsSide
+from Rattle.arm64_darwin.specs.Lemmas.DeclaredImports use CCalls
+from Rattle.codegen.specs.Internal.Copies use with_foreign
 use Rattle.arm64_darwin.specs.Lemmas.LayoutSide
 use Rattle.arm64_darwin.specs.Lemmas.NamedSide
 from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
@@ -200,7 +203,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Joining use IsLinked as StartLinked
 use Rattle.arm64_darwin.specs.Lemmas.Bridged
 from Rattle.arm64_darwin.specs.Writing use file_of
 from Rattle.codegen.specs.Internal.Covered use HaveNoInputStatic
-from Rattle.codegen.specs.Internal.Objects use HoldsItems
+from Rattle.codegen.specs.Internal.Objects use HoldsCompiled
 from Rattle.codegen.specs.Program use code_of
 from Rattle.mac_objects.specs.Program use IsMacProgramOf
 from Rattle.macho_image.specs.Image use IsLinked
@@ -242,8 +245,11 @@ mod MacClosed {limits : CompilationConfig} {config : RuntimeConfig} {crates : Li
     (stack_of : (sp : ℕ) → Range)
     -- What the verdict is used for: the linked program is closed, and the launched program is safe.
     (closed : IsClosed (link x86_64 limits macos_calls (map code_of crates)))
+    -- The program's C functions (`DeclaredImports.no_calls` if it declares none).
+    (calls : CCalls process.address_of (threads_may_call process.stack stack_of) (runtime_names ++ rest)
+        (definitions_of written))
     (safe : (instances : Instances) → AreListed [] instances
-        → IsSafe (declaring (ProgramSide.launched_source limits config crates main_id launch) instances))
+        → IsSafe (declaring (ProgramSide.launched_beside calls.code limits config crates main_id launch) instances))
     where
 
 -- ## What the premises give
@@ -260,7 +266,7 @@ variables = (inputs_of launch).environment
 -- The program as it was verified, and with the launch's inputs.
 abbrev pub verified_source : Behavior.Source
 verified_source = record {
-  program = link x86_64 limits macos_calls (map code_of crates);
+  program = with_foreign (link x86_64 limits macos_calls (map code_of crates)) calls.code;
   main = main_call main_id;
   config = config;
 }
@@ -277,9 +283,9 @@ address_of = process.address_of
 abbrev pub may_call : Name → (sp : ℕ) → Bool
 may_call = threads_may_call process.stack stack_of
 
--- The program calls no C function of its own.
+-- The C functions of the program's own that its code calls.
 abbrev pub called : List Called
-called = []
+called = calls.called
 
 abbrev pub most : ℕ
 most = 2 ^ 40
@@ -290,11 +296,11 @@ readable address = in_range process.stack address
 abbrev pub main_symbol : Symbol
 main_symbol = built.code.entry.symbol
 
--- The verdict's `HoldsItems` of the objects, said of the objects with the stubs beside them, with the table recipes
+-- The verdict's `HoldsCompiled` of the objects, said of the objects with the stubs beside them, with the table recipes
 -- and the holes that the build lists.
-pub items : HoldsItems macos_calls config verified_source built.holds.instances main_id main_symbol
+pub items : HoldsCompiled macos_calls config verified_source built.holds.instances main_id main_symbol
     built.has_code.ids built.has_code.holes written
-items = ItemsSide.items closed built written_is
+items = ItemsSide.items closed built written_is calls.code
 
 -- The holes in statics are the program's: the stubs add none.
 pub holes_are : built.has_code.holes ≡ holes_of (definitions_of written)
@@ -337,12 +343,11 @@ fills = subst
       HoldsFills source.program choices.tables.needs choices.tables.has_globals statics.compiled ids holes)
     holes_are items.fills
 
--- `foreign`: The program declares no foreign function.
+-- `foreign`: what is beside the code does what its trees say.
 pub foreign : HoldsForeign (suiting address_of may_call called) source.program.foreign
     (definitions_of written)
-foreign = ProgramSide.foreign address_of may_call called limits (map code_of crates) (definitions_of written)
+foreign = calls.holds
 
--- With no C function called, nothing is needed of the image.
 pub has_addresses : (place : MacLayouts.Place can image arguments variables most) (space : Space)
     → IsSpace (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
         called place) space
@@ -350,7 +355,11 @@ pub has_addresses : (place : MacLayouts.Place can image arguments variables most
         most has_tables source choices address_of may_call called place))
         (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
             may_call called place) space)
-has_addresses _ _ _ _ inside = elim inside [ ]
+has_addresses =
+    DeclaredImports.has_addresses linked_file loaded program_is_low can arguments variables most has_tables source
+        choices may_call called (runtime_names ++ rest)
+        (λ j other inside few. MemorySide.table_is_bound (runtime_names ++ rest) linked_file loaded j other inside few)
+        calls.named calls.apart
 
 -- Some main stack fits above the program; which one doesn't matter.
 pub base : MacLayouts.Place can image arguments variables most
@@ -666,7 +675,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         (λ place address n inside found.
           MemorySide.start_not_written can image arguments variables most has_tables source choices address_of
             may_call called base place address n inside found)
-        (ProgramSide.no_bounds crates no_input) (ProgramSide.launch_gives limits config crates main_id launch given choices.tables.copies
+        (ProgramSide.no_bounds crates no_input) (ProgramSide.launch_gives calls.code limits config crates main_id launch given choices.tables.copies
           (safe choices.tables.copies
               (subst⁻¹ (λ (these : _). AreListed [] these) items.has_copies built.holds.are_listed)))
         (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) overflows_at)
@@ -704,7 +713,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
                   })
                   placement
                 ≡ undefined)))
-    launch_gives = ProgramSide.launch_gives limits config crates main_id launch given choices.tables.copies
+    launch_gives = ProgramSide.launch_gives calls.code limits config crates main_id launch given choices.tables.copies
           (safe choices.tables.copies
               (subst⁻¹ (λ (these : _). AreListed [] these) items.has_copies built.holds.are_listed))
 
@@ -906,7 +915,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
           no_bounds launch_gives main_id refl finds_main.0 finds_main.1
           (λ operation. may_perform (record { calls = covered_called; asks = true; spawns = false })
               (inl operation) ≡ true)
-          (covered_keeps (subst (λ (answer : Bool). IsMacProgramOf limits config crates main_id objects answer) answered built) (Bridged.declared can image arguments variables source has_tables choices address_of
+          (covered_keeps (subst (λ (answer : Bool). IsMacProgramOf limits config crates main_id objects answer) answered built) calls.code (calls.asks _) (Bridged.declared can image arguments variables source has_tables choices address_of
               may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
               stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)

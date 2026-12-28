@@ -40,9 +40,31 @@ We assume an x86-64-v3 processor that our model covers and a kernel that behaves
 
 The model is known to miss some rare executions, and our theorems say nothing about those. We test its Lean version and assume that the AnTT version is equivalent. See [the details](THREAT_MODEL_DETAILS.md#the-machine) and `x86-model/x86-user/docs/CLAIM.md` for the rest.
 
+### Assumed of macOS (the ARM64 port)
+
+The theorems about ARM64 programs with threads ([what isn't checked](../tools/arm64-port/M7/UNCHECKED.md)) assume this of `pthread_create` in the trusted model (`pthread_create_starts` in `compiler/backend/arm64/order/specs/Graph.antt`). It isn't a rule of Arm's. It was widened on 27 December 2026.
+
+- **Old:** what the caller did before a granted call is ordered before everything that the new thread does.
+- **New:** it is ordered before everything that the new thread does, and everything that the threads do that the new one starts, and so on. Also, no thread has started itself through any number of others (`starts_end`).
+- "Did" means every read and write of memory, also ordinary ones. A thread here is one start, not a `pthread_t` value, which macOS may use again.
+- **It's assumed of macOS alone, for every granted call however the thread came to it.** macOS hands the new thread over through locks in the kernel, and what a thread did before it releases a lock is ordered before what the one that acquires it does afterwards. libpthread itself relies on this: it writes the new thread's routine and argument with plain stores, and the new thread reads them with plain loads. The runtime's `DMB ISH` before the call is no part of the reason, since the proofs use this of runs that may have jumped past it.
+- **Why we believe it (it isn't proved):** C11 and POSIX say that starting a thread synchronizes with the start of the new one, and C11's happens-before is transitive. So what comes before a start also comes before the starts that the new thread makes, whatever it does in between. A thread runs only after another has started it, so going back from a thread to the one that started it, and on, always ends.
+
+The old text didn't say this of a thread that loads and stores nothing before it starts another. That let the model have runs that no machine has: a thread reads a value that only a later thread writes, and that later thread is started only because the value was read.
+
+### Assumed of the processor and macOS: dependencies across a call (the ARM64 port)
+
+A premise about the run that the model is asked of (`HasCrossingDependencies` in `compiler/backend/arm64/order/lemmas/Crossing.antt`). No theorem takes it yet.
+
+- **Old:** a dependency from a load to a later store was recorded only where no call that maps or unmaps lies between them, since the program has a barrier on each side of such a call.
+- **New:** also, where what the load gives decides a branch, an address or a size, with no such call between the load and that, the load comes before every later store of the thread, the kernel's own included.
+- **Why:** a run may have jumped past the barriers, and the model then let a thread read a value that another thread writes only because of what the first did later. [What isn't checked](../tools/arm64-port/M7/UNCHECKED.md) has the reasons and what is assumed of the kernel.
+
 ## With foreign code
 
 Each foreign function's contract becomes an axiom, and one false axiom voids every guarantee, including memory safety. Verifying a program prints these axioms and writes them to `NAME.verdict.axioms`, which is where to look after an up-to-date rebuild. You should read them carefully since [a clause can assume more than it appears to](THREAT_MODEL_DETAILS.md#with-foreign-code). These programs are only verified down to MIR, so we also trust the backend's handling of them, the linker, libc and everything else in the executable.
+
+One case goes further, on arm64 macOS: a program of one thread whose C functions take at most 8 integers or `bool`s and return one, and are only called directly, has a theorem about its process (`mac_declared_program_follows`). There the linker and the executable's other code are covered as in the Mac theorem without C; what each C function does is still only its axiom.
 
 ## With axioms in proofs
 

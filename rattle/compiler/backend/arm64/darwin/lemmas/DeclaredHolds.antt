@@ -1,0 +1,307 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The declared C functions of a program meet the clause that the end theorem has for code without MIR:
+-- `HoldsForeign` with `trees_of`. The premise about each is that the objects have, at its place, the adapter for its
+-- signature, the routine that calls C and the stub, and that the C function is `IsTrueOf` its signature.
+--
+-- And that this premise can be met: by a function like `getpid`, and by one with a narrow signed and a narrow unsigned
+-- argument and a `bool` result, with arguments that MIR has.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Called use Called, suiting
+from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.arm64_darwin.specs.Declared use
+    Declared, Fit, IsTrueOf, Kind, Size, all_bits, are_of, bit_of, bits_of, bound_of, bytes_of,
+    called_of, eight, flag, four, gives_declared, int_of, is_of, is_ty, number, one, trees_of,
+    two, ty_code, ty_of, value_of
+from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
+from Rattle.arm64_darwin.specs.Lemmas.AdapterDeclared use declared_runs, int_width
+from Rattle.arm64_darwin.specs.Lemmas.Marshalling use adapter_of
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.assembler.specs.Assembler use Meets
+from Rattle.assembler.specs.Loaded use sign_extend
+from Rattle.object.specs.Object use Definition
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64_linking.specs.Foreign use HoldsForeign, RunsAsForeign
+from Rattle.x64_linking.specs.Objects use DefinesCode
+from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Program use no_foreign_code
+from RattleInstances.Proofs.Calls.Trees use Foreign, ForeignAsks, Keeps, by_node, by_pure
+from RattleInstances.Calls use Allows, only_named
+from RattleLanguage.Proofs.Value use eqb_IntTy_refl, fits-from_bits, to_bits-from_bits
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Value, eqb_IntTy, fits, from_bits, to_bits
+from RattleTables.Table use IsIn
+from RattleTrees.Node use Node, fault, ◌⊕◌
+from RattleTrees.Tree use Tree, node, pure
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The clause
+
+-- What the objects have for one of them.
+pub record HasDeclared (definitions : List Definition) (it : Declared) : Type 0 where
+  pub code : DefinesCode definitions (Symbol.Function it.id)
+  pub helpers : HasHelpers definitions it.called it.call_c it.stub
+  pub is_adapter :
+      Meets code.code
+        (adapter_of (Symbol.Function it.call_c) (Symbol.Function it.stub) it.parameters it.result)
+  pub is_true : IsTrueOf it.called.does it.parameters it.result it.answer
+
+abbrev pub AreDeclared : List Definition → List Declared → Type 0
+AreDeclared _ [] = Unit
+AreDeclared definitions (first ∷ rest) =
+    HasDeclared definitions first × AreDeclared definitions rest
+
+-- What `trees_of` says of a function.
+data Found (definitions : List Definition) (declared : List Declared) (id : FunctionId)
+    : Type 1 where
+  none_at : (trees_of declared id ≡ no_foreign_code id) → Found definitions declared id
+  one_at : (it : Declared) → IsIn it.called (called_of declared) → it.id ≡ id
+      → (trees_of declared id ≡ gives_declared it.parameters it.result it.answer)
+      → HasDeclared definitions it → Found definitions declared id
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+find : (definitions : List Definition) (declared : List Declared) (id : FunctionId)
+    → AreDeclared definitions declared → Found definitions declared id
+find _ [] _ _ = none_at refl
+find definitions (first ∷ rest) id (here , there) = step (either (eqb id first.id)) (find definitions rest id there)
+  where
+    at_first : eqb id first.id ≡ true
+        → trees_of (first ∷ rest) id ≡ gives_declared first.parameters first.result first.answer
+    at_first same = λ i arguments returned.
+        cond (same i) (gives_declared first.parameters first.result first.answer arguments returned)
+          (trees_of rest id arguments returned)
+
+    past : eqb id first.id ≡ false → trees_of (first ∷ rest) id ≡ trees_of rest id
+    past other = λ i arguments returned.
+        cond (other i) (gives_declared first.parameters first.result first.answer arguments returned)
+          (trees_of rest id arguments returned)
+
+    further : eqb id first.id ≡ false → Found definitions rest id
+        → Found definitions (first ∷ rest) id
+    further other (none_at absent) = none_at (past other ∙ absent)
+    further other (one_at it inside same tree has) =
+        one_at it (inr inside) same (past other ∙ tree) has
+
+    step : (eqb id first.id ≡ true) ⊎ (eqb id first.id ≡ false) → Found definitions rest id
+        → Found definitions (first ∷ rest) id
+    step (inl same) _ =
+        one_at first (inl refl) (sym ((eqb-eq-true_iff id first.id).0 same)) (at_first same) here
+    step (inr other) later = further other later
+
+-- Every tree is one value, or a fault: none makes a system call.
+tree_asks : (allows : Allows) (parameters : List Kind) (result : Kind) (answer : List ℕ → ℕ)
+    (arguments : List Value) (returned : Concrete)
+    → Keeps allows (gives_declared parameters result answer arguments returned)
+tree_asks allows parameters result answer arguments returned =
+    split (are_of parameters arguments && is_ty (ty_of result) returned)
+  where
+    split : (b : Bool)
+        → Keeps allows (cond b (pure (value_of result (answer (all_bits arguments)))) (node fault))
+    split true = by_pure allows (value_of result (answer (all_bits arguments)))
+    split false = by_node allows fault tt
+
+-- No tree of `trees_of` asks for anything.
+pub trees_ask : (allows : Allows) (list : List Declared) → ForeignAsks allows (trees_of list)
+trees_ask allows [] id arguments returned = by_node allows fault tt
+trees_ask allows (first ∷ rest) id arguments returned =
+    split (eqb id first.id) (trees_ask allows rest id arguments returned)
+  where
+    split : (b : Bool) → Keeps allows (trees_of rest id arguments returned)
+        → Keeps allows
+            (cond b (gives_declared first.parameters first.result first.answer arguments returned)
+              (trees_of rest id arguments returned))
+    split true _ = tree_asks allows first.parameters first.result first.answer arguments returned
+    split false later = later
+
+pub declared_holds :
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (declared : List Declared)
+    (definitions : List Definition)
+    → AreDeclared definitions declared
+    → HoldsForeign (suiting address_of may_call (called_of declared)) (trees_of declared)
+        definitions
+declared_holds address_of may_call declared definitions has =
+    record {
+      each = λ id. one (find definitions declared id has);
+      makes_no_system_call = λ may. trees_ask (only_named may) declared;
+    }
+  where
+    one : {id : FunctionId} → Found definitions declared id
+        → (trees_of declared id ≡ no_foreign_code id)
+          ⊎ ((it : DefinesCode definitions (Symbol.Function id))
+            × RunsAsForeign (suiting address_of may_call (called_of declared)) (trees_of declared)
+                definitions id it.code)
+    one (none_at absent) = inl absent
+    one (one_at it inside same tree found) =
+        inr (subst
+          (λ (at : FunctionId).
+            (defines : DefinesCode definitions (Symbol.Function at))
+              × RunsAsForeign (suiting address_of may_call (called_of declared))
+                  (trees_of declared) definitions at defines.code)
+          same
+          (found.code,
+            declared_runs address_of may_call (called_of declared) (trees_of declared) definitions
+              it.called it.id it.call_c it.stub found.code.code it.parameters it.result it.answer
+              inside found.is_true
+              (subst⁻¹
+                (λ (at : FunctionId).
+                  trees_of declared at ≡ gives_declared it.parameters it.result it.answer)
+                same tree)
+              found.helpers found.is_adapter))
+
+-- ## The values that MIR has
+
+abbrev pub values_at : List Kind → List ℕ → List Value
+values_at [] _ = []
+values_at (_ ∷ _) [] = []
+values_at (kind ∷ others) (first ∷ rest) = value_of kind first ∷ values_at others rest
+
+one_value : (kind : Kind) (bits : ℕ) → bits < bound_of kind
+    → (is_of kind (value_of kind bits) ≡ true) × (bits_of (value_of kind bits) ≡ bits)
+one_value flag zero _ = (refl, refl)
+one_value flag (suc zero) _ = (refl, refl)
+one_value flag (suc (suc n)) small = absurd (omega only small)
+one_value (number size is_signed) bits small =
+    let ty = int_of size is_signed in
+    let under : bits < 2 ^ RattleLanguage.Value.width ty =
+      subst⁻¹ (λ (w : ℕ). bits < 2 ^ w) (int_width size is_signed) small in
+    (ap (λ (it : Bool). it && fits ty (from_bits ty bits)) (eqb_IntTy_refl ty)
+        ∙ fits-from_bits ty bits under,
+      to_bits-from_bits ty bits under)
+
+-- With values of its kinds, the tree is the answer and nothing else.
+pub gives_real : (parameters : List Kind) (result : Kind) (answer : List ℕ → ℕ) (args : List ℕ)
+    → Fit parameters args
+    → gives_declared parameters result answer (values_at parameters args) (scalar (ty_of result))
+      ≡ pure (value_of result (answer args))
+gives_real parameters result answer args fit =
+    let found = all_values parameters args fit in
+    ap (λ (are : Bool). cond (are && is_ty (ty_of result) (scalar (ty_of result)))
+          (pure (value_of result (answer (all_bits (values_at parameters args))))) (node fault))
+      found.0
+    ∙ ap (λ (same : Bool). cond same
+          (pure (value_of result (answer (all_bits (values_at parameters args))))) (node fault))
+        (same_ty result)
+    ∙ ap (λ (bits : List ℕ). pure (value_of result (answer bits))) found.1
+  where
+    same_ty : (kind : Kind) → is_ty (ty_of kind) (scalar (ty_of kind)) ≡ true
+    same_ty flag = refl
+    same_ty (number one false) = refl
+    same_ty (number one true) = refl
+    same_ty (number two false) = refl
+    same_ty (number two true) = refl
+    same_ty (number four false) = refl
+    same_ty (number four true) = refl
+    same_ty (number eight false) = refl
+    same_ty (number eight true) = refl
+
+    all_values : (kinds : List Kind) (bits : List ℕ) → Fit kinds bits
+        → (are_of kinds (values_at kinds bits) ≡ true)
+          × (all_bits (values_at kinds bits) ≡ bits)
+    all_values [] [] _ = (refl, refl)
+    all_values (kind ∷ others) (first ∷ rest) (small , more) =
+        let here = one_value kind first small in
+        let there = all_values others rest more in
+        (ap (λ (it : Bool). it && are_of others (values_at others rest)) here.0 ∙ there.0,
+          λ i. here.1 i ∷ there.1 i)
+    all_values [] (_ ∷ _) never = absurd never
+    all_values (_ ∷ _) [] never = absurd never
+
+-- ## The premise can be met
+
+-- As `getpid`: nothing in, and 32 bits that are the same each time.
+abbrev pub process_number : ℕ → Computes
+process_number pid = record { bits = 32; gives = λ _. pid % 2 ^ 32 }
+
+pub getpid_is_true : (pid : ℕ)
+    → IsTrueOf (process_number pid) [] (number four true) (λ _. pid % 2 ^ 32)
+getpid_is_true pid =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      fits = λ _. omega;
+      answers = λ _ _. omega;
+      computes = λ _ _ _ _. refl;
+    }
+
+-- `getgid`, the same as `getpid` with an unsigned result: the group that a process runs as doesn't change unless the
+-- process asks for it.
+pub getgid_is_true : (gid : ℕ)
+    → IsTrueOf (process_number gid) [] (number four false) (λ _. gid % 2 ^ 32)
+getgid_is_true gid =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      fits = λ _. omega;
+      answers = λ _ _. omega;
+      computes = λ _ _ _ _. refl;
+    }
+
+-- A test of a narrow signed and a narrow unsigned argument: whether the first is negative and the second above 40000.
+abbrev pub tells : (first second : ℕ) → ℕ
+tells first second = bit_of (leb 128 (first % 256) && ltb 40000 (second % 65536))
+
+abbrev pub narrow_test : Computes
+narrow_test = record { bits = 8; gives = λ x. tells (x 0) (x 1) }
+
+abbrev pub narrow_answer : List ℕ → ℕ
+narrow_answer args = tells (get_or args 0 0) (get_or args 1 0)
+
+tells_small : (first second : ℕ) → tells first second < 2
+tells_small first second = small (leb 128 (first % 256) && ltb 40000 (second % 65536))
+  where
+    small : (b : Bool) → bit_of b < 2
+    small false = omega only tt
+    small true = omega only tt
+
+-- The sign of a byte changes nothing in its own eight bits.
+low_of_signed : (w : ℕ) → sign_extend 8 w % 2 ^ 64 % 256 ≡ w % 256
+unfolding sign_extend
+low_of_signed w = split (ltb (w % 2 ^ 8) (2 ^ 7))
+  where
+    split : (b : Bool)
+        → cond b (w % 2 ^ 8) (w % 2 ^ 8 + (2 ^ 64 - 2 ^ 8)) % 2 ^ 64 % 256 ≡ w % 256
+    split true = omega
+    split false = omega
+
+pub narrow_is_true :
+    IsTrueOf narrow_test [ number one true, number two false ] flag narrow_answer
+narrow_is_true =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      fits = λ x. let small = tells_small (x 0) (x 1) in omega only small;
+      answers = λ args _. tells_small (get_or args 0 0) (get_or args 1 0);
+      computes = λ x args fit given. same x args fit (given 0 (omega only tt)) (given 1 (omega only tt));
+    }
+  where
+    same : (x : ℕ → ℕ) (args : List ℕ)
+        → Fit [ number one true, number two false ] args
+        → x 0 % 2 ^ 64 ≡ sign_extend 8 (get_or args 0 0) % 2 ^ 64
+        → x 1 % 2 ^ 64 ≡ get_or args 1 0 % 2 ^ 16 % 2 ^ 64
+        → tells (x 0) (x 1) ≡ narrow_answer args
+    same x (a ∷ b ∷ []) (_ , (small , _)) first second =
+        let low : x 0 % 256 ≡ a % 256 =
+          let narrowed : x 0 % 256 ≡ x 0 % 2 ^ 64 % 256 = omega in
+          narrowed
+          ∙ ap (λ (word : ℕ). word % 256) first
+          ∙ low_of_signed a in
+        let high : x 1 % 65536 ≡ b % 65536 =
+          let narrowed : x 1 % 65536 ≡ x 1 % 2 ^ 64 % 65536 = omega in
+          let widened : b % 2 ^ 16 % 2 ^ 64 % 65536 ≡ b % 65536 = omega in
+          narrowed ∙ ap (λ (word : ℕ). word % 65536) second ∙ widened in
+        ap (λ (l : ℕ). bit_of (leb 128 l && ltb 40000 (x 1 % 65536))) low
+        ∙ ap (λ (h : ℕ). bit_of (leb 128 (a % 256) && ltb 40000 h)) high
+    same _ [] never _ _ = absurd never
+    same _ (_ ∷ []) (_ , never) _ _ = absurd never
+    same _ (_ ∷ _ ∷ _ ∷ _) (_ , (_ , never)) _ _ = absurd never
