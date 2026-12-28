@@ -478,14 +478,15 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, opening files and `__fcntl`, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - **A call by name that a thread makes after its last access to memory is on the trace only of `goes_to`'s process**
-  (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that had
-  a turn can go on to a later step that the reader names, with its calls' two events each, in the thread's own order, and
-  that the source shows the process then. Beside the step that the reader names it asks one thing: none of the steps counted
-  after the thread's last turn starts a thread (the turn of such a step is only an empty piece, which the turns needn't
-  take). **So a thread that is started after its parent's last access and never touches memory itself isn't followed**, and
-  neither is anything that its parent does from that start on.
-  A thread that had no turn stays: what it asks isn't on the trace, and `goes_to` neither says where it stands nor takes
-  it further. Each thread that had a turn stands in that process at the run's registers at the step named, where the word
+  (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that the
+  process has can go on to a later step that the reader names, with its calls' two events each, in the thread's own order,
+  and that the source shows the process then. Beside the step that the reader names it asks one thing: none of the steps
+  counted after the thread's last turn starts a thread (the turn of such a step is only an empty piece, which the turns
+  needn't take). **So a thread that is started after its parent's last access and never touches memory itself isn't
+  followed** (the process of the theorem may not have it), and neither is anything that its parent does from that start on.
+  A thread that has had no turn is among those that `goes_to` takes: from its first step, with the registers that it was
+  started with, as far as its steps make no access. Such a thread is now asked for the one thing too: no step before the
+  named one starts a thread. Each thread stands in that process at the run's registers at the step named, where the word
   there isn't one of the model's calls. Nothing new is said of the order between threads.
 - **A run that stops at `main`'s return** (`StopsAtReturn`, `darwin/lemmas/Sourced.antt`) says what a reader has to show so
   that `goes_to` and `ends_there` say something, of the run and of the cut alone, and `return_ends` draws from it that the
