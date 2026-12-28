@@ -1084,6 +1084,10 @@ ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong
 TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
 # Where the rows of a list are run. These functions and all that they reach here are in each row's key.
 RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows")
+# What no row's key has: it decides which job runs which row, or fetches what a key then has to match. So a new cut of the jobs
+# runs no row again.
+CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
+       r"|script_wrong|earlier|earlier_rows|earlier_library|result_names|CRATE_JOBS")
 COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
 
 
@@ -1151,7 +1155,7 @@ class Rows:
         """The code that runs a row of this list and judges it."""
         arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
         scripts = self.scripts()
-        return [rows.code(os.path.abspath(__file__), "GROUPS|SECONDS|LAST_STEP", RUNNERS), *(rows.file_sum(f) for f in arm64),
+        return [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
                 *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
 
     def owners(self):
@@ -1471,6 +1475,20 @@ def darwin_run_rows(of, todo, result, recorder):
     if bad := [n for n in todo if not good.get(n)]: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
 
 
+def result_names(repo, pattern):
+    """The jobs that any recent run has left a result of, whose names match. A run of another cut has other jobs than this one.
+    The list of artifacts is the newest first; its first ten pages are some ten runs."""
+    import tools
+    found = set()
+    try:
+        for page in range(1, 11):
+            its = json.loads(tools.gh("api", f"repos/{repo}/actions/artifacts?per_page=100&page={page}"))["artifacts"]
+            found |= {m[1] for it in its if not it["expired"] and (m := re.fullmatch(f"result-({pattern})", it["name"]))}
+            if len(its) < 100: break
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e: print(f"  the artifacts can't be listed: {e}")
+    return found
+
+
 def earlier_rows(kind, folder):
     """What earlier runs with this very compiler stored of a list's rows, and what each row took. Rows move between the jobs, so
     all of their results are read. A row that a later run found stale isn't taken."""
@@ -1493,8 +1511,8 @@ def earlier_rows(kind, folder):
             print(f"  run {run} has no result to read any more: {e}")
     try:
         repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
-        for i in range(GROUPS[kind]):
-            name = f"{kind}-{i + 1}"
+        own_names = [f"{kind}-{i + 1}" for i in range(GROUPS[kind])]
+        for name in [*own_names, *sorted(result_names(repo, rf"{kind}-\d+") - set(own_names))]:
             first = [pin.pin()["run"]] if TOGETHER else []
             own_run = [pin.pin()["daily"]["run"]] if DAILY else []  # the run that a daily checker is from, as in `earlier`
             runs = [run for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo), *own_run]) if run != os.environ["RUN"]]
@@ -1742,47 +1760,86 @@ def tested(run, repo):
     return False
 
 
+# The jobs that share crates out among themselves. The two kinds of the compiler's shared crates are one family.
+CRATE_JOBS = re.compile(r"(x86-shared|x86-long|x86-all|x86-tests|x86-theorems|arm64-theorems|quick-theorems)-\d+")
+
+
 def earlier(job, folder):
-    """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
-    A fault here only means that all steps run."""
+    """What the newest runs with this very compiler left of the job's steps, put together in `folder`. A step is found by its name,
+    which has its crate, and taken by its key: so it may be from a job of another name, as jobs are cut anew. To put a check
+    together it is, of each job, the run with the most steps that count. A fault here only means that steps run."""
     if kinds := [k for k, ground in ROWS.items() if ground == job]:
         found = {kind: earlier_rows(kind, folder + "-rows") for kind in kinds}
         with open(folder + "-rows.json", "w") as f: json.dump(found, f)
     import tools
     repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
-    def said_by(run):
-        """The run's result, if it has steps to take."""
-        shutil.rmtree(folder, ignore_errors=True)
-        tools.download(run, f"result-{job}", folder + "/said", repo)
-        with open(f"{folder}/said/{job}.json") as f: said = json.load(f)
-        if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not said["made"].get(job + ".tar.zst"): return None
-        if not said.get("finished"): print(f"  run {run}: {job} failed or didn't end there, so nothing is taken from it"); return None
+    def said_by(run, name):
+        """The run's result of the job `name`, if it has steps to take."""
+        shutil.rmtree(folder + "/said", ignore_errors=True)
+        tools.download(run, f"result-{name}", folder + "/said", repo)
+        with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+        if (said["job"], said["run"], said["used"].get("rattle")) != (name, run, own) or not said.get("kept") or not said["made"].get(name + ".tar.zst"): return None
+        if not said.get("finished"): print(f"  run {run}: {name} failed or didn't end there, so nothing is taken from it"); return None
         return said
-    def found():
-        runs = (run for run in tools.runs_with(f"result-{job}", repo) if run != os.environ["RUN"])
+    def found(name):
+        runs = (run for run in tools.runs_with(f"result-{name}", repo) if run != os.environ["RUN"])
         if not TOGETHER:
             # A daily run also has the run that its checker is from, which may be far down the list, or not in it.
             own_run = [pin.pin()["daily"]["run"]] if DAILY else []
             for run in itertools.chain(runs, own_run):
-                if tested(run, repo) and (said := said_by(run)): yield said
+                if tested(run, repo) and (said := said_by(run, name)): yield said
             return
         old = []
         for run in dict.fromkeys([pin.pin()["run"], *runs]):  # the pin's own first, as many runs may have come after it
             try:
                 if run != pin.pin()["run"] and not on_main(run, repo): continue
                 if not tested(run, repo): continue
-                if (said := said_by(run)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
+                if (said := said_by(run, name)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
             except (OSError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}")
         for _, said in sorted(old, key=lambda it: -it[0]): yield said
+    def fetched(said, name, names):
+        """Puts the files of these steps of the job into the folder."""
+        part = f"{folder}/part"
+        shutil.rmtree(part, ignore_errors=True)
+        tools.download(said["run"], name, part + "/in", repo)
+        with contextlib.redirect_stdout(sys.stderr): unpack(f"{part}/in/{name}.tar.zst", part, said["made"][name + ".tar.zst"])
+        os.makedirs(folder + "/proved", exist_ok=True)
+        for file in {n for step in names for n in said["kept"][step]["files"]}:
+            if os.path.lexists(f"{part}/proved/{file}") and not os.path.lexists(f"{folder}/proved/{file}"): os.rename(f"{part}/proved/{file}", f"{folder}/proved/{file}")
+        shutil.rmtree(part)
+    shutil.rmtree(folder, ignore_errors=True)
     try:
-        for said in found():
-            run, sum_ = said["run"], said["made"][job + ".tar.zst"]
-            shutil.rmtree(folder, ignore_errors=True)
-            try: tools.download(run, job, folder + "/in", repo)
-            except subprocess.CalledProcessError: continue  # it is kept for a shorter time than the result
-            with contextlib.redirect_stdout(sys.stderr): unpack(f"{folder}/in/{job}.tar.zst", folder, sum_)
-            with open(folder + "/result.json", "w") as f: json.dump(said, f)
-            print(f"{job}: run {run} has {len(said['kept'])} steps by the same compiler, of commit {said['commit']}")
+        jobs_of, wanted = [job], None  # the jobs that may have proved a step, and the steps that are asked for
+        if m := CRATE_JOBS.fullmatch(job):
+            kind = "x86-(shared|long)" if m[1] in ("x86-shared", "x86-long") else m[1]
+            jobs_of += sorted(result_names(repo, kind + r"-\d+") - {job})
+            wanted = {step.split(" ", 1)[1] for step in fresh("steps", job).splitlines()}
+        chosen, saids = {}, {}  # each step with the newest run's (job, entry)
+        for name in jobs_of:
+            try:
+                for said in found(name):
+                    saids[name] = said
+                    for step, entry in said["kept"].items():
+                        entry = {"run": said["run"], **entry}
+                        if (wanted is not None and step not in wanted) or (TOGETHER and not counts(entry)): continue
+                        if step not in chosen or int(said["run"]) > int(saids[chosen[step][0]]["run"]): chosen[step] = name, entry
+                    break
+            except (Exception, SystemExit) as e: print(f"::warning::{name}: an earlier run couldn't be read: {e} {getattr(e, 'stderr', '') or ''}")
+        for name in sorted({name for name, _ in chosen.values()}):
+            said, its = saids[name], [step for step, (of, _) in chosen.items() if of == name]
+            try:
+                fetched(said, name, its)
+                print(f"{job}: {len(its)} steps of run {said['run']}, job {name}, by the same compiler, of commit {said['commit']}")
+            except (Exception, SystemExit) as e:  # an archive is kept for a shorter time than the result
+                print(f"  {name} of run {said['run']}: its outputs can't be had, so its steps run: {e}")
+                for step in its: del chosen[step]
+        if chosen:
+            used = [saids[name] for name, _ in chosen.values()]
+            newest = max(used, key=lambda said: int(said["run"]))
+            with open(folder + "/result.json", "w") as f:
+                json.dump({"run": newest["run"], "commit": newest["commit"], "used": {"rattle": own},
+                           "kept": {step: entry for step, (_, entry) in chosen.items()}}, f)
+            shutil.rmtree(folder + "/said", ignore_errors=True)
             return
     except (Exception, SystemExit) as e:
         print(f"::warning::{job}: an earlier run couldn't be read, so every step runs: {e} {getattr(e, 'stderr', '') or ''}")

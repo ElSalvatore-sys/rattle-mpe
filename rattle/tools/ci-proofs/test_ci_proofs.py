@@ -794,6 +794,41 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertIn("| x86-ground | e theorem | | ran now: x has changed; y is new |", each)
         self.assertNotIn("proved from nothing", short + each)
 
+    def test_steps_are_found_under_another_jobs_name(self):
+        """A new cut of the jobs costs nothing: a job takes each of its steps from the newest good run of whichever job had it."""
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/rattle", "r"); own = ci_proofs.sum_of(at + "/rattle")
+            def said(job, run, steps, finished=True):
+                return {"job": job, "run": run, "commit": "c", "used": {"rattle": own}, "made": {job + ".tar.zst": "s"}, "finished": finished,
+                        "kept": {n: {"run": run, "key": "k" + run, "files": {f"{n.replace(' ', '.')}": "s"}} for n in steps}}
+            # The crate's steps were in two jobs of another cut, and a newer job that failed has one too.
+            has = {("x86-long-1", "1"): said("x86-long-1", "1", ["proof_terms theorem"]),
+                   ("x86-shared-9", "2"): said("x86-shared-9", "2", ["proof_terms typing", "other theorem"]),
+                   ("x86-shared-4", "3"): said("x86-shared-4", "3", ["proof_terms theorem"], finished=False),
+                   ("x86-all-1", "4"): said("x86-all-1", "4", ["proof_terms theorem"])}
+            fetched = []
+            def download(run, name, folder, repo):
+                os.makedirs(folder, exist_ok=True)
+                job = name.removeprefix("result-")
+                if name.startswith("result-"): put(f"{folder}/{job}.json", json.dumps(has[job, run]))
+                else: fetched.append((name, run)); put(f"{folder}/{name}.tar.zst")
+            def unpack(archive, out, sum=None):
+                job = os.path.basename(archive).removesuffix(".tar.zst")
+                os.makedirs(out + "/proved")
+                for (name, _), its in has.items():
+                    if name == job: [put(f"{out}/proved/{n}") for it in its["kept"].values() for n in it["files"]]
+            def gh(_, path):
+                if "/jobs" in path: return json.dumps({"jobs": []})
+                return json.dumps({"artifacts": [{"name": "result-" + job, "expired": False} for job, _ in has]})
+            with unittest.mock.patch.multiple(ci_proofs, TOGETHER=False, DAILY=False, unpack=unpack, fresh=lambda *_: "x86 proof_terms theorem\nx86 proof_terms typing\n"), \
+                    unittest.mock.patch.multiple(tools, download=download, gh=gh, runs_with=lambda name, _: [run for job, run in has if "result-" + job == name]), \
+                    unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "a/b", "RATTLE": at + "/rattle", "RUN": "9"}), contextlib.redirect_stdout(io.StringIO()):
+                ci_proofs.earlier("x86-long-1", at + "/earlier")
+            found = json.loads(text_of(at + "/earlier/result.json"))
+            self.assertEqual({n: it["run"] for n, it in found["kept"].items()}, {"proof_terms theorem": "1", "proof_terms typing": "2"})
+            self.assertEqual(sorted(os.listdir(at + "/earlier/proved")), ["proof_terms.theorem", "proof_terms.typing"])
+            self.assertEqual(sorted(fetched), [("x86-long-1", "1"), ("x86-shared-9", "2")])
+
     def test_whose_steps_count(self):
         """To put a check together, `earlier` takes the run with the most steps that count: the pin's own, or one that was started on main."""
         with tempfile.TemporaryDirectory() as at:
@@ -1844,6 +1879,31 @@ class Rows(unittest.TestCase):
                 unittest.mock.patch.multiple(ci_proofs, GROUPS={"o3-wrong": 2}, sum_of=lambda _: "R"), contextlib.redirect_stdout(io.StringIO()):
             found = ci_proofs.earlier_rows("o3-wrong", at + "/folder")
         self.assertEqual(found["entries"], {"c": {"x": 9}})
+
+    def test_a_new_cut_of_the_jobs_is_in_no_rows_key(self):
+        import rows
+        text = text_of(ci_proofs.__file__)
+        def code(old=None, new=None):
+            with tempfile.TemporaryDirectory() as at:
+                if old: self.assertIn(old, text)
+                put(at + "/c.py", text.replace(old, new) if old else text)
+                return rows.code(at + "/c.py", None, ci_proofs.RUNNERS, ci_proofs.CUT)
+        same = code()
+        for old, new in (('"o3-wrong": 10', '"o3-wrong": 12'), ('if seconds := timed(kind, variant[0]): return seconds', 'if False: pass'),
+                         ('LONG = ("proof_terms", "simplify")', 'LONG = ("proof_terms",)')):
+            self.assertEqual(code(old, new), same, old)
+        self.assertNotEqual(code("def run_rows(of, job, result):\n", "def run_rows(of, job, result):\n    pass\n"), same)
+        for path in ("rattle/tools/ci-proofs/times.json", "rattle/tools/ci-proofs/times.py"): self.assertTrue(rows.LEFT_OUT.search(path), path)
+        self.assertFalse(rows.LEFT_OUT.search("rattle/tools/ci-proofs/ci_proofs.py"))
+
+    def test_rows_of_a_job_that_the_cut_no_longer_has(self):
+        said = {"job": "o3-wrong-14", "run": "5", "finished": True, "used": {"rattle": "R"}, "rows": {"kept": {"a": {"x": 5}}}}
+        def download(run, name, folder, repo): os.makedirs(folder, exist_ok=True); put(f"{folder}/o3-wrong-14.json", json.dumps(said))
+        def gh(_, path): return json.dumps({"jobs": []} if "/jobs" in path else {"artifacts": [{"name": "result-o3-wrong-14", "expired": False}]})
+        with tempfile.TemporaryDirectory() as at, unittest.mock.patch.multiple(tools, gh=gh, download=download, runs_with=lambda name, _: ["5"] * (name == "result-o3-wrong-14")), \
+                unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "RATTLE": at + "/rattle", "RUN": "10"}), \
+                unittest.mock.patch.multiple(ci_proofs, GROUPS={"o3-wrong": 2}, sum_of=lambda _: "R"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ci_proofs.earlier_rows("o3-wrong", at + "/folder")["entries"], {"a": {"x": 5}})
 
     def test_the_library_is_taken_whole(self):
         key = "k" * 64

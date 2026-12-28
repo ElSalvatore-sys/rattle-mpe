@@ -21,6 +21,8 @@ SKEW = 3600  # seconds that the clocks of two runners may differ
 # job fail, and takes nothing that it shouldn't. Forgetting one only makes rows run again.
 LEFT_OUT = re.compile(r"\.md$|^(docs|hotswap|skills|\.github|\.claude)/|^rattle/(docs|bench-native|examples|reference|tests)/"
                       r"|^rattle/tools/(?!ci-proofs/|rattle-store/)|^rattle/tools/ci-proofs/(test_ci_proofs|preflight|rows_to_try)\.py$"
+                      # The times by which the jobs are cut, and what notes them. A wrong time costs time and nothing else.
+                      r"|^rattle/tools/ci-proofs/(times\.json|times\.py)$"
                       r"|^rattle/compiler/backend/arm64/([^/]+/)*(test_[^/]*\.py|statements\.tsv)$")
 COPY = ".rows-copy"  # the file that marks a copy made by `export`
 AWAY = ".hidden-row"  # the end of a file's name while it is moved aside
@@ -108,10 +110,11 @@ def hidden(root, paths):
 
 
 @functools.cache
-def code(path, data=None, roots=()):
+def code(path, data=None, roots=(), cut=None):
     """The parts of a Python file that can have a part in running or judging a row, without comments and docstrings: the
     functions `roots` (all but `main`, if none are named), what stands at the top outside them, and each name that those reach.
-    An assignment to a name that matches `data` is left out: those are the rows' tables, and a row's own value is in its key."""
+    An assignment to a name that matches `data` is left out: those are the rows' tables, and a row's own value is in its key. So is
+    everything, functions too, whose name matches `cut`: what only decides which job runs what, or where results are fetched."""
     with open(path) as f: tree = ast.parse(f.read())
     named, plain, todo = {}, [], []
     for node in tree.body:
@@ -122,7 +125,7 @@ def code(path, data=None, roots=()):
             if not names: plain.append(node)
             for name in names: named.setdefault(name, []).append(node)
         elif not (isinstance(node, ast.If) and "__name__" in ast.dump(node.test)): plain.append(node)
-    data = data and re.compile(data)
+    data, cut = data and re.compile(data), cut and re.compile(cut)
     todo = list(roots) or [n for n, its in named.items() if n != "main" and isinstance(its[0], (ast.FunctionDef, ast.ClassDef))]
     kept, seen = set(map(id, plain)), set()
     def reach(node):
@@ -131,7 +134,7 @@ def code(path, data=None, roots=()):
     for node in plain: reach(node)
     while todo:
         name = todo.pop()
-        if name in seen or (data and data.fullmatch(name) and not isinstance(named.get(name, [None])[0], (ast.FunctionDef, ast.ClassDef))): continue
+        if name in seen or (cut and cut.fullmatch(name)) or (data and data.fullmatch(name) and not isinstance(named.get(name, [None])[0], (ast.FunctionDef, ast.ClassDef))): continue
         seen.add(name)
         for node in named.get(name, []):
             if id(node) not in kept: kept.add(id(node)); reach(node)
