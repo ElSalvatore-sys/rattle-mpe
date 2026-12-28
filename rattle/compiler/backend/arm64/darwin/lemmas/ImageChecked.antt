@@ -146,21 +146,25 @@ stub_facts text stub fits ok =
     }
 
 mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base : ℕ) (text stubs : List ℕ)
-    (guarded : IsGuarded text stubs)
-    -- Every direct branch of the text stays in it. False of a program's recipe words: to be asked outside recipes only.
-    (stays_in : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → goes (word_of text o) ≡ true
-        → ltb (target_of (word_of text o) o) (length text) ≡ true)
+    (recipes : List (ℕ × ℕ)) (guarded : IsGuarded text stubs recipes)
+    -- No recipe is among the stubs: a fact of the linking, which keeps definitions apart.
+    (stub_open : (o : ℕ) → in_run stubs o || in_stubs stubs o ≡ true → in_recipe recipes o ≡ false)
     (base_aligned : base % 4 ≡ 0) (fits_low : base + length text < 2 ^ 47)
     (small : (o : ℕ) → word_of text o < 2 ^ 32)
     -- ### The image's protected places
-    (is_text : (o : ℕ) → o < length text → protected (base + o) ≡ is_protected text stubs o)
+    (is_text : (o : ℕ) → o < length text → protected (base + o) ≡ is_protected text stubs recipes o)
     (end_open : protected (base + length text) ≡ false)
     (high_open : (a : ℕ) → 2 ^ 64 ≤ a → protected a ≡ false)
     -- ### The words
-    (word_kept : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → (word_of text o ≡ 0x100000B0 → ⊥)
-        → (word_of text o ≡ 0xCCCCCCCC → ⊥) → W (base + o) ≡ word_of text o)
+    -- A recipe's words aren't asked about: a recipe needn't be whole words.
+    (word_kept : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+        → (word_of text o ≡ 0x100000B0 → ⊥) → (word_of text o ≡ 0xCCCCCCCC → ⊥) → W (base + o) ≡ word_of text o)
+    -- A barrier is the image's wherever it stands: none of its bytes is padding.
+    (barrier_kept : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text
+        → word_of text o ≡ 0xD5033BBF ⊎ (word_of text o ≡ 0xD50339BF) → W (base + o) ≡ word_of text o)
     -- Where a word that calls nothing is decoded, it's the text's: a stand-in that does nothing (0) isn't decoded.
-    (word_plain : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → is_for_call (W (base + o)) ≡ false → (i : Instr)
+    (word_plain : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+        → is_for_call (W (base + o)) ≡ false → (i : Instr)
         → decode (W (base + o)) ≡ some i → W (base + o) ≡ word_of text o)
     -- An aligned word that runs and calls nothing is one of the text.
     (code_only : (a : ℕ) → (i : Instr) → a % 4 ≡ 0 → is_for_call (W a) ≡ false → decode (W a) ≡ some i
@@ -174,6 +178,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
     -- ### The create's call, in the runtime's spawn routine
     (bo : ℕ) (bo_aligned : bo % 4 ≡ 0) (bo_create : is_create_call text stubs bo ≡ true)
     (bo_in : bo + 80 ≤ length text)
+    (bo_outside : (o : ℕ) → bo ≤ o + 8 → o ≤ bo → in_recipe recipes o ≡ false)
     -- ### The words as `IsImageChecked` asks their shape (`ImageWords`)
     (holds_words : (pc : ℕ) → (W pc < 2 ^ 32)
         ⊎ (Begins (W pc)
@@ -213,9 +218,14 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
         | inr last ↦ inr (inr (inr (call_of _ last)))
       ]
 
+  -- A recipe's byte is protected, and nothing comes to it.
+  abbrev pub clear : (place : ℕ) → Bool
+  clear place = not (leb base place && in_recipe recipes (place - base))
+
   abbrev pub comes : (origin address : ℕ) → Bool
   comes origin place =
       eqb (origin % 4) 0 && leb base origin && leb (origin - base + 4) (length text)
+        && not (in_recipe recipes (origin - base)) && clear place
         && ((goes (word_of text (origin - base)) && eqb (target_of (word_of text (origin - base)) origin) place)
           || (eqb place (origin + 4)
               && not (falls_nowhere (word_of text (origin - base)))))
@@ -226,6 +236,8 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
     pub at : origin ≡ base + o
     pub aligned : o % 4 ≡ 0
     pub inside : o + 4 ≤ length text
+    pub outside : in_recipe recipes o ≡ false
+    pub there : clear place ≡ true
     pub how : ((goes (word_of text o) ≡ true) × (target_of (word_of text o) origin ≡ place))
       ⊎ ((place ≡ origin + 4) × (falls_nowhere (word_of text o) ≡ false))
 
@@ -239,7 +251,9 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
 
   comes_from : (origin place : ℕ) → comes origin place ≡ true → Comes origin place
   comes_from origin place is =
-      let a = both _ _ (both _ _ is).0 in
+      let e = both _ _ (both _ _ is).0 in
+      let d = both _ _ e.0 in
+      let a = both _ _ d.0 in
       let b = both _ _ a.0 in
       let c = both _ _ b.0 in
       let aligned_is : origin % 4 ≡ 0 = same_of _ _ c.0 in
@@ -252,18 +266,21 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
         at = sym back;
         aligned = omega only (aligned_is, base_aligned, back);
         inside = inside;
+        outside = not_so _ d.1;
+        there = e.1;
         how = elim (either _ _ a.1) [
           | inl jumps ↦ let parts = both _ _ jumps in inl (parts.0, same_of _ _ parts.1)
           | inr fall ↦ let parts = both _ _ fall in inr (same_of _ _ parts.0, not_so _ parts.1)
         ];
       }
 
-  from_word : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → (place : ℕ)
+  from_word : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false → (place : ℕ)
+      → clear place ≡ true
       → ((goes (word_of text o) && eqb (target_of (word_of text o) (base + o)) place)
             || (eqb place (base + o + 4) && not (falls_nowhere (word_of text o)))) ≡ true
       → (protected place ≡ true → stands place ≡ true)
       → comes (base + o) place ≡ true
-  from_word o aligned inside place how there =
+  from_word o aligned inside outside place open_place how there =
       let same : (base + o) - base ≡ o = omega only [] in
       let one : eqb ((base + o) % 4) 0 ≡ true = yes_of _ _ (omega only (aligned, base_aligned)) in
       let two : leb base (base + o) ≡ true = grind only [] in
@@ -274,9 +291,106 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
         subst⁻¹ (λ (n : ℕ). ((goes (word_of text n) && eqb (target_of (word_of text n) (base + o)) place)
               || (eqb place (base + o + 4) && not (falls_nowhere (word_of text n)))) ≡ true)
           same how in
+      let other : not (in_recipe recipes ((base + o) - base)) ≡ true =
+        so_not _ (subst⁻¹ (λ (n : ℕ). in_recipe recipes n ≡ false) same outside) in
       let five : not (protected place) || stands place ≡ true =
         is_so (protected place) (λ shut. then_of _ _ (there shut)) (λ open_. first_of _ _ (so_not _ open_)) in
-      pair _ _ (pair _ _ (pair _ _ (pair _ _ one two) three) four) five
+      pair _ _ (pair _ _ (pair _ _ (pair _ _ (pair _ _ (pair _ _ one two) three) other) open_place) four) five
+
+  clear_of : (o : ℕ) → in_recipe recipes o ≡ false → clear (base + o) ≡ true
+  clear_of o outside =
+      let same : (base + o) - base ≡ o = omega only [] in
+      so_not _ (is_so (leb base (base + o))
+        (λ yes. ap (λ (b : Bool). b && in_recipe recipes ((base + o) - base)) yes
+          ∙ subst⁻¹ (λ (n : ℕ). in_recipe recipes n ≡ false) same outside)
+        (λ no. ap (λ (b : Bool). b && in_recipe recipes ((base + o) - base)) no))
+
+  -- A protected place that something comes to is no recipe's byte.
+  came_outside : (origin o : ℕ) → comes origin (base + o) ≡ true → in_recipe recipes o ≡ false
+  came_outside origin o came =
+      let open_ = (comes_from origin (base + o) came).there in
+      let same : (base + o) - base ≡ o = omega only [] in
+      let low : leb base (base + o) ≡ true = grind only [] in
+      let no : leb base (base + o) && in_recipe recipes ((base + o) - base) ≡ false = not_so _ open_ in
+      subst (λ (n : ℕ). in_recipe recipes n ≡ false) same
+        (sym (ap (λ (b : Bool). b && in_recipe recipes ((base + o) - base)) low) ∙ no)
+
+  in_recipe_shut : (o : ℕ) → in_recipe recipes o ≡ true → is_protected text stubs recipes o ≡ true
+  in_recipe_shut o is = then_of _ _ is
+
+  open_outside : (o : ℕ) → is_protected text stubs recipes o ≡ false → in_recipe recipes o ≡ false
+  open_outside o is =
+      is_so (in_recipe recipes o)
+        (λ yes. absurd (false≢true (sym is ∙ in_recipe_shut o yes)))
+        (λ no. no)
+
+  -- What the check asks of a word outside the recipes.
+  record IsAsked (o : ℕ) : Type 0 where
+    pub branches : branch_ok text stubs recipes o ≡ true
+    pub barred_after : after_ok text stubs o ≡ true
+    pub next : next_ok text stubs recipes o ≡ true
+    pub creates : create_ok text stubs recipes o ≡ true
+    pub before : before_ok text recipes o ≡ true
+
+  asked : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false → IsAsked o
+  asked o aligned inside outside =
+      let all = guarded.words_are o aligned inside outside in
+      let a = both _ _ all in
+      let b = both _ _ a.0 in
+      let c = both _ _ b.0 in
+      let d = both _ _ c.0 in
+      let e = both _ _ d.0 in
+      let f = both _ _ e.0 in
+      let g = both _ _ f.0 in
+      record { branches = g.0; barred_after = g.1; next = f.1; creates = d.1; before = b.1 }
+
+  -- Nothing runs on into a recipe.
+  runs_outside : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → falls_nowhere (word_of text o) ≡ false → in_recipe recipes (o + 4) ≡ false
+  runs_outside o aligned inside outside falls =
+      let four : plus o 4 ≡ o + 4 = omega only (inside, fits_low) in
+      let ok = (asked o aligned inside outside).before in
+      is_so (in_recipe recipes (plus o 4))
+        (λ yes.
+          let stops : falls_nowhere (word_of text o) ≡ true = implied _ _ ok yes in
+          absurd (false≢true (sym falls ∙ stops)))
+        (λ no. subst (λ (n : ℕ). in_recipe recipes n ≡ false) four no)
+
+  origin_outside : (origin place o : ℕ) → comes origin place ≡ true → origin ≡ base + o → in_recipe recipes o ≡ false
+  origin_outside origin place o came at =
+      let it = comes_from origin place came in
+      let same : it.o ≡ o = omega only (it.at, at) in
+      subst (λ (n : ℕ). in_recipe recipes n ≡ false) same it.outside
+
+  -- A `BL` is followed by what is after it.
+  bl_falls : (w : ℕ) → is_bl w ≡ true → falls_nowhere w ≡ false
+  bl_falls w call =
+      is_so (falls_nowhere w)
+        (λ yes. absurd (elim (either _ _ yes) [
+          | inl four ↦ elim (either _ _ four) [
+              | inl three ↦ elim (either _ _ three) [
+                  | inl two ↦ elim (either _ _ two) [
+                      | inl jumps ↦
+                          not_masked 0xFFFFFC1F 0xD61F0000 (same_of _ _ jumps) refl refl
+                      | inr returns ↦
+                          not_masked 0xFFFFFC1F 0xD65F0000 (same_of _ _ returns) refl refl
+                    ]
+                  | inr breaks ↦
+                      not_masked 0xFFE0001F 0xD4200000 (same_of _ _ breaks) refl refl
+                ]
+              | inr branches ↦ false≢true (sym (ap (λ (n : ℕ). eqb n 0x94000000) (same_of _ _ branches))
+                  ∙ call)
+            ]
+          | inr padding ↦ false≢true (sym (ap is_bl (same_of _ _ padding)) ∙ call)
+        ]))
+        (λ no. no)
+    where
+      not_masked : (mask value : ℕ) → bit_and w mask ≡ value → bit_and mask 0xFC000000 ≡ 0xFC000000
+          → eqb (bit_and value 0xFC000000) 0x94000000 ≡ false → ⊥
+      not_masked mask value masked covered differs =
+          let top : bit_and w 0xFC000000 ≡ bit_and value 0xFC000000 =
+            masked_part w mask 0xFC000000 value masked covered in
+          false≢true (sym differs ∙ sym (ap (λ (n : ℕ). eqb n 0x94000000) top) ∙ call)
 
   comes_stands_field : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands W place
   comes_stands_field origin place came shut =
@@ -294,13 +408,14 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
   dmb_not_pad w is same = absurd (omega only (is, same))
 
   -- A direct branch of the text stays in it (`IsGuarded.stays_inside`).
-  stays : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → goes (word_of text o) ≡ true
+  stays : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false → goes (word_of text o) ≡ true
       → target_of (word_of text o) o < length text
-  stays o aligned inside does = grind only (stays_in o aligned inside does)
+  stays o aligned inside outside does = grind only (guarded.stays_inside o aligned inside outside does)
 
   -- A `CASAL` that the check found fenced in the text is fenced in the image.
-  fenced_at : (q : ℕ) → q % 4 ≡ 0 → is_fenced text q ≡ true → is_fenced_at W (base + q) ≡ true
-  fenced_at q aligned fenced =
+  fenced_at : (q : ℕ) → q % 4 ≡ 0 → in_recipe recipes q ≡ false → is_fenced text q ≡ true
+      → is_fenced_at W (base + q) ≡ true
+  fenced_at q aligned outside fenced =
       by (is_casal (op_of (W (base + q)))) refl
     where
       either : (b : Bool) → b || true ≡ true
@@ -320,7 +435,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
           decoded (some i) means =
               let found = code_only (base + q) i (omega only (aligned, base_aligned)) ordinary means in
               let inside : q + 4 ≤ length text = omega only (found.1, found.2) in
-              let same : W (base + q) ≡ word_of text q = word_plain q aligned inside ordinary i means in
+              let same : W (base + q) ≡ word_of text q = word_plain q aligned inside outside ordinary i means in
               let exchanges : is_casal (some (chip i)) ≡ true =
                 ap is_casal (sym (plain_op (W (base + q)) (some i) ordinary means)) ∙ is in
               let casal_word : is_casal_word (word_of text q) ≡ true =
@@ -333,9 +448,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
               let longer : (q + 4) + 4 ≤ length text =
                 within text (q + 4) (λ zero_is. absurd (omega only (zero_is, after))) in
               let next : W (base + q + 4) ≡ 0xD50339BF =
-                ap W (omega only []) ∙ word_kept (q + 4) (omega only (aligned)) longer
-                  (λ wrong. absurd (omega only (wrong, after))) (λ wrong. absurd (omega only (wrong, after)))
-                  ∙ after in
+                ap W (omega only []) ∙ barrier_kept (q + 4) (omega only (aligned)) longer (inr after) ∙ after in
               let wrapped : wrap (base + q + 4) ≡ base + q + 4 = omega only (longer, fits_low) in
               rw (wrapped, next, either (not (is_casal (op_of (W (base + q)))))) refl
 
@@ -393,27 +506,22 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
     links : is_bl (word_of text o) ≡ true → is_slot stubs to ≡ true → is_stub_start stubs to ≡ false → Branched o to
     over : 12 ≤ o → is_slot stubs (o - 12) ≡ true → to ≡ plus o 8 → Branched o to
 
-  branched : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → goes (word_of text o) ≡ true
-      → is_protected text stubs (target_of (word_of text o) o) ≡ true → Branched o (target_of (word_of text o) o)
-  branched o aligned inside does shut =
-      let ok : branch_ok text stubs o ≡ true =
-        let all = guarded.words_are o aligned inside in
-        (both _ _ (both _ _ (both _ _ (both _ _ (both _ _ all).0).0).0).0).0 in
+  branched : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false → goes (word_of text o) ≡ true
+      → is_protected text stubs recipes (target_of (word_of text o) o) ≡ true
+      → Branched o (target_of (word_of text o) o)
+  branched o aligned inside outside does shut =
+      let ok : branch_ok text stubs recipes o ≡ true = (asked o aligned inside outside).branches in
       let to : ℕ = target_of (word_of text o) o in
       let no_goes : not (goes (word_of text o)) ≡ false = ap not does in
-      let no_open : not (is_protected text stubs to) ≡ false = ap not shut in
-      let inner = (both _ _ (sym (ap (λ (b : Bool). b || (ltb to (length text)
-              && (not (is_protected text stubs to)
-                || (is_stub_start stubs to && is_barred text stubs o)
-                || (is_bl (word_of text o) && is_slot stubs to && not (is_stub_start stubs to))
-                || (leb 12 o && is_slot stubs (o - 12) && eqb to (plus o 8))))) no_goes) ∙ ok)).1 in
+      let no_open : not (is_protected text stubs recipes to) ≡ false = ap not shut in
       let rest : (is_stub_start stubs to && is_barred text stubs o)
           || (is_bl (word_of text o) && is_slot stubs to && not (is_stub_start stubs to))
           || (leb 12 o && is_slot stubs (o - 12) && eqb to (plus o 8)) ≡ true =
         sym (ap (λ (b : Bool). b || (is_stub_start stubs to && is_barred text stubs o)
                 || (is_bl (word_of text o) && is_slot stubs to && not (is_stub_start stubs to))
-                || (leb 12 o && is_slot stubs (o - 12) && eqb to (plus o 8))) no_open)
-          ∙ inner in
+                || (leb 12 o && is_slot stubs (o - 12) && eqb to (plus o 8)))
+            (ap (λ (b : Bool). b || not (is_protected text stubs recipes to)) no_goes ∙ no_open))
+          ∙ ok in
       elim (either _ _ rest) [
         | inl left ↦ elim (either _ _ left) [
             | inl first ↦ let parts = both _ _ first in Branched.barred parts.0 parts.1
@@ -455,7 +563,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
           subst (λ (n : ℕ). word_of text n ≡ 0x100000B0) same (stub_facts text _ short (guarded.stubs_are i few)).starts
 
   -- **No branch goes to a protected `BL` or `DMB`**: one comes to it from the word before it.
-  only_falls : (to : ℕ) → is_protected text stubs to ≡ true → (word_of text to ≡ 0x100000B0 → ⊥)
+  only_falls : (to : ℕ) → is_protected text stubs recipes to ≡ true → (word_of text to ≡ 0x100000B0 → ⊥)
       → eqb (bit_and (word_of text to) 0xFFE0001F) 0xD2800011 ≡ false
       → (to + 4 ≤ length text) → (origin : ℕ) → comes origin (base + to) ≡ true → origin + 4 ≡ base + to
   only_falls to shut not_stub not_sixth here origin came =
@@ -466,8 +574,8 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
             let w : ℕ = word_of text it.o in
             let same : target_of w it.o ≡ to =
               unshifted w it.o to it.inside (omega only (here)) (ap (target_of w) (sym it.at) ∙ jumps.1) in
-            let checked = branched it.o it.aligned it.inside jumps.0
-                (subst⁻¹ (λ (n : ℕ). is_protected text stubs n ≡ true) same shut) in
+            let checked = branched it.o it.aligned it.inside it.outside jumps.0
+                (subst⁻¹ (λ (n : ℕ). is_protected text stubs recipes n ≡ true) same shut) in
             absurd (elim checked [
               | barred start _ ↦ not_stub (stub_start_word to (subst (λ (n : ℕ). is_stub_start stubs n ≡ true) same start))
               | links _ slot _ ↦ not_stub (stub_facts text to short (guarded.slots_are to
@@ -495,9 +603,9 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
             let under : s < length text = omega only (stub.inside) in
             let same : target_of w it.o ≡ s =
               unshifted w it.o s it.inside under (ap (target_of w) (sym it.at) ∙ jumps.1) in
-            let shut : is_protected text stubs s ≡ true = sym (is_text s under) ∙ closed in
-            let checked = branched it.o it.aligned it.inside jumps.0
-                (subst⁻¹ (λ (n : ℕ). is_protected text stubs n ≡ true) same shut) in
+            let shut : is_protected text stubs recipes s ≡ true = sym (is_text s under) ∙ closed in
+            let checked = branched it.o it.aligned it.inside it.outside jumps.0
+                (subst⁻¹ (λ (n : ℕ). is_protected text stubs recipes n ≡ true) same shut) in
             let call : is_bl w ≡ true = elim checked [
               | barred _ is ↦ (both _ _ (both _ _ (both _ _ is).0).0).1
               | links is _ _ ↦ is
@@ -515,25 +623,33 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
   -- ## Arrivals
 
   after_call_field : (origin offset : ℕ) → origin % 4 ≡ 0 → is_for_call (W origin) ≡ false
-      → decode (W origin) ≡ some (richer (Richer.call offset)) → protected ((origin + 4) % 2 ^ 64) ≡ false
-  after_call_field origin offset aligned plain is =
+      → decode (W origin) ≡ some (richer (Richer.call offset))
+      → (protected origin ≡ true → (from : ℕ) × (comes from origin ≡ true))
+      → protected ((origin + 4) % 2 ^ 64) ≡ false
+  after_call_field origin offset aligned plain is arrived =
       let (o, at, inside) = code_only origin (richer (Richer.call offset)) aligned plain is in
       let o_aligned : o % 4 ≡ 0 = omega only (aligned, at, base_aligned) in
+      let outside : in_recipe recipes o ≡ false =
+        is_so (in_recipe recipes o)
+          (λ yes.
+            let closed : protected origin ≡ true =
+              ap protected at ∙ is_text o (omega only (inside)) ∙ in_recipe_shut o yes in
+            let came = arrived closed in
+            came_outside came.0 o (subst (λ (n : ℕ). comes came.0 n ≡ true) at came.1))
+          (λ no. no) in
       let w : ℕ = word_of text o in
       let word : W origin ≡ w =
-        ap W at ∙ word_plain o o_aligned inside (subst (λ (n : ℕ). is_for_call (W n) ≡ false) at plain) (richer (Richer.call offset))
+        ap W at ∙ word_plain o o_aligned inside outside (subst (λ (n : ℕ). is_for_call (W n) ≡ false) at plain) (richer (Richer.call offset))
           (subst (λ (n : ℕ). decode (W n) ≡ some (richer (Richer.call offset))) at is) in
       let call : is_bl w ≡ true = call_is_bl w offset (sym (ap decode word) ∙ is) in
       let next : (origin + 4) % 2 ^ 64 ≡ base + (o + 4) = omega only (at, inside, fits_low) in
-      let ok : next_ok text stubs o ≡ true =
-        let all = guarded.words_are o o_aligned inside in
-        (both _ _ (both _ _ (both _ _ (both _ _ all).0).0).0).1 in
-      let closed : is_protected text stubs (plus o 4) ≡ false =
+      let ok : next_ok text stubs recipes o ≡ true = (asked o o_aligned inside outside).next in
+      let closed : is_protected text stubs recipes (plus o 4) ≡ false =
         refused (is_bl w || Rattle.macho_image.specs.Guarded.is_blr w) _ (both _ _ ok).0 (first_of _ _ call) in
       let after : plus o 4 ≡ o + 4 = omega only (inside, fits_low) in
       ap protected next ∙ is_so (ltb (o + 4) (length text))
         (λ under. is_text (o + 4) (grind only (under))
-          ∙ subst (λ (n : ℕ). is_protected text stubs n ≡ false) after closed)
+          ∙ subst (λ (n : ℕ). is_protected text stubs recipes n ≡ false) after closed)
         (λ past.
           let last : o + 4 ≡ length text = grind only (past, inside) in
           ap (λ (n : ℕ). protected (base + n)) last ∙ end_open)
@@ -567,7 +683,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let here : Rattle.macho_image.specs.Guarded.in_stubs stubs s ≡ true =
         one_of_four (λ x. Rattle.macho_image.specs.Guarded.in_stub x s) i few same in
       is_text s (omega only (inside))
-        ∙ first_of _ _ (first_of _ _ (then_of _ _ here))
+        ∙ first_of _ _ (first_of _ _ (first_of _ _ (then_of _ _ here)))
 
   -- What the check says of a barred call.
   record IsBarredCall (o : ℕ) : Type 0 where
@@ -606,9 +722,10 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
           (cond (is_conditional w) (plus o (distance_of (w / 32) 524288)) (plus o (distance_of (w / 32) 16384)))) direct)
           ∙ to in
       let start : is_stub_start stubs s ≡ true = among i s few refl in
-      let shut : is_protected text stubs (target_of w o) ≡ true =
-        ap (is_protected text stubs) to ∙ sym (is_text s (omega only (stub.inside))) ∙ stub_protected i few in
-      let barred : is_barred text stubs o ≡ true = elim (branched o aligned inside does shut) [
+      let shut : is_protected text stubs recipes (target_of w o) ≡ true =
+        ap (is_protected text stubs recipes) to ∙ sym (is_text s (omega only (stub.inside))) ∙ stub_protected i few in
+      let outside : in_recipe recipes o ≡ false = origin_outside origin (base + s) o came at in
+      let barred : is_barred text stubs o ≡ true = elim (branched o aligned inside outside does shut) [
         | barred _ is ↦ is
         | links _ _ isnt ↦ absurd (false≢true (sym (subst (λ (n : ℕ). is_stub_start stubs n ≡ false) to isnt) ∙ start))
         | over enough slot is ↦
@@ -655,7 +772,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
         pair _ _ (grind only (above, enough))
           (subst⁻¹ (λ (n : ℕ). ltb o n ≡ true) top (grind only (below, enough))) in
       let here : protected (base + o) ≡ true =
-        is_text o (omega only (inside)) ∙ first_of _ _ (first_of _ _ (first_of _ _ run)) in
+        is_text o (omega only (inside)) ∙ first_of _ _ (first_of _ _ (first_of _ _ (first_of _ _ run))) in
       let branch_word : decode (word_of text o) ≡ some (branch 2) = ap decode jump ∙ is_jump 2 (omega only []) in
       elim (shields here) [
         | inl front_ ↦ absurd (omega only (sym word ∙ front_.0, jump))
@@ -667,15 +784,19 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
 
   -- **Where an unprotected word falls into a protected place**: a barred `BL`, or the `DMB ISH` before the create's.
   fallen : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → falls_nowhere (word_of text o) ≡ false
+      → in_recipe recipes o ≡ false
       → protected (base + o) ≡ false → protected (base + o + 4) ≡ true → stands (base + o + 4) ≡ true
-  fallen o aligned inside falls open_ shut =
+  fallen o aligned inside falls outside open_ shut =
       let shut_next : protected (base + (o + 4)) ≡ true = ap protected (omega only []) ∙ shut in
       is_so (ltb (o + 4) (length text))
         (λ under_test.
           let under : o + 4 < length text = grind only (under_test) in
-          let next : is_protected text stubs (o + 4) ≡ true = sym (is_text (o + 4) under) ∙ shut_next in
-          let here : is_protected text stubs o ≡ false = sym (is_text o (omega only (inside))) ∙ open_ in
+          let next : is_protected text stubs recipes (o + 4) ≡ true = sym (is_text (o + 4) under) ∙ shut_next in
+          let here : is_protected text stubs recipes o ≡ false = sym (is_text o (omega only (inside))) ∙ open_ in
+          let next_outside = runs_outside o aligned inside outside falls in
           elim (either _ _ next) [
+          | inr recipe_next ↦ absurd (false≢true (sym next_outside ∙ recipe_next))
+          | inl code_next ↦ elim (either _ _ code_next) [
             | inl three ↦ elim (either _ _ three) [
                 | inl two ↦ elim (either _ _ two) [
                     | inl run ↦ absurd (into_run o aligned inside falls here run)
@@ -683,25 +804,27 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
                   ]
                 | inr barred_next ↦
                     let move : base + (o + 4) ≡ base + o + 4 = omega only [] in
-                    subst (λ (n : ℕ). stands n ≡ true) move (at_bl (o + 4) (omega only (aligned)) barred_next)
+                    subst (λ (n : ℕ). stands n ≡ true) move (at_bl (o + 4) (omega only (aligned)) next_outside barred_next)
               ]
-            | inr create_next ↦ at_barrier create_next
-          ])
+            | inr create_next ↦ at_barrier next_outside create_next
+          ]])
         (λ past_test.
           let last : o + 4 ≡ length text = grind only (past_test, inside) in
           absurd (false≢true (sym end_open ∙ ap (λ (n : ℕ). protected (base + n)) (sym last) ∙ shut_next)))
     where
-      at_bl : (p : ℕ) → p % 4 ≡ 0 → is_barred text stubs p ≡ true → stands (base + p) ≡ true
-      at_bl p p_aligned is =
+      at_bl : (p : ℕ) → p % 4 ≡ 0 → in_recipe recipes p ≡ false → is_barred text stubs p ≡ true
+          → stands (base + p) ≡ true
+      at_bl p p_aligned p_outside is =
           let call : is_bl (word_of text p) ≡ true = (both _ _ (both _ _ (both _ _ is).0).0).1 in
           let inside_p : p + 4 ≤ length text = within text p (λ zero_is.
                 false≢true (sym (ap is_bl zero_is) ∙ call)) in
           let there : W (base + p) ≡ word_of text p =
-            word_kept p p_aligned inside_p (bl_not_stub _ call) (bl_not_pad _ call) in
+            word_kept p p_aligned inside_p p_outside (bl_not_stub _ call) (bl_not_pad _ call) in
           then_of _ _ (ap calls (ap decode there ∙ bl_decodes _ (small p) call))
 
-      at_barrier : is_before_create text stubs (o + 4) ≡ true → stands (base + o + 4) ≡ true
-      at_barrier is =
+      at_barrier : in_recipe recipes (o + 4) ≡ false → is_before_create text stubs (o + 4) ≡ true
+          → stands (base + o + 4) ≡ true
+      at_barrier first_outside is =
           let eight : plus (o + 4) 4 ≡ o + 8 = omega only (inside, fits_low) in
           let creates : is_create_call text stubs (o + 8) ≡ true =
             subst (λ (n : ℕ). is_create_call text stubs n ≡ true) eight is in
@@ -713,14 +836,19 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
           let back : o + 8 - 4 ≡ o + 4 = omega only [] in
           let barrier : word_of text (o + 4) ≡ DMB = subst (λ (n : ℕ). word_of text n ≡ DMB) back facts.barrier in
           let first : W (base + o + 4) ≡ DMB =
-            ap W (omega only []) ∙ word_kept (o + 4) (omega only (aligned)) (omega only (far)) (dmb_not_stub _ barrier) (dmb_not_pad _ barrier) ∙ barrier in
+            ap W (omega only []) ∙ barrier_kept (o + 4) (omega only (aligned)) (omega only (far)) (inl barrier) ∙ barrier in
+          let back_two : o + 4 + 4 ≡ o + 8 = omega only [] in
+          let second_outside : in_recipe recipes (o + 8) ≡ false =
+            subst (λ (n : ℕ). in_recipe recipes n ≡ false) back_two
+              (runs_outside (o + 4) (omega only (aligned)) (omega only (far)) first_outside
+                (ap falls_nowhere barrier ∙ refl)) in
           let second : W (base + o + 4 + 4) ≡ word_of text (o + 8) =
-            ap W (omega only []) ∙ word_kept (o + 8) (omega only (aligned)) far (bl_not_stub _ call) (bl_not_pad _ call) in
+            ap W (omega only []) ∙ word_kept (o + 8) (omega only (aligned)) far second_outside (bl_not_stub _ call) (bl_not_pad _ call) in
           first_of _ _ (then_of _ _ (pair _ _ (yes_of _ _ first)
             (ap calls (ap decode second ∙ bl_decodes _ (small (o + 8)) call))))
 
       into_run : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → falls_nowhere (word_of text o) ≡ false
-          → is_protected text stubs o ≡ false → in_run stubs (o + 4) ≡ true → ⊥
+          → is_protected text stubs recipes o ≡ false → in_run stubs (o + 4) ≡ true → ⊥
       into_run o aligned inside falls here run =
           let s4 : ℕ = get_or stubs 4 0 in
           let top : plus (get_or stubs 5 0) 36 ≡ get_or stubs 5 0 + 36 = omega only (run_inside, fits_low) in
@@ -734,7 +862,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
             (λ inside_too.
               let run_here : in_run stubs o ≡ true =
                 pair _ _ inside_too (subst⁻¹ (λ (n : ℕ). ltb o n ≡ true) top (grind only (below))) in
-              false≢true (sym here ∙ first_of _ _ (first_of _ _ (first_of _ _ run_here))))
+              false≢true (sym here ∙ first_of _ _ (first_of _ _ (first_of _ _ (first_of _ _ run_here)))))
             (λ before_.
               let start : o + 4 ≡ s4 =
                 let over_ : o < s4 = grind only (before_) in
@@ -772,12 +900,12 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
                 ∙ subst (λ (n : ℕ). falls_nowhere (word_of text n) ≡ true) back (stub.sealed (omega only (start)))))
 
       into_four : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → falls_nowhere (word_of text o) ≡ false
-          → is_protected text stubs o ≡ false → in_stubs stubs (o + 4) ≡ true → ⊥
+          → is_protected text stubs recipes o ≡ false → in_stubs stubs (o + 4) ≡ true → ⊥
       into_four o aligned inside falls here there =
           let outside : (k : ℕ) → k < 4 → in_stub (get_or stubs k 0) o ≡ true → ⊥ =
             λ k few is.
               let in_all : in_stubs stubs o ≡ true = one_of_four (λ x. in_stub x o) k few is in
-              false≢true (sym here ∙ first_of _ _ (first_of _ _ (then_of _ _ in_all))) in
+              false≢true (sym here ∙ first_of _ _ (first_of _ _ (first_of _ _ (then_of _ _ in_all)))) in
           let one : (k : ℕ) → (few : k < 4) → in_stub (get_or stubs k 0) (o + 4) ≡ true → ⊥ =
             λ k few is. into_one o aligned inside falls k few (outside k few) is in
           elim (either _ _ there) [
@@ -790,6 +918,55 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
               ]
             | inr v ↦ one 3 (omega only []) v
           ]
+  in_run_slot : (at : ℕ) → is_slot stubs at ≡ true → in_run stubs at ≡ true
+  in_run_slot at slot =
+      let parts = both _ _ slot in
+      let range : (leb (get_or stubs 4 0) at ≡ true) × (leb at (get_or stubs 5 0) ≡ true) = both _ _ parts.0 in
+      let below : at ≤ get_or stubs 5 0 = grind only (range.1) in
+      let top : plus (get_or stubs 5 0) 36 ≡ get_or stubs 5 0 + 36 = omega only (run_inside, fits_low) in
+      pair _ _ range.0 (subst⁻¹ (λ (n : ℕ). ltb at n ≡ true) top (grind only (below)))
+
+  -- Where a branch leads to a protected place there is no recipe.
+  branched_outside : (o to : ℕ) → o + 4 ≤ length text → Branched o to → in_recipe recipes to ≡ false
+  branched_outside o to inside checked = elim checked [
+    | barred start _ ↦ stub_open to (then_of _ _ (start_in to start))
+    | links _ slot _ ↦ stub_open to (first_of _ _ (in_run_slot to slot))
+    | over enough slot is ↦
+        let start_at = in_run_slot (o - 12) slot in
+        let parts = both _ _ slot in
+        let range : (leb (get_or stubs 4 0) (o - 12) ≡ true) × (leb (o - 12) (get_or stubs 5 0) ≡ true) =
+          both _ _ parts.0 in
+        let above : get_or stubs 4 0 ≤ o - 12 = grind only (range.0) in
+        let below : o - 12 ≤ get_or stubs 5 0 = grind only (range.1) in
+        let eight : to ≡ o + 8 = is ∙ omega only (inside, fits_low) in
+        let top : plus (get_or stubs 5 0) 36 ≡ get_or stubs 5 0 + 36 = omega only (run_inside, fits_low) in
+        let lower : get_or stubs 4 0 ≤ to = omega only (above, eight, enough) in
+        let upper : to < get_or stubs 5 0 + 36 = omega only (below, eight, enough) in
+        stub_open to (first_of _ _ (pair _ _ (grind only (lower))
+          (subst⁻¹ (λ (n : ℕ). ltb to n ≡ true) top (grind only (upper)))))
+  ]
+    where
+      start_in : (s : ℕ) → is_stub_start stubs s ≡ true → in_stubs stubs s ≡ true
+      start_in s is =
+          elim (either _ _ is) [
+            | inl left ↦ elim (either _ _ left) [
+                | inl two ↦ elim (either _ _ two) [
+                    | inl z ↦ at_index 0 (omega only []) (same_of _ _ z)
+                    | inr one ↦ at_index 1 (omega only []) (same_of _ _ one)
+                  ]
+                | inr second ↦ at_index 2 (omega only []) (same_of _ _ second)
+              ]
+            | inr third ↦ at_index 3 (omega only []) (same_of _ _ third)
+          ]
+        where
+          at_index : (i : ℕ) → i < 4 → get_or stubs i 0 ≡ s → in_stubs stubs s ≡ true
+          at_index i few same =
+              let low : s < 2 ^ 64 = omega only (same, (four i few).inside, fits_low) in
+              let zero_is : Rattle.macho_image.specs.Guarded.minus s s ≡ 0 = omega only (low) in
+              let here : in_stub s s ≡ true = ap (λ (n : ℕ). ltb n 36) zero_is ∙ refl in
+              one_of_four (λ x. in_stub x s) i few
+                (subst⁻¹ (λ (n : ℕ). in_stub n s ≡ true) same here)
+
   direct_field : (s : Registers) → (i : Instr) → s.pc % 4 ≡ 0 → is_for_call (W s.pc) ≡ false → decode (W s.pc) ≡ some i
       → is_indirect i ≡ false → protected (next_pc i s) ≡ true → (protected s.pc ≡ true
           → Shields W s.pc × ((origin : ℕ) × (comes origin s.pc ≡ true)))
@@ -797,26 +974,36 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
   direct_field s i aligned plain is direct shut shields =
       let (o, at, inside) = code_only s.pc i aligned plain is in
       let o_aligned : o % 4 ≡ 0 = omega only (aligned, at, base_aligned) in
+      let outside : in_recipe recipes o ≡ false =
+        is_so (in_recipe recipes o)
+          (λ yes.
+            let closed : protected s.pc ≡ true =
+              ap protected at ∙ is_text o (omega only (inside)) ∙ in_recipe_shut o yes in
+            let came = (shields closed).1 in
+            came_outside came.0 o (subst (λ (n : ℕ). comes came.0 n ≡ true) at came.1))
+          (λ no. no) in
       let w : ℕ = word_of text o in
       let word : W s.pc ≡ w =
-        ap W at ∙ word_plain o o_aligned inside (subst (λ (n : ℕ). is_for_call (W n) ≡ false) at plain) i
+        ap W at ∙ word_plain o o_aligned inside outside (subst (λ (n : ℕ). is_for_call (W n) ≡ false) at plain) i
           (subst (λ (n : ℕ). decode (W n) ≡ some i) at is) in
       let means : decode w ≡ some i = sym (ap decode word) ∙ is in
       let low : s.pc + 4 < 2 ^ 64 = omega only (at, inside, fits_low) in
       let on : (s.pc + 4) % 2 ^ 64 ≡ s.pc + 4 = omega only (low) in
       let by_branch : goes w ≡ true → next_pc i s ≡ target_of w s.pc → comes (base + o) (next_pc i s) ≡ true =
         λ does there.
-          let under : target_of w o < length text = stays o o_aligned inside does in
+          let under : target_of w o < length text = stays o o_aligned inside outside does in
           let next : next_pc i s ≡ base + target_of w o =
             there ∙ ap (target_of w) at ∙ shifted w o inside ∙ omega only (under, fits_low) in
-          from_word o o_aligned inside (next_pc i s)
+          let target : is_protected text stubs recipes (target_of w o) ≡ true =
+            sym (is_text _ under) ∙ ap protected (sym next) ∙ shut in
+          let checked = branched o o_aligned inside outside does target in
+          from_word o o_aligned inside outside (next_pc i s)
+            (subst⁻¹ (λ (n : ℕ). clear n ≡ true) next (clear_of _ (branched_outside o _ inside checked)))
             (first_of _ _ (pair _ _ does (yes_of _ _ (sym (there ∙ ap (target_of w) at)))))
             (λ closed.
-              let target : is_protected text stubs (target_of w o) ≡ true =
-                sym (is_text _ under) ∙ ap protected (sym next) ∙ closed in
               let word_there : is_for_call (W (base + target_of w o)) ≡ true → stands (next_pc i s) ≡ true =
                 λ call. subst⁻¹ (λ (n : ℕ). stands n ≡ true) next (first_of _ _ (first_of _ _ call)) in
-              elim (branched o o_aligned inside does target) [
+              elim checked [
                 | barred start is_barred_ ↦
                     let bl : is_bl w ≡ true = (barred_facts o inside is_barred_).call in
                     word_there (called o o_aligned inside bl (inl start))
@@ -828,7 +1015,11 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let by_fall : falls_nowhere w ≡ false → next_pc i s ≡ s.pc + 4 → comes (base + o) (next_pc i s) ≡ true =
         λ falls there.
           let next : next_pc i s ≡ base + o + 4 = there ∙ ap (◌+ 4) at in
-          from_word o o_aligned inside (next_pc i s) (then_of _ _ (pair _ _ (yes_of _ _ next) (so_not _ falls)))
+          let on_outside = runs_outside o o_aligned inside outside falls in
+          let four_on : base + o + 4 ≡ base + (o + 4) = omega only [] in
+          from_word o o_aligned inside outside (next_pc i s)
+            (subst⁻¹ (λ (n : ℕ). clear n ≡ true) (next ∙ four_on) (clear_of _ on_outside))
+            (then_of _ _ (pair _ _ (yes_of _ _ next) (so_not _ falls)))
             (λ closed. subst⁻¹ (λ (n : ℕ). stands n ≡ true) next
               (is_so (protected s.pc)
                 (λ here. elim (shields here).0 [
@@ -838,10 +1029,10 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
                         subst (λ (n : ℕ). calls (decode (W n)) ≡ true) same (ap calls front_.1.1) in
                       then_of _ _ called_there
                   | inr call ↦
-                      let none_after = after_call_field s.pc call.0 aligned plain call.1 in
+                      let none_after = after_call_field s.pc call.0 aligned plain call.1 (λ again. (shields again).1) in
                       absurd (false≢true (sym none_after ∙ ap protected (on ∙ sym there) ∙ closed))
                 ])
-                (λ open_. fallen o o_aligned inside falls
+                (λ open_. fallen o o_aligned inside falls outside
                   (subst (λ (n : ℕ). protected n ≡ false) at open_)
                   (subst (λ (n : ℕ). protected n ≡ true) next closed)))) in
       subst⁻¹ (λ (n : ℕ). comes n (next_pc i s) ≡ true) at
@@ -869,7 +1060,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let it = comes_from origin address came in
       let w : ℕ = word_of text it.o in
       let word : W origin ≡ w =
-        ap W it.at ∙ word_plain it.o it.aligned it.inside
+        ap W it.at ∙ word_plain it.o it.aligned it.inside it.outside
           (subst (λ (n : ℕ). is_for_call (W n) ≡ false) it.at plain) i
           (subst (λ (n : ℕ). decode (W n) ≡ some i) it.at is) in
       let means : decode w ≡ some i = sym (ap decode word) ∙ is in
@@ -890,7 +1081,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
                     let last : it.o + 4 ≡ length text = grind only (past, it.inside) in
                     false≢true (sym end_open ∙ ap protected (sym (next ∙ ap (λ (n : ℕ). base + n) last)) ∙ place.0)))
             | inl jumps ↦ is_so (is_bl w) (λ yes. yes) (λ no.
-                let under : target_of w it.o < length text = stays it.o it.aligned it.inside jumps.0 in
+                let under : target_of w it.o < length text = stays it.o it.aligned it.inside it.outside jumps.0 in
                 let there : address ≡ base + target_of w it.o =
                   sym jumps.1 ∙ ap (target_of w) it.at ∙ shifted w it.o it.inside
                   ∙ omega only (under, fits_low) in
@@ -902,13 +1093,13 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
   protected_barred : (o : ℕ) → o + 4 ≤ length text → is_barred text stubs o ≡ true → protected (base + o) ≡ true
   protected_barred o inside is =
       is_text o (omega only (inside))
-        ∙ first_of _ _ (then_of _ _ is)
+        ∙ first_of _ _ (first_of _ _ (then_of _ _ is))
 
   only_barred : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → is_barred text stubs o ≡ true
       → (origin : ℕ) → comes origin (base + o) ≡ true → origin + 4 ≡ base + o
   only_barred o aligned inside is origin came =
       let call = (barred_facts o inside is).call in
-      let shut : is_protected text stubs o ≡ true =
+      let shut : is_protected text stubs recipes o ≡ true =
         sym (is_text o (omega only (inside))) ∙ protected_barred o inside is in
       only_falls o shut (bl_not_stub _ call) (bl_not_sixth _ call) inside origin came
 
@@ -934,10 +1125,15 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let same : plus (bo - 4) 4 ≡ bo = omega only (bo_facts.enough, bo_inside, fits_low) in
       ap (is_create_call text stubs) same ∙ bo_create
 
+  front_outside : in_recipe recipes (bo - 4) ≡ false
+  front_outside = bo_outside (bo - 4) (omega only (bo_facts.enough)) (omega only (bo_facts.enough))
+
+  bo_open : in_recipe recipes bo ≡ false
+  bo_open = bo_outside bo (omega only []) (omega only [])
+
   create_word : (word_of text (bo - 4 - 4) ≡ 0x100002A2) × (4 ≤ bo - 4)
   create_word =
-      let all = guarded.words_are (bo - 4) front front_inside in
-      let ok : create_ok text stubs (bo - 4) ≡ true = (both _ _ (both _ _ all).0).1 in
+      let ok : create_ok text stubs recipes (bo - 4) ≡ true = (asked (bo - 4) front front_inside front_outside).creates in
       let both_ = implied _ _ ok before in
       let a = both _ _ both_ in
       let b = both _ _ a.0 in
@@ -946,15 +1142,15 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
   dmb_protected : protected (base + (bo - 4)) ≡ true
   dmb_protected =
       is_text (bo - 4) (omega only (front_inside))
-        ∙ then_of _ _ before
+        ∙ first_of _ _ (then_of _ _ before)
 
   entry_open : protected (base + (bo + 76)) ≡ false
   entry_open =
-      let open_ = guarded.unshut_entry (bo - 4) front front_inside before in
+      let open_ = guarded.unshut_entry (bo - 4) front front_inside front_outside before in
       let same : plus (bo - 4) 80 ≡ bo + 76 = omega only (bo_facts.enough, bo_in, fits_low) in
       is_so (ltb (bo + 76) (length text))
         (λ under. is_text (bo + 76) (grind only (under))
-          ∙ subst (λ (n : ℕ). is_protected text stubs n ≡ false) same open_)
+          ∙ subst (λ (n : ℕ). is_protected text stubs recipes n ≡ false) same open_)
         (λ past. let over : length text ≤ bo + 76 = grind only (past) in absurd (omega only (bo_in, over)))
 
   created_at : (place : ℕ) → place ≡ base + get_or stubs 3 0
@@ -965,20 +1161,22 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let creates : is_create_call text stubs o ≡ true =
         pair _ _ found.4 (yes_of _ _ found.5) in
       let same : o ≡ bo =
-        guarded.one_create o bo found.2 found.3 creates bo_aligned bo_inside bo_create in
+        let other : in_recipe recipes o ≡ false = origin_outside origin place o came found.1 in
+        guarded.one_create o bo found.2 found.3 other creates bo_aligned bo_inside bo_open bo_create in
       found.1 ∙ ap (λ (n : ℕ). base + n) same
 
   create_site : IsCreateSite W protected comes (base + bo) (base + (bo - 4)) (base + (bo - 8)) (base + (bo + 76))
   create_site =
       let enough : 8 ≤ bo = omega only (create_word.1, bo_facts.enough) in
       let w : ℕ = word_of text bo in
-      let there : W (base + bo) ≡ w = word_kept bo bo_aligned bo_inside (bl_not_stub w bo_facts.call) (bl_not_pad _ bo_facts.call) in
+      let there : W (base + bo) ≡ w = word_kept bo bo_aligned bo_inside bo_open (bl_not_stub w bo_facts.call) (bl_not_pad _ bo_facts.call) in
       let barrier : W (base + (bo - 4)) ≡ DMB =
-        word_kept (bo - 4) front front_inside (dmb_not_stub _ bo_facts.barrier) (dmb_not_pad _ bo_facts.barrier) ∙ bo_facts.barrier in
+        barrier_kept (bo - 4) front front_inside (inl bo_facts.barrier) ∙ bo_facts.barrier in
       let adr_word : word_of text (bo - 8) ≡ 0x100002A2 =
         ap (word_of text) (omega only (enough)) ∙ create_word.0 in
       let adr_is : W (base + (bo - 8)) ≡ 0x100002A2 =
         word_kept (bo - 8) (omega only (bo_aligned, enough)) (omega only (bo_in, enough))
+          (bo_outside (bo - 8) (omega only (enough)) (omega only (enough)))
           (λ same. absurd (omega only (adr_word, same))) (λ same. absurd (omega only (adr_word, same))) ∙ adr_word in
       let w_small : w < 2 ^ 32 = small bo in
       record {
@@ -989,7 +1187,7 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
         shut_dmb = dmb_protected;
         only_dmb = λ origin came.
           let at : base + (base + (bo - 4)) - base ≡ base + (bo - 4) = omega only [] in
-          let shut : is_protected text stubs (bo - 4) ≡ true =
+          let shut : is_protected text stubs recipes (bo - 4) ≡ true =
             sym (is_text (bo - 4) (omega only (front_inside))) ∙ dmb_protected in
           let is = only_falls (bo - 4) shut (dmb_not_stub _ bo_facts.barrier)
               (ap (λ (n : ℕ). eqb (bit_and n 0xFFE0001F) 0xD2800011) bo_facts.barrier ∙ refl) front_inside origin came in
@@ -1005,11 +1203,17 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
         entry_fenced =
           let barrier : bo - 4 + 80 ≡ bo + 76 = omega only (enough) in
           let fenced : is_fenced text (plus (bo - 4) 80) ≡ true =
-            guarded.entry_fenced (bo - 4) front front_inside before in
+            guarded.entry_fenced (bo - 4) front front_inside front_outside before in
           let there : plus (bo - 4) 80 ≡ bo + 76 = omega only (enough, bo_in, fits_low) in
           let text_is : is_fenced text (bo + 76) ≡ true = subst (λ (n : ℕ). is_fenced text n ≡ true) there fenced in
+          let entry_outside : in_recipe recipes (bo + 76) ≡ false =
+            is_so (in_recipe recipes (bo + 76))
+              (λ yes.
+                let under : bo + 76 < length text = omega only (bo_in) in
+                absurd (false≢true (sym entry_open ∙ is_text (bo + 76) under ∙ in_recipe_shut (bo + 76) yes)))
+              (λ no. no) in
           subst (λ (n : ℕ). is_fenced_at W n ≡ true) (omega only [])
-            (fenced_at (bo + 76) (omega only (bo_aligned)) text_is);
+            (fenced_at (bo + 76) (omega only (bo_aligned)) entry_outside text_is);
       }
 
   three : (o i : ℕ) → i < 3 → get_or stubs i 0 ≡ plus o (distance_of (word_of text o) 67108864)
@@ -1050,9 +1254,8 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let barred : is_barred text stubs o ≡ true = found.4 in
       let facts = barred_facts o inside barred in
       let enough : 4 ≤ o = facts.enough in
-      let ok : after_ok text stubs o ≡ true =
-        let all = guarded.words_are o aligned inside in
-        (both _ _ (both _ _ (both _ _ (both _ _ (both _ _ all).0).0).0).0).1 in
+      let outside : in_recipe recipes o ≡ false = origin_outside origin place o came found.1 in
+      let ok : after_ok text stubs o ≡ true = (asked o aligned inside outside).barred_after in
       let next : word_of text (plus o 4) ≡ DMB =
         same_of _ _ (after_of i few o found.5 barred ok) in
       let after : plus o 4 ≡ o + 4 = omega only (inside, fits_low) in
@@ -1065,13 +1268,14 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
       let w_small : w < 2 ^ 32 = small o in
       let at : ℕ = base + (o - 4) in
       let one : at + 4 ≡ base + o = omega only (enough) in
-      let there : W (at + 4) ≡ w = ap W one ∙ word_kept o aligned inside (bl_not_stub w facts.call) (bl_not_pad _ facts.call) in
+      let there : W (at + 4) ≡ w =
+        ap W one ∙ word_kept o aligned inside outside (bl_not_stub w facts.call) (bl_not_pad _ facts.call) in
       let first : W at ≡ DMB =
-        word_kept (o - 4) (omega only (aligned, enough)) (omega only (inside, enough))
-          (dmb_not_stub _ facts.barrier) (dmb_not_pad _ facts.barrier) ∙ facts.barrier in
+        barrier_kept (o - 4) (omega only (aligned, enough)) (omega only (inside, enough)) (inl facts.barrier)
+          ∙ facts.barrier in
       let third : at + 8 ≡ base + (o + 4) = omega only (enough) in
       let second : W (at + 8) ≡ DMB =
-        ap W third ∙ word_kept (o + 4) (omega only (aligned)) (omega only (longer)) (dmb_not_stub _ other_barrier) (dmb_not_pad _ other_barrier)
+        ap W third ∙ barrier_kept (o + 4) (omega only (aligned)) (omega only (longer)) (inl other_barrier)
           ∙ other_barrier in
       let called : IsCalled W at = record {
         is_low = omega only (longer, fits_low, enough);
@@ -1094,9 +1298,17 @@ mod _ (W : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (base
           pair _ _ barred (three o i few (sym found.5)) in
         let text_is : is_fenced text (o + 8) ≡ true =
           let eight : plus o 8 ≡ o + 8 = omega only (inside, fits_low) in
-          subst (λ (n : ℕ). is_fenced text n ≡ true) eight (guarded.returns_fenced o aligned inside mapping) in
+          subst (λ (n : ℕ). is_fenced text n ≡ true) eight
+            (guarded.returns_fenced o aligned inside outside mapping) in
+        let behind : in_recipe recipes (o + 4) ≡ false =
+          runs_outside o aligned inside outside (bl_falls w facts.call) in
+        let eight_on : o + 4 + 4 ≡ o + 8 = omega only [] in
+        let past : in_recipe recipes (o + 8) ≡ false =
+          subst (λ (n : ℕ). in_recipe recipes n ≡ false) eight_on
+            (runs_outside (o + 4) (omega only (aligned)) (omega only (longer)) behind
+              (ap falls_nowhere other_barrier ∙ refl)) in
         subst⁻¹ (λ (n : ℕ). is_fenced_at W n ≡ true) back
-          (fenced_at (o + 8) (omega only (aligned)) text_is) in
+          (fenced_at (o + 8) (omega only (aligned)) past text_is) in
       (at, called, origin_is, shut, others, (fenced, omega only (aligned, base_aligned, enough)))
 
   -- ## The record
