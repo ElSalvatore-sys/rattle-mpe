@@ -44,6 +44,11 @@ check stub-link-name 'a function of libSystem that std already uses' '#[link_nam
 check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> u128;' 'println!("{}", getgid() < 100);'
 # The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
 # function, and `codegen::check_only_called` is never reached with one.
+# A `&[u8]` is covered (below); no other slice or reference to an array is yet, and a slice is two of the 8 words.
+check slice-mut 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &mut [u8]) -> u32;' 'let mut b = [1u8]; println!("{}", getgid(&mut b) < 100);'
+check slice-u32 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &[u32]) -> u32;' 'println!("{}", getgid(&[1]) < 100);'
+check array-ref 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &[u8; 2]) -> u32;' 'println!("{}", getgid(&[1, 2]) < 100);'
+check slice-ninth 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, s: &[u8]) -> u32;' 'println!("{}", getgid(1, 2, 3, 4, 5, 6, 7, &[8]) < 100);'
 check pointer 'a pointer to a C function has no contract' 'safe fn getgid() -> u32;' 'let _f: extern "C" fn() -> u32 = getgid; println!("{}", getgid() < 100);'
 check missing 'no_such_function_xyz' 'safe fn no_such_function_xyz() -> u32;' 'println!("{}", no_such_function_xyz() < 100);'
 
@@ -149,6 +154,20 @@ if cc -dynamiclib -O2 -o "$out/words-size.dylib" "$here/words-size.c" &&
   echo "ok words"
 else
   echo "FAILED words: see $out/words.log (got '$got', wanted 15000000000)"
+  failed=1
+fi
+# `&[u8]`: C gets the address and then the length. `strnlen` is libSystem's own and reads no further than the length:
+# the bytes before the first zero are 3, and the length 2 stops it sooner. The two of `slices.c` check that each slice's
+# two words are its own, with an integer between them.
+runs slice strnlen 'safe fn strnlen(s: &[u8]) -> usize;' 'println!("{} {}", strnlen(b"abc\0de"), strnlen(&b"abc"[..2]));' '3 2'
+printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getegid(a: &[u8], between: u8, b: &[u8]) -> u64;\n}\n\nfn main() {\n    println!("{}", getegid(&[1, 2, 3], 7, &[4, 5]));\n}\n' > "$out/slices.rt"
+if cc -dynamiclib -O2 -o "$out/slices.dylib" "$here/slices.c" &&
+  "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/slices" "main=$out/slices.rt,std" > "$out/slices.log" 2>&1 &&
+  grep -qF 'covered by the theorem: yes (mac_declared_program_follows)' "$out/slices.log" &&
+  got=$(DYLD_INSERT_LIBRARIES="$out/slices.dylib" "$out/slices") && [ "$got" = 10203070405 ]; then
+  echo "ok slices"
+else
+  echo "FAILED slices: see $out/slices.log (got '$got', wanted 10203070405)"
   failed=1
 fi
 # The adapters in these executables, word for word against what the theorem says.
