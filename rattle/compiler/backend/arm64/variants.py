@@ -997,6 +997,8 @@ END_REFUSED = [
     # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
+    ("a build that doesn't refuse a main that is no function of the crates", "check_main", ["mac_objects contracts", "mac_objects theorem"], [
+        (MAC_BUILD, "    Err(BuildError::NoMain)\n}\n\n/// The objects of the whole program", "    Ok(())\n}\n\n/// The objects of the whole program")]),
     # The check of the linked text for the calls that order memory (`macho_image/specs/Guarded.antt`).
     ("an image accepted with a call that maps memory and has no barrier after it", "after_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
