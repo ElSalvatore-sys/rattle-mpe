@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **No step of a thread is bad**, by induction over its steps: where a step arrives is asked of the image and the process
+-- (`arrives_well`), and what `pthread_create` gets in X2 follows from the steps before it (`Routine`). The states are those
+-- of a run in turns (`at`); of the given run only the step that is said to be bad is taken, with the states' places equal.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use to_create
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Strayed use Strays
+from Rattle.arm64_order.specs.Lemmas.Routine use create_is_good
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (front : (address : ℕ) → ℕ)
+    (lands : (address : ℕ) → Bool) where
+  -- The two halves of `Strays`: of the place that the step arrives at, and of X2 at the create's stub.
+  abbrev pub ArrivesBadly : (s s' : Registers) → Type 0
+  ArrivesBadly s s' = ((protected s'.pc ≡ true) × ¬ (s.pc ≡ front s'.pc)) ⊎ (lands s'.pc ≡ false)
+
+  abbrev pub CreatesBadly : (s' : Registers) → Type 0
+  CreatesBadly s' = (word_at s'.pc ≡ to_create) × (protected (s'.x 2 % 2 ^ 64) ≡ true)
+
+  -- The create's addresses and words in the image, as `Routine` takes them. The create's stub is the only place with its
+  -- word that needs a protected front: each such place is protected, and is reached from the one `BL` at `bl`.
+  mod _ (bl dmb adr entry : ℕ)
+      (create_shut : (place : ℕ) → word_at place ≡ to_create → protected place ≡ true)
+      (create_front : (place : ℕ) → word_at place ≡ to_create → front place ≡ bl)
+      (shut_bl : protected bl ≡ true) (front_bl : front bl ≡ dmb) (shut_dmb : protected dmb ≡ true)
+      (front_dmb : front dmb ≡ adr) (is_adr : word_at adr ≡ 0x100002A2) (is_dmb : word_at dmb ≡ 0xD5033BBF)
+      (is_entry : (adr + 84) % 2 ^ 64 ≡ entry) (unshut_entry : protected entry ≡ false) (low_entry : entry < 2 ^ 64)
+      (bl_keeps : (s : Registers) → (bytes : ℕ → ℕ) → s.pc ≡ bl → ((arm64 word_at).next s bytes).x 2 ≡ s.x 2)
+      (at : (step : ℕ) → Registers) (got : (step : ℕ) → (address : ℕ) → ℕ) (m : ℕ)
+      (goes_on : (x : ℕ) → x ≤ m → at (suc x) ≡ (arm64 word_at).next (at x) (got x))
+      (not_bl : ¬ ((at 0).pc ≡ bl)) (not_dmb : ¬ ((at 0).pc ≡ dmb))
+      -- Where step `x` arrives, when no step before it is bad.
+      (arrives_well : (x : ℕ) → x ≤ m
+          → ((y : ℕ) → y < x → Strays word_at protected front lands (at y) (at (suc y)) → ⊥)
+          → ArrivesBadly (at x) (at (suc x)) → ⊥) where
+    step_is_good : (x : ℕ) → x ≤ m
+        → ((y : ℕ) → y < x → Strays word_at protected front lands (at y) (at (suc y)) → ⊥)
+        → Strays word_at protected front lands (at x) (at (suc x)) → ⊥
+    step_is_good x under before wrong = elim wrong [
+      | inl past ↦ arrives_well x under before (inl past)
+      | inr (inl outside) ↦ arrives_well x under before (inr outside)
+      | inr (inr created) ↦
+          let place : ℕ = (at (suc x)).pc in
+          let from_bl : (at x).pc ≡ bl =
+            elim (native.Decide.ℕ_discrete (at x).pc (front place)) [
+              | yes came ↦ came ∙ create_front place created.0
+              | no other ↦ absurd (arrives_well x under before (inl (create_shut place created.0, other)))
+            ] in
+          create_is_good word_at protected front lands place bl dmb adr entry shut_bl front_bl shut_dmb front_dmb is_adr
+            is_dmb is_entry bl_keeps at got x (λ y low. goes_on y (omega only (low, under))) before not_bl not_dmb from_bl
+            unshut_entry low_entry created.1
+    ]
+
+    steps_below : (x : ℕ) → x ≤ suc m → (y : ℕ) → y < x
+        → Strays word_at protected front lands (at y) (at (suc y)) → ⊥
+    steps_below zero _ y low = absurd (omega only (low))
+    steps_below (suc x) under y low =
+        let before = steps_below x (omega only (under)) in
+        elim (native.Decide.dec_lt y x) [
+          | yes earlier ↦ before y earlier
+          | no last ↦
+              let same : x ≡ y = omega only (low, last) in
+              subst (λ k. Strays word_at protected front lands (at k) (at (suc k)) → ⊥) same
+                (step_is_good x (omega only (under)) before)
+        ]
+
+    pub every_step_is_good : (x : ℕ) → x ≤ m → Strays word_at protected front lands (at x) (at (suc x)) → ⊥
+    every_step_is_good x under = steps_below (suc m) omega x (omega only (under))
+
+    -- **So the given run's step `m` is not bad.** Its places are those of the states; its X2 is taken only where it is the
+    -- states' whole state.
+    pub given_step_is_good : (s s' : Registers) → (at m).pc ≡ s.pc → (at (suc m)).pc ≡ s'.pc
+        → ArrivesBadly s s' ⊎ (CreatesBadly s' × (at (suc m) ≡ s')) → ⊥
+    given_step_is_good s s' from to wrong = elim wrong [
+      | inl (inl past) ↦
+          every_step_is_good m omega
+            (inl (ap protected to ∙ past.0, λ came. past.1 (sym from ∙ came ∙ ap front to)))
+      | inl (inr outside) ↦ every_step_is_good m omega (inr (inl (ap lands to ∙ outside)))
+      | inr created ↦
+          every_step_is_good m omega
+            (inr (inr (subst⁻¹ (λ (r : Registers). CreatesBadly r) created.1 created.0)))
+    ]
