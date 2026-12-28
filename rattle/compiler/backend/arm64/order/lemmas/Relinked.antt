@@ -413,14 +413,13 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
   abbrev pub Alike : (y z : ℕ) → Type 0
   Alike y z =
       KeptEvent y × KeptEvent z
-      × (((g.kind y ≡ plain_load) ⊎ (g.kind y ≡ plain_store)) × (g.by_system y ≡ false) → y ≡ z)
+      × (((g.kind y ≡ plain_load) ⊎ (g.kind y ≡ plain_store)) → y ≡ z)
 
   pub dec_alike : (y z : ℕ) → Dec (Alike y z)
   dec_alike y z =
       as_dec (λ p. (p.0, p.1.0, p.1.1)) (λ t. (t.0, (t.1, t.2))) (both_dec (kept y)
         (both_dec (kept z)
-          (then_dec (both_dec (either_dec (is (g.kind y) plain_load) (is (g.kind y) plain_store)) (dec_system (g.by_system y)))
-            (ℕ_discrete y z))))
+          (then_dec (either_dec (is (g.kind y) plain_load) (is (g.kind y) plain_store)) (ℕ_discrete y z))))
 
   abbrev pub Started : (u : ℕ) → Type 0
   Started u = g.started_at u ≤ steps (g.started_by u)
@@ -718,10 +717,9 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
   mod _ (starts_kept : (u : ℕ) → 0 < g.started_at u → 0 < steps u → g.started_at u ≤ steps (g.started_by u))
       -- Only a plain load of the program's loses its source.
       (cut_plain : (l : ℕ) → Cut l → (g.kind l ≡ plain_load) × (g.by_system l ≡ false))
-      -- Where the kernel has a part in it, a kept store that its thread made before the lost source, to the same place, is placed
-      -- before it too.
+      -- A kept update of the kernel's table is placed before what its thread stores to the same place afterwards.
       (cut_after : (l v : ℕ) → Cut l → Stores g v → KeptEvent v → Before g v (g.source l)
-          → g.location v ≡ g.location (g.source l) → (g.by_system v ≡ true) ⊎ (g.by_system (g.source l) ≡ true)
+          → g.location v ≡ g.location (g.source l) → g.kind v ≡ swap_store → g.by_system v ≡ true
           → at.place v < at.place (g.source l)) where
     measure_first : (x : ℕ) → relinked.kind x ≡ initial → measure x ≡ 0
     unfolding measure
@@ -833,8 +831,9 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
     -- What a kept load misses now, in another thread. `z` is one with the missed store.
     missed_up : (l w z : ℕ) → Misses relinked l w → Apart relinked l w → KeptEvent z
         → (g.thread w ≡ g.thread z) × (g.slot w ≡ g.slot z) × (g.kind w ≡ g.kind z)
+        → ((g.kind w ≡ plain_store) → w ≡ z)
         → (Misses g l w → Apart g l w → Ob g l z) → Up l z
-    missed_up l w z miss apart at_z same_step old_edge =
+    missed_up l w z miss apart at_z same_step plain_one old_edge =
         let from = reads_back (relinked_source l) l miss.0 in
         let at_l = from.1 in
         let loads = from.3 in
@@ -891,55 +890,74 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
                         grind only (ap g.kind same, store_kind, plain.0) in
                     up l z not_first_z (λ _. omega only (at_spot, le, late, not_it))
                 | no not_release_w ↦
-                    let s = g.source l in
-                    let gone = lost l cut in
-                    let old = formed.has_source l loads in
-                    let read : ReadsFrom g s l = (old.0, old.1, refl, old.3) in
-                    let location_s : g.location w ≡ g.location s =
-                      sym newer.2.2 ∙ (source_of l at_l loads).2 ∙ sym old.3 in
-                    let not_s : ¬ (w ≡ s) = λ same. cut.2 (subst KeptEvent same at_w) in
-                    -- It is newer than the lost source, so `g` has the load miss it too.
-                    let newer_than : g.version s < g.version w =
-                      elim (dec_lt (g.version s) (g.version w)) [
-                        | yes it ↦ it
-                        | no not_newer ↦
-                            let not_same : ¬ (g.version w ≡ g.version s) =
-                              λ same. not_s (formed.are_distinct w s newer.2.1 old.0 location_s same) in
-                            let older : Overwrites g w s =
-                              (newer.2.1, old.0, location_s, omega only (not_newer, not_same)) in
-                            let sooner : at.place w < at.place s =
-                              elim (ℕ_discrete (g.thread w) (g.thread s)) [
-                                | no other ↦ at.keeps (overwritten older other)
-                                | yes same ↦
-                                    let not_slot : ¬ (g.slot w ≡ g.slot s) =
-                                      λ slot. not_s
-                                        (formed.stores_once w s newer.2.1 old.0 not_first_w same slot location_s) in
-                                    elim (dec_lt (g.slot w) (g.slot s)) [
-                                      | no not_before ↦
-                                          absurd (allowed.not_reversed s w
-                                            (sym same, omega only (not_before, not_slot)) older)
-                                      | yes before_it ↦
-                                          let before : Before g w s = (same, before_it) in
-                                          elim (dec_system (g.by_system w)) [
-                                            | no system ↦
-                                                cut_after l w cut newer.2.1 at_w before location_s
-                                                  (inl (is_true (g.by_system w) system))
-                                            | yes by_w ↦
-                                                elim (dec_system (g.by_system s)) [
-                                                  | no system ↦
-                                                      cut_after l w cut newer.2.1 at_w before location_s
-                                                        (inr (is_true (g.by_system s) system))
-                                                  | yes by_s ↦
-                                                      at.keeps (same_place (inr newer.2.1) before old.0 location_s by_w by_s)
-                                                ]
-                                          ]
-                                    ]
-                              ] in
-                            let at_w_spot = spot_alone w not_release_w in
-                            absurd (omega only (sooner, gone.2, late, at_w_spot))
-                      ] in
-                    let over : Overwrites g s w = (old.0, newer.2.1, sym location_s, newer_than) in
-                    by_old l z not_first_z (λ _. old_edge (read, over) apart_g)
+                    elim (is (g.kind w) swap_store) [
+                      | no not_swap ↦
+                          -- A plain store: it has no other parts here, and the load is placed before it.
+                          let is_plain : g.kind w ≡ plain_store =
+                            elim newer.2.1.1 [
+                              | inl it ↦ absurd (not_first_w it)
+                              | inr more ↦
+                                  elim more [
+                                    | inl it ↦ it
+                                    | inr other ↦
+                                        elim other [ | inl it ↦ absurd (not_release_w it) | inr it ↦ absurd (not_swap it) ]
+                                  ]
+                            ] in
+                          let not_it : ¬ (at.place l ≡ at.place w) =
+                            λ same.
+                              let is_load : l ≡ w = at.are_apart l w loads.0 (under w at_w.0) same in
+                              grind only (ap g.kind is_load, is_plain, plain.0) in
+                          let at_w_spot = spot_alone w not_release_w in
+                          let up_w : Up l w =
+                            up l w (λ is_first. not_first_w (sym (kind_in w at_w) ∙ is_first))
+                              (λ _. omega only (at_spot, at_w_spot, late, not_it)) in
+                          subst (Up l) (plain_one is_plain) up_w
+                      | yes is_swap ↦
+                      let s = g.source l in
+                      let gone = lost l cut in
+                      let old = formed.has_source l loads in
+                      let read : ReadsFrom g s l = (old.0, old.1, refl, old.3) in
+                      let location_s : g.location w ≡ g.location s =
+                        sym newer.2.2 ∙ (source_of l at_l loads).2 ∙ sym old.3 in
+                      let not_s : ¬ (w ≡ s) = λ same. cut.2 (subst KeptEvent same at_w) in
+                      -- It is newer than the lost source, so `g` has the load miss it too.
+                      let newer_than : g.version s < g.version w =
+                        elim (dec_lt (g.version s) (g.version w)) [
+                          | yes it ↦ it
+                          | no not_newer ↦
+                              let not_same : ¬ (g.version w ≡ g.version s) =
+                                λ same. not_s (formed.are_distinct w s newer.2.1 old.0 location_s same) in
+                              let older : Overwrites g w s =
+                                (newer.2.1, old.0, location_s, omega only (not_newer, not_same)) in
+                              let sooner : at.place w < at.place s =
+                                elim (ℕ_discrete (g.thread w) (g.thread s)) [
+                                  | no other ↦ at.keeps (overwritten older other)
+                                  | yes same ↦
+                                      let not_slot : ¬ (g.slot w ≡ g.slot s) =
+                                        λ slot. not_s
+                                          (formed.stores_once w s newer.2.1 old.0 not_first_w same slot location_s) in
+                                      elim (dec_lt (g.slot w) (g.slot s)) [
+                                        | no not_before ↦
+                                            absurd (allowed.not_reversed s w
+                                              (sym same, omega only (not_before, not_slot)) older)
+                                        | yes before_it ↦
+                                            let before : Before g w s = (same, before_it) in
+                                            elim (dec_system (g.by_system w)) [
+                                              | no system ↦
+                                                  cut_after l w cut newer.2.1 at_w before location_s is_swap (is_true (g.by_system w) system)
+                                              | yes own ↦
+                                                  -- LDADDAL, SWPAL or CASAL of the program's: what the thread does later comes after it.
+                                                  let pair = formed.has_load w (under w at_w.0) is_swap in
+                                                  at.keeps (after_swap pair.1 own before (inr old.0))
+                                            ]
+                                      ]
+                                ] in
+                              let at_w_spot = spot_alone w not_release_w in
+                              absurd (omega only (sooner, gone.2, late, at_w_spot))
+                        ] in
+                      let over : Overwrites g s w = (old.0, newer.2.1, sym location_s, newer_than) in
+                      by_old l z not_first_z (λ _. old_edge (read, over) apart_g)
+                    ]
               ]
         ]
       where
@@ -968,7 +986,7 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
               elim (dec_cut y) [
                 | yes cut ↦
                     -- A plain load is one with itself alone.
-                    let same : y ≡ z = parts.0.2 (inl (cut_plain y cut).0, (cut_plain y cut).1) in
+                    let same : y ≡ z = parts.0.2 (inl (cut_plain y cut).0) in
                     subst (Up x) same seen_it
                 | no not ↦
                     let kept_source = sym (source_kept_as y not) ∙ it.2 in
@@ -981,7 +999,7 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
           | inr more ↦
               elim more [
                 | inl miss ↦
-                    missed_up x y z miss apart at_z same_step
+                    missed_up x y z miss apart at_z same_step (λ is_plain. parts.0.2 (inr is_plain))
                       (λ old_miss old_apart. in_one (inr (inl old_miss), old_apart) in_z parts.1)
                 | inr newer ↦
                     let it = over_back x y newer in
@@ -1059,7 +1077,7 @@ mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) 
         let in_w = under w at_w.0 in
         let not_first_w : ¬ (g.kind w ≡ initial) =
           λ is_first. formed.initial_first w (relinked_source l) newer.2.1 is_first newer.2 in
-        missed_up l w w miss apart at_w (refl, refl, refl) (λ old_miss old_apart. missed old_miss old_apart)
+        missed_up l w w miss apart at_w (refl, refl, refl) (λ _. refl) (λ old_miss old_apart. missed old_miss old_apart)
     goes (overwritten {v} {w} newer apart) =
         let it = over_back v w newer in
         let at_v = it.0 in
