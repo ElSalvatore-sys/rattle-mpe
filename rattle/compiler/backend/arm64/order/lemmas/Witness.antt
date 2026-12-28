@@ -1,0 +1,371 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Runs that meet the premises of `Turned.none_is_bad`**, so that the theorem isn't about none. One thread, and words that are
+-- no call's and no CASAL: the run is the one that `ByTurns` makes of a schedule with that thread alone, which the checker
+-- computes. `bad` is a step that doesn't go to the next word.
+--
+-- `Straight` gives every premise for such words but `never`. For words that go straight on `never` is proved
+-- (`spill_has_none`): all premises are met. For words with a jump past a `DMB ISH` the run does make the bad step and meets all
+-- the other premises, so no one can give `never` (`jump_never`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Arm64.State use Registers
+from Arm64.Execute use wrap
+from Rattle.arm64_order.specs.Graph use Graph, up_to, fence
+from Rattle.arm64_order.specs.Lemmas.Blocks use block_start
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Turns, block, child, conf, run, is_run, is_for, events, threads_start, parts, graph, formed, allowed
+from Rattle.arm64_order.specs.Lemmas.Calls use macos, tiny, sizes_of, table_at, table_size, to_create, to_map, op_of
+from Rattle.arm64_order.specs.Lemmas.Concrete use turns_of, walk
+from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Fenced use Begins, IsCompiled
+from Rattle.arm64_order.specs.Lemmas.OfRun use Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use
+    after, arm64, is_casal, is_known, is_memory_call, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Places use placed
+from Rattle.arm64_order.specs.Lemmas.Stepped use code, knows_it, state, state_first, state_next, finds, Parts, each_true, both_true
+from Rattle.arm64_order.specs.Lemmas.Turned use Quiet, WordsRun, its_code, none_is_bad
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Done, History, run as run_in_turns
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What is asked of the words
+
+abbrev pub Plain : (word : ℕ) → Type 0
+Plain w = (w < 2 ^ 32) × (is_casal (op_of w) ≡ false)
+
+pub either : (P : ℕ → Type 0) (b : Bool) (x y : ℕ) → P x → P y → P (cond b x y)
+either _ true _ _ one _ = one
+either _ false _ _ _ other = other
+
+abbrev pub one_thread : (turn : ℕ) → ℕ
+one_thread _ = 0
+
+abbrev pub any_step : (s : Registers) (count next : ℕ) → Bool
+any_step _ _ _ = true
+
+not_begun : (w : ℕ) → Begins w → w < 2 ^ 32 → ⊥
+not_begun _ Begins.a_mapping low = grind only low
+not_begun _ Begins.an_unmapping low = grind only low
+not_begun _ Begins.a_small_mapping low = grind only low
+not_begun _ Begins.a_small_unmapping low = grind only low
+
+mod _ (word_at : (address : ℕ) → ℕ) (main : Registers) (ready : (thread : ℕ) → Registers) (ram : (address : ℕ) → ℕ)
+    (limit total : ℕ) (plain : (address : ℕ) → Plain (word_at address))
+    -- The other threads stand at no instruction.
+    (stops : (t : ℕ) → ¬ (t ≡ 0) → is_known (op_of (word_at (ready t).pc)) ≡ false)
+    (checked : walk word_at one_thread total main ready ram limit any_step total 0
+        (conf word_at one_thread total main ready ram limit 0) ≡ true)
+    (is_wide : table_at macos + table_size macos ≤ limit)
+    (is_clear : (address : ℕ) → limit ≤ address → ram address ≡ 0) where
+  abbrev pub the_turns : Turns word_at one_thread total main ready ram limit
+  the_turns = turns_of word_at one_thread total main ready ram limit any_step checked
+
+  abbrev pub the_start : (thread : ℕ) → Registers
+  the_start = threads_start word_at one_thread total main ready ram limit the_turns
+
+  abbrev pub the_parts : Parts
+  the_parts = parts word_at one_thread total main ready ram limit the_turns
+
+  abbrev pub the_graph : Graph
+  the_graph = graph word_at one_thread total main ready ram limit
+
+  abbrev pub the_run : Run (arm64 word_at) the_start the_parts the_graph
+  the_run = run word_at one_thread total main ready ram limit the_turns
+
+  no_start_here : (s : Registers) → spawns_at word_at s ≡ none
+  no_start_here s =
+      let low = (plain s.pc).0 in
+      let other : eqb (word_at s.pc) to_create ≡ false = grind only low in
+      rw (other) refl
+
+  born_ready : (i t : ℕ) → ¬ (t ≡ 0) → (conf word_at one_thread total main ready ram limit i).born t ≡ ready t
+  born_ready zero t other =
+      let no : eqb t 0 ≡ false = grind only other in
+      ap (λ b. cond b main (ready t)) no
+  born_ready (suc i) t other =
+      let s = (conf word_at one_thread total main ready ram limit i).regs (one_thread i) in
+      let none_ : spawns_at word_at s ≡ none = no_start_here s in
+      ap (λ o. cond (is_for o t) (child word_at one_thread total main ready ram limit s t)
+          ((conf word_at one_thread total main ready ram limit i).born t)) none_
+      ∙ born_ready i t other
+
+  no_call : (s : Registers) → (arm64 word_at).calls s ≡ true → ⊥
+  no_call s it =
+      let low = (plain s.pc).0 in
+      let other : is_memory_call (word_at s.pc) ≡ false = grind only low in
+      grind only (it, other)
+
+  compiled : IsCompiled {word_at = word_at} the_run (is_run word_at one_thread total main ready ram limit the_turns)
+  compiled = record {
+    calls = λ t n _ begins. absurd (not_begun _ begins (plain _).0);
+    mappings = λ t n _ is.
+        let low = (plain (the_run.before t n).pc).0 in
+        absurd (grind only (is, low));
+    are_words = λ pc _. inl (plain pc).0;
+  }
+
+  -- Any run of these words, taken in turns, has no races: only the first thread ever can go on.
+  only_first : (w : WordsRun word_at the_start ram the_parts.limit) (u j : ℕ) (now : History)
+      → (its_code word_at the_start ram the_parts.limit w).can u j now ≡ true → u ≡ 0
+  only_first w u j now can = elim (ℕ_discrete u 0) [
+    | yes is ↦ is
+    | no other ↦
+        let parts_ = w.its_parts in
+        let all_ = (both_true _ _ can).0 in
+        let first_ = each_true (suc (parts_.number u j))
+            (λ n. knows_it (arm64 word_at) the_start parts_ u n (state (arm64 word_at) the_start parts_ u n now)) all_ 0 omega in
+        let knows : (arm64 word_at).knows (state (arm64 word_at) the_start parts_ u 0 now) ≡ true = (both_true _ _ first_).0 in
+        let at_start : state (arm64 word_at) the_start parts_ u 0 now ≡ ready u =
+          state_first (arm64 word_at) the_start parts_ u now ∙ born_ready total u other in
+        let known : is_known (op_of (word_at (ready u).pc)) ≡ true =
+          subst (λ s. (arm64 word_at).knows s ≡ true) at_start knows in
+        absurd (grind only (known, stops u other))
+  ]
+
+  quiet : (w : WordsRun word_at the_start ram the_parts.limit) → Quiet word_at the_start ram the_parts.limit w
+  quiet w = record {
+    no_races = λ turns _ race.
+        let one = only_first w race.one _ _ race.one_can in
+        let other = only_first w race.other _ _ race.other_can in
+        race.differ (one ∙ sym other);
+    barriers = λ turns _ t _.
+        let parts_ = w.its_parts in
+        let c = its_code word_at the_start ram the_parts.limit w in
+        let now = run_in_turns c ram turns in
+        let s = state (arm64 word_at) the_start parts_ t (parts_.number t (now.slot t)) (now.gave t) in
+        let not_casal : is_casal (op_of (word_at s.pc)) ≡ false = (plain s.pc).1 in
+        ap (λ b. not b || eqb (word_at (wrap (s.pc + 4))) 0xD50339BF) not_casal;
+  }
+
+  -- A step that doesn't go to the next word, by the thread of the graph.
+  abbrev pub bad : (thread step : ℕ) → Type 0
+  bad u m = (t : ℕ) × (u ≡ suc t) × (the_run.ran t m) × ¬ ((the_run.before t (suc m)).pc ≡ (the_run.before t m).pc + 4)
+
+  is_bad : (u m : ℕ) → Dec (bad u m)
+  is_bad zero m = no (λ it. absurd (omega only it.1))
+  is_bad (suc t) m = elim (dec_lt m ((conf word_at one_thread total main ready ram limit total).count t)) [
+    | no late ↦
+        no (λ it.
+            let same : it.0 ≡ t = omega only it.1 in
+            late (subst (λ u. the_run.ran u m) same it.2))
+    | yes ran ↦ elim (ℕ_discrete (the_run.before t (suc m)).pc ((the_run.before t m).pc + 4)) [
+        | yes next ↦
+            no (λ it.
+                let same : it.0 ≡ t = omega only it.1 in
+                it.3 (subst⁻¹ (λ u. (the_run.before u (suc m)).pc ≡ (the_run.before u m).pc + 4) same next))
+        | no jumps ↦ yes (t, refl, ran, jumps)
+      ]
+  ]
+
+  -- What `none_is_bad` asks as `never`, of these words.
+  abbrev pub Never : Type 1
+  Never =
+      (w : WordsRun word_at the_start ram the_parts.limit) (turns : List ℕ)
+      → Allowed (its_code word_at the_start ram the_parts.limit w) ram turns → (t m : ℕ)
+      → ((n : ℕ) → n < suc m → w.its_run.ran t n)
+      → ((s : ℕ) → s < w.its_parts.first t (suc m)
+          → Done (its_code word_at the_start ram the_parts.limit w) ram
+              (run_in_turns (its_code word_at the_start ram the_parts.limit w) ram turns) t s)
+      → (state (arm64 word_at) the_start w.its_parts t m
+          ((run_in_turns (its_code word_at the_start ram the_parts.limit w) ram turns).gave t)).pc ≡ (the_run.before t m).pc
+      → (state (arm64 word_at) the_start w.its_parts t (suc m)
+          ((run_in_turns (its_code word_at the_start ram the_parts.limit w) ram turns).gave t)).pc
+          ≡ (the_run.before t (suc m)).pc
+      → (the_run.ran t (suc m) → word_at (the_run.before t (suc m)).pc ≡ to_create
+          → (the_run.before t m).pc ≡ 0 + 4
+          → state (arm64 word_at) the_start w.its_parts t (suc m)
+              ((run_in_turns (its_code word_at the_start ram the_parts.limit w) ram turns).gave t)
+              ≡ the_run.before t (suc m))
+      → bad (suc t) m → ⊥
+
+  -- **All premises of `none_is_bad` but `never`.**
+  pub none_here : Never
+      → (u m : ℕ) → bad u m → ⊥
+  none_here never u m wrong =
+      none_is_bad word_at the_start the_parts the_graph the_run (is_run word_at one_thread total main ready ram limit the_turns)
+        ram (events word_at one_thread total main ready ram limit the_turns compiled).unfenced
+        (formed word_at one_thread total main ready ram limit the_turns)
+        (allowed word_at one_thread total main ready ram limit the_turns)
+        (placed the_graph (formed word_at one_thread total main ready ram limit the_turns)
+          (allowed word_at one_thread total main ready ram limit the_turns) (block_start (block word_at one_thread total main ready ram limit) (suc total)) refl)
+        (block_start (block word_at one_thread total main ready ram limit) (suc total)) refl refl
+        (λ load store _. refl) (λ load store _. refl)
+        (λ a. let low = (plain a).0 in
+            let small : ltb (word_at a) 0x100000006 ≡ true = grind only low in
+            ap (λ b. cond b macos tiny) small)
+        bad is_bad
+        (λ t n call a _ _ is _ _. absurd (no_call (the_run.before t call) is))
+        (λ t call n a _ _ is _ _. absurd (no_call (the_run.before t call) is))
+        (λ t c m _ _ _ _ is. absurd (no_call (the_run.before t c) is))
+        (λ t m it.
+            let same : it.0 ≡ t = omega only it.1 in
+            subst (λ u. the_run.ran u m) same it.2)
+        (λ u m it. (it.0, it.1))
+        (λ _. 0)
+        (λ place is. absurd (no_create place is))
+        (λ place is _ _ _ _ _. absurd (no_create place is))
+        (λ place is _ _ _ _ _. absurd (no_create place is))
+        (λ t n _ _. fenced_everywhere (the_run.before t n))
+        is_wide is_clear quiet never u m wrong
+    where
+      no_create : (place : ℕ) → word_at place ≡ to_create → ⊥
+      no_create place is =
+          let low = (plain place).0 in
+          grind only (is, low)
+
+      fenced_everywhere : (s : Registers) → (arm64 word_at).is_fenced s ≡ true
+      fenced_everywhere s =
+          let not_casal : is_casal (op_of (word_at s.pc)) ≡ false = (plain s.pc).1 in
+          ap (λ b. not b || eqb (word_at (wrap (s.pc + 4))) 0xD50339BF) not_casal
+
+-- ## Words that spill a pair to the stack and copy a word of it out
+--
+--     ldr    x1, [x0]        X0 is 256, and the eight bytes there have 7 first
+--     stp    x1, x2, [sp]    SP is 512, X2 is 9
+--     ldr    x3, [sp, #8]
+--     str    x3, [x4]        X4 is 768
+
+abbrev pub spill_words : (address : ℕ) → ℕ
+spill_words pc =
+    cond (eqb pc 0) 0xF9400001 (cond (eqb pc 4) 0xA9000BE1 (cond (eqb pc 8) 0xF94007E3 (cond (eqb pc 12) 0xF9000083 0)))
+
+abbrev pub spill_main : Registers
+spill_main = record blank { x = λ n. cond (eqb n 0) 256 (cond (eqb n 2) 9 (cond (eqb n 4) 768 0)); sp = 512; }
+
+abbrev pub idle : (thread : ℕ) → Registers
+idle _ = record blank { pc = 1000 }
+
+abbrev pub first_seven : (address : ℕ) → ℕ
+first_seven a = cond (eqb a 256) 7 0
+
+abbrev pub wide : ℕ
+wide = 2 ^ 66
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub spill_plain : (address : ℕ) → Plain (spill_words address)
+  spill_plain a =
+      either Plain (eqb a 0) _ _ (omega, refl) (either Plain (eqb a 4) _ _ (omega, refl)
+        (either Plain (eqb a 8) _ _ (omega, refl) (either Plain (eqb a 12) _ _ (omega, refl) (omega, refl))))
+
+  pub spill_stops : (t : ℕ) → ¬ (t ≡ 0) → is_known (op_of (spill_words (idle t).pc)) ≡ false
+  spill_stops _ _ = refl
+
+  pub spill_checked : walk spill_words one_thread 4 spill_main idle first_seven wide any_step 4 0
+      (conf spill_words one_thread 4 spill_main idle first_seven wide 0) ≡ true
+  spill_checked = refl
+
+  -- Each of these words goes on at the next one.
+  spill_on : (s : Registers) (bytes : ℕ → ℕ) → is_known (op_of (spill_words s.pc)) ≡ true
+      → ((arm64 spill_words).next s bytes).pc ≡ s.pc + 4
+  spill_on s bytes known = elim (ℕ_discrete s.pc 0) [
+    | yes at ↦
+        let word : spill_words s.pc ≡ 0xF9400001 = ap spill_words at in
+        ap (λ w. (after (op_of w) s bytes).registers.pc) word ∙ ap (λ p. wrap (p + 4)) at ∙ sym (ap (λ p. p + 4) at)
+    | no not_0 ↦ elim (ℕ_discrete s.pc 4) [
+      | yes at ↦
+          let word : spill_words s.pc ≡ 0xA9000BE1 = ap spill_words at in
+          ap (λ w. (after (op_of w) s bytes).registers.pc) word ∙ ap (λ p. wrap (p + 4)) at ∙ sym (ap (λ p. p + 4) at)
+      | no not_4 ↦ elim (ℕ_discrete s.pc 8) [
+        | yes at ↦
+            let word : spill_words s.pc ≡ 0xF94007E3 = ap spill_words at in
+            ap (λ w. (after (op_of w) s bytes).registers.pc) word ∙ ap (λ p. wrap (p + 4)) at ∙ sym (ap (λ p. p + 4) at)
+        | no not_8 ↦ elim (ℕ_discrete s.pc 12) [
+          | yes at ↦
+              let word : spill_words s.pc ≡ 0xF9000083 = ap spill_words at in
+              ap (λ w. (after (op_of w) s bytes).registers.pc) word ∙ ap (λ p. wrap (p + 4)) at ∙ sym (ap (λ p. p + 4) at)
+          | no not_12 ↦
+              let zero_ : eqb s.pc 0 ≡ false = grind only not_0 in
+              let four : eqb s.pc 4 ≡ false = grind only not_4 in
+              let eight : eqb s.pc 8 ≡ false = grind only not_8 in
+              let twelve : eqb s.pc 12 ≡ false = grind only not_12 in
+              let none_ : spill_words s.pc ≡ 0 = rw (zero_, four, eight, twelve) refl in
+              let unknown : is_known (op_of 0) ≡ true = subst (λ w. is_known (op_of w) ≡ true) none_ known in
+              absurd (grind only unknown)
+        ]
+      ]
+    ]
+  ]
+
+pub wide_enough : table_at macos + table_size macos ≤ wide
+wide_enough = omega
+
+pub spill_clear : (address : ℕ) → wide ≤ address → first_seven address ≡ 0
+spill_clear a high =
+    let no : eqb a 256 ≡ false = grind only high in
+    ap (λ b. cond b 7 0) no
+
+abbrev pub spill_run : Run (arm64 spill_words)
+    (the_start spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear)
+    (the_parts spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear)
+    (the_graph spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear)
+spill_run = the_run spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear
+
+-- **All premises of `none_is_bad`, met.** `never` is proved of what the turns gave: each word goes on at the next one.
+pub spill_has_none : (u m : ℕ)
+    → bad spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear u m → ⊥
+spill_has_none =
+    none_here spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear
+      (λ w turns _ t m _ _ at_m at_next _ wrong.
+        let (t', same, ran_, jumps) = wrong in
+        let is : t' ≡ t = omega only same in
+        let ran_t = subst (λ x. spill_run.ran x m) is ran_ in
+        let begin = the_start spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear in
+        let now = (run_in_turns (its_code spill_words begin first_seven wide w) first_seven turns).gave t in
+        let s = state (arm64 spill_words) begin w.its_parts t m now in
+        let known : is_known (op_of (spill_words s.pc)) ≡ true =
+          subst⁻¹ (λ p. is_known (op_of (spill_words p)) ≡ true) at_m
+            ((is_run spill_words one_thread 4 spill_main idle first_seven wide
+              (the_turns spill_words spill_main idle first_seven wide 4 spill_plain spill_stops spill_checked wide_enough spill_clear)).is_known t m ran_t) in
+        let goes = spill_on s (finds (arm64 spill_words) begin w.its_parts t m s now) known in
+        let next_ = ap (λ x. x.pc) (state_next (arm64 spill_words) begin w.its_parts t m now) in
+        jumps (subst (λ x. (spill_run.before x (suc m)).pc
+            ≡ (spill_run.before x m).pc + 4) (sym is)
+          (sym at_next ∙ next_ ∙ goes ∙ ap (λ p. p + 4) at_m)))
+
+-- ## Words that jump past a barrier
+--
+--     b      .+8             over the barrier
+--     dmb    ish
+--     ldr    x1, [x0]
+--
+-- The run makes the bad step, its first one, and meets all the other premises. So no one can give `never`: what `spill_has_none`
+-- proves of the words above is false of these, and `never` is what tells the two apart.
+
+abbrev pub jump_words : (address : ℕ) → ℕ
+jump_words pc = cond (eqb pc 0) 0x14000002 (cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0xF9400001 0))
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub jump_plain : (address : ℕ) → Plain (jump_words address)
+  jump_plain a =
+      either Plain (eqb a 0) _ _ (omega, refl) (either Plain (eqb a 4) _ _ (omega, refl)
+        (either Plain (eqb a 8) _ _ (omega, refl) (omega, refl)))
+
+  pub jump_stops : (t : ℕ) → ¬ (t ≡ 0) → is_known (op_of (jump_words (idle t).pc)) ≡ false
+  jump_stops _ _ = refl
+
+  pub jump_checked : walk jump_words one_thread 2 spill_main idle first_seven wide any_step 2 0
+      (conf jump_words one_thread 2 spill_main idle first_seven wide 0) ≡ true
+  jump_checked = refl
+
+  pub jumps_past : bad jump_words spill_main idle first_seven wide 2 jump_plain jump_stops jump_checked wide_enough spill_clear 1 0
+  jumps_past =
+      (0, refl, (let low : 0 < 2 = omega in low),
+        λ next_. let goes : ◌≡◌ {A = ℕ} 8 4 = next_ in absurd (grind only goes))
+
+-- So `never` can't be had of these words.
+pub jump_never : Never jump_words spill_main idle first_seven wide 2 jump_plain jump_stops jump_checked wide_enough spill_clear → ⊥
+jump_never never =
+    none_here jump_words spill_main idle first_seven wide 2 jump_plain jump_stops jump_checked wide_enough spill_clear never
+      1 0 jumps_past
