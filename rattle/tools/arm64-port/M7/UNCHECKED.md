@@ -601,13 +601,17 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   is that each run goes through them. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has`
   for the guard's schedules, and the theorem doesn't use it to get `has`.
 - **The writer checks the linked image, but the theorem about threads doesn't use the answer yet.** `macho_image`
-  reads every word of the text, every definition, reference and static's pointer, and `write_guarded` is proved to answer yes only
-  where `IsChecked` holds (`macho/image/specs/Guarded.antt`): no direct branch, far form, reference or definition of a
-  function of the program enters a protected place (a stub of `pthread_create`, `mmap`, `munmap` or the mapping call,
-  or a `BL` to one with `DMB ISH` before it) but by the barred call, and each barred call that maps or unmaps memory
-  has `DMB ISH` after it. It says nothing of where `BR`, `BLR` and `RET` go. A verified build prints the answer as
-  "calls that order memory: checked" (or why not) after the covered line; an unverified build says nothing of it.
-  A program that names a foreign function isn't written by `macho_image`, so nothing is checked of it.
+  reads every word of the text, every definition, reference and static's pointer, and `write_guarded` is proved to answer
+  yes only where `IsChecked` holds (`macho/image/specs/Guarded.antt`). The stubs of libSystem's functions are one run of
+  36 bytes each, and each is the runtime's words. No direct branch, far form, reference or definition of a function of
+  the program enters a protected place (a byte of that run, a `BL` to `pthread_create`, `mmap`, `munmap` or the mapping
+  call with `DMB ISH` before it, or the `DMB ISH` before the `BL` to `pthread_create`) but by a `BL` to a stub's start,
+  barred for those four. Each barred call that maps or unmaps memory has `DMB ISH` after it, there is at most one call
+  of `pthread_create` with the `ADR` of `begin` before its barrier, and the far forms stay in the text. It says nothing
+  of where `BR`, `BLR` and `RET` go. A verified build prints the answer as "calls that order memory: checked" (or why
+  not) after the covered line; an unverified build says nothing of it. **A program with declared C functions isn't
+  covered by the check**: its adapters take the address of a stub, so its line says that. `mac_threads_follow` takes
+  `IsChecked` as a premise, which `cli`'s `image` gives, and doesn't use it yet.
 - A thread is followed to the step before its first call of libSystem that has no stand-in. The others go on. A failed
   call doesn't end that: the routine's two calls that read `errno`, `__error` and `OSAtomicAdd32`, have stand-ins
   (`silent_gave`), so a run goes on past it. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and

@@ -1,0 +1,141 @@
+-- **Where jumps may land in the image of a Mac program**: what the proofs about an image take of what it protects, and how
+-- it is carried to another image that protects the same places.
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Mapped use is_guarded
+from Arm64.Decode use Instr, br, richer
+from Arm64.Richer use call_register, return
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use StubLands
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_processor.specs.Chip use Transfers
+from Rattle.assembler.specs.Follows use CodeLands, HasCode, HasInsn, Lands, LandsAt, OwnLands
+from Rattle.assembler.specs.Instructions use
+    CallIndirect, FarCall, FarJump, FarJumpIf, Instruction, Relative, Call
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.link.specs.Link use definitions_of
+from Rattle.base.specs.Text use Text
+from Rattle.object.specs.Object use Definition
+use RattleBehavior.Behavior
+from Rattle.runtime.specs.Stubs use stubs_from
+from Rattle.runtime.specs.Written use foreign
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, address_of
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.x64_linking.specs.Lemmas.Functions use LandsAndAlone
+from Rattle.x64_linking.specs.Lemmas.Tables use image_in
+from Rattle.x64_linking.specs.Objects use Choices
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range, Range
+from RattleLemmas.Text use codes
+from RattleOwnership.References use RefValue
+from std.List use List, ◌++◌, ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- From a stub of a declared C function, a jump may reach libSystem's function.
+abbrev pub LibraryLands : Image → Mapped → (library : Name → ℕ) → Type 0
+LibraryLands image mapped library =
+    (names : List (RefValue Text)) (definitions : List Definition)
+    → definitions_of mapped.objects ≡ definitions ++ stubs_from 0 names
+    → (c : Text) → HasName names c
+    → StubLands image (address_of mapped (foreign c)) (library (95 ∷ c))
+
+pub record MacLands (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : Space)
+    (library : Name → ℕ) (rest : Symbol → ℕ) : Type 1 where
+  pub lands_and_alone : LandsAndAlone source choices mapped space
+  pub library_lands : LibraryLands (image_in choices mapped space) mapped library
+  -- The same places are protected wherever the inputs put the program: a stub is named by its symbol, and these are
+  -- where `rest` says, and libSystem's functions are where they are.
+  pub alike : (address : ℕ) → (image_in choices mapped space).protected address
+      ≡ is_guarded rest mapped.guarded_stubs mapped.guarded_places address
+  -- Where `main` returns to in the start's own code: `calls_main` enters `main` by `BR X0` and leaves it the address
+  -- of the word after that, the `AND X0, X0, #0xFF` that the start ends with.
+  pub start_returns : (at : ℕ) → HasInsn (image_in choices mapped space) at 0xD61F0000
+      → HasInsn (image_in choices mapped space) (at + 4) 0x12001C00
+      → Lands (image_in choices mapped space) (at + 4)
+
+-- ## The same places in another image
+
+pub byte_if : (test : Bool) (byte : Option ℕ) (n : ℕ) → cond test byte none ≡ some n → byte ≡ some n
+byte_if true _ _ had = had
+byte_if false _ _ never = cc only never
+
+pub lands_moved : (a b : Image) → a.protected ≡ b.protected → (address : ℕ)
+    → Lands a address → Lands b address
+lands_moved a b same address had = ap (λ (protected : ℕ → Bool). protected address) (sym same) ∙ had
+
+pub stubs_moved : (a b : Image) → a.protected ≡ b.protected → (stub destination : ℕ)
+    → StubLands a stub destination → StubLands b stub destination
+stubs_moved a b same stub destination had pc above below lands =
+    lands_moved a b same destination
+      (had pc above below (lands_moved b a (sym same) pc lands))
+
+pub lands_at_moved : (a b : Image) → a.protected ≡ b.protected → (i : Instruction) (next : ℕ)
+    → LandsAt a i next → LandsAt b i next
+lands_at_moved a b same (Relative FarJump offset) next had = lands_moved a b same _ had
+lands_at_moved a b same (Relative (FarJumpIf _) offset) next had = lands_moved a b same _ had
+lands_at_moved a b same (Relative FarCall offset) next had =
+    (lands_moved a b same _ had.0, lands_moved a b same _ had.1)
+lands_at_moved a b same (Relative Call _) next had = lands_moved a b same _ had
+lands_at_moved a b same (CallIndirect _) next had = lands_moved a b same _ had
+lands_at_moved _ _ _ _ _ _ = tt
+
+pub code_lands_moved : (a b : Image) → a.protected ≡ b.protected → b.code ≡ a.code
+    → ((address n : ℕ) → b.bytes address ≡ some n → a.bytes address ≡ some n)
+    → CodeLands a → CodeLands b
+code_lands_moved a b same codes keeps lands i at from to has is_ =
+    lands_at_moved a b same i to
+      (lands i at from to
+        (λ address n found.
+          let (had, inside) = has address n found in
+          (keeps address n had, ap (λ (code : Range). in_range code address) (sym codes) ∙ inside))
+        is_)
+
+-- `b` shows no byte, way in or code that `a` doesn't.
+pub own_lands_moved : (a b : Image) → a.protected ≡ b.protected → b.code ≡ a.code
+    → ((address n : ℕ) → b.bytes address ≡ some n → a.bytes address ≡ some n)
+    → ((routine : Routine) (address : ℕ) → b.entry routine ≡ some address → a.entry routine ≡ some address)
+    → (linked : Linked) → OwnLands a linked → OwnLands b linked
+own_lands_moved a b same codes keeps ways linked own = record {
+  code = code_lands_moved a b same codes keeps own.code;
+  thunks = λ id. lands_moved a b same _ (own.thunks id);
+  runtime = λ symbol. lands_moved a b same _ (own.runtime symbol);
+  entries = λ callee result way address is_.
+      lands_moved a b same _ (own.entries callee result way address (ways _ _ is_));
+  table = λ at from to end distance has first then.
+      lands_moved a b same _
+        (own.table at from to end distance
+          (λ address n found.
+            let (had, inside) = has address n found in
+            (keeps address n had, ap (λ (code : Range). in_range code address) (sym codes) ∙ inside))
+          first then);
+  slot = λ at from to end distance other has first then.
+      lands_moved a b same _
+        (own.slot at from to end distance other
+          (λ address n found.
+            let (had, inside) = has address n found in
+            (keeps address n had, ap (λ (code : Range). in_range code address) (sym codes) ∙ inside))
+          first then);
+  after_bl = λ at offset few word.
+      lands_moved a b same _ (own.after_bl at offset few (λ i small. keeps _ _ (word i small)));
+  after_blr = λ at r few word.
+      lands_moved a b same _ (own.after_blr at r few (λ i small. keeps _ _ (word i small)));
+  word_table = λ at r offset few not_stubs near first second.
+      lands_moved a b same _
+        (own.word_table at r offset few not_stubs near (λ i small. keeps _ _ (first i small))
+          (λ i small. keeps _ _ (second i small)));
+  word_slot = λ at first offset few near one two.
+      lands_moved a b same _
+        (own.word_slot at first offset few near (λ i small. keeps _ _ (one i small))
+          (λ i small. keeps _ _ (two i small)));
+}
+
+pub transfers_moved : (a b : Image) → a.protected ≡ b.protected → (i : Instr) (registers : Registers)
+    → Transfers a i registers → Transfers b i registers
+transfers_moved a b same (br _) registers had = λ from.
+    lands_moved a b same _ (had (lands_moved b a (sym same) _ from))
+transfers_moved a b same (richer (call_register _)) registers had = lands_moved a b same _ had
+transfers_moved a b same (richer (return _)) registers had = lands_moved a b same _ had
+transfers_moved _ _ _ _ _ _ = tt

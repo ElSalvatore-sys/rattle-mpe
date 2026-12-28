@@ -4,8 +4,11 @@
 //! the runtime's own way, `DMB ISH` and then `BL` to the stub. It reads every word of the text, code,
 //! data and padding alike, so it can only say too often that something is wrong.
 //!
-//! A protected place is a word of one of the four stubs (`mmap`, `munmap`, the mapping call and
-//! `pthread_create`, in this order), or a `BL` to one of them with `DMB ISH` before it.
+//! `stubs` has the places of the stubs of `mmap`, `munmap`, the mapping call and `pthread_create`, and then of the first
+//! and the last stub of all: the stubs of libSystem's functions are one run, 36 bytes each.
+//!
+//! A protected place is a byte of that run, or a word of one of the four stubs, or a `BL` to one of them with `DMB ISH` before it, or the `DMB ISH` before a
+//! `BL` to `pthread_create`'s. The word before that `DMB ISH` is the `ADR` that leaves `begin` in X2.
 
 ghost { from Rattle.macho_image.specs.Guarded use IsGuarded };
 ghost { from RattleLemmas.Results use IsOk };
@@ -13,6 +16,11 @@ ghost { use std.Bool as boolean };
 ghost { use Rattle.macho_image.specs.Guarded as spec };
 
 const DMB: u32 = 0xD503_3BBF;
+/// `ADR X2, .+84`: the spawn routine's address of `begin`.
+const ADR_BEGIN: u32 = 0x1000_02A2;
+/// From the `DMB ISH` before the call of `pthread_create` to `begin`: the `ADR` is 4 bytes before the one and 84 before
+/// the other.
+const TO_BEGIN: u64 = 80;
 /// The words of a stub, in bytes.
 pub const STUB_BYTES: u64 = 36;
 
@@ -114,20 +122,20 @@ fn in_stub(stub: u64, at: u64) -> bool
     at.wrapping_sub(stub) < STUB_BYTES
 }
 
-fn is_stub_start(stubs: &[u64; 4], at: u64) -> bool
+fn is_stub_start(stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.is_stub_start stubs.now at }
 {
     stubs[0] == at || stubs[1] == at || stubs[2] == at || stubs[3] == at
 }
 
-fn in_stubs(stubs: &[u64; 4], at: u64) -> bool
+fn in_stubs(stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.in_stubs stubs.now at }
 {
     in_stub(stubs[0], at) || in_stub(stubs[1], at) || in_stub(stubs[2], at) || in_stub(stubs[3], at)
 }
 
 /// Whether the word at `at` is `BL` to a stub, with `DMB ISH` before it.
-fn is_barred(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+fn is_barred(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.is_barred text.now stubs.now at }
 {
     if at < 4 {
@@ -137,15 +145,43 @@ fn is_barred(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     is_bl(w) && word(text, at - 4) == DMB && is_stub_start(stubs, at.wrapping_add(distance(w, WIDE)))
 }
 
-fn is_protected(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
-    ensures { result ≡ spec.is_protected text.now stubs.now at }
+/// Whether the word at `at` is a barred `BL` to `pthread_create`'s stub.
+fn is_create_call(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.is_create_call text.now stubs.now at }
 {
-    in_stubs(stubs, at) || is_barred(text, stubs, at)
+    is_barred(text, stubs, at) && at.wrapping_add(distance(word(text, at), WIDE)) == stubs[3]
 }
 
-/// A direct branch enters a protected place only as a barred `BL` to a stub's start, and as the stub's
-/// own `B` over its literal.
-fn branch_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+/// Whether the word at `at` is the `DMB ISH` before a `BL` to `pthread_create`'s stub.
+fn is_before_create(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.is_before_create text.now stubs.now at }
+{
+    is_create_call(text, stubs, at.wrapping_add(4))
+}
+
+/// Whether `at` is in the run of the stubs.
+fn in_run(stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.in_run stubs.now at }
+{
+    stubs[4] <= at && at < stubs[5].wrapping_add(STUB_BYTES)
+}
+
+/// Whether a stub of the run starts at `at`.
+pub fn is_slot(stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.is_slot stubs.now at }
+{
+    stubs[4] <= at && at <= stubs[5] && (at - stubs[4]) % STUB_BYTES == 0
+}
+
+fn is_protected(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.is_protected text.now stubs.now at }
+{
+    in_run(stubs, at) || in_stubs(stubs, at) || is_barred(text, stubs, at) || is_before_create(text, stubs, at)
+}
+
+/// A direct branch enters a protected place only as a barred `BL` to the start of one of the four stubs, as a `BL` to
+/// the start of another stub of the run, and as a stub's own `B` over its literal.
+fn branch_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.branch_ok text.now stubs.now at }
 {
     let Some(to) = target(word(text, at), at) else {
@@ -157,11 +193,14 @@ fn branch_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     if is_stub_start(stubs, to) && is_barred(text, stubs, at) {
         return true;
     }
-    at >= 12 && is_stub_start(stubs, at - 12) && to == at.wrapping_add(8)
+    if is_bl(word(text, at)) && is_slot(stubs, to) && !is_stub_start(stubs, to) {
+        return true;
+    }
+    at >= 12 && is_slot(stubs, at - 12) && to == at.wrapping_add(8)
 }
 
 /// A barred call of a function that maps or unmaps memory has `DMB ISH` after it too.
-fn after_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+fn after_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.after_ok text.now stubs.now at }
 {
     if !is_barred(text, stubs, at) {
@@ -173,8 +212,17 @@ fn after_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     !memory || word(text, at.wrapping_add(4)) == DMB
 }
 
+/// The word before the `DMB ISH` of a call of `pthread_create` is the `ADR` of `begin`. `begin` is 21 words further on
+/// in the same routine, so the word says where the new thread starts, which isn't a protected place.
+fn create_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.create_ok text.now stubs.now at }
+{
+    !is_before_create(text, stubs, at)
+        || (at >= 4 && word(text, at - 4) == ADR_BEGIN && !is_protected(text, stubs, at.wrapping_add(TO_BEGIN)))
+}
+
 /// Nothing returns into a protected place, and no entry of a table of branches is one.
-fn next_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+fn next_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.next_ok text.now stubs.now at }
 {
     let w = word(text, at);
@@ -191,9 +239,10 @@ fn next_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     true
 }
 
-/// The far forms of a jump and a call go where the number after them says, which isn't a protected place,
+/// The far forms of a jump and a call go where the number after them says, which is in the text and isn't a protected
+/// place,
 /// and the far call returns one word after that number, which isn't one either.
-fn far_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+fn far_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.far_ok text.now stubs.now at }
 {
     let w = word(text, at);
@@ -203,7 +252,8 @@ fn far_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
         && word(text, at.wrapping_add(12)) == 0xD61F_0200
     {
         let far = signed(word(text, at.wrapping_add(16)));
-        return !is_protected(text, stubs, at.wrapping_add(20).wrapping_add(far));
+        let to = at.wrapping_add(20).wrapping_add(far);
+        return !is_protected(text, stubs, to) && to < text.len() as u64;
     }
     if w == 0x1000_00D0
         && word(text, at.wrapping_add(4)) == 0x9800_0091
@@ -212,7 +262,9 @@ fn far_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
         && word(text, at.wrapping_add(16)) == 0xD63F_0220
     {
         let far = signed(word(text, at.wrapping_add(20)));
-        return !is_protected(text, stubs, at.wrapping_add(24).wrapping_add(far))
+        let to = at.wrapping_add(24).wrapping_add(far);
+        return !is_protected(text, stubs, to)
+            && to < text.len() as u64
             && !is_protected(text, stubs, at.wrapping_add(24));
     }
     true
@@ -240,6 +292,26 @@ fn stub_ok(text: &[u8], stub: u64) -> bool
         && word(text, stub.wrapping_add(32)) == 0xD61F_0200
 }
 
+/// Whether every 36 bytes of the run are a stub.
+fn slots_ok(text: &[u8], stubs: &[u64; 6]) -> bool
+    ensures { result ≡ true → (at : ℕ) → spec.is_slot stubs.now at ≡ true → spec.stub_ok text.now at ≡ true }
+{
+    let len = text.len() as u64;
+    let first = stubs[4];
+    let last = stubs[5];
+    if first > last || (last - first) % STUB_BYTES != 0 || len < STUB_BYTES || last > len - STUB_BYTES {
+        return false;
+    }
+    let mut at = first;
+    while at <= last {
+        if !stub_ok(text, at) {
+            return false;
+        }
+        at += STUB_BYTES;
+    }
+    true
+}
+
 /// What the check refuses.
 pub enum Refused {
     /// The word at this offset of the text.
@@ -248,9 +320,9 @@ pub enum Refused {
     Stub(u8),
 }
 
-/// Whether the text enters the four stubs as the runtime does. `stubs` are their offsets in the text, in
-/// the order `mmap`, `munmap`, the mapping call, `pthread_create`.
-pub fn check(text: &[u8], stubs: &[u64; 4]) -> Result<(), Refused>
+/// Whether the text enters the stubs as the runtime does. `stubs` are offsets in the text: of the stubs of `mmap`,
+/// `munmap`, the mapping call, `pthread_create`, the first of the run and the last of the run.
+pub fn check(text: &[u8], stubs: &[u64; 6]) -> Result<(), Refused>
     ensures { IsOk result → IsGuarded text.now stubs.now }
 {
     if !stub_ok(text, stubs[0]) {
@@ -265,15 +337,27 @@ pub fn check(text: &[u8], stubs: &[u64; 4]) -> Result<(), Refused>
     if !stub_ok(text, stubs[3]) {
         return Err(Refused::Stub(3));
     }
+    if !slots_ok(text, stubs) {
+        return Err(Refused::Stub(4));
+    }
     let len = text.len() as u64;
     let mut at = 0;
+    // The one call of `pthread_create` seen so far: the runtime has one, and two are refused.
+    let mut create = None;
     while len >= 4 && at <= len - 4 {
         if !(branch_ok(text, stubs, at)
             && after_ok(text, stubs, at)
             && next_ok(text, stubs, at)
-            && far_ok(text, stubs, at))
+            && far_ok(text, stubs, at)
+            && create_ok(text, stubs, at))
         {
             return Err(Refused::At(at));
+        }
+        if is_create_call(text, stubs, at) {
+            if create.is_some() {
+                return Err(Refused::At(at));
+            }
+            create = Some(at);
         }
         at += 4;
     }
@@ -282,7 +366,7 @@ pub fn check(text: &[u8], stubs: &[u64; 4]) -> Result<(), Refused>
 
 /// Whether `start`, the offset in the text where a definition other than the four stubs begins, is free
 /// to be jumped to.
-pub fn start_ok(text: &[u8], stubs: &[u64; 4], start: u64) -> bool
+pub fn start_ok(text: &[u8], stubs: &[u64; 6], start: u64) -> bool
     ensures { result ≡ boolean.not (spec.is_protected text.now stubs.now start) }
 {
     !is_protected(text, stubs, start)

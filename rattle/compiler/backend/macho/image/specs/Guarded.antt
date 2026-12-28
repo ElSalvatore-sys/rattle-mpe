@@ -1,25 +1,37 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- What `guard`'s check of a text says. The text is the bytes of the linked text section, and a place is an offset in it.
--- `stubs` are the places of the stubs of `mmap`, `munmap`, the mapping call and `pthread_create`, in this order.
+-- `stubs` are the places of the stubs of `mmap`, `munmap`, the mapping call and `pthread_create`, in this order, and
+-- then of the first and the last stub of all. The stubs of libSystem's functions are one run of 36 bytes each.
 --
--- A protected place is a word of one of the four stubs, or a barred call: `BL` to one of them with `DMB ISH` before it.
+-- A protected place is a byte of the run, a word of one of the four stubs, a barred call (`BL` to one of them with `DMB ISH` before it), or
+-- the `DMB ISH` before a barred call of `pthread_create`.
 -- At EVERY aligned word of the text, code, data and padding alike:
 --
 -- 1. a direct branch (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`) goes to no protected place, but a barred
---    call to the start of a stub, and a stub's own `B` over its literal (`branch_ok`);
+--    call to the start of one of the four stubs, a `BL` to the start of another stub of the run, and a stub's own `B`
+--    over its literal (`branch_ok`);
 -- 2. a barred call of one of the first three has `DMB ISH` after it too (`after_ok`);
 -- 3. no protected place follows a `BL` or a `BLR`, and no entry of a table of branches is one (`next_ok`);
--- 4. the far forms of a jump and a call go to no protected place, and the far call returns to none (`far_ok`);
--- 5. each stub is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`).
+-- 4. the far forms of a jump and a call go to a place in the text that isn't protected, and the far call returns to no
+--    protected place (`far_ok`);
+-- 5. each of the four stubs, and each 36 bytes of the run, is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`);
+-- 6. the word before the `DMB ISH` of a call of `pthread_create` is `ADR X2, .+84` (`create_ok`). In the runtime's spawn
+--    routine `begin` is 84 bytes on: both are words of one definition, so the word says where `begin` is. That place,
+--    where the new thread starts, isn't protected (`unshut_entry`).
+--
+-- And of the whole text: at most one word is a barred call of `pthread_create` (`one_create`).
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
 from native.Bool use eqb, leb, ltb
+from Rattle.base.specs.Item use child_id, item_id
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Internal.Layout use address_in
 from Rattle.link.specs.Internal.Sections use size_in, start_of
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.object.specs.Contents use pointers_of, relocations_of
+from RattleLemmas.Text use codes
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.types use Branch26, Function, contents-Pointer as Pointer, relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.link.types use Text
@@ -106,8 +118,33 @@ is_barred text stubs at =
     leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB
       && is_stub_start stubs (plus at (distance_of (word_of text at) 67108864))
 
+-- A barred `BL` to `pthread_create`'s stub.
+abbrev pub is_create_call : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_create_call text stubs at =
+    is_barred text stubs at && eqb (plus at (distance_of (word_of text at) 67108864)) (get_or stubs 3 0)
+
+-- The `DMB ISH` before one.
+abbrev pub is_before_create : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_before_create text stubs at = is_create_call text stubs (plus at 4)
+
+abbrev pub in_run : (stubs : List ℕ) → (at : ℕ) → Bool
+in_run stubs at = leb (get_or stubs 4 0) at && ltb at (plus (get_or stubs 5 0) 36)
+
+abbrev pub is_slot : (stubs : List ℕ) → (at : ℕ) → Bool
+is_slot stubs at =
+    leb (get_or stubs 4 0) at && leb at (get_or stubs 5 0) && eqb ((at - get_or stubs 4 0) % 36) 0
+
 abbrev pub is_protected : (text stubs : List ℕ) → (at : ℕ) → Bool
-is_protected text stubs at = in_stubs stubs at || is_barred text stubs at
+is_protected text stubs at = in_run stubs at || in_stubs stubs at || is_barred text stubs at || is_before_create text stubs at
+
+-- `ADR X2, .+84`.
+abbrev pub ADR_BEGIN : ℕ
+ADR_BEGIN = 0x100002A2
+
+abbrev pub create_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+create_ok text stubs at =
+    not (is_before_create text stubs at)
+      || (leb 4 at && eqb (word_of text (at - 4)) ADR_BEGIN && not (is_protected text stubs (plus at 80)))
 
 -- ## What each word is asked
 
@@ -116,7 +153,8 @@ branch_ok text stubs at =
     let to = target_of (word_of text at) at in
     not (goes (word_of text at)) || not (is_protected text stubs to)
       || (is_stub_start stubs to && is_barred text stubs at)
-      || (leb 12 at && is_stub_start stubs (at - 12) && eqb to (plus at 8))
+      || (is_bl (word_of text at) && is_slot stubs to && not (is_stub_start stubs to))
+      || (leb 12 at && is_slot stubs (at - 12) && eqb to (plus at 8))
 
 abbrev pub after_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 after_ok text stubs at =
@@ -149,11 +187,11 @@ is_far_call text at =
 
 abbrev pub far_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 far_ok text stubs at =
-    not (is_far_jump text at
-          && is_protected text stubs (plus (plus at 20) (signed (word_of text (plus at 16)))))
+    let jumps = plus (plus at 20) (signed (word_of text (plus at 16))) in
+    let calls = plus (plus at 24) (signed (word_of text (plus at 20))) in
+    not (is_far_jump text at && (is_protected text stubs jumps || not (ltb jumps (length text))))
       && not (is_far_call text at
-          && (is_protected text stubs (plus (plus at 24) (signed (word_of text (plus at 20))))
-            || is_protected text stubs (plus at 24)))
+          && (is_protected text stubs calls || not (ltb calls (length text)) || is_protected text stubs (plus at 24)))
 
 abbrev pub falls_nowhere : ℕ → Bool
 falls_nowhere w = is_br w || is_ret w || is_brk w || is_b w || eqb w 0xCCCCCCCC
@@ -170,11 +208,18 @@ stub_ok text stub =
 abbrev pub word_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 word_ok text stubs at =
     branch_ok text stubs at && after_ok text stubs at && next_ok text stubs at && far_ok text stubs at
+      && create_ok text stubs at
 
 -- What `check` says where it says yes.
 pub record IsGuarded (text stubs : List ℕ) : Type 0 where
   pub stubs_are : (index : ℕ) → index < 4 → stub_ok text (get_or stubs index 0) ≡ true
+  pub slots_are : (at : ℕ) → is_slot stubs at ≡ true → stub_ok text at ≡ true
   pub words_are : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → word_ok text stubs at ≡ true
+  -- `begin`, 80 bytes after the barrier before the call of `pthread_create`, isn't a protected place.
+  pub unshut_entry : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → is_before_create text stubs at ≡ true
+      → is_protected text stubs (plus at 80) ≡ false
+  pub one_create : (a b : ℕ) → a % 4 ≡ 0 → a + 4 ≤ length text → is_create_call text stubs a ≡ true
+      → b % 4 ≡ 0 → b + 4 ≤ length text → is_create_call text stubs b ≡ true → a ≡ b
 
 -- ## The linked program
 --
@@ -220,13 +265,25 @@ pointer_ok text stubs layout p = not (is_protected text stubs (plus (place_of la
 -- A definition that isn't one of the four stubs begins at no protected place.
 abbrev pub definition_ok : (text stubs : List ℕ) → (layout : Layout) → (calls : List Symbol) → Definition → Bool
 definition_ok text stubs layout calls definition =
-    (is_call calls (symbol_of definition)
+    (is_call calls (symbol_of definition) || is_slot stubs (place_of layout (symbol_of definition))
       || not (is_protected text stubs (place_of layout (symbol_of definition))))
     && all (reference_ok text stubs layout) (relocations_of definition.contents)
     && all (pointer_ok text stubs layout) (pointers_of definition.contents)
 
 abbrev pub object_ok : (text stubs : List ℕ) → (layout : Layout) → (calls : List Symbol) → Object → Bool
 object_ok text stubs layout calls object = all (definition_ok text stubs layout calls) object.definitions
+
+-- The symbols whose places `check` takes, of a link that has a stub for each of `names`, in their order: the calls of
+-- libSystem that order memory (`mmap`, `munmap`, the mapping call and `pthread_create`), and then the first and the last
+-- of all the functions.
+abbrev pub foreign_function : (name : List ℕ) → Symbol
+foreign_function name = Function (child_id (item_id [ codes "extern" ]) name)
+
+abbrev pub checked_calls : (names : List (List ℕ)) → List Symbol
+checked_calls names = [
+    foreign_function (codes "mmap"), foreign_function (codes "munmap"),
+    foreign_function (codes "_kernelrpc_mach_vm_map_trap"), foreign_function (codes "pthread_create"),
+    foreign_function (get_or names 0 []), foreign_function (get_or names (length names - 1) []) ]
 
 pub record IsChecked (objects : List Object) (layout : Layout) (file : Bytes) (calls : List Symbol) : Type 0 where
   pub guarded : IsGuarded (text_of layout file) (stubs_of layout calls)
