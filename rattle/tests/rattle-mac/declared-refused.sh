@@ -64,9 +64,29 @@ refused() {
 }
 
 refused o3 'has no -O3 yet' -O3
+
+# rattle-prove has no option for another object or entry, so the compiler's own verdict is run again with each, as
+# rattle-prove ran it.
+line=
+if "$prove" "${options[@]}" --verbose --target aarch64-macos --axiom main --output "$out/other" "main=$out/o3.rt,std" > "$out/other.log" 2>&1; then
+  line=$(sed -n 's/^rattle-prove:   \(\/.* verdict .*--executable.*\)$/\1/p' "$out/other.log" | tail -1)
+fi
+read -ra verdict <<< "$line"
 : > "$out/empty.o"
-refused other-object 'with no other object or entry' --native-object "$out/empty.o"
-refused other-entry 'with no other object or entry' --entry main
+# again NAME OPTION...
+again() {
+  local name=$1
+  shift
+  if [ -n "$line" ] && ! "${verdict[@]}" "$@" > "$out/$name.log" 2>&1 &&
+    grep -qF 'with no other object or entry' "$out/$name.log" && ! grep -qF 'covered by the theorem: yes' "$out/$name.log"; then
+    echo "ok $name"
+  else
+    echo "FAILED $name: see $out/$name.log and $out/other.log"
+    failed=1
+  fi
+}
+again other-object --native-object "$out/empty.o"
+again other-entry --entry main
 
 # Built and run, but not covered: the theorem is for one thread.
 printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getgid() -> u32;\n}\n\nfn main() {\n    let t = std::thread::spawn(|| getgid());\n    let _ = t.join();\n    println!("{}", getgid());\n}\n' > "$out/thread.rt"
@@ -117,5 +137,5 @@ else
   failed=1
 fi
 # The adapters in these executables, word for word against what the theorem says.
-bash "$here/declared-words.sh" "$out/words" "$rattle" || failed=1
+bash "$here/declared-words.sh" "$out" "$rattle" || failed=1
 exit $failed

@@ -607,15 +607,24 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer depends on the bits of its arguments alone, it
       reads and writes no memory, sets no `errno`, doesn't call back, and comes back. And that the contract which the program's
       `--axiom` names holds of it. `getpid`'s answer is such a function; the time and `rand` aren't.
-    - *What the build does:* a verdict with axioms for macOS. **It can't write the program yet**, so no executable is covered,
-      and the build's line says "no".
+    - *What the build does:* a verdict with axioms for macOS, then the program with an adapter for each declared function, by
+      the baseline and `macho_image`. The line says "macOS calls covered by the theorem: yes (mac_declared_program_follows)",
+      names the declared functions whose assumptions it rests on, and says the check of the calls that order memory.
+      The theorem's premises about the build come from contracts: the adapters and the objects (`mac_declared_objects`),
+      each declared name in the table that `dyld` fills (`is_stubbed`), none of them a name of the runtime's (`is_new`), no
+      pointer to a declared function (`check_only_called`). A program that starts a thread, or with another
+      `--table-space`, gets "no".
     - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature,
-      `usize` and `isize` included; a pointer to a C function (by the verdict); a name that libSystem lacks (at the link,
-      which no such build reaches yet).
+      `usize` and `isize` included; a pointer to a C function (by the verdict); a name that libSystem lacks (at the link);
+      `-O3`; `--native-object` and `--entry`.
+    - *Run on this Mac* ([`declared-refused.sh`](../tests/rattle-mac/declared-refused.sh)): `getgid` answers as `id -g`;
+      signatures of eight integers and of `bool`s; eight different arguments in order, to a C function of the test's own that
+      `dyld` puts in the place of libSystem's `getegid` (the build links libSystem alone). The adapters' words in those files
+      are the ones that the theorem says ([`declared-words.sh`](../tests/rattle-mac/declared-words.sh)).
     - *The original's verdict with axioms on Linux*, which this work changed: its `assuming` test and that test's variants passed at
       commit `fbf7ffae3` ([`assuming-x86`](../../.github/workflows/assuming-x86.yml),
       [run 52202629819](https://github.com/punnerud/rattle-mpe/actions/runs/52202629819)). What came after that commit (the driver
-      that writes the program, `1d1d546d0` and on) isn't in that run.
+      that writes the program, and what was merged with it) isn't in that run.
     - *Not run:* the prover's theorem (`prover_test`) isn't in the usual run; its contracts are checked.
     Moved here from M7.5:
     - [ ] **Programs that link in C.** `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract. Such a
