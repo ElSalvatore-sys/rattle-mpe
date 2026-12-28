@@ -24,6 +24,7 @@ from Rattle.arm64_order.specs.Lemmas.Fenced use Begins, IsCalled
 from Rattle.arm64_order.specs.Lemmas.NeverPast use ArrivesBadly, CreatesBadly, every_step_is_good, given_step_is_good
 from Rattle.arm64_order.specs.Lemmas.OfRun use got
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, is_fenced_at, is_memory_call, spawns_at
+from Rattle.arm64_order.specs.Lemmas.NeverPast use IsCreateSite
 from Rattle.arm64_order.specs.Lemmas.Routine use x2_is_entry
 from Rattle.arm64_order.specs.Lemmas.Strayed use Strays
 from Rattle.arm64_order.specs.Lemmas.Turned use WordsRun
@@ -264,31 +265,27 @@ low_pc (richer it) s = low_richer it s
 pub record IsImageChecked (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
     (comes : (origin address : ℕ) → Bool) (holds : (address : ℕ) → Bool) (bl dmb adr entry main : ℕ) : Type 0 where
   -- ### The create
+  --
+  -- Asked only where a place has its word, so a program without threads fills the record.
   pub create_shut : (place : ℕ) → word_at place ≡ to_create → protected place ≡ true
   pub create_only : (origin place : ℕ) → word_at place ≡ to_create → comes origin place ≡ true → origin ≡ bl
-  pub shut_bl : protected bl ≡ true
-  pub only_bl : (origin : ℕ) → comes origin bl ≡ true → origin ≡ dmb
-  pub shut_dmb : protected dmb ≡ true
-  pub only_dmb : (origin : ℕ) → comes origin dmb ≡ true → origin ≡ adr
-  pub is_adr : word_at adr ≡ 0x100002A2
-  pub is_dmb : word_at dmb ≡ 0xD5033BBF
-  pub is_entry : (adr + 84) % 2 ^ 64 ≡ entry
+  pub created : (place : ℕ) → word_at place ≡ to_create → IsCreateSite word_at protected comes bl dmb adr entry
   pub unshut_entry : protected entry ≡ false
   pub low_entry : entry < 2 ^ 64
   -- ### The program's own `main`, where the first thread starts
   pub unshut_main : protected main ≡ false
   pub low_main : main < 2 ^ 64
-  -- The word at `bl` is a `BL`.
-  pub bl_small : word_at bl < 2 ^ 32
-  pub dmb_in_front : dmb + 4 ≡ bl
-  -- ### The calls that map and unmap, and every word that has a barrier in front or behind
+  -- ### The calls that map and unmap
   --
-  -- The first place of such a call is protected, only the `BL` of a barred call comes to it, and only its `DMB ISH` to
-  -- that `BL`.
-  pub begins_barred : (place : ℕ) → Begins (word_at place) ⊎ (word_at place ≡ to_map)
-      → (at : ℕ) × IsCalled word_at at × (protected place ≡ true)
-          × ((origin : ℕ) → comes origin place ≡ true → origin ≡ at + 4) × (protected (at + 4) ≡ true)
-          × ((origin : ℕ) → comes origin (at + 4) ≡ true → origin ≡ at)
+  -- The first place of such a call is protected. Whoever comes to it is the `BL` of some barred call, which only that
+  -- call's `DMB ISH` comes to. Which call it is depends on where one comes from: a runtime maps at several places.
+  pub begins_shut : (place : ℕ) → Begins (word_at place) ⊎ (word_at place ≡ to_map) → protected place ≡ true
+  pub begins_barred : (origin place : ℕ) → Begins (word_at place) ⊎ (word_at place ≡ to_map)
+      → comes origin place ≡ true
+      → (at : ℕ) × IsCalled word_at at × (origin ≡ at + 4) × (protected (at + 4) ≡ true)
+          × ((other : ℕ) → comes other (at + 4) ≡ true → other ≡ at)
+          -- What the call returns to has no `CASAL` without its barrier, and the barriers are words of the image.
+          × ((is_fenced_at word_at (at + 12) ≡ true) × (at % 4 ≡ 0))
   pub second_words : (place : ℕ) → Begins (word_at place) → word_at (place + 2 ^ 64) ≡ suc (word_at place)
   pub map_words : (place : ℕ) → word_at place ≡ to_map
       → (word_at (place + 2 ^ 64) ≡ to_map_zeros) × (word_at (place + 2 ^ 64 + 2 ^ 64) ≡ to_map_start)
@@ -301,17 +298,11 @@ pub record IsImageChecked (word_at : (address : ℕ) → ℕ) (protected : (addr
       ⊎ ((word_at pc ≡ to_map)
       ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × (word_at first ≡ to_map) × (word_at pc ≡ to_map_zeros))
       ⊎ ((first : ℕ) × (pc ≡ first + 2 ^ 64 + 2 ^ 64) × (word_at first ≡ to_map) × (word_at pc ≡ to_map_start)))))))
-  -- ### `DMB ISHLD` behind every `CASAL`, where control is known to come without it
-  pub fenced_entry : is_fenced_at word_at entry ≡ true
-  pub fenced_after : (at : ℕ) → IsCalled word_at at → is_fenced_at word_at (at + 12) ≡ true
-  pub bl_plain : is_for_call (word_at bl) ≡ false
-  pub bl_offset : ℕ
-  pub bl_is : decode (word_at bl) ≡ some (richer (Richer.call bl_offset))
   -- ### Arrivals
   --
   -- A word that isn't an indirect jump goes to a protected place only from where one may come there: direct branches, and
   -- what goes on to the next word.
-  pub direct : (s : Registers) → (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+  pub direct : (s : Registers) → (i : Instr) → s.pc % 4 ≡ 0 → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
       → is_indirect i ≡ false → protected (next_pc i s) ≡ true → comes s.pc (next_pc i s) ≡ true
   -- ### X30 at the stubs and the entries
   --
@@ -320,12 +311,12 @@ pub record IsImageChecked (word_at : (address : ℕ) → ℕ) (protected : (addr
   pub held_shut : (address : ℕ) → holds address ≡ true → address < 2 ^ 64 → protected address ≡ true
   pub high_open : (address : ℕ) → 2 ^ 64 ≤ address → protected address ≡ false
   -- One comes to such a place by a `BL`, or from such a place by a word that leaves X30.
-  pub held_from : (origin address : ℕ) → holds address ≡ true → address < 2 ^ 64 → comes origin address ≡ true
+  pub held_from : (origin address : ℕ) → origin % 4 ≡ 0 → holds address ≡ true → address < 2 ^ 64 → comes origin address ≡ true
       → is_for_call (word_at origin) ≡ false → (i : Instr) → decode (word_at origin) ≡ some i
       → ((offset : ℕ) × (i ≡ richer (Richer.call offset)))
           ⊎ ((holds origin ≡ true) × ((now : Machine) → (execute i now).registers.x 30 ≡ now.registers.x 30))
   -- No protected place follows a `BL`.
-  pub after_call : (origin offset : ℕ) → is_for_call (word_at origin) ≡ false
+  pub after_call : (origin offset : ℕ) → origin % 4 ≡ 0 → is_for_call (word_at origin) ≡ false
       → decode (word_at origin) ≡ some (richer (Richer.call offset)) → protected ((origin + 4) % 2 ^ 64) ≡ false
 
 mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (comes : (origin address : ℕ) → Bool)
@@ -334,6 +325,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
     (first : (address : ℕ) → ℕ) (limit : ℕ)
     -- The first thread starts at `main`.
     (start_main : (start 0).pc ≡ main)
+    -- A word for no call that a thread runs is read at a multiple of 4: the chip reads no other.
+    (ordinary_aligned : (w : WordsRun word_at start first limit) → (t x : ℕ) → w.its_run.ran t x
+        → is_for_call (word_at (w.its_run.before t x).pc) ≡ false → (w.its_run.before t x).pc % 4 ≡ 0)
     -- **Of an indirect jump**, at a step before which no step of the thread is bad: the process says that it lands, or it is
     -- the stub's `BR` to its entry.
     (indirect : (w : WordsRun word_at start first limit) → (t x : ℕ) → w.its_run.ran t x
@@ -356,11 +350,12 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
   abbrev Bad : (s s' : Registers) → Type 0
   Bad = Strays word_at protected comes (λ a. is_fenced_at word_at a)
 
-  bl_keeps : (s : Registers) → (bytes : ℕ → ℕ) → s.pc ≡ bl → ((arm64 word_at).next s bytes).x 2 ≡ s.x 2
+  bl_keeps : IsCreateSite word_at protected comes bl dmb adr entry
+      → (s : Registers) → (bytes : ℕ → ℕ) → s.pc ≡ bl → ((arm64 word_at).next s bytes).x 2 ≡ s.x 2
   unfolding Rattle.arm64_order.specs.Lemmas.OnArm64.arm64
-  bl_keeps s bytes is =
-      let op : op_of (word_at s.pc) ≡ some (chip (richer (Richer.call image.bl_offset))) =
-        ap (λ a. op_of (word_at a)) is ∙ plain_op (word_at bl) _ image.bl_plain image.bl_is in
+  bl_keeps site s bytes is =
+      let op : op_of (word_at s.pc) ≡ some (chip (richer (Richer.call site.bl_offset))) =
+        ap (λ a. op_of (word_at a)) is ∙ plain_op (word_at bl) _ site.bl_plain site.bl_is in
       subst⁻¹ (λ o. (after o s bytes).registers.x 2 ≡ s.x 2) op refl
 
   -- ### One thread, which starts at an address that isn't protected
@@ -446,7 +441,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
             let low : (at (suc x)).pc < 2 ^ 64 = subst⁻¹ (λ a. a < 2 ^ 64) there (low_pc i (at x)) in
             let shut = image.held_shut (at (suc x)).pc held low in
             let came = came_from x (good x omega) shut in
-            elim (image.held_from (at x).pc (at (suc x)).pc held low came isnt i step.1) [
+            elim (image.held_from (at x).pc (at (suc x)).pc (ordinary_aligned w t x ran_x isnt) held low came isnt i step.1) [
               | inl call ↦
                   let k = call.0 in
                   let is_call : decode (word_at (at x).pc) ≡ some (richer (Richer.call k)) = step.1 ∙ ap some call.1 in
@@ -454,7 +449,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
                     ap (λ (r : Registers). r.x 30) is_next
                     ∙ ap (λ j. (execute j (record { registers = at x; bytes = gets x })).registers.x 30) call.1 in
                   let small : (((at x).pc + 4) % 2 ^ 64) % 2 ^ 64 ≡ ((at x).pc + 4) % 2 ^ 64 = omega in
-                  ap (λ v. protected (v % 2 ^ 64)) link ∙ ap protected small ∙ image.after_call (at x).pc k isnt is_call
+                  ap (λ v. protected (v % 2 ^ 64)) link ∙ ap protected small ∙ image.after_call (at x).pc k (ordinary_aligned w t x ran_x isnt) isnt is_call
               | inr leaves ↦
                   ap (λ v. protected (v % 2 ^ 64))
                     (ap (λ (r : Registers). r.x 30) is_next ∙ leaves.1 (record { registers = at x; bytes = gets x }))
@@ -493,21 +488,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
             way : (i : Instr) → decode (word_at (at x).pc) ≡ some i → protected (next_pc i (at x)) ≡ true
                 → (j : Bool) → is_indirect i ≡ j → comes (at x).pc (next_pc i (at x)) ≡ true
             way i means shut'' true jumps = indirect w t x ran good isnt i means jumps shut''
-            way i means shut'' false goes = image.direct (at x) i isnt means goes shut''
+            way i means shut'' false goes = image.direct (at x) i (ordinary_aligned w t x ran isnt) isnt means goes shut''
 
-    abbrev not_bl : ¬ ((at 0).pc ≡ bl)
-    not_bl is =
-        false≢true (sym open_at ∙ ap protected (sym (ap (λ (r : Registers). r.pc) begins) ∙ is) ∙ image.shut_bl)
-
-    abbrev not_dmb : ¬ ((at 0).pc ≡ dmb)
-    not_dmb is =
-        false≢true (sym open_at ∙ ap protected (sym (ap (λ (r : Registers). r.pc) begins) ∙ is) ∙ image.shut_dmb)
+    abbrev starts_shut_out : protected (at 0).pc ≡ false
+    starts_shut_out = ap (λ (r : Registers). protected r.pc) begins ∙ open_at
 
     pub no_bad_step : (x : ℕ) → w.its_run.ran t x → Bad (at x) (at (suc x)) → ⊥
     no_bad_step x ran =
-        every_step_is_good word_at protected comes (λ a. is_fenced_at word_at a) bl dmb adr entry image.create_shut image.create_only
-          image.shut_bl image.only_bl image.shut_dmb image.only_dmb image.is_adr image.is_dmb image.is_entry
-          image.unshut_entry image.low_entry bl_keeps at gets x (λ y low. goes_on y (earlier x y ran low)) not_bl not_dmb
+        every_step_is_good word_at protected comes (λ a. is_fenced_at word_at a) bl dmb adr entry image.create_shut
+          image.create_only image.created image.unshut_entry image.low_entry bl_keeps at gets x
+          (λ y low. goes_on y (earlier x y ran low)) starts_shut_out
           (λ y low before. arrives_well y (earlier x y ran low) before) x omega
 
     -- What this thread's creates get in X2 is `begin`.
@@ -530,11 +520,15 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
             let ran_before : w.its_run.ran t n = earlier (suc n) n ran_n omega in
             let good : Bad (at n) (at (suc n)) → ⊥ = no_bad_step n ran_before in
             let came = came_from n good (image.create_shut (at (suc n)).pc create) in
-            let from_bl : (at n).pc ≡ bl = image.create_only (at n).pc (at (suc n)).pc create came in
-            let is_it = x2_is_entry word_at protected comes (λ a. is_fenced_at word_at a) (at (suc n)).pc bl dmb adr entry image.shut_bl
-                  image.only_bl image.shut_dmb image.only_dmb image.is_adr image.is_dmb image.is_entry bl_keeps at gets n
-                  (λ y low. goes_on y (earlier n y ran_before low))
-                  (λ y low. no_bad_step y (earlier n y ran_before omega)) not_bl not_dmb from_bl in
+            let from_bl : (at n).pc ≡ bl =
+              image.create_only (at n).pc (at (suc n)).pc create came in
+            let site = image.created (at (suc n)).pc create in
+            let is_it = x2_is_entry word_at protected comes (λ a. is_fenced_at word_at a) (at (suc n)).pc bl dmb adr entry
+                  site.shut_bl site.only_bl site.shut_dmb site.only_dmb site.is_adr site.is_dmb site.is_entry (bl_keeps site)
+                  at gets n (λ y low. goes_on y (earlier n y ran_before low))
+                  (λ y low. no_bad_step y (earlier n y ran_before omega))
+                  (λ same. false≢true (sym starts_shut_out ∙ ap protected same ∙ site.shut_bl))
+                  (λ same. false≢true (sym starts_shut_out ∙ ap protected same ∙ site.shut_dmb)) from_bl in
             ap (λ i. (at i).x 2) (sym same) ∙ is_it
 
   -- ### Every thread starts at an address that isn't protected
@@ -593,11 +587,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
           ⊎ (CreatesBadly word_at protected comes (λ a. is_fenced_at word_at a) s' × (w.its_run.before t (suc m) ≡ s')) → ⊥
   never_of_arrivals w t m ran s s' from to wrong =
       let clear = opens w t (ran 0 omega) in
-      given_step_is_good word_at protected comes (λ a. is_fenced_at word_at a) bl dmb adr entry image.create_shut image.create_only
-        image.shut_bl image.only_bl image.shut_dmb image.only_dmb image.is_adr image.is_dmb image.is_entry
-        image.unshut_entry image.low_entry bl_keeps (w.its_run.before t)
+      given_step_is_good word_at protected comes (λ a. is_fenced_at word_at a) bl dmb adr entry image.create_shut
+        image.create_only image.created image.unshut_entry image.low_entry bl_keeps (w.its_run.before t)
         (got (arm64 word_at) start w.its_parts w.its_graph w.its_run t) m
         (λ x under. goes_on w t clear.0 clear.1 x (ran x (omega only (under))))
-        (not_bl w t clear.0 clear.1) (not_dmb w t clear.0 clear.1)
+        (starts_shut_out w t clear.0 clear.1)
         (λ x under before bad. arrives_well w t clear.0 clear.1 x (ran x (omega only (under))) before bad)
         s s' from to wrong

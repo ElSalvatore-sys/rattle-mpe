@@ -22,6 +22,7 @@ from Rattle.arm64_order.specs.Lemmas.Landed use Late, above, own
 from Rattle.arm64_order.specs.Lemmas.NeverRun use IsImageChecked, call_goes, plain_op
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Kept, Run, got, in_all, does_here
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, is_casal, is_fenced_at, is_memory_call, isn't_exchange, spawns_at
+from Rattle.arm64_order.specs.Lemmas.NeverPast use IsCreateSite
 from Rattle.arm64_order.specs.Lemmas.Routine use x2_is_entry
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
 from Rattle.arm64_order.specs.Lemmas.Strayed use Strays
@@ -50,6 +51,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
         → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t))
     -- The first thread starts at an address that isn't protected, and at no `CASAL` without its barrier.
     (start_main : (start 0).pc ≡ main)
+    -- And the first thread starts at no `CASAL` without its barrier.
     (main_fenced : is_fenced_at word_at (start 0).pc ≡ true) where
   abbrev Bad : (s s' : Registers) → Type 0
   Bad = Strays word_at protected comes (λ a. is_fenced_at word_at a)
@@ -106,11 +108,12 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
   not_started t open_at place shut is =
       false≢true (sym open_at.0 ∙ ap protected (sym (starts_at t) ∙ is) ∙ shut)
 
-  bl_keeps : (s : Registers) → (bytes : ℕ → ℕ) → s.pc ≡ bl → ((arm64 word_at).next s bytes).x 2 ≡ s.x 2
+  bl_keeps : IsCreateSite word_at protected comes bl dmb adr entry
+      → (s : Registers) → (bytes : ℕ → ℕ) → s.pc ≡ bl → ((arm64 word_at).next s bytes).x 2 ≡ s.x 2
   unfolding Rattle.arm64_order.specs.Lemmas.OnArm64.arm64
-  bl_keeps s bytes is =
-      let op : op_of (word_at s.pc) ≡ some (Op.chip (richer (Richer.call image.bl_offset))) =
-        ap (λ a. op_of (word_at a)) is ∙ plain_op (word_at bl) _ image.bl_plain image.bl_is in
+  bl_keeps site s bytes is =
+      let op : op_of (word_at s.pc) ≡ some (Op.chip (richer (Richer.call site.bl_offset))) =
+        ap (λ a. op_of (word_at a)) is ∙ plain_op (word_at bl) _ site.bl_plain site.bl_is in
       subst⁻¹ (λ o. (after o s bytes).registers.x 2 ≡ s.x 2) op refl
 
   -- What a create of thread `t` gets in X2 is `begin`, in a history without a bad step.
@@ -134,18 +137,29 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
           let clear_n : Clear t (suc n) = subst⁻¹ (Clear t) same clear in
           let fine : Bad (at t n) (at t (suc n)) → ⊥ = good t (suc n) n ran_n clear_n omega in
           let came = came_from (at t n) (at t (suc n)) fine (image.create_shut (at t (suc n)).pc create) in
-          let from_bl : (at t n).pc ≡ bl = image.create_only (at t n).pc (at t (suc n)).pc create came in
+          let from_bl : (at t n).pc ≡ bl =
+            image.create_only (at t n).pc (at t (suc n)).pc create came in
+          let site = image.created (at t (suc n)).pc create in
           let is_it = x2_is_entry word_at protected comes (λ a. is_fenced_at word_at a) (at t (suc n)).pc bl dmb adr entry
-                image.shut_bl image.only_bl image.shut_dmb image.only_dmb image.is_adr image.is_dmb image.is_entry bl_keeps
+                site.shut_bl site.only_bl site.shut_dmb site.only_dmb site.is_adr site.is_dmb site.is_entry (bl_keeps site)
                 (at t) (gets t) n (λ y low. goes_on t y (earlier t n y ran_before low))
                 (λ y low. good t n y ran_before (clear_below t (suc n) n omega clear_n) low)
-                (not_started t open_at bl image.shut_bl) (not_started t open_at dmb image.shut_dmb) from_bl in
+                (not_started t open_at bl site.shut_bl) (not_started t open_at dmb site.shut_dmb) from_bl in
           ap (λ i. (at t i).x 2) (sym same) ∙ is_it
 
   main_is_open : (t : ℕ) → t ≡ 0 → IsOpen t
   main_is_open t main =
       (ap (λ u. protected (start u).pc) main ∙ main_open, subst⁻¹ (λ u. (start u).pc < 2 ^ 64) main main_low,
         ap (λ u. is_fenced_at word_at (start u).pc) main ∙ main_fenced)
+
+  spawning : (s : Registers) → (t : ℕ) → spawns_at word_at s ≡ some t → word_at s.pc ≡ to_create
+  spawning s t spawns = by (eqb (word_at s.pc) to_create) refl
+    where
+      by : (b : Bool) → eqb (word_at s.pc) to_create ≡ b → word_at s.pc ≡ to_create
+      by true is = grind only is
+      by false is =
+          let no_spawn : spawns_at word_at s ≡ none = rw (is) refl in
+          absurd (grind only (sym no_spawn ∙ spawns))
 
   starts_open : (v : ℕ) → Rattle.arm64_order.specs.Graph.Begun g.started_by g.started_at v → (t n : ℕ) → v ≡ suc t
       → r.ran t n → Clear t n → IsOpen t
@@ -173,12 +187,13 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
             λ late. clear (above (started.1) (subst⁻¹ (λ p. Late g.started_by g.started_at bad is_bad p m) started.0 late)) in
           let parent_open = before u parent m ran_m clear_m in
           let x2 = creates_entry u m t parent_open ran_m clear_m spawns in
+          let spawned : word_at (at u m).pc ≡ to_create = spawning (at u m) t spawns in
           let asked = start_asked u m t ran_m spawns in
           let begins_there : (start t).pc ≡ (at u m).x 2 % 2 ^ 64 = grind only asked in
           let small : entry % 2 ^ 64 ≡ entry = omega only image.low_entry in
           let at_entry : (start t).pc ≡ entry = begins_there ∙ ap (λ v. v % 2 ^ 64) x2 ∙ small in
           (ap protected at_entry ∙ image.unshut_entry, subst⁻¹ (λ a. a < 2 ^ 64) at_entry image.low_entry,
-            ap (is_fenced_at word_at) at_entry ∙ image.fenced_entry)
+            ap (is_fenced_at word_at) at_entry ∙ (image.created (at u m).pc spawned).entry_fenced)
 
   pub opens : (t n : ℕ) → r.ran t n → Clear t n → IsOpen t
   opens t n ran clear = starts_open (suc t) (formed.starts_end (suc t)) t n refl ran clear
@@ -199,12 +214,14 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
   barrier_at _ = dmb
 
   pub is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place)
-  is_form _ _ = record {
-    has_barrier = image.is_dmb;
-    is_word = subst⁻¹ (λ a. word_at a < 2 ^ 32) image.dmb_in_front image.bl_small;
-    offset = image.bl_offset;
-    is_call = ap (λ a. decode (word_at a)) image.dmb_in_front ∙ image.bl_is;
-  }
+  is_form place create =
+      let site = image.created place create in
+      record {
+        has_barrier = site.is_dmb;
+        is_word = subst⁻¹ (λ a. word_at a < 2 ^ 32) site.dmb_in_front site.bl_small;
+        offset = site.bl_offset;
+        is_call = ap (λ a. decode (word_at a)) site.dmb_in_front ∙ site.bl_is;
+      }
 
   -- A step at a protected place in a history without a bad step, which isn't the thread's start.
   before_it : (t n : ℕ) → r.ran t n → Clear t n → protected (at t n).pc ≡ true
@@ -223,14 +240,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
   to_call place create t n ran clear here =
       let it_is : word_at (at t n).pc ≡ to_create = ap word_at here ∙ create in
       let (m, is, came) = before_it t n ran clear (image.create_shut (at t n).pc it_is) in
-      (m, is, image.create_only (at t m).pc (at t n).pc it_is came ∙ sym image.dmb_in_front)
+      (m, is, image.create_only (at t m).pc (at t n).pc it_is came
+        ∙ sym (image.created place create).dmb_in_front)
 
   pub to_link : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → r.ran t n → Clear t n
       → (at t n).pc ≡ barrier_at place + 4 → (m : ℕ) × (n ≡ suc m) × ((at t m).pc ≡ barrier_at place)
-  to_link place _ t n ran clear here =
-      let at_bl : (at t n).pc ≡ bl = here ∙ image.dmb_in_front in
-      let (m, is, came) = before_it t n ran clear (subst⁻¹ (λ a. protected a ≡ true) at_bl image.shut_bl) in
-      (m, is, image.only_bl (at t m).pc (ap (λ a. comes (at t m).pc a) (sym at_bl) ∙ came))
+  to_link place create t n ran clear here =
+      let site = image.created place create in
+      let at_bl : (at t n).pc ≡ bl = here ∙ site.dmb_in_front in
+      let (m, is, came) = before_it t n ran clear (subst⁻¹ (λ a. protected a ≡ true) at_bl site.shut_bl) in
+      (m, is, site.only_bl (at t m).pc (ap (λ a. comes (at t m).pc a) (sym at_bl) ∙ came))
 
   -- ## The calls that map and unmap
 
@@ -251,13 +270,13 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
       ap (λ o. (after o s bytes).registers) op
 
   arrived : (t n : ℕ) → r.ran t n → Clear t n → IsFirst (at t n).pc
-      → (c : CameByCall {word_at = word_at} r is_run t n) × ((at t n).x 30 ≡ c.0 + 8)
+      → (c : CameByCall {word_at = word_at} r is_run t n) × ((at t n).x 30 ≡ c.0 + 8) × ((is_fenced_at word_at (c.0 + 12) ≡ true) × (c.0 % 4 ≡ 0))
   arrived t n ran clear begins =
-      let (place_at, called, shut, only_place, shut_bl_of, only_bl_of) = image.begins_barred (at t n).pc begins in
-      let (j, is_j, came) = before_it t n ran clear shut in
+      let (j, is_j, came) = before_it t n ran clear (image.begins_shut (at t n).pc begins) in
       let ran_j : r.ran t j = earlier t n j ran (omega only (is_j)) in
       let clear_j : Clear t j = clear_below t n j (omega only (is_j)) clear in
-      let at_bl : (at t j).pc ≡ place_at + 4 = only_place (at t j).pc came in
+      let (place_at, called, at_bl, shut_bl_of, only_bl_of, behind) =
+        image.begins_barred (at t j).pc (at t n).pc begins came in
       let (i, is_i, came_bl) = before_it t j ran_j clear_j (subst⁻¹ (λ a. protected a ≡ true) at_bl shut_bl_of) in
       let at_dmb : (at t i).pc ≡ place_at =
         only_bl_of (at t i).pc (ap (λ a. comes (at t i).pc a) (sym at_bl) ∙ came_bl) in
@@ -265,7 +284,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
         ap (λ k. (at t k).x 30) is_j
         ∙ ap (λ (s : Registers). s.x 30) (goes_on t j ran_j ∙ call_step (at t j) (gets t j) place_at at_bl called)
         ∙ ap (λ p. (p + 4) % 2 ^ 64) at_bl ∙ omega only called.is_low in
-      ((place_at, called, i, omega only (is_j, is_i), at_dmb, ap (λ k. (at t k).pc) (sym is_i) ∙ at_bl), link)
+      ((place_at, called, i, omega only (is_j, is_i), at_dmb, ap (λ k. (at t k).pc) (sym is_i) ∙ at_bl), link, behind)
   -- ### A step that came from a continuing call
 
   ordinary_low : (t n : ℕ) → r.ran t n → is_for_call (word_at (at t n).pc) ≡ false → (at t (suc n)).pc < 2 ^ 64
@@ -385,15 +404,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
 
   abbrev Returns : (t c : ℕ) → Type 0
   Returns t c = (place : ℕ) × IsCalled word_at place × ((at t c).x 30 ≡ place + 8)
+      × ((is_fenced_at word_at (place + 12) ≡ true) × (place % 4 ≡ 0))
 
   of_first : (t n : ℕ) → r.ran t n → Clear t n → IsFirst (at t n).pc → Returns t n
   of_first t n ran clear begins =
       let came = arrived t n ran clear begins in
-      (came.0.0, came.0.1, came.1)
+      (came.0.0, came.0.1, came.1, came.2)
 
   -- From the call's step one before, which continued.
   of_before : (t c k : ℕ) → c ≡ suc k → (at t c).x 30 ≡ (at t k).x 30 → Returns t k → Returns t c
-  of_before t c k is same (place, called, link) = (place, called, same ∙ link)
+  of_before t c k is same (place, called, link, behind) = (place, called, same ∙ link, behind)
 
   returns_to : (t c : ℕ) → r.ran t c → Clear t c → is_memory_call (word_at (at t c).pc) ≡ true → Returns t c
   returns_to t c ran clear call =
@@ -470,31 +490,36 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
 
   -- The `DMB ISH` behind the call.
   at_the_barrier : (t c m d : ℕ) → r.ran t m → bad (suc t) m → c < d → d ≤ m → (place : ℕ) → IsCalled word_at place
-      → (at t d).pc ≡ place + 8 → Fence t c m
-  at_the_barrier t c m d ran wrong after under place called here =
+      → (at t d).pc ≡ place + 8
+      → (is_fenced_at word_at (place + 12) ≡ true) × (place % 4 ≡ 0) → Fence t c m
+  at_the_barrier t c m d ran wrong after under place called here behind =
       let ran_d = earlier t m d ran under in
       let is : word_at (at t d).pc ≡ 0xD5033BBF = ap word_at here ∙ called.has_other in
       let there : (at t (suc d)).pc ≡ next_pc (richer Richer.barrier) (at t d) =
         ap (λ (s : Registers). s.pc) (goes_on t d ran_d ∙ barrier_step (at t d) (gets t d) is) in
       let at_next : (at t (suc d)).pc ≡ place + 12 =
         there ∙ ap (λ p. (p + 4) % 2 ^ 64) here ∙ omega only called.is_low in
+      let here_aligned : (at t d).pc % 4 ≡ 0 =
+        ap (λ a. a % 4) here ∙ omega only (behind.1) in
       let fine : Bad (at t d) (at t (suc d)) → ⊥ = λ bad_step. elim bad_step [
         | inl past ↦
             let shut : protected (next_pc (richer Richer.barrier) (at t d)) ≡ true = ap protected (sym there) ∙ past.0 in
-            let came = image.direct (at t d) (richer Richer.barrier) (ap is_for_call is ∙ refl)
+            let came = image.direct (at t d) (richer Richer.barrier) here_aligned (ap is_for_call is ∙ refl)
                   (ap decode is ∙ barrier_is) refl shut in
             false≢true (sym past.1 ∙ ap (λ a. comes (at t d).pc a) there ∙ came)
         | inr (inl unfenced) ↦
-            false≢true (sym unfenced ∙ ap (is_fenced_at word_at) at_next ∙ image.fenced_after place called)
+            false≢true (sym unfenced ∙ ap (is_fenced_at word_at) at_next ∙ behind.0)
         | inr (inr created) ↦
             let shut : protected (next_pc (richer Richer.barrier) (at t d)) ≡ true =
               ap protected (sym there) ∙ image.create_shut (at t (suc d)).pc created.0 in
-            let came = image.direct (at t d) (richer Richer.barrier) (ap is_for_call is ∙ refl)
+            let came = image.direct (at t d) (richer Richer.barrier) here_aligned (ap is_for_call is ∙ refl)
                   (ap decode is ∙ barrier_is) refl shut in
             let from_bl : (at t d).pc ≡ bl =
-              image.create_only (at t d).pc (at t (suc d)).pc created.0 (ap (λ a. comes (at t d).pc a) there ∙ came) in
-            let same : some (richer Richer.barrier) ≡ some (richer (Richer.call image.bl_offset)) =
-              sym (ap decode (sym (ap word_at from_bl) ∙ is) ∙ barrier_is) ∙ image.bl_is in
+              image.create_only (at t d).pc (at t (suc d)).pc created.0
+                (ap (λ a. comes (at t d).pc a) there ∙ came) in
+            let same : some (richer Richer.barrier) ≡ some (richer (Richer.call (image.created (at t (suc d)).pc created.0).bl_offset)) =
+              sym (ap decode (sym (ap word_at from_bl) ∙ is) ∙ barrier_is)
+                ∙ (image.created (at t (suc d)).pc created.0).bl_is in
             absurd (false≢true (ap is_call_word same))
       ] in
       let below = passed t m d wrong under fine in
@@ -506,18 +531,20 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
 
   -- A step of the call that returns: to the barrier.
   return_step : (t c m j : ℕ) → r.ran t m → bad (suc t) m → c ≤ j → j ≤ m → (place : ℕ) → IsCalled word_at place
-      → (at t (suc j)).pc ≡ (at t j).x 30 % 2 ^ 64 → (at t j).x 30 ≡ place + 8 → Fence t c m
-  return_step t c m j ran wrong low under place called returns link =
+      → (at t (suc j)).pc ≡ (at t j).x 30 % 2 ^ 64 → (at t j).x 30 ≡ place + 8
+      → (is_fenced_at word_at (place + 12) ≡ true) × (place % 4 ≡ 0) → Fence t c m
+  return_step t c m j ran wrong low under place called returns link behind =
       let here : (at t (suc j)).pc ≡ place + 8 = returns ∙ ap (λ a. a % 2 ^ 64) link ∙ omega only called.is_low in
       let small : is_for_call (word_at (place + 4)) ≡ false = no_call (word_at (place + 4)) called.is_word in
       let twice : (place + 4 + 4) % 2 ^ 64 ≡ place + 8 = omega only called.is_low in
+      let four : (place + 4) % 4 ≡ 0 = omega only (behind.1) in
       let unshut : protected (at t (suc j)).pc ≡ false =
         ap protected here ∙ ap protected (sym twice)
-        ∙ image.after_call (place + 4) called.offset small called.is_call in
+        ∙ image.after_call (place + 4) called.offset four small called.is_call in
       let fine = plain_arrival t j 0xD5033BBF unshut (ap word_at here ∙ called.has_other) dmb_plain
             (λ it. absurd (omega only (it))) in
       let below = passed t m j wrong under fine in
-      at_the_barrier t c m (suc j) ran wrong (omega only (low)) below place called here
+      at_the_barrier t c m (suc j) ran wrong (omega only (low)) below place called here behind
 
   -- A step of the call that goes on 2^64 further.
   going_on : (t m j word : ℕ) → bad (suc t) m → j ≤ m → (at t (suc j)).pc ≡ (at t j).pc + 2 ^ 64
@@ -565,26 +592,26 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
   -- From the second step of a call of two, or the third of the mapping call.
   from_last : (t c m j : ℕ) → r.ran t m → bad (suc t) m → c ≤ j → j ≤ m → {word : ℕ} → Begins word
       → word_at (at t j).pc ≡ suc word → Returns t j → Fence t c m
-  from_last t c m j ran wrong low under begins is (place, called, link) =
+  from_last t c m j ran wrong low under begins is (place, called, link, behind) =
       let next = by_word t m j _ ran under is in
       return_step t c m j ran wrong low under place called
-        (ap (λ (s : Registers). s.pc) next ∙ second_returns begins (at t j) (gets t j)) link
+        (ap (λ (s : Registers). s.pc) next ∙ second_returns begins (at t j) (gets t j)) link behind
 
   from_told : (t c m j : ℕ) → r.ran t m → bad (suc t) m → c ≤ j → j ≤ m → word_at (at t j).pc ≡ to_map_start
       → Returns t j → Fence t c m
-  from_told t c m j ran wrong low under is (place, called, link) =
+  from_told t c m j ran wrong low under is (place, called, link, behind) =
       let next = by_word t m j to_map_start ran under is in
-      return_step t c m j ran wrong low under place called (ap (λ (s : Registers). s.pc) next ∙ refl) link
+      return_step t c m j ran wrong low under place called (ap (λ (s : Registers). s.pc) next ∙ refl) link behind
 
   from_zeros : (t c m j : ℕ) → r.ran t m → bad (suc t) m → c ≤ j → j ≤ m → word_at (at t j).pc ≡ to_map_zeros
       → word_at ((at t j).pc + 2 ^ 64) ≡ to_map_start → Returns t j → Fence t c m
-  from_zeros t c m j ran wrong low under is told (place, called, link) =
+  from_zeros t c m j ran wrong low under is told (place, called, link, behind) =
       let next = by_word t m j to_map_zeros ran under is in
       let on : (at t (suc j)).pc ≡ (at t j).pc + 2 ^ 64 = ap (λ (s : Registers). s.pc) next ∙ refl in
       let word : word_at (at t (suc j)).pc ≡ to_map_start = ap word_at on ∙ told in
       let below = going_on t m j to_map_start wrong under on word refl (λ it. absurd (omega only (it))) in
       from_told t c m (suc j) ran wrong (omega only (low)) below word
-        (place, called, ap (λ (s : Registers). s.x 30) next ∙ link)
+        (place, called, ap (λ (s : Registers). s.x 30) next ∙ link, behind)
 
   pub bad_after_barrier : (t c m : ℕ) → r.ran t m → bad (suc t) m → Clear t m → c ≤ m
       → is_memory_call (word_at (at t c).pc) ≡ true → Fence t c m
@@ -603,9 +630,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
               ap word_at on ∙ image.second_words (at t c).pc begins in
             let plain = second_is_plain begins in
             let below = going_on t m c (suc (word_at (at t c).pc)) wrong under on second plain.0 plain.1 in
-            let (place, called, link) = returns in
+            let (place, called, link, behind) = returns in
             from_last t c m (suc c) ran wrong omega below begins second
-              (place, called, ap (λ (s : Registers). s.x 30) next ∙ goes.1 ∙ link)
+              (place, called, ap (λ (s : Registers). s.x 30) next ∙ goes.1 ∙ link, behind)
         | inr (inr (inl (_, _, begins, is))) ↦ from_last t c m c ran wrong omega under begins is returns
         | inr (inr (inr (inl other))) ↦ absurd (false≢true (sym other ∙ call))
         | inr (inr (inr (inr (inl is)))) ↦
@@ -614,10 +641,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
             let words = image.map_words (at t c).pc is in
             let zeros : word_at (at t (suc c)).pc ≡ to_map_zeros = ap word_at on ∙ words.0 in
             let below = going_on t m c to_map_zeros wrong under on zeros refl (λ it. absurd (omega only (it))) in
-            let (place, called, link) = returns in
+            let (place, called, link, behind) = returns in
             from_zeros t c m (suc c) ran wrong omega below zeros
               (ap (λ a. word_at (a + 2 ^ 64)) on ∙ words.1)
-              (place, called, ap (λ (s : Registers). s.x 30) next ∙ link)
+              (place, called, ap (λ (s : Registers). s.x 30) next ∙ link, behind)
         | inr (inr (inr (inr (inr (inl (first_at, is, start_word, zeros)))))) ↦
             from_zeros t c m c ran wrong omega under zeros
               (ap (λ a. word_at (a + 2 ^ 64)) is ∙ (image.map_words first_at start_word).1) returns
