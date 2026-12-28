@@ -998,6 +998,9 @@ END_REFUSED = [
         (IMAGE_WRITER, "if !guard::start_ok(text, stubs, at) {", "if !guard::start_ok(text, stubs, at) && false {")]),
     ("an image accepted with a reference that isn't a branch to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to) {", "if !guard::start_ok(text, stubs, to) && false {")]),
+    ("an image accepted with a static's pointer to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) {",
+         "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) && false {")]),
     ("an image accepted without a look at its definitions", "guards", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if !object_ok(text, &stubs, layout, calls, object) {",
          "if !object_ok(text, &stubs, layout, calls, object) && false {")]),

@@ -427,7 +427,7 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   is that each run goes through them. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has`
   for the guard's schedules, and the theorem doesn't use it to get `has`.
 - **The writer checks the linked image, but the theorem about threads doesn't use the answer yet.** `macho_image`
-  reads every word of the text, every definition and every reference, and `write_guarded` is proved to answer yes only
+  reads every word of the text, every definition, reference and static's pointer, and `write_guarded` is proved to answer yes only
   where `IsChecked` holds (`macho/image/specs/Guarded.antt`): no direct branch, far form, reference or definition of a
   function of the program enters a protected place (a stub of `pthread_create`, `mmap`, `munmap` or the mapping call,
   or a `BL` to one with `DMB ISH` before it) but by the barred call, and each barred call that maps or unmaps memory
