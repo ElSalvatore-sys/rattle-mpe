@@ -583,6 +583,23 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
+    **A verified program that calls declared C functions, as far as it goes (28 December 2026).**
+    - *Proved:* `mac_declared_program_follows` and `mac_declared_fair_program_follows`
+      ([`MacDeclared.antt`](../compiler/backend/arm64/darwin/lemmas/MacDeclared.antt)): built for macOS and started by it, such a program of one
+      thread does only what its source allows. The C functions take at most 8 integers or `bool`s and return one.
+      Accepted with stored results, not from nothing.
+    - *Assumed of each C function:* that it is as its signature says (`IsTrueOf`,
+      [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer depends on the bits of its arguments alone, it
+      reads and writes no memory, sets no `errno`, doesn't call back, and comes back. And that the contract which the program's
+      `--axiom` names holds of it. `getpid`'s answer is such a function; the time and `rand` aren't.
+    - *What the build does:* a verdict with axioms for macOS. **It can't write the program yet**, so no executable is covered,
+      and the build's line says "no".
+    - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature,
+      `usize` and `isize` included; a pointer to a C function (by the verdict); a name that libSystem lacks (at the link,
+      which no such build reaches yet).
+    - *Not run:* the original's verdict with axioms on Linux, which this work changed
+      ([`assuming-x86`](../../.github/workflows/assuming-x86.yml); it was read to give the same terms there). The prover has its
+      contracts checked only; its theorem (`prover_test`) isn't in the usual run.
     Moved here from M7.5:
     - [ ] **Programs that link in C.** `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract. Such a
       program is linked with C objects, by our other writer or Apple's `ld`, which have no theorem. The original's theorem about a
