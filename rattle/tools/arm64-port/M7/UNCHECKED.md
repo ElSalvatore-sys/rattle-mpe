@@ -330,6 +330,12 @@ an x86-64 executable is left out, and so are `specializing`'s modules that give 
 `mac_quick` says of a dev build's objects is in `build/mac/quick/specs/Program.antt`. No theorem about a program's run
 takes such a build.
 
+The modules left out of `specialized` (`lemmas/Items/Running`, `lemmas/Items/Theorem`, `lemmas/Linking`,
+`lemmas/Theorem`, `specs/Driver`) and of `specializing` (`lemmas/Executable`, `specs/Internal/Executable`) all say what
+an x86-64 Linux executable is: its runtime, its linker's stubs, its processor, `beside`. An end theorem for Quick on a
+Mac needs none of them: it starts from `IsHeldFast` (`build/specializing/specs/Internal/Joined.antt`), which says what
+the objects hold and is checked for ARM64. x86-64 has no list that leaves them out.
+
 ## Programs outside the start's theorem
 
 An earlier form of the start's theorem (`Joining.antt`) is stated with `IsStart [] []`: no table is made by the start.
