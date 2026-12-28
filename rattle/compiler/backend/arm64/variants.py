@@ -1024,7 +1024,7 @@ END_REFUSED = [
     ("a file that leaves out the page of dyld's table", "image_is_there", END_ALONE, [
         (MAC_CLOSED, "|| in_range (range (MacLayouts.end_of_program can image arguments variables most) 4096) address)",
          "|| false)")]),
-    ("a link that leaves out the first stub", "items", END_ALONE, [
+    ("a link that leaves out the first stub", "held_here", END_ALONE, [
         (MAC_CLOSED, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
 ]
