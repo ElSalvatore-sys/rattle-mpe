@@ -480,13 +480,19 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - **A call by name that a thread makes after its last access to memory is on the trace only of `goes_to`'s process**
   (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that had
   a turn can go on to a later step that the reader names, with its calls' two events each, in the thread's own order, and
-  that the source shows the process then. It asks two things:
-  - that the thread's slot after its last turn is where a step begins. That is about how the reader cuts the run's steps
-    into pieces (`Parts`), and every sensible cut has it;
-  - that none of the steps counted after the thread's last turn starts a thread (the turn of such a step is only an empty
-    piece, which the turns needn't take). **So a thread that is started after its parent's last access and never touches
-    memory itself isn't followed**, and neither is anything that its parent does from that start on.
-  A thread that had no turn stays: what it asks isn't on the trace. Nothing new is said of the order between threads.
+  that the source shows the process then. Beside the step that the reader names it asks one thing: none of the steps counted
+  after the thread's last turn starts a thread (the turn of such a step is only an empty piece, which the turns needn't
+  take). **So a thread that is started after its parent's last access and never touches memory itself isn't followed**, and
+  neither is anything that its parent does from that start on.
+  A thread that had no turn stays: what it asks isn't on the trace, and `goes_to` neither says where it stands nor takes
+  it further. Each thread that had a turn stands in that process at the run's registers at the step named, where the word
+  there isn't one of the model's calls. Nothing new is said of the order between threads.
+- **A run that stops at `main`'s return** (`StopsAtReturn`, `darwin/lemmas/Sourced.antt`) says what a reader has to show so
+  that `goes_to` and `ends_there` say something, of the run and of the cut alone, and `return_ends` draws from it that the
+  model's process can end with `main`'s status. It is about the run and doesn't stand in for the theorem's other premises.
+  **No concrete program has been shown to meet all of `InSource`'s premises with threads**: no graph, run, events,
+  dependencies, kernel and source of one such program are written out and checked together. So that the premises don't
+  contradict each other for a threaded program is not shown (M7.8, and owed for M7.4).
 - **How the process ends** (`InSource.ends_there`): where a thread stands, after `goes_to`, at `_exit`, at C's `exit`
   (which the start calls when `main` returns) or at `pthread_exit`, the model's process has a step that ends it with
   X0's low byte, which the source shows, or that takes the thread out. That the reader must show of the run: the registers
