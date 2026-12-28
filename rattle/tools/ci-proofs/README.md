@@ -431,6 +431,7 @@ proof. It sees that
 - [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
   theorem in the lists of the three scripts on ARM64. A name that no longer belongs there is a fault too.
 
-They can't see that a row is out of date. Its hash is of the statement as AnTT has elaborated it, so only the terms can tell, and
-`recheck` is the first job that compares them. If a change touches what a crate promises, or a definition that its statement
-rests on, expect a row to change. Read the new statement before its hash goes into the list.
+They can't see that a row is out of date. Its hashes are of the statement as AnTT has elaborated it and of the definitions that
+it unfolds, so only the terms can tell, and `recheck` is the first job that compares them. If a change touches what a crate
+promises, or a definition that its statement rests on, expect a row to change. Read the new statement, or the definition that
+`recheck.py` names, before the hash goes into the list (`--write --moved`).

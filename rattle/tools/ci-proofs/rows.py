@@ -23,7 +23,7 @@ LEFT_OUT = re.compile(r"\.md$|^(docs|hotswap|skills|\.github|\.claude)/|^rattle/
                       r"|^rattle/tools/(?!ci-proofs/|rattle-store/)|^rattle/tools/ci-proofs/(test_ci_proofs|preflight|rows_to_try)\.py$"
                       # The times by which the jobs are cut, and what notes them. A wrong time costs time and nothing else.
                       r"|^rattle/tools/ci-proofs/(times\.json|times\.py)$"
-                      r"|^rattle/compiler/backend/arm64/([^/]+/)*(test_[^/]*\.py|statements\.tsv)$")
+                      r"|^rattle/compiler/backend/arm64/([^/]+/)*(test_[^/]*\.py|(statements|definitions)\.tsv)$")
 COPY = ".rows-copy"  # the file that marks a copy made by `export`
 AWAY = ".hidden-row"  # the end of a file's name while it is moved aside
 

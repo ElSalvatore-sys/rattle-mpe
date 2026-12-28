@@ -398,7 +398,8 @@ class Steps(unittest.TestCase):
             self.assertEqual(steps, {s: "accepted" if "control" in s else "shows nothing" for s in want[job]})
 
     def reads_its_statements_again(self, part, at, tools):
-        """With a stand-in for antt-core that shows the listed statements. The job's first result is of a run where one has changed."""
+        """With a stand-in for antt-core that shows the listed statements, each over one definition. The job's first result is of a run where a
+        statement has changed, the second of one where that definition has, under the same name."""
         folder, job = os.path.dirname(ci_proofs.SCRIPTS[part][0]), part + "-recheck"
         ask = "import sys; sys.dont_write_bytecode = True; import recheck; recheck.os.path.isdir = lambda _: True; print(*recheck.inputs([*recheck.THEOREMS, *recheck.SHARED]))"
         env = {**os.environ, **tools, "PYTHONPATH": ci_proofs.ARM64}
@@ -406,11 +407,30 @@ class Steps(unittest.TestCase):
             os.makedirs(it, exist_ok=True)
         rows = "".join(text_of(p) for p in (f"{ci_proofs.ARM64}/{f}/statements.tsv" for f in ("performs", "quick")) if os.path.exists(p))
         put(at + "/rows", rows)
+        # The real lists' hashes are of real definitions, so recheck.py gets copies with those of the stand-in's one.
+        definition, hash_of = "std.Stand.In", "a" * 64
+        ask = f"import sys; sys.argv = ['recheck.py', '/none']; import recheck; its = {{({definition!r}, {hash_of!r})}}; print(recheck.digest(its), recheck.grouped(its)[{definition!r}])"
+        digest, short = subprocess.run([sys.executable, "-B", "-c", ask], env=env | {"PYTHONPATH": ci_proofs.ARM64}, check=True, capture_output=True, text=True).stdout.split()
+        lists = {}
+        for n, of in enumerate(("performs", "quick")):
+            real = f"{ci_proofs.ARM64}/{of}/statements.tsv"
+            if not os.path.exists(real): continue
+            put(f"{at}/list-{n}", "".join(l if l.startswith("#") else "\t".join([*l.rstrip("\n").split("\t")[:2], digest]) + "\n" for l in text_of(real).splitlines(True)))
+            put(f"{at}/names-{n}", f"{definition}\t{short}\n")
+            lists[os.path.realpath(real)] = f"{at}/list-{n}"
+            lists[os.path.realpath(f"{ci_proofs.ARM64}/{of}/definitions.tsv")] = f"{at}/names-{n}"
+        put(at + "/sitecustomize.py", f"""import builtins, os
+real, lists = builtins.open, {lists!r}
+builtins.open = lambda path, *more, **words: real(lists.get(os.path.realpath(path), path) if isinstance(path, str) else path, *more, **words)
+""")
+        env["PYTHONPATH"] = at + os.pathsep + env["PYTHONPATH"]
+        put(at + "/says", hash_of)
         put(at + "/antt-core", f"""#!{sys.executable}
 import sys
-rows = dict(l.split("\\t") for l in open({at + "/rows"!r}).read().splitlines() if not l.startswith("#"))
+rows = dict(l.split("\\t")[:2] for l in open({at + "/rows"!r}).read().splitlines() if not l.startswith("#"))
+definition = open({at + "/says"!r}).read()
 names = [n for w, n in zip(sys.argv, sys.argv[1:]) if w == "--show"]
-for n in names: print(f'-- content hash of the statement of "{{n}}": {{rows[n]}}; 0 level parameters\\n-- it rests on 1 other item; axioms: none')
+for n in names: print(f'-- content hash of "std.Stand.In": {{definition}}'); print(f'-- content hash of the statement of "{{n}}": {{rows[n]}}; 0 level parameters\\n-- it rests on 1 other item; axioms: none')
 print("checked: 1 item\\npassed")
 """)
         os.chmod(at + "/antt-core", 0o755)
@@ -418,13 +438,19 @@ print("checked: 1 item\\npassed")
             r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", job, at + "/out"], env={**env, "ANTT_CORE": at + "/antt-core"}, capture_output=True, text=True)
             return r.returncode, json.loads(text_of(f"{at}/out/{job}.json"))
         first = next(l for l in text_of(f"{ci_proofs.ARM64}/{folder}/statements.tsv").splitlines() if not l.startswith("#"))
-        name, hash = first.split("\t")
-        put(at + "/rows", rows.replace(first, name + "\t" + "0" * 64))
+        name, hash, _ = first.split("\t")
+        put(at + "/rows", rows.replace(first, name + "\t" + "0" * 64 + "\t" + digest))
         code, result = its()
         self.assertNotEqual(code, 0)
         self.assertEqual((result["steps"], result["finished"]), ({}, False))
         self.assertIn(name + " has another statement", result["fault"])
         put(at + "/rows", rows)
+        put(at + "/says", "b" * 64)
+        code, result = its()
+        self.assertNotEqual(code, 0)
+        self.assertIn("definition moved: std.Stand.In  (", result["fault"])
+        self.assertIn(" rests on other definitions: std.Stand.In", result["fault"])
+        put(at + "/says", hash_of)
         code, result = its()
         self.assertEqual((code, result["steps"]), (0, {part + " recheck statements": "accepted"}))
 
@@ -1345,19 +1371,50 @@ print(*recheck.left_out(names), *recheck.strays(names, {**recheck.THEOREMS, **re
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these, or has these to take out")
 
-    def test_recheck_writes_no_moved_statement_unasked(self):
-        """A new row gets its hash, and a row with another hash is printed and stops the writing."""
-        ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
-import recheck
-found = {"new": ("3", "none"), "same": ("1", "none"), "other": ("2", "none")}
-print(recheck.rewritten({"new": "", "same": "1"}, found, False))
-print(recheck.rewritten({"other": "1"}, found, True))
-try: recheck.rewritten({"other": "1"}, found, False)
-except recheck.prove.Surprise: print("stopped")"""
+    def asked(self, script):
+        """What a script that imports recheck.py prints."""
+        ask = 'import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]\nimport recheck\n' + script
         env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
-        said = subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout
-        self.assertEqual(said.splitlines(), ["{'new': '3', 'same': '1'}", "moved: other\t1 -> 2", "{'other': '2'}",
-                                             "moved: other\t1 -> 2", "stopped"])
+        return subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout.splitlines()
+
+    def test_recheck_writes_nothing_moved_unasked(self):
+        """A new row gets its hashes, and a row whose statement or definitions have others is printed and stops the writing."""
+        said = self.asked("""
+it = lambda h: {("std.A", h)}
+found = {n: (s, "none") for n, s in (("new", "3"), ("same", "1"), ("other", "2"), ("meant", "1"))}
+now = {"new": it("x"), "same": it("x"), "other": it("x"), "meant": it("y")}
+D, known = recheck.digest, recheck.grouped(it("x"))
+print(recheck.rewritten({"new": ("", ""), "same": ("1", "")}, found, now, known, False) == {"new": ("3", D(it("x"))), "same": ("1", D(it("x")))})
+for rows in ({"other": ("1", D(it("x")))}, {"meant": ("1", D(it("x")))}):
+    print(len(recheck.rewritten(rows, found, now, known, True)))
+    try: recheck.rewritten(rows, found, now, known, False)
+    except recheck.prove.Surprise: print("stopped")
+""")
+        self.assertEqual(said, ["True", "moved: other\t1 -> 2", "1", "moved: other\t1 -> 2", "stopped",
+                                "meant rests on other definitions: std.A", "definition moved: std.A  (1 rows)", "1",
+                                "meant rests on other definitions: std.A", "definition moved: std.A  (1 rows)", "stopped"])
+
+    def test_recheck_sees_a_definition_that_changed_under_its_name(self):
+        """The statement's hash stays as it was, so only the hash of the definitions can tell. The programs' code and the numbers of a
+        crate's pieces of contracts move nothing."""
+        said = self.asked('''
+def output(spec="1", lemma="1", proof="1", code="1", contract="1", piece="1", library="1", premise="1"):
+    lines = ["kernel: both", "native extensions enabled: nat; items that took an answer from native code: 0", "-- built in"]
+    for name, hash in (("std.List.Defs.List", library), ("Rattle-a-specs.M.is_right", "1"), ("Rattle-a-specs.M.is_right.@unfolding", spec),
+                       ("Rattle-a-specs.Lemmas.M.helps.@unfolding", lemma), ("RattleB.Proofs.M.helps", proof), ("Rattle-a-specs.Lemmas.M.Suits", premise), ("Rattle-a-crate-code.code", code),
+                       ("Rattle-a-contracts-'.piece'0_" + piece + ".f-ensures", contract)):
+        lines.append('-- content hash of "' + name + '": ' + hash * 64)
+    lines.append('-- content hash of the statement of "T": ' + "5" * 64 + "; 0 level parameters")
+    return "\\n".join([*lines, "-- it rests on 8 other items; items that took an answer from native code: 0; axioms: none", "passed"])
+first = recheck.shown(output())["T"]
+rows, known = {"T": ("5" * 64, recheck.digest(first))}, recheck.grouped(first)
+print(*known)
+for change in ({}, dict(code="2", piece="2"), dict(spec="2"), dict(contract="2"), dict(library="2"), dict(premise="2"), dict(lemma="2"), dict(proof="2")):
+    print(recheck.faults(rows, 0, output(**change), known)[:1])
+''')
+        self.assertEqual(said[0], "Rattle-a-contracts.f Rattle-a-specs.Lemmas.M Rattle-a-specs.Lemmas.M.Suits Rattle-a-specs.M.is_right RattleB.Proofs.M std.List.Defs.List")
+        moved = ("Rattle-a-specs.M.is_right", "Rattle-a-contracts.f", "std.List.Defs.List", "Rattle-a-specs.Lemmas.M.Suits", "Rattle-a-specs.Lemmas.M", "RattleB.Proofs.M")
+        self.assertEqual(said[1:], ["[]", "[]", *(f"['T rests on other definitions: {name}']" for name in moved)])
 
     def test_every_wrong_variant_is_read_by_its_run(self):
         """A run reads what was made before the edit of every crate that it doesn't make again. So each row's run makes
