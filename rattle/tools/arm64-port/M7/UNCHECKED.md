@@ -220,9 +220,6 @@ the build:
   the start jumps to through a register, and `exit`'s address is assumed to be no other such name's. A theorem without
   threads doesn't take it. `guarded_alone.py` asks it: it passed on 28 December on macOS 26.7.2 (M3) and 26.7.1 (M1),
   86 of 86 names found. macOS 13, 14 and 15 haven't been tried.
-- **Owed by our code, not yet given out: `main` is a function of the program** (`Lemmas.MacOwed.Owed.main_is`). The code
-  generator proves it (`Parts/Whole.antt`, `is_main`) and doesn't export it; the source's safety doesn't give it, since a
-  call of a missing function is a call of foreign code.
 - **Assumed of macOS: the kernel is asked for nothing at the first instruction of `OSAtomicAdd32`** (`IsNowhere.shows_nothing`
   with `adds_zero`, `arm64/darwin/specs/MacAssumed.antt`; `MacQuiet`, which only the theorem about threads takes). On macOS
   26.7.2 the function is `LDADDL`, `ADD`, `RET`: no `SVC`. That is what this macOS does and no promise; `guarded_alone.py`
