@@ -20,6 +20,9 @@ check() {
   if "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/$name" "main=$out/$name.rt,std" > "$out/$name.log" 2>&1; then
     echo "FAILED $name: it was built"
     failed=1
+  elif grep -qF -- 'covered by the theorem: yes' "$out/$name.log"; then
+    echo "FAILED $name: a yes in $out/$name.log"
+    failed=1
   elif grep -qF -- "$wanted" "$out/$name.log"; then
     echo "ok $name"
   else
@@ -35,5 +38,5 @@ check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -
 # function, and `codegen::check_only_called` is never reached with one.
 check pointer 'a pointer to a C function has no contract' 'safe fn getgid() -> u32;' 'let _f: extern "C" fn() -> u32 = getgid; println!("{}", getgid() < 100);'
 # Not a refusal of the function: the build of the adapters isn't here yet.
-check covered "can't write the program yet" 'safe fn getgid() -> u32;' 'println!("{}", getgid() < 100);'
+check covered "macOS calls covered by the theorem: no: this compiler can't write the program yet" 'safe fn getgid() -> u32;' 'println!("{}", getgid() < 100);'
 exit $failed
