@@ -29,10 +29,14 @@ from Rattle.runtime_theory.specs.Lemmas.Words use write_pointer
 use Rattle.x64_refinement.specs.Convention
 from Rattle.x64_refinement.specs.Convention use
     CountsAgree, HasArguments, HasDescriptor, Signature, arguments_end, none_taken, result_place
-from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for, symbol_in
+from Rattle.x64_refinement.specs.Linking use Linking, interface_of, way_symbol
+from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
 from RattleDenotation.Operations use call
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use FunctionId
 from RattleFunction.Cache use Updates
-from RattleFunction.Processor use Cpu, Encoding, Rights, Routine, Setting, in_cache
+from RattleFunction.Processor use Cpu, Encoding, Image, Rights, Routine, Setting, in_cache
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Simulation use HoldsTables, the_cache
 from RattleIntegers.Integer use ℤ
@@ -42,6 +46,7 @@ from RattleLanguage.Syntax use Ty
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, scalar
 from RattleLanguage.Value use Callee, Pointer, Provenance, Value, ptr, to_function
+from RattleTables.Executable use code_for
 from RattleTables.View use View
 from RattleThreads.Build use Build, Region, aligned_up, guarded_by, pages_under, region_in, setting_of
 from RattleThreads.Proofs.Guards use raised_is
@@ -53,8 +58,38 @@ from native.List use get_or
 from native.Nat use div-add-mod
 from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Option use none, some
+from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- **A function pointer's way in lands**: it is a thunk, or the routine for an overflow. A function itself may be the stub
+-- of an import, which is protected, so nothing is said of the way numbered zero.
+mod _ (image : Image) (address_of : Symbol → ℕ)
+    (thunks : (id : FunctionId) → Lands image (address_of (Symbol.Thunk id)))
+    (overflow : Lands image (address_of (Symbol.Runtime Runtime.Overflow))) where
+  by_thunk : (has_thunk : FunctionId → Bool) (found : Option FunctionId) (address : ℕ)
+      → bind (way_symbol has_thunk found) (λ symbol. some (address_of symbol)) ≡ some address
+      → Lands image address
+  by_thunk has_thunk none address is_there = subst (Lands image) (some-injective is_there) overflow
+  by_thunk has_thunk (some id) address is_there =
+      elim (inspect (has_thunk id)) [
+        | inl lacks ↦
+            absurd (none-ne-some (
+              sym (ap (λ (has : Bool). bind (only_if has (Symbol.Thunk id))
+                    (λ symbol. some (address_of symbol))) lacks) ∙ is_there))
+        | inr has ↦
+            subst (Lands image)
+              (some-injective (
+                sym (ap (λ (test : Bool). bind (only_if test (Symbol.Thunk id))
+                      (λ symbol. some (address_of symbol))) has) ∙ is_there))
+              (thunks id)
+      ]
+
+  pub ways_land : (linking : Linking) (callee : Callee) (result : Concrete) (way address : ℕ)
+      → bind (symbol_in (interface_of linking) (Routine.function callee result (suc way)))
+          (λ symbol. some (address_of symbol)) ≡ some address
+      → Lands image address
+  ways_land linking callee result way address is_there =
+      by_thunk linking.has_thunk (code_for linking.executable callee way) address is_there
 
 mod _ {quiet : Quiet} {interface : Interface}
     (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))) where
@@ -260,7 +295,7 @@ mod _ {quiet : Quiet} {interface : Interface}
 
       -- No way into a function of the program is protected, and neither is where the routine's own `BLR` returns to.
       mod _ (entry_lands : (callee : Callee) (result : Concrete) (way address : ℕ)
-          → build.host.image.entry (Routine.function callee result way) ≡ some address
+          → build.host.image.entry (Routine.function callee result (suc way)) ≡ some address
           → Lands build.host.image address)
           (child_returns : Lands build.host.image (base + 4 * 31)) where
         -- From where libSystem starts it, with its three words in place.
