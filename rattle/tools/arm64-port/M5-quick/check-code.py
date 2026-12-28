@@ -68,7 +68,7 @@ for name, op in (("combine", "eor"), ("mix", "orr"), ("product", "smull"), ("sig
 for name in ("less", "below"):
     for kind, cond in (("i", "lt"), ("u", "lo")):
         for bits in (8, 16):
-            leaf("words", f"{name}_{kind}{bits}", rf"^cset w\d+, {cond}$")
+            leaf("words", f"{name}_{kind}{bits}", rf"^cset x\d+, {cond}$")
 for name, op in (("left", "lsl"), ("right", "lsr"), ("signed_right", "asr")):
     for width in (32, 64):
         leaf("words", f"{name}{width}", rf"^{op} [wx]\d+, [wx]\d+, [wx]\d+$")
@@ -84,8 +84,8 @@ for name, pattern in (
     ("literal_u64", r"^stur x17, \[x16\]"),
     ("pick", r"^ldr x\d+, \[x\d+, x\d+, lsl #3\]"),
     ("put_index", r"^str x\d+, \[x\d+, x\d+, lsl #3\]"),
-    ("signed_less", r"^cset w\d+, lt$"),
-    ("lower", r"^cset w\d+, ls$"),
+    ("signed_less", r"^cset x\d+, lt$"),
+    ("lower", r"^cset x\d+, ls$"),
     ("branch", r"^b\.(ls|hi) "),
 ):
     leaf("memory", name, pattern)
