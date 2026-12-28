@@ -5,17 +5,20 @@
 It is a second check for a release, after `prove.py OUT` has run from nothing. It reads the terms that the compiler left
 in OUT/proved, and $ANTT_CORE checks all of them, from the logic up: by both kernels, or by the one that $KERNEL names
 (proved, new or both). Then each theorem in statements.tsv must be there, rest on no axiom, and have the statement whose
-hash is listed. The hash is of the statement's own words. What those words mean is in OUT/recheck.txt, by hashes too:
-compare it with the last release's.
+hash is listed, and the definitions that the second hash of its row is of. The first hash is of the statement's own words.
+The second is of what those words mean: every definition that the statement unfolds, as antt-core prints them, but the
+code of the programs (covered() says which count). definitions.tsv, beside statements.tsv, has them with a hash, so that
+a refusal can name the one that changed. OUT/recheck.txt has all that antt-core printed.
 
 It does not say that the terms are of today's sources. That is why prove.py has to run first, with no store.
 
 --of takes the theorems of performs/prove.py or quick/prove.py, the statements.tsv beside it, and an OUT that it has filled.
 
 --wrong also sees wrong ones refused: a changed statement, another theorem's term, and damaged files.
---write writes statements.tsv anew, with a row for each theorem that lacks one. It prints every row that is there and has
-another statement now, and writes nothing where there is one, unless --moved says that they are meant to change."""
-import importlib.util, os, re, struct, subprocess, sys, tempfile, time
+--write writes statements.tsv and definitions.tsv anew, with a row for each theorem that lacks one. It prints every row
+that is there and has another statement or other definitions now, and writes nothing where there is one, unless --moved
+says that they are meant to change."""
+import hashlib, importlib.util, os, re, struct, subprocess, sys, tempfile, time
 USAGE = "usage: ANTT_CORE=... recheck.py OUT [--of performs|quick] [--wrong] [--write [--moved]]"
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit(USAGE)
 OPTIONS, sys.argv[2:] = sys.argv[2:], []
@@ -36,10 +39,20 @@ PROVED = prove.OUT + "/proved"
 def list_of(of): return f"{prove.HERE}/{of}/statements.tsv" if of else prove.HERE + "/statements.tsv"
 
 
+def definitions_of(of): return os.path.dirname(list_of(of)) + "/definitions.tsv"
+
+
+def lines_of(path):
+    if not os.path.exists(path): return []
+    return [l.split("\t") for l in open(path).read().splitlines() if not l.startswith("#")]
+
+
 def rows_of(of):
-    """The list's rows, or none if there is no list yet."""
-    if not os.path.exists(list_of(of)): return {}
-    return dict(l.split("\t") for l in open(list_of(of)).read().splitlines() if not l.startswith("#"))
+    """The list's rows, each with the hash of its statement and that of its definitions, or none if there is no list yet."""
+    return {name: (statement, definitions[0] if definitions else "") for name, statement, *definitions in lines_of(list_of(of))}
+
+
+def known_of(of): return dict(lines_of(definitions_of(of)))
 
 
 def theorems(of):
@@ -86,13 +99,80 @@ def statements(said):
     return {name: (hash, axioms) for name, hash, axioms in found}
 
 
-def faults(listed, code, said):
-    """What is wrong with a run that should show the listed statements."""
+def covered(name):
+    """Whether a definition counts for what a statement means: all of the logic's libraries, and our crates' specs, lemmas
+    and contracts. A statement names premises that are defined among the lemmas, so those count, and the proofs beside them
+    with them. Only the code of the programs is left out, which a theorem is about and which changes with them."""
+    if not name.startswith("Rattle-"): return True
+    return bool(re.match(r"Rattle-\w+-(specs\.|(crate-)?contracts\b)", name))
+
+
+def shown(said):
+    """For each shown statement the definitions that it unfolds and that a reader has to read, each with its hashes.
+    antt-core prints them before the statement's own line. A crate's contracts are cut in pieces whose numbers move when
+    a function is added, so the numbers are left out."""
+    found, here = {}, set()
+    for line in said.splitlines():
+        if line.startswith("native extensions enabled:"): here = set()
+        if not line.startswith("-- content hash of "): continue
+        if m := re.match(r'-- content hash of the statement of "(.*)": [0-9a-f]{64};', line): found[m[1]], here = here, set()
+        elif (m := re.fullmatch(r'-- content hash of "?(.*?)"?: ([0-9a-f]{64}(?: [0-9a-f]{64})*)', line)) and covered(m[1]):
+            here.add((re.sub(r"(-')?\.piece'[\d_]+", "", m[1]), m[2]))
+    return found
+
+
+def digest(pairs): return hashlib.sha256("".join(f"{n}\t{h}\n" for n, h in sorted(pairs)).encode()).hexdigest()
+
+
+def definition_of(name):
+    """The line of definitions.tsv for a definition. Its body and its helpers are one with it, and so are the clauses of a
+    function's contract. Among lemmas and the libraries' proofs, one whose name starts small has its module's line, as there
+    are too many to list; a predicate, which starts with a capital, has its own."""
+    name = re.sub(r"(\.@(unfolding|abbrev|call-\d+|where(\.[^.@]+)*))+$", "", name)
+    name = re.sub(r"\.@\{([^{}]*)\}$", r".\1", name)
+    if m := re.fullmatch(r"(Rattle-\w+-(?:crate-)?contracts\..*)-[^-.]+", name): return m[1]
+    if re.match(r"Rattle-\w+-specs\.Lemmas\.", name) or ".Proofs." in name:
+        module, _, last = name.rpartition(".")
+        if not last[:1].isupper(): return module
+    return name
+
+
+def grouped(pairs):
+    """The names of definitions.tsv: each definition with a short hash of its pairs."""
+    of = {}
+    for name, hash in pairs: of.setdefault(definition_of(name), []).append((name, hash))
+    return {name: digest(its)[:16] for name, its in sorted(of.items())}
+
+
+def moved_definitions(rows, now, known):
+    """For each row whose definitions aren't those listed: the ones that changed or are new, by name. A row that only
+    rests on fewer has none."""
+    all_now = grouped(set().union(set(), *now.values()))
+    return {n: [d if d in known else f"{d} (new)" for d in grouped(now[n]) if known.get(d) != all_now[d]]
+            for n in rows if n in now and rows[n][1] and rows[n][1] != digest(now[n])}
+
+
+def told(moved):
+    """A line for each row, and then one for each definition that moved: last, as whoever shows only the end of a long
+    message has to see them. A row may rest on thousands."""
+    rows_of_definition = {}
+    for row, its in moved.items():
+        for d in its: rows_of_definition.setdefault(d, []).append(row)
+    lines = []
+    for row, its in moved.items():
+        what = ", ".join(its[:5]) + (f" and {len(its) - 5} more" if len(its) > 5 else "")
+        lines.append(f"{row} rests on other definitions: {what or 'none that changed, but not the same set (compare recheck.txt)'}")
+    return lines + [f"definition moved: {d}  ({len(rows)} rows)" for d, rows in sorted(rows_of_definition.items())]
+
+
+def faults(listed, code, said, known={}):
+    """What is wrong with a run that should show the listed statements, with the listed definitions where a row has them."""
     if code or said.rstrip("\n").split("\n")[-1] != "passed": return [f"exit status {code}: {said[-1500:]}"]
     found = statements(said)
     wrong = [f"{n} was not shown" for n in listed if n not in found]
     wrong += [f"{n} rests on {found[n][1]}" for n in found if found[n][1] != "none"]
-    return wrong + [f"{n} has another statement" for n in listed if n in found and listed[n] != found[n][0]]
+    wrong += [f"{n} has another statement" for n in listed if n in found and listed[n][0] != found[n][0]]
+    return wrong + told(moved_definitions(listed, shown(said), known))
 
 
 def wanted(of_all):
@@ -241,47 +321,64 @@ def wrong(listed):
                 read = "Parse:" not in said
                 by_kernel += read
                 print(f"  refused {'by the kernel' if read else 'as it is read'}: {name}", flush=True)
-            elif its_faults := faults({full: listed[full]}, code, said): raise prove.Surprise(f"{name}: {its_faults}")
+            # A bit in a name can rename a definition, so only the statement is compared.
+            elif its_faults := faults({full: (listed[full][0], "")}, code, said): raise prove.Surprise(f"{name}: {its_faults}")
             else: print(f"  passed, with the same statement: {name}", flush=True)
         if by_kernel < 2: raise prove.Surprise("the kernel refused too few of the damaged files: change PLACES")
 
 
-def rewritten(listed, found, moved_too):
-    """The list's rows with the hashes of this run. A row whose statement moved is printed, and needs `moved_too`."""
-    moved = [n for n in listed if listed[n] and listed[n] != found[n][0]]
-    for n in moved: print(f"moved: {n}\t{listed[n]} -> {found[n][0]}", flush=True)
-    if moved and not moved_too:
-        raise prove.Surprise(f"{len(moved)} rows have another statement, and nothing is written: read what changed, and then --moved")
-    return {n: found[n][0] for n in listed}
+def rewritten(listed, found, now, known, moved_too):
+    """The list's rows with the hashes of this run. A row whose statement or definitions moved is printed, and needs
+    `moved_too`. A hash that a row didn't have yet is filled in."""
+    moved = [n for n in listed if listed[n][0] and listed[n][0] != found[n][0]]
+    for n in moved: print(f"moved: {n}\t{listed[n][0]} -> {found[n][0]}", flush=True)
+    other = moved_definitions(listed, now, known)
+    for line in told(other): print(line, flush=True)
+    if (moved or other) and not moved_too:
+        raise prove.Surprise(f"{len(moved)} rows have another statement and {len(other)} other definitions, and nothing is written: read what changed, and then --moved")
+    return {n: (found[n][0], digest(now[n])) for n in listed}
 
 
-def write(of, listed):
-    text = open(list_of(of)).read() if os.path.exists(list_of(of)) else ""
-    head = "".join(l + "\n" for l in text.splitlines() if l.startswith("#")) or "# SPDX-License-Identifier: Apache-2.0\n"
-    open(list_of(of), "w").write(head + "".join(f"{n}\t{h}\n" for n, h in listed.items()))
+def put(path, lines, head):
+    text = open(path).read() if os.path.exists(path) else ""
+    head = "".join(l + "\n" for l in text.splitlines() if l.startswith("#")) or head
+    open(path, "w").write(head + "".join("\t".join(l) + "\n" for l in lines))
+
+
+def write(of, listed, definitions):
+    put(list_of(of), [(n, *h) for n, h in listed.items()], "# SPDX-License-Identifier: Apache-2.0\n")
+    put(definitions_of(of), definitions.items(), "# SPDX-License-Identifier: Apache-2.0\n"
+        "# recheck.py --write makes this from what the statements of statements.tsv unfold: each definition, or for most lemmas their module,\n"
+        "# with a hash. It only names what changed; the second hash of each row in statements.tsv is what is checked.\n")
 
 
 def main():
     listed, others = rows_of(OF), rows_of("performs") if SHARED else {}
-    shared = {row: hash for row, hash in others.items() if any(is_it(row, c, n) for c, n in wanted(SHARED))}
+    shared = {row: hashes for row, hashes in others.items() if any(is_it(row, c, n) for c, n in wanted(SHARED))}
     if "--write" in OPTIONS:
         for rows, its in ((listed, THEOREMS), (shared, SHARED)):
-            rows.update({f: "" for c, n in wanted(its) if not any(is_it(m, c, n) for m in rows) for f in full_names(c, n)})
+            rows.update({f: ("", "") for c, n in wanted(its) if not any(is_it(m, c, n) for m in rows) for f in full_names(c, n)})
     if gone := left_out(shared, SHARED): raise prove.Surprise(f"performs/statements.tsv lacks {', '.join(gone)}")
     if gone := left_out(listed, THEOREMS): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
     if old := strays([*listed, *shared], {**THEOREMS, **SHARED}):
         raise prove.Surprise(f"statements.tsv lists a crate's theorem that this run doesn't read, so take the row out: {', '.join(old)}")
+    if "--write" not in OPTIONS and (gone := [n for n, (_, definitions) in [*listed.items(), *shared.items()] if not definitions]):
+        raise prove.Surprise(f"these rows have no hash of their definitions, which --write adds: {', '.join(gone)}")
+    known = {**(known_of("performs") if SHARED else {}), **known_of(OF)}
     start = time.time()
     code, said = core(inputs([*THEOREMS, *SHARED]), [*listed, *shared], "--hashes")
     open(f"{prove.OUT}/recheck{OF and '-' + OF}.txt", "w").write(said)
     if "--write" in OPTIONS and not code:
         found = statements(said)
         if gone := [n for n in [*listed, *shared] if n not in found]: raise prove.Surprise(f"not shown: {', '.join(gone)}")
-        listed, new = rewritten(listed, found, "--moved" in OPTIONS), {n: found[n][0] for n in shared if not shared[n]}
-        write(OF, listed)
+        now = shown(said)
+        listed = rewritten(listed, found, now, known, "--moved" in OPTIONS)
+        write(OF, listed, grouped(set().union(set(), *(now[n] for n in listed))))
+        new = {n: (found[n][0], digest(now[n])) for n in shared if not shared[n][1] and shared[n][0] in ("", found[n][0])}
         shared.update(new)  # a shared row that is there already has to agree, and only performs' own run changes it
-        if new: write("performs", {**others, **new})
-    if its := faults({**listed, **shared}, code, said): raise prove.Surprise("\n".join(its))
+        if new:  # what performs' own rows have named stays as it is
+            write("performs", {**others, **new}, dict(sorted({**grouped(set().union(*(now[n] for n in new))), **known_of("performs")}.items())))
+    if its := faults({**listed, **shared}, code, said, known): raise prove.Surprise("\n".join(its))
     count = len(listed) + len(shared)
     print(f"accepted by the kernel ({KERNEL}): {count} statements, {re.search(r'^checked: (.*)$', said, re.M)[1]}, {time.time() - start:.0f} s", flush=True)
     for of in ("", "performs", "quick"):

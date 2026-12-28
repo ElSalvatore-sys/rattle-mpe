@@ -70,7 +70,12 @@ from RattleThreads.Start use Layouts
 from RattleThreads.Stubs use Stubs
 from X86.Std.List use ◌∈◌
 from native.Bool use ltb
+from RattleLanguage.Bytes use end_of, in_range, range
 from std.Bool use Bool, cond, false, true
+from Rattle.arm64_theorems.specs.Lemmas.Bounded use held_low
+from Rattle.arm64_darwin.specs.Lemmas.Stacking use copy_room
+from Rattle.runtime_theory.specs.Lemmas.Copying use copy_bytes
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use IsBounded
 from std.List use List, []
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
@@ -137,7 +142,8 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
         keeps_of_sp (MayCall quiet it.may_call) looser
           (λ before after result resumes. elim resumes [
             | inl own_answer ↦ it.is_darwin.keeps_stack before after result own_answer
-            | inr more ↦ elim more [
+            | inr either ↦ elim either [
+              | inl more ↦ elim more [
                 | inl (_, _, _, returns) ↦ returns.keeps_stack
                 | inr rest ↦ elim rest [
                     | inl (_, created) ↦ created.keeps_stack
@@ -150,6 +156,11 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
                       ]
                   ]
               ]
+              | inr further ↦ elim further [
+                  | inl (_, _, (_, returns, _, _)) ↦ returns.keeps_stack
+                  | inr (_, _, _, named) ↦ named.keeps_stack
+                ]
+            ]
           ])
           (λ parent child forks. elim forks [
             | inl own_thread ↦ it.is_darwin.new_stack_has_room parent child own_thread
@@ -222,7 +233,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
       (count : (thread : ℕ) → ℕ)
       (ran_below : (t n : ℕ) → r.ran t n → n < count t)
       (below_ran : (t n : ℕ) → n < count t → r.ran t n)
-      (deps : HasWordsDependencies word_at start parts g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran))
+      (deps : HasWordsDependencies word_at start parts g r is_run ram has.unfenced)
       (formed : IsFormed (its_graph word_at start parts g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps))
       (allowed : IsAllowed (its_graph word_at start parts g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps))
       (size : ℕ)
@@ -289,7 +300,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
       (ram : (address : ℕ) → ℕ) →
       (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at)) →
       (count : (thread : ℕ) → ℕ) → (ran_below : (t n : ℕ) → r.ran t n → n < count t) → (below_ran : (t n : ℕ) → n < count t → r.ran t n) →
-      (deps : HasWordsDependencies word_at start parts g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran)) →
+      (deps : HasWordsDependencies word_at start parts g r is_run ram has.unfenced) →
       (formed : IsFormed (its_graph word_at start parts g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps)) →
       (allowed : IsAllowed (its_graph word_at start parts g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps)) →
       (size : ℕ) →
@@ -351,7 +362,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
       (formed : IsFormed g) →
       (allowed : IsAllowed g) →
       (finitely : FinitelyMuch g) →
-      (deps : RunHasDependencies word_at start parts g r is_run ram has) →
+      (deps : RunHasDependencies word_at start parts g r is_run ram has.unfenced) →
       (asked_for : (t n k : ℕ) → r.ran t n → spawns_at word_at (r.before t n) ≡ some k → asks_to_start (r.before t n) (start k) ≡ true) →
       (barrier_at : (place : ℕ) → ℕ) →
       (is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place)) →
@@ -485,19 +496,36 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
           ],
           λ a _ free. absurd (table_above_has_no_free (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a free))
 
-    pub endless_follows : {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+    -- **What is loaded or mapped, from `main` on, is below 2^47**: the start has mapped the main stack and the copy of the
+    -- arguments above it, which end below it, and no later call maps anything higher (`Bounded`).
+    pub bounded_at_main : (loaded_low : (address : ℕ) → host.is_loaded address ≡ true → address < 2 ^ 47) → (room_low : end_of host.stack_room ≤ 2 ^ 47) → {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+        → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        → IsBounded looser (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+    bounded_at_main loaded_low room_low booted =
+        λ after (labels, steps) address held.
+          held_low looser room_low steps loaded_low
+            (λ a is.
+              let at = booted.at_main in
+              let inside = sym (at.mapped_is a) ∙ is in
+              let both : (at.floor - at.size ≤ a)
+                  × (a < at.floor - at.size + (at.size + copy_room (copy_bytes it.process.arguments it.process.environment))) =
+                grind_qf only (inside) in
+              omega only (both.1, at.has_room, at.is_below))
+            address held
+
+    pub endless_follows : (loaded_low : (address : ℕ) → host.is_loaded address ≡ true → address < 2 ^ 47) → (room_low : end_of host.stack_room ≤ 2 ^ 47) → {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
         → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
         → (fits : booted.at_main.page ≤ source.config.stack_size) → EndlessFollows now booted fits
-    endless_follows booted fits =
+    endless_follows loaded_low room_low booted fits =
         λ word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started starts_ready start_is same_ram free_is_gone.
-          EndlessRun.endless_theorem it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started (mac_rows word_at host.system_calls mac_calls) starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. [])
+          EndlessRun.endless_theorem it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram has is_endless formed allowed finitely deps asked_for barrier_at is_form to_call to_link all_started (mac_rows word_at host.system_calls mac_calls) starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. []) (bounded_at_main loaded_low room_low booted)
 
-    pub threads_follow : {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+    pub threads_follow : (loaded_low : (address : ℕ) → host.is_loaded address ≡ true → address < 2 ^ 47) → (room_low : end_of host.stack_room ≤ 2 ^ 47) → {now : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
         → (booted : AtMainNow quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
         → (fits : booted.at_main.page ≤ source.config.stack_size) → ThreadsFollow now booted fits
-    threads_follow {now = now} booted fits =
+    threads_follow loaded_low room_low {now = now} booted fits =
         λ word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started starts_ready start_is same_ram free_is_gone.
-          source_theorem_from it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started (mac_rows word_at host.system_calls mac_calls) starts_ready (begun_here booted fits word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started start_is same_ram free_is_gone)
+          source_theorem_from it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main booted fits) word_at is_image none_outside asks calls (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) [] stays to_system start parts is_wide it.is_darwin g r is_run ram has (known_by_counts word_at start parts g r is_run ram has count ran_below below_ran) deps formed allowed size is_size asked all_started (mac_rows word_at host.system_calls mac_calls) starts_ready (begun_here booted fits word_at is_image none_outside asks calls to_system start parts is_wide g r is_run ram has count ran_below below_ran deps formed allowed size is_size asked all_started start_is same_ram free_is_gone) (bounded_at_main loaded_low room_low booted)
 
     -- **The whole chain.** Every run from the process's first instruction: where one gets to `main`, the theorem about threads can
     -- be started there, and `threads_follow` says of the run of the words what it says at any `main`. That theorem speaks of a
@@ -529,16 +557,16 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
     FollowsAt (still_starting running shown path) = Unit
     FollowsAt (gave_up_starting ended shown path) = Unit
 
-    follows_at : {first last : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+    follows_at : (loaded_low : (address : ℕ) → host.is_loaded address ≡ true → address < 2 ^ 47) → (room_low : end_of host.stack_room ≤ 2 ^ 47) → {first last : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
         → {labels : List Label}
         → {steps : ProcessSteps (start_host quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first labels last}
         → (run : FromDyld quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it
             (λ now booted. booted.at_main.page ≤ source.config.stack_size → IsThreadsStart looser source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))
             first last labels steps)
         → FollowsAt run
-    follows_at (ran_main before after middle there silent booted known rest) = λ fits. threads_follow booted fits
-    follows_at (still_starting running shown path) = tt
-    follows_at (gave_up_starting ended shown path) = tt
+    follows_at loaded_low room_low (ran_main before after middle there silent booted known rest) = λ fits. threads_follow loaded_low room_low booted fits
+    follows_at loaded_low room_low (still_starting running shown path) = tt
+    follows_at loaded_low room_low (gave_up_starting ended shown path) = tt
 
     -- A run from `dyld`, and, where it gets to `main`, the theorem about threads at that very `main`.
     pub record ThreadsChain (first last : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it)
@@ -553,12 +581,12 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
     -- It says nothing of a run whose `main` has a page (the thread stack size that the start has written) above
     -- `source.config.stack_size`, and that a run's page isn't above it (`fits`) the reader has to show.
     pub threads_chain_from_dyld :
-        {first last : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+        (loaded_low : (address : ℕ) → host.is_loaded address ≡ true → address < 2 ^ 47) → (room_low : end_of host.stack_room ≤ 2 ^ 47) → {first last : Real quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
         → {labels : List Label}
         → IsFresh quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it first
         → (steps : ProcessSteps (start_host quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first labels last)
         → ThreadsChain first last labels steps
-    threads_chain_from_dyld fresh steps = record {
+    threads_chain_from_dyld loaded_low room_low fresh steps = record {
       from_dyld = threads_from_dyld fresh steps;
-      follows = follows_at (threads_from_dyld fresh steps);
+      follows = follows_at loaded_low room_low (threads_from_dyld fresh steps);
     }

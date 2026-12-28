@@ -87,6 +87,28 @@ for ((i = 0; i < 20; i++)); do
   expect "both-$i" 0 ok "$work/both" "$(dylib second)" "$work/libearly.dylib"
 done
 
+# The main stack has to be above the library's image, so the start asks for it at a hint of 1 TiB. Without one, macOS
+# often answered below the image, and the library didn't start: once in five runs of `both`. These run many times.
+clang -arch arm64 -Wall -Werror "$here/hint.c" -o "$work/hint"
+expect hint 0 ok "$work/hint"
+for ((i = 0; i < 300; i++)); do
+  "$work/both" "$(dylib second)" "$work/libearly.dylib" >"$work/many.log" 2>&1 || break
+done
+expect "both-300-times ($i ran)" 0 ok cat "$work/many.log"
+((i == 300)) || failed=1
+# A process that has mapped tens of GB before it loads a library.
+clang -arch arm64 -Wall -Werror "$here/crowded.c" -o "$work/crowded"
+for ((i = 0; i < 100; i++)); do
+  "$work/crowded" "$(dylib first)" "$(dylib second)" >"$work/crowded.log" 2>&1 || break
+done
+expect "crowded-100-times ($i ran)" 0 ok cat "$work/crowded.log"
+((i == 100)) || failed=1
+# Where the answer is below the image all the same, the start says so and stops. It never runs on such a stack.
+clang -arch arm64 -dynamiclib "$here/below.c" -o "$work/libbelow.dylib"
+program no-place "$here/low.c" "$(dylib first)" "$(dylib second)"
+expect no-place 133 'rattle start: cannot place the main stack' \
+  env DYLD_INSERT_LIBRARIES="$work/libbelow.dylib" "$work/no-place"
+
 # A library whose runtime can't start: init gives the error, and names the library.
 clang -arch arm64 -O2 -Dpthread_create=fail_create -c "$mac/library/start.c" -o "$work/broken-start.o"
 clang -arch arm64 -dynamiclib "$here/broken.c" "$work/broken-start.o" "$mac/library/panic.c" "$mac/library/pin.c" \

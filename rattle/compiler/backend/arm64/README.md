@@ -250,9 +250,12 @@ Their rows are in the `statements.tsv` beside the script.
 
 A pass has these limits:
 
-- **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
-  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's, and read each definition that
-  changed, also under a row that didn't.
+- **Definitions.** A row has two hashes: of the statement's own words, and of what they mean, which is every definition
+  that the statement unfolds, in the logic's libraries and in our crates' specs, lemmas and contracts. A definition that
+  changes under the same name leaves the first hash as it was and moves the second, and `definitions.tsv` beside the list
+  names it; for a lemma or a library's proof whose name starts small it names the module. Only the code of the programs
+  is left out, which the theorems are about. The lemmas count because statements name premises that are defined there,
+  so a row can also move where only a proof changed.
 - **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
 - **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
 
@@ -261,8 +264,8 @@ See [the kernel's page](../../../../antt/docs/kernel/proved.md) for the rest. It
 x86-64 Linux.
 
 It runs AnTT's main kernel and its proved one (`KERNEL=proved` for that alone) on what `check.sh OUT` left. Each
-theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement whose hash is listed. If you change
-a statement on purpose, `--write` lists the new hash. `--wrong` sees the proved kernel refuse a changed statement, another
+theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement and the definitions whose hashes are listed. If you change
+a statement or a definition on purpose, `--write` refuses until `--moved` says that it is meant; it lists the new hashes. `--wrong` sees the proved kernel refuse a changed statement, another
 theorem's term and files with one bit changed. A bit that changes only a name may pass, with the same statement.
 
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.

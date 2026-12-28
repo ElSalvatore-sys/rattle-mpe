@@ -1,0 +1,537 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Which steps the changed run keeps** (`Relinked`): each thread as far as `Held` says, as one number. A load that is kept loses its
+-- source only if it is a plain load of the program's, and a thread with a kept step has its start.
+
+from Arm64.State use Registers
+from std.Option use Option, some
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Acquires, Before, Begun, Descends, Graph, In, IsAllowed, IsFormed, Loads, Ob, Stores, acquire_load, after_acquire, directly,
+    Pair, fence, in_one, initial, plain_load, plain_store, pthread_create_starts, release_store, seen, swap_load, swap_store, swaps,
+    then_ob, through, up_to
+from Rattle.arm64_order.specs.Lemmas.Crossing use HasCrossingDependencies
+from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clean, descends_earlier, made_by, over_fence
+from Rattle.arm64_order.specs.Lemmas.Held use Held, kept_ob
+from Rattle.arm64_order.specs.Lemmas.Landed use
+    Anchor, Early, Late, Made, Reaches, composed, early_clean, from_parent, least, own, reach, reach_complete, reach_sound
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run, does_here, in_all, load_kind, may_store, store_kind
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Relinked use pick_either
+from Rattle.arm64_order.specs.Lemmas.Staged use pick, pick_no, pick_yes
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, does_load, does_order, loads, not_both, quiet, remakes, stores, updates
+from native.Decide use ℕ_discrete, dec_le, dec_lt
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A step that both loads and stores is an update.
+pub ordered_both : (d : Does) → does_load d ≡ true → may_store d true
+    → (does_order d ≡ true) × (load_kind d ≡ swap_load) × (may_store d true)
+ordered_both quiet it _ = absurd (not_both it refl)
+ordered_both (stores _ _ _) it _ = absurd (not_both it refl)
+ordered_both (loads _ _ _) _ wrong = absurd (grind only wrong)
+ordered_both (updates _ _) _ may = (refl, refl, may)
+ordered_both (remakes _ _) _ may = (refl, refl, may)
+
+pub updated_kind : (d : Does) → does_load d ≡ true → may_store d true → store_kind d ≡ swap_store
+updated_kind quiet it _ = absurd (not_both it refl)
+updated_kind (stores _ _ _) it _ = absurd (not_both it refl)
+updated_kind (loads _ _ _) _ wrong = absurd (grind only wrong)
+updated_kind (updates _ _) _ _ = refl
+updated_kind (remakes _ _) _ _ = refl
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    {spawns : Registers → Option ℕ} (has : HasUnfenced (arm64 word_at) start parts g r first spawns)
+    (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m))
+    (anchor : Anchor g formed at number is_finite bad is_bad) (no_start : g.started_at 0 ≡ 0) where
+  under : (x : ℕ) → x < number → In x g.size
+  under x low = subst⁻¹ (In x) is_finite low
+
+  is_under : (x : ℕ) → In x g.size → x < number
+  is_under x there = subst (In x) is_finite there
+
+  abbrev EarlyAt : (x : ℕ) → Type 0
+  EarlyAt x = Early g formed at number is_finite bad is_bad x
+
+  abbrev MadeAt : (x : ℕ) → Type 0
+  MadeAt x = Made g formed at number is_finite bad is_bad x
+
+  pub dec_early : (x : ℕ) → Dec (Early g formed at number is_finite bad is_bad x)
+  dec_early x =
+      elim (least g formed at number is_finite bad is_bad number omega) [
+        | inr none ↦ yes (λ w tainted. absurd (none w (is_under w tainted.0.0) tainted))
+        | inl found ↦
+            elim (dec_lt (at.place x) (at.place found.store)) [
+              | yes sooner ↦
+                  yes (λ w tainted.
+                    let le = found.is_first w (is_under w tainted.0.0) tainted in
+                    omega only (sooner, le))
+              | no later ↦ no (λ early. later (early found.store found.it))
+            ]
+      ]
+
+  -- A store by a step that is placed before every store after a bad step.
+  dec_counts : (e : ℕ) → Dec ((e < number) × MadeAt e × EarlyAt e)
+  dec_counts e =
+      elim (dec_lt e number) [
+        | no high ↦ no (λ it. high it.0)
+        | yes low ↦
+            elim (is (g.kind e) initial) [
+              | yes first_value ↦ no (λ it. it.1.1 first_value)
+              | no other ↦
+                  elim (dec_writes e) [
+                    | no none ↦ no (λ it. none it.1.0.1)
+                    | yes writes ↦
+                        elim (dec_early e) [
+                          | yes early ↦ yes (low, ((under e low, writes), other), early)
+                          | no late ↦ no (λ it. late it.2)
+                        ]
+                  ]
+            ]
+      ]
+    where
+      dec_writes : (x : ℕ) → Dec ((g.kind x ≡ initial) ⊎ (g.kind x ≡ plain_store) ⊎ (g.kind x ≡ release_store)
+          ⊎ (g.kind x ≡ swap_store))
+      dec_writes x =
+          elim (is (g.kind x) initial) [
+            | yes it ↦ yes (inl it)
+            | no one ↦
+                elim (is (g.kind x) plain_store) [
+                  | yes it ↦ yes (inr (inl it))
+                  | no two ↦
+                      elim (is (g.kind x) release_store) [
+                        | yes it ↦ yes (inr (inr (inl it)))
+                        | no three ↦
+                            elim (is (g.kind x) swap_store) [
+                              | yes it ↦ yes (inr (inr (inr it)))
+                              | no four ↦ no (λ it. elim it [
+                                  | inl a ↦ one a
+                                  | inr (inl b) ↦ two b
+                                  | inr (inr (inl c)) ↦ three c
+                                  | inr (inr (inr d)) ↦ four d
+                                ])
+                            ]
+                      ]
+                ]
+          ]
+
+  -- ## The number
+
+  abbrev reached : (v w s : ℕ) → ℕ
+  reached v w s = reach g.started_by g.started_at bad is_bad v w s (formed.starts_end w)
+
+  abbrev one_count : (v e : ℕ) → ℕ
+  one_count v e = pick (dec_counts e) (reached v (g.thread e) (g.slot e)) 0
+
+  counted : (v count : ℕ) → ℕ
+  counted v zero = 0
+  counted v (suc count) = pick (dec_le (counted v count) (one_count v count)) (one_count v count) (counted v count)
+
+  counted_step : (v count : ℕ) → (counted v count ≤ counted v (suc count)) × (one_count v count ≤ counted v (suc count))
+  unfolding counted
+  counted_step v count =
+      elim (pick_either (dec_le (counted v count) (one_count v count)) (one_count v count) (counted v count)) [
+        | inl it ↦ (omega only (it.0, it.1), omega only (it.1))
+        | inr it ↦ (omega only (it.1), omega only (it.0, it.1))
+      ]
+
+  counted_from : (v count : ℕ) → (counted v (suc count) ≡ counted v count) ⊎ (counted v (suc count) ≡ one_count v count)
+  unfolding counted
+  counted_from v count =
+      elim (pick_either (dec_le (counted v count) (one_count v count)) (one_count v count) (counted v count)) [
+        | inl it ↦ inr it.1
+        | inr it ↦ inl it.1
+      ]
+
+  counted_has : (v count e : ℕ) → e < count → one_count v e ≤ counted v count
+  counted_has _ zero _ low = absurd (omega only low)
+  counted_has v (suc count) e low =
+      let step = counted_step v count in
+      elim (ℕ_discrete e count) [
+        | yes same ↦
+            let at_e = ap (one_count v) same in
+            omega only (step.1, at_e)
+        | no other ↦
+            let before = counted_has v count e (omega only (low, other)) in
+            omega only (before, step.0)
+      ]
+
+  counted_of : (v count k : ℕ) → k < counted v count → (e : ℕ) × (e < count) × (k < one_count v e)
+  unfolding counted
+  counted_of _ zero _ low = absurd (omega only low)
+  counted_of v (suc count) k low =
+      elim (counted_from v count) [
+        | inl same ↦
+            let it = counted_of v count k (omega only (low, same)) in
+            (it.0, omega only it.1, it.2)
+        | inr this ↦ (count, omega, omega only (low, this))
+      ]
+
+  -- How far thread `v` of the graph is kept: the thread of the run `u` is `suc u` here.
+  pub steps : (v : ℕ) → ℕ
+  steps v =
+      pick (dec_le (reached v anchor.thread anchor.step) (counted v number)) (counted v number)
+        (reached v anchor.thread anchor.step)
+
+  steps_over : (v : ℕ) → (reached v anchor.thread anchor.step ≤ steps v) × (counted v number ≤ steps v)
+  unfolding steps
+  steps_over v =
+      elim (pick_either (dec_le (reached v anchor.thread anchor.step) (counted v number)) (counted v number)
+          (reached v anchor.thread anchor.step)) [
+        | inl it ↦ (omega only (it.0, it.1), omega only (it.1))
+        | inr it ↦ (omega only (it.1), omega only (it.0, it.1))
+      ]
+
+  steps_from : (v k : ℕ) → k < steps v → (k < reached v anchor.thread anchor.step) ⊎ (k < counted v number)
+  unfolding steps
+  steps_from v k low =
+      elim (pick_either (dec_le (reached v anchor.thread anchor.step) (counted v number)) (counted v number)
+          (reached v anchor.thread anchor.step)) [
+        | inl it ↦ inr (omega only (low, it.1))
+        | inr it ↦ inl (omega only (low, it.1))
+      ]
+
+  -- What a store that is placed early reaches is kept.
+  pub kept_by : (v k e : ℕ) → MadeAt e → EarlyAt e
+      → Reaches g.started_by g.started_at bad is_bad v k (g.thread e) (g.slot e) → k < steps v
+  kept_by v k e made early comes =
+      let low = is_under e made.0.0 in
+      let found : k < reached v (g.thread e) (g.slot e) =
+        reach_complete g.started_by g.started_at bad is_bad v k (g.thread e) (g.slot e) (formed.starts_end (g.thread e)) comes in
+      let is_it : one_count v e ≡ reached v (g.thread e) (g.slot e) =
+        pick_yes (dec_counts e) (reached v (g.thread e) (g.slot e)) 0 (low, made, early) in
+      let has_it = counted_has v number e low in
+      let over = steps_over v in
+      omega only (found, is_it, has_it, over.1)
+
+  abbrev HeldAt : (u k : ℕ) → Type 0
+  HeldAt u k = Held word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor u k
+
+  pub held_low : (u k : ℕ) → HeldAt u k → k < steps (suc u)
+  held_low u k held =
+      elim held [
+        | inl comes ↦
+            let found = reach_complete g.started_by g.started_at bad is_bad (suc u) k anchor.thread anchor.step
+              (formed.starts_end anchor.thread) comes in
+            let over = steps_over (suc u) in
+            omega only (found, over.0)
+        | inr it ↦ kept_by (suc u) k it.0 it.1 it.2 it.3
+      ]
+
+  pub low_held : (u k : ℕ) → k < steps (suc u) → HeldAt u k
+  low_held u k low =
+      elim (steps_from (suc u) k low) [
+        | inl by_anchor ↦
+            inl (reach_sound g.started_by g.started_at bad is_bad (suc u) k anchor.thread anchor.step
+              (formed.starts_end anchor.thread) by_anchor)
+        | inr by_store ↦
+            let it = counted_of (suc u) number k by_store in
+            let e = it.0 in
+            elim (dec_counts e) [
+              | yes counts ↦
+                  let is_it : one_count (suc u) e ≡ reached (suc u) (g.thread e) (g.slot e) =
+                    pick_yes (dec_counts e) (reached (suc u) (g.thread e) (g.slot e)) 0 counts in
+                  inr (e, counts.1, counts.2,
+                    reach_sound g.started_by g.started_at bad is_bad (suc u) k (g.thread e) (g.slot e)
+                      (formed.starts_end (g.thread e)) (omega only (it.2, is_it)))
+              | no none ↦
+                  let is_it : one_count (suc u) e ≡ 0 =
+                    pick_no (dec_counts e) (reached (suc u) (g.thread e) (g.slot e)) 0 none in
+                  absurd (omega only (it.2, is_it))
+            ]
+      ]
+
+  -- An early store is kept.
+  pub early_kept : (e : ℕ) → MadeAt e → EarlyAt e → g.slot e < steps (g.thread e)
+  early_kept e made early = kept_by (g.thread e) (g.slot e) e made early (inl (refl, omega))
+
+  -- ## A thread with a kept step has its start
+
+  pub starts_kept : (v : ℕ) → 0 < g.started_at v → 0 < steps v → g.started_at v ≤ steps (g.started_by v)
+  starts_kept v started running =
+      let it = has.started_from v started in
+      let t = it.0 in
+      let n = it.1 in
+      let is_start = has.starts_it t n it.2 it.3 it.4 in
+      let by_v : g.started_by v ≡ suc t = subst⁻¹ (λ x. g.started_by x ≡ suc t) it.5 is_start.0 in
+      let at_v : g.started_at v ≡ suc n = subst⁻¹ (λ x. g.started_at x ≡ suc n) it.5 is_start.1 in
+      let to_v : Descends g.started_by g.started_at (suc t) n v = directly (sym by_v) (omega only at_v) in
+      let parent : n < steps (suc t) =
+        elim (steps_from v 0 running) [
+          | inl by_anchor ↦
+              let comes = reach_sound g.started_by g.started_at bad is_bad v 0 anchor.thread anchor.step
+                (formed.starts_end anchor.thread) by_anchor in
+              held_low t n (inl (further anchor.thread anchor.step comes to_v))
+          | inr by_store ↦
+              let found = counted_of v number 0 by_store in
+              let e = found.0 in
+              elim (dec_counts e) [
+                | yes counts ↦
+                    let is_it : one_count v e ≡ reached v (g.thread e) (g.slot e) =
+                      pick_yes (dec_counts e) (reached v (g.thread e) (g.slot e)) 0 counts in
+                    let comes = reach_sound g.started_by g.started_at bad is_bad v 0 (g.thread e) (g.slot e)
+                      (formed.starts_end (g.thread e)) (omega only (found.2, is_it)) in
+                    kept_by (suc t) n e counts.1 counts.2 (further (g.thread e) (g.slot e) comes to_v)
+                | no none ↦
+                    let is_it : one_count v e ≡ 0 = pick_no (dec_counts e) (reached v (g.thread e) (g.slot e)) 0 none in
+                    absurd (omega only (found.2, is_it))
+              ]
+        ] in
+      subst⁻¹ (λ x. g.started_at v ≤ steps x) by_v (omega only (parent, at_v))
+    where
+      further : (w s : ℕ) {t n : ℕ} → Reaches g.started_by g.started_at bad is_bad v 0 w s
+          → Descends g.started_by g.started_at (suc t) n v → Reaches g.started_by g.started_at bad is_bad (suc t) n w s
+      further _ _ (inl same) to_v = inr (subst⁻¹ (λ x. Descends g.started_by g.started_at _ _ x) same.0 to_v)
+      further _ _ (inr comes) to_v = inr (composed g.started_by g.started_at bad is_bad to_v comes)
+
+  -- ## The source of a kept load that isn't a plain one of the program's is kept
+
+  mod _ (deps : HasCrossingDependencies word_at start parts g r is_run first has)
+      (barred_before : BarredBefore word_at start parts g r is_run first has bad is_bad)
+      (barred_after : BarredAfter word_at start parts g r is_run first has bad is_bad)
+      (bad_after_barrier : (t c m : ℕ) → r.ran t m → bad (suc t) m → Clean word_at start parts g r is_run first has bad is_bad t m → c ≤ m
+          → (arm64 word_at).calls (r.before t c) ≡ true
+          → (f : ℕ) × (c < f) × (f < m) × ((arm64 word_at).orders (r.before t f) ≡ some fence))
+      (bad_ran : (t m : ℕ) → bad (suc t) m → r.ran t m)
+      (bad_real : (u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t)) where
+    -- What a kept load is by the machine.
+    pub record Loaded (l : ℕ) : Type 0 where
+      pub thread : ℕ
+      pub address : ℕ
+      pub is_ran : r.ran thread (g.slot l)
+      pub does_it : does_load (does_here (arm64 word_at) start parts g r thread (g.slot l)) ≡ true
+      pub has_byte : in_all parts.limit (does_here (arm64 word_at) start parts g r thread (g.slot l)) address ≡ true
+      pub is_load : r.load thread (g.slot l) address ≡ l
+      pub its_thread : g.thread l ≡ suc thread
+
+    pub loaded : (l : ℕ) → Loads g l → Loaded l
+    loaded l loads_l =
+        let it = has.loads_belong l loads_l in
+        let t = it.0 in
+        let n = it.1 in
+        let a = it.2 in
+        let load_it = has.loads_it t n a it.3 it.4 it.5 in
+        let at_l : (g.thread l ≡ suc t) × (g.slot l ≡ n) =
+          (subst (λ x. g.thread x ≡ suc t) it.6 load_it.2.0, subst (λ x. g.slot x ≡ n) it.6 load_it.2.1) in
+        let there : r.ran t (g.slot l) × (does_load (does_here (arm64 word_at) start parts g r t (g.slot l)) ≡ true)
+            × (in_all parts.limit (does_here (arm64 word_at) start parts g r t (g.slot l)) a ≡ true)
+            × (r.load t (g.slot l) a ≡ l) =
+          subst⁻¹ (λ m. r.ran t m × (does_load (does_here (arm64 word_at) start parts g r t m) ≡ true)
+              × (in_all parts.limit (does_here (arm64 word_at) start parts g r t m) a ≡ true) × (r.load t m a ≡ l))
+            at_l.1 (it.3, it.4, it.5, it.6) in
+        record {
+          thread = t;
+          address = a;
+          is_ran = there.0;
+          does_it = there.1;
+          has_byte = there.2;
+          is_load = there.3;
+          its_thread = at_l.0;
+        }
+
+    -- A load that a later access of its thread comes after: an acquire of the program's, or one of the kernel's.
+    abbrev pub Forward : (l : ℕ) → Type 0
+    Forward l = Acquires g l ⊎ (g.by_system l ≡ true)
+
+    -- A kernel's load has its step in a call.
+    in_call : (l : ℕ) → Loads g l → (it : Loaded l) → g.by_system l ≡ true
+        → (arm64 word_at).calls (r.before it.thread (g.slot l)) ≡ true
+    in_call l _ it system =
+        sym (has.loads_by it.thread (g.slot l) it.address it.is_ran it.does_it it.has_byte)
+        ∙ ap g.by_system it.is_load ∙ system
+
+    -- It is before a later store of its thread that is placed early.
+    to_early : (l e : ℕ) → Loads g l → (it : Loaded l) → Forward l → MadeAt e → EarlyAt e → g.thread e ≡ suc it.thread
+        → g.slot l < g.slot e → Ob g l e
+    to_early l e loads_l it (inl acquires) made early mine rises =
+        after_acquire acquires (it.its_thread ∙ sym mine, rises) (inr made.0)
+    to_early l e loads_l it (inr system) made early mine rises =
+        let u = it.thread in
+        let i = g.slot l in
+        let s = g.slot e in
+        let at_e = made_by word_at start parts g r is_run first has bad is_bad u e made.0 made.1 mine in
+        let calls = in_call l loads_l it system in
+        let clean : Clean word_at start parts g r is_run first has bad is_bad u s =
+          λ m less wrong. early_clean g formed at number is_finite bad is_bad e made early
+            (subst⁻¹ (λ x. Late g.started_by g.started_at bad is_bad x s) mine (own m less wrong)) in
+        let kept = barred_after u i s (g.location e) at_e.0 rises calls clean at_e.2 in
+        kept_ob word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor deps barred_before barred_after
+          bad_after_barrier bad_ran bad_real u i s it.address l e kept rises it.is_ran at_e.0 calls it.does_it it.has_byte it.is_load
+          made.0 made.1 mine refl
+
+    -- It is before a store of its thread after the bad step that the run is cut after.
+    to_past : (l w : ℕ) → Loads g l → (it : Loaded l) → Forward l → Stores g w → (g.kind w ≡ initial → ⊥)
+        → g.thread w ≡ suc it.thread → anchor.thread ≡ suc it.thread → g.slot l ≤ anchor.step → anchor.step < g.slot w → Ob g l w
+    to_past l w loads_l it (inl acquires) stores_w _ mine _ low high =
+        after_acquire acquires (it.its_thread ∙ sym mine, omega only (low, high)) (inr stores_w)
+    to_past l w loads_l it (inr system) stores_w made mine at_anchor low high =
+        let u = it.thread in
+        let s = anchor.step in
+        let is_bad_one : bad (suc u) s = subst (λ x. bad x s) at_anchor anchor.is_outermost.it in
+        let ran_s : r.ran u s = bad_ran u s is_bad_one in
+        let clean : Clean word_at start parts g r is_run first has bad is_bad u s =
+          λ m less wrong. anchor.is_outermost.clean
+            (subst⁻¹ (λ x. Late g.started_by g.started_at bad is_bad x s) at_anchor (own m less wrong)) in
+        let fenced = bad_after_barrier u (g.slot l) s ran_s is_bad_one clean low (in_call l loads_l it system) in
+        let f = fenced.0 in
+        over_fence word_at start parts g r is_run first has bad is_bad u f l w
+          (is_run.from_the_start u s f ran_s (omega only fenced.2)) fenced.3 (inl loads_l) (inr stores_w) it.its_thread mine
+          fenced.1 (omega only (fenced.2, high))
+
+    -- **The source of such a load is placed early**, where it is another thread's.
+    source_early : (l : ℕ) → Loads g l → Forward l → g.slot l < steps (g.thread l)
+        → ¬ (g.thread (g.source l) ≡ g.thread l) → Early g formed at number is_finite bad is_bad (g.source l)
+    source_early l loads_l forward kept apart =
+        let it = loaded l loads_l in
+        let u = it.thread in
+        let n = g.slot l in
+        let s = g.source l in
+        let from = formed.has_source l loads_l in
+        let seen_it : Ob g s l = seen from apart in
+        let held = low_held u n (subst (λ x. n < steps x) it.its_thread kept) in
+        elim held [
+          | inl comes ↦
+              elim (dec_early s) [
+                | yes early ↦ early
+                | no late ↦
+                    let above = anchor.above_first s late in
+                    let w = above.0 in
+                    let to_w = past l loads_l it forward w above.1.0 above.1.1 comes above.3 in
+                    let sooner = at.keeps (then_ob seen_it to_w) in
+                    absurd (omega only (sooner, above.2))
+              ]
+          | inr by_store ↦
+              let e = by_store.0 in
+              let made = by_store.1 in
+              let early = by_store.2 in
+              let before : Ob g s e = store l loads_l it forward seen_it apart e made early by_store.3 in
+              λ w tainted.
+                let sooner = at.keeps before in
+                let next = early w tainted in
+                omega only (sooner, next)
+        ]
+      where
+        past : (l : ℕ) → Loads g l → (it : Loaded l) → Forward l → (w : ℕ) → Stores g w → (g.kind w ≡ initial → ⊥)
+            → Reaches g.started_by g.started_at bad is_bad (suc it.thread) (g.slot l) anchor.thread anchor.step
+            → Reaches g.started_by g.started_at bad is_bad anchor.thread (suc anchor.step) (g.thread w) (g.slot w)
+            → Ob g l w
+        past l loads_l it forward w stores_w made (inl same) (inl further) =
+            to_past l w loads_l it forward stores_w made (further.0 ∙ same.0) same.0 same.1 (omega only further.1)
+        past l loads_l it forward w stores_w made (inl same) (inr comes) =
+            let from_l : Descends g.started_by g.started_at (g.thread l) (g.slot l) (g.thread w) =
+              subst⁻¹ (λ x. Descends g.started_by g.started_at x (g.slot l) (g.thread w)) it.its_thread
+                (descends_earlier (subst (λ x. Descends g.started_by g.started_at x (suc anchor.step) (g.thread w)) same.0 comes)
+                  (omega only same.1)) in
+            pthread_create_starts loads_l.0 from_l stores_w.0
+        past l loads_l it forward w stores_w made (inr to_anchor) further =
+            let comes : Descends g.started_by g.started_at (suc it.thread) (g.slot l) (g.thread w) =
+              elim further [
+                | inl same ↦
+                    subst⁻¹ (λ x. Descends g.started_by g.started_at (suc it.thread) (g.slot l) x) same.0 to_anchor
+                | inr more ↦ composed g.started_by g.started_at bad is_bad to_anchor more
+              ] in
+            pthread_create_starts loads_l.0
+              (subst⁻¹ (λ x. Descends g.started_by g.started_at x (g.slot l) (g.thread w)) it.its_thread comes) stores_w.0
+
+        -- An early store of the load's own step is the store of an update, whose load is one with this one.
+        same_step : (l : ℕ) → Loads g l → (it : Loaded l) → ¬ (g.thread (g.source l) ≡ g.thread l) → (e : ℕ) → MadeAt e
+            → g.thread e ≡ suc it.thread → g.slot e ≡ g.slot l → Ob g (g.source l) e
+        same_step l loads_l it apart e made mine slot =
+            let u = it.thread in
+            let n = g.slot l in
+            let at_e = made_by word_at start parts g r is_run first has bad is_bad u e made.0 made.1 mine in
+            let b = g.location e in
+            let wrote : r.ran u n × (r.stores_too u n ≡ true)
+                × (in_all parts.limit (does_here (arm64 word_at) start parts g r u n) b ≡ true) × (r.store u n b ≡ e) =
+              subst (λ m. r.ran u m × (r.stores_too u m ≡ true)
+                  × (in_all parts.limit (does_here (arm64 word_at) start parts g r u m) b ≡ true) × (r.store u m b ≡ e))
+                slot at_e in
+            let may : may_store (does_here (arm64 word_at) start parts g r u n) true =
+              subst (may_store (does_here (arm64 word_at) start parts g r u n)) wrote.1 (has.which_store u n it.is_ran) in
+            let update = ordered_both (does_here (arm64 word_at) start parts g r u n) it.does_it may in
+            let alone = is_run.orders_alone u n it.is_ran update.0 in
+            let piece_a = is_run.has_all u n it.address it.is_ran it.has_byte in
+            let piece_b = is_run.has_all u n b it.is_ran wrote.2 in
+            let one_piece : r.piece_of u n it.address ≡ r.piece_of u n b =
+              omega only (alone, piece_a.0, piece_a.1, piece_b.0, piece_b.1) in
+            let other = r.load u n b in
+            let one : g.is_one l other ≡ true =
+              subst (λ x. g.is_one x other ≡ true) it.is_load
+                (has.one_load u n it.address b it.is_ran it.does_it it.has_byte wrote.2 one_piece) in
+            let load_it = has.loads_it u n b it.is_ran it.does_it wrote.2 in
+            let store_it = has.stores_it u n b it.is_ran wrote.1 wrote.2 in
+            let from = formed.has_source l loads_l in
+            let to_other : Ob g (g.source l) other = in_one (inl from, apart) load_it.0.0 one in
+            let store_is : g.kind e ≡ swap_store =
+              subst (λ x. g.kind x ≡ swap_store) wrote.3
+                (store_it.1 ∙ updated_kind (does_here (arm64 word_at) start parts g r u n) it.does_it may) in
+            let pair : Pair g other e =
+              (load_it.0.0, made.0.0, load_it.1 ∙ update.1, store_is, load_it.2.0 ∙ sym mine, load_it.2.1 ∙ sym slot,
+                load_it.2.2) in
+            then_ob to_other (swaps pair)
+
+        -- And before the early store that the load's thread is kept as far as.
+        store : (l : ℕ) → Loads g l → (it : Loaded l) → Forward l → Ob g (g.source l) l → ¬ (g.thread (g.source l) ≡ g.thread l)
+            → (e : ℕ) → MadeAt e → EarlyAt e
+            → Reaches g.started_by g.started_at bad is_bad (suc it.thread) (g.slot l) (g.thread e) (g.slot e)
+            → Ob g (g.source l) e
+        store l loads_l it forward seen_it apart e made early (inr comes) =
+            then_ob seen_it
+              (pthread_create_starts loads_l.0
+                (subst⁻¹ (λ x. Descends g.started_by g.started_at x (g.slot l) (g.thread e)) it.its_thread comes) made.0.0)
+        store l loads_l it forward seen_it apart e made early (inl same) =
+            elim (dec_lt (g.slot l) (g.slot e)) [
+              | yes rises ↦ then_ob seen_it (to_early l e loads_l it forward made early same.0 rises)
+              | no not_rises ↦ same_step l loads_l it apart e made same.0 (omega only (same.1, not_rises))
+            ]
+
+    -- **So a kept load that loses its source is a plain load of the program's.**
+    pub cut_plain : (l : ℕ) → Loads g l → g.slot l < steps (g.thread l)
+        → (((g.kind (g.source l) ≡ initial) ⊎ (g.slot (g.source l) < steps (g.thread (g.source l)))) → ⊥)
+        → (g.kind l ≡ plain_load) × (g.by_system l ≡ false)
+    cut_plain l loads_l kept lost =
+        elim (dec_system (g.by_system l)) [
+          | no system ↦ absurd (no_forward (inr (is_true (g.by_system l) system)))
+          | yes own_one ↦
+              elim loads_l.1 [
+                | inl plain ↦ (plain, own_one)
+                | inr more ↦
+                    elim more [
+                      | inl acquire ↦ absurd (no_forward (inl (loads_l.0, inl acquire)))
+                      | inr swap ↦ absurd (no_forward (inl (loads_l.0, inr (swap, own_one))))
+                    ]
+              ]
+        ]
+      where
+        dec_system : (it : Bool) → Dec (it ≡ false)
+        dec_system false = yes refl
+        dec_system true = no (λ wrong. grind only wrong)
+
+        is_true : (it : Bool) → (it ≡ false → ⊥) → it ≡ true
+        is_true true _ = refl
+        is_true false wrong = absurd (wrong refl)
+
+        no_forward : Forward l → ⊥
+        no_forward forward =
+            let from = formed.has_source l loads_l in
+            let s = g.source l in
+            elim (is (g.kind s) initial) [
+              | yes first_value ↦ lost (inl first_value)
+              | no other ↦
+                  elim (ℕ_discrete (g.thread s) (g.thread l)) [
+                    | yes same ↦
+                        elim (dec_lt (g.slot s) (g.slot l)) [
+                          | yes sooner ↦
+                              lost (inr (subst⁻¹ (λ x. g.slot s < steps x) same (omega only (sooner, kept))))
+                          | no not_sooner ↦ allowed.not_later l s from (sym same) (omega only not_sooner)
+                        ]
+                    | no apart ↦
+                        let early = source_early l loads_l forward kept apart in
+                        lost (inr (early_kept s (from.0, other) early))
+                  ]
+            ]

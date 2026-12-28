@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A thread goes on past a call by name that touches no memory**, in the words of a run, with what the call puts on the trace
+-- (`heard_at`): a `close` that succeeds, and one that fails, after which the thread reads its `errno`. The words are five of the
+-- program's and, for the three functions of libSystem, the word that stands for the call: `close`, `__error` and `OSAtomicAdd32`.
+--
+-- **Two runs with numbers, on words of our own,** of one thread (number 1), with memory empty. They aren't a program that the
+-- compiler builds, don't say that a process makes them, and say nothing of the order between threads.
+
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
+from Arm64.Execute use Access, Machine
+from Arm64.State use Registers
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌^◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from Rattle.arm64_order.specs.Lemmas.ByShape use c_close
+from Rattle.arm64_order.specs.Lemmas.Calls use Op, carries_out, op_of, silent_word, to_call
+from Rattle.arm64_darwin.specs.LastError use error_number, error_place
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use is_known
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use asks_then_hears, by_call, heard_at, heard_for, move_of, says_move
+from RattleDenotation.Platform use Event, replied, requested
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from Prim.Native.String use String
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- `MOVZ X0, #3`; `BL` to `close`, to `__error` and to `OSAtomicAdd32`; `MOVZ X3, #7`. From 64 on, where each of the three
+-- functions is, the word of its call.
+abbrev word_at : (address : ℕ) → ℕ
+word_at a =
+    cond (eqb a 0) 0xD2800060 (cond (eqb a 4) 0x9400000F (cond (eqb a 8) 0x9400000F (cond (eqb a 12) 0x9400000F
+      (cond (eqb a 16) 0xD28000E3
+        (cond (eqb a 64) (to_call c_close) (cond (eqb a 68) (silent_word error_place)
+          (cond (eqb a 72) (silent_word (128 + error_number)) 0)))))))
+
+-- The answers are in the registers from 128 on, 128 for each call. `close` gives 0, and `__error` has nothing to give.
+abbrev answers_well : ℕ → ℕ
+answers_well _ = 0
+
+-- `close` gives -1 with error 9 (`EBADF`: the number in the answer is one less); the high half of `OSAtomicAdd32`'s is 0.
+abbrev answers_badly : ℕ → ℕ
+answers_badly n = cond (eqb n 128) (2 ^ 64 - 1) (cond (eqb n 208) 8 0)
+
+abbrev started : (answers : ℕ → ℕ) → Machine
+started answers = record {
+  registers = record {
+    x = λ n. answers n;
+    q = λ _. 0;
+    sp = 131072;
+    pc = 0;
+    n = false;
+    z = false;
+    c = false;
+    v = false;
+  };
+  bytes = λ _. 0;
+}
+
+abbrev does_one : Option Op → Machine → Machine
+does_one none now = now
+does_one (some op) now = carries_out op now
+
+-- The machine after so many words, and what they have put on the trace.
+abbrev walk : ℕ → Machine → List Event → Machine × List Event
+walk zero now trace = (now, trace)
+walk (suc n) now trace =
+    walk n (does_one (op_of (word_at now.registers.pc)) now) (trace ++ heard_for 1 (move_of (word_at now.registers.pc)) now.registers now.bytes)
+
+abbrev goes : ℕ → Machine → Bool
+goes zero _ = true
+goes (suc n) now = is_known (op_of (word_at now.registers.pc)) && goes n (does_one (op_of (word_at now.registers.pc)) now)
+
+-- What each reply on the trace says: the thread, the call's name, its arguments, the bytes that it sent and the result.
+abbrev replies : List Event → List (ℕ × String × List ℕ × List (List ℕ) × ℤ)
+replies [] = []
+replies (replied i it ∷ rest) = (i, it.request.name, it.request.arguments, it.request.sent, it.result) ∷ replies rest
+replies (_ ∷ rest) = replies rest
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  -- **A `close` that succeeds**: the thread goes on at its caller with 0, the trace has the call, and the words after it run.
+  pub closes_and_goes_on : (((walk 2 (started answers_well) []).0).registers.pc ≡ 64)
+      × (((walk 3 (started answers_well) []).0).registers.x 0 ≡ 0)
+      × (replies (walk 3 (started answers_well) []).1 ≡ [ (1, "close", [ 3 ], [], pos 0) ])
+  closes_and_goes_on = (refl, refl, refl)
+
+  -- **A `close` that fails**: -1 in X0, the trace has -9, and the thread reads 9 as its `errno` and goes on.
+  pub fails_and_reads_errno : (((walk 3 (started answers_badly) []).0).registers.x 0 ≡ 2 ^ 64 - 1)
+      × (replies (walk 3 (started answers_badly) []).1 ≡ [ (1, "close", [ 3 ], [], negsuc 8) ])
+      × (((walk 7 (started answers_badly) []).0).registers.x 0 ≡ 9)
+      × (((walk 8 (started answers_badly) []).0).registers.x 3 ≡ 7)
+  fails_and_reads_errno = (refl, refl, refl, refl)
+
+  -- What the walk adds at the call is what `heard_at` says of it, which is what a run of the words has on its trace.
+  pub close_is_heard : let now = (walk 2 (started answers_well) []).0 in
+      asks_then_hears 1 (by_call c_close) now.registers now.bytes ≡ heard_at word_at 1 now.registers now.bytes
+  close_is_heard = says_move word_at 1 _ _ (by_call c_close) refl
+
+  pub nothing_stops_it : (goes 4 (started answers_well) ≡ true) × (goes 8 (started answers_badly) ≡ true)
+  nothing_stops_it = (refl, refl)

@@ -400,6 +400,7 @@ def rows(path, crates):
         count("rows of theorems"); name = line.split("\t")[0]; m = re.match(r"Rattle-(\w+)-", name)
         if name in seen: fault(f"{path}:{n}: {name} is there twice")
         seen.add(name)
+        if len(line.split("\t")) != 3: fault(f"{path}:{n}: {name} hasn't both hashes, of its statement and of its definitions, which recheck.py --write adds")
         if m and m[1] not in crates: fault(f"{path}:{n}: {name} is about {m[1]}, which the script doesn't prove")
 
 

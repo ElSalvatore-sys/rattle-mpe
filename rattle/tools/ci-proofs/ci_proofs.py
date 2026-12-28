@@ -18,15 +18,16 @@ no ARM64 part proves, and `library` the standard library for aarch64-macos. The 
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
 takes those that a run from nothing ran, by the checker that pin.json names."""
-import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, glob
+import contextlib, functools, glob, hashlib, importlib.util, io, itertools, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
-import one_step, own_checks, pin
+import one_step, own_checks, pin, rows
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
 PARTS = ("arm64", "recheck", "hardware", "darwin")
 FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get("PUT_TOGETHER") == "yes"
+DAILY = os.environ.get("DAILY") == "yes"  # the ordinary mode, with pin.json's daily checker in the place of the commit's own
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
 MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared", "library")
@@ -39,10 +40,17 @@ X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_i
 UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10, "darwin-wrong": 6}
+GROUPS = {"arm64-theorems": 2, "arm64-wrong": 6, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 6, "o3-wrong": 10, "quick-theorems": 3, "quick-wrong": 8, "darwin-wrong": 5}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
-           "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
+           "arm64_theory": 140, "table_listings": 135, "tables": 100, "proof_terms": 7300, "statements": 2900, "simplify": 2100, "resolve": 1500, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
+# The crates of `shared` whose theorems take longest, each in a job `x86-long-N` of its own, which makes the contracts below it and doesn't
+# wait for `x86-ground`. One that isn't in `shared` any more leaves its job empty, and any other is in an `x86-shared` job.
+LONG = ("proof_terms", "simplify")
+GROUPS["x86-long"] = len(LONG)
+# Seconds that an earlier run took (times.py). Like SECONDS, they only decide the order and which job runs what, never whether something
+# runs, so a missing or unreadable one is no fault.
+TIMES_AT = HERE + "/times.json"
 # The crates whose theorem isn't checked on ARM64, with what isn't known because of it.
 UNCHECKED = REPO + "/rattle/tools/arm64-port/M7/UNCHECKED.md"
 # The changes that prove.py tries one at a time, each in a function of its own.
@@ -52,6 +60,12 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
 SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
            "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)), "wrong_steps": ("macOS's machine code", ("WRONG_STEPS",)),
            "wrong_races": ("several threads", ("WRONG_RACES",)), "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
+# Those of SEVERAL that run their rows one after another, so that each row is a row of its own here too: by the kind that the row has
+# here, the function and the list. wrong_steps changes many functions in one round, and order/ is one script, so those two stay whole.
+LISTS = {"limits": ("wrong_limits", "WRONG_LIMITS"), "encoder": ("wrong_limits", "WRONG_ENCODER"), "writer": ("wrong_limits", "WRONG_WRITER"),
+         "programs": ("wrong_programs", "WRONG_PROGRAMS"), "code": ("wrong_programs", "WRONG_CODE"), "routines": ("wrong_routines", "WRONG_ROUTINES"),
+         "macos": ("wrong_macos", "WRONG_MACOS"), "races": ("wrong_races", "WRONG_RACES")}
+SPLIT = {function for function, _ in LISTS.values()}
 # Part `darwin`: the wrong variants of arm64_darwin, which their own script tries. A job gives it some of their names.
 DARWIN = ARM64 + "/darwin/tests/wrong.py"
 # How a row of the baseline's script ends that is wrong and still accepted, and the seconds for a variant by the crate of its last step.
@@ -195,7 +209,15 @@ def library_steps(): return [PROGRAM, *(f"library {c} theorem" for c in library_
 
 def run_library(result, out, words=None):
     """Proves the library with mac-library.sh, from nothing: it builds its own compiler, and starts with an empty cache. A crate
-    counts if rattle-prove left the mark of a finished proof."""
+    counts if rattle-prove left the mark of a finished proof. Where an earlier run did that with the very same input, its whole
+    result is taken."""
+    key = library_key()
+    if not FROM_NOTHING and os.environ.get("REUSE") in ("yes", "together") and (old := earlier_library(key)):
+        result.has["whole"] = old["whole"] | {"taken": True}
+        print(f"library: taken whole from run {old['whole']['run']}, which had the same input", flush=True)
+        for step in library_steps(): result.step(step)
+        return
+    result.has["whole"] = {"key": key, "run": result.has["run"], "date": round(time.time()), "from_nothing": FROM_NOTHING, "taken": False}
     at, work = out + "/library", out + "/library-work"
     if os.path.exists(at) or os.path.exists(work): raise SystemExit(f"{at} or {work} is there already, and the library is proved from nothing")
     words = words or ["bash", HERE + "/mac-library.sh", os.environ["LIBRARY_SEED"], work, at]
@@ -210,6 +232,9 @@ def run_library(result, out, words=None):
         result.step(f"library {c} theorem", "accepted" if done else "refused")
 
 
+LIBRARY_RAN = "from nothing, by a compiler that its job builds from this commit for that target"  # what told_library says of a run that proved them
+
+
 def told_library(parts):
     """What the verdict says about the library's theorems for macOS."""
     if "library" not in parts: return ["**The library's theorems for aarch64-macos weren't checked here**: that is part `library`."]
@@ -217,8 +242,8 @@ def told_library(parts):
     for c in library_crates():
         with open(f"{REPO}/rattle/library/{c}/BUILD.bazel") as f: rules = f.read()
         if it := attribute(rules, "unproved"): left.append(f"{c} ({', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', it)[::2])})")
-    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, from nothing, "
-            "by a compiler that its job builds from this commit for that target. **std's own macOS layer isn't read by it**: with that feature std makes "
+    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, "
+            f"{LIBRARY_RAN}. **std's own macOS layer isn't read by it**: with that feature std makes "
             "Linux's system calls, which the runtime's shim, in C and not proved, carries out."
             + (f" Modules that the build files list as unproved are left out: {'; '.join(left)}." if left else "")]
 
@@ -315,14 +340,14 @@ def crates_of_tests():
 
 def for_x86(prove, kind="x86"):
     """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/. In the jobs `x86-all`,
-    `x86-shared` and `x86-tests` it is about the crates of those parts, and not those in X86."""
+    `x86-shared`, `x86-long` and `x86-tests` it is about the crates of those parts, and not those in X86."""
     with_tests = {l.split(":")[1].removesuffix(".tests") for l in crates_of_tests() if l.endswith(".tests")} if kind == "x86-tests" else set()
-    tops = {"x86-all": theorem_tests()[0], "x86-shared": theorem_tests()[0], "x86-tests": [l.removesuffix(".tests") for l in crates_of_tests()]}.get(kind, [])
+    tops = {"x86-all": theorem_tests()[0], "x86-shared": theorem_tests()[0], "x86-long": theorem_tests()[0], "x86-tests": [l.removesuffix(".tests") for l in crates_of_tests()]}.get(kind, [])
     import layers
     prove.CRATES.clear(); prove.CRATES.update(x86_crates([*X86_TOPS, *tops]))
     # A crate below another is built without its tests, so one can't be both.
     if both := sorted(with_tests & {d for it in prove.CRATES.values() for d in it[1:]}): raise SystemExit(f"these are proved with their tests, and other crates use them: {', '.join(both)}")
-    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else the_shared() if kind == "x86-shared" else [l.split(":")[-1] for l in tops] if tops else X86)}
+    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else the_shared() if kind in ("x86-shared", "x86-long") else [l.split(":")[-1] for l in tops] if tops else X86)}
     prove.below.cache_clear()
     for c in X86:
         if c in UNPROVED or not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no theorem")
@@ -414,6 +439,17 @@ def lay_out_x86(prove, tree):
 
 # ---------------------------------------------------------------------------------------------------- the plan
 
+@functools.cache
+def times():
+    try:
+        with open(TIMES_AT) as f: its = json.load(f)
+        return {kind: {name: float(seconds) for name, seconds in of.items()} for kind, of in its.items()}
+    except (OSError, ValueError, TypeError, AttributeError): return {}
+
+
+def timed(kind, name): return times().get(kind, {}).get(name)
+
+
 def split(names, count, weight):
     """Puts the names in groups of about the same weight, the heaviest first."""
     groups = [[] for _ in range(count)]
@@ -426,7 +462,9 @@ def changes(prove):
     """Every wrong variant that prove.py tries on finished outputs: words, theorems, macOS's routines, the thread model, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
             + [("system", name) for name, *_ in getattr(prove, "WRONG_SYSTEM", ())] + [("threads", name) for _, name, *_ in getattr(prove, "WRONG_THREADS", ())]
-            + [("single", name) for name in SINGLE if hasattr(prove, name)] + [("several", name) for name in SEVERAL if hasattr(prove, name)])
+            + [("single", name) for name in SINGLE if hasattr(prove, name)]
+            + [(kind, row[0]) for kind, (function, listed) in LISTS.items() if hasattr(prove, function) for row in getattr(prove, listed, ())]
+            + [("several", name) for name in SEVERAL if name not in SPLIT and hasattr(prove, name)])
 
 
 def control_theorems(prove): return {name for name, _, module in prove.WRONG_THEOREMS if module is None}
@@ -439,6 +477,7 @@ def said_accepted(prove, name): return f"arm64 {'wrong one accepted' if name in 
 def weight_of(prove, change):
     """Seconds, from a few logs. A variant that brings a proof of its own says which steps it runs, and the last takes most of the time."""
     kind, name = change
+    if seconds := timed("arm64-wrong", f"{kind} {name}"): return seconds
     its = next((it for n, it, _ in prove.WRONG_THEOREMS if n == name), None) if kind == "theorem" else None
     if its and isinstance(its, tuple): return LAST_STEP.get(its[0][-1].split()[0], 150)
     return {"word": 150, "several": 500}.get(kind, 100)
@@ -449,6 +488,13 @@ def several(prove, name):
     about, lists = SEVERAL[name]
     if name == "wrong_steps": return [f"arm64 wrong one refused: {about}, a wrong step in {goal}" for _, goal, *_ in prove.WRONG_STEPS]
     return [f"arm64 {'control accepted' if it[-1] is None else 'wrong one refused'}: {about}, {it[0]}" for l in lists for it in getattr(prove, l)]
+
+
+def listed_step(prove, kind, name):
+    """The step of a row of one of LISTS, as `several` gives it."""
+    function, listed = LISTS[kind]
+    row, = [it for it in getattr(prove, listed) if it[0] == name]
+    return f"arm64 {'control accepted' if row[-1] is None else 'wrong one refused'}: {SEVERAL[function][0]}, {name}"
 
 
 def controls_of(prove):
@@ -491,6 +537,7 @@ def darwin_step(name):
 
 def darwin_weight(name):
     """Seconds on an M1: 22 for a row, and 26 where the writer of the file changes."""
+    if seconds := timed("darwin-wrong", name): return seconds
     if name == "alarms": return 30
     its = darwin_rows()
     return 26 if (its["controls"].get(name) or its["wrong"][name])[0].startswith("image/") else 22
@@ -499,9 +546,11 @@ def darwin_weight(name):
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
     if kind == "darwin-wrong": return split(darwin_names(), GROUPS[kind], darwin_weight)[int(number) - 1]
-    if kind in ("x86-all", "x86-tests", "x86-shared"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
+    if kind == "x86-long": return [c for c in LONG[int(number) - 1:int(number)] if c in prove.THEOREMS]
+    if kind == "x86-shared": return split([c for c in prove.THEOREMS if c not in LONG], GROUPS[kind], lambda c: timed(kind, c) or guess(prove, c))[int(number) - 1]
+    if kind in ("x86-all", "x86-tests"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
     if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: weight_of(prove, c))[int(number) - 1]
-    return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
+    return split(list(prove.THEOREMS), GROUPS[kind], lambda c: timed("arm64", c) or SECONDS.get(c, 60))[int(number) - 1]
 
 
 def asked(text):
@@ -518,7 +567,7 @@ def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"])), *own_checks.JOBS],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
-           "shared": ["x86-ground", *(f"x86-shared-{i + 1}" for i in range(GROUPS["x86-shared"]))],
+           "shared": ["x86-ground", *(f"{k}-{i + 1}" for k in ("x86-long", "x86-shared") for i in range(GROUPS[k]))],
            "x86-tests": ["x86-ground", *(f"x86-tests-{i + 1}" for i in range(GROUPS["x86-tests"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
@@ -540,12 +589,12 @@ def steps_of(job):
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")] + (own_checks.mac_steps() if job == "arm64-ground" else [])
-    if re.search(r"-(theorems|all|tests|shared)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
+    if re.search(r"-(theorems|all|tests|shared|long)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = controls_of(prove)
         its = group(prove, job)
-        found = [said_accepted(prove, n) if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
-        for kind, name in its: found += several(prove, name) if kind == "several" else []
+        found = [said_accepted(prove, n) if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several" and k not in LISTS]
+        for kind, name in its: found += several(prove, name) if kind == "several" else [listed_step(prove, kind, name)] if kind in LISTS else []
         if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
@@ -574,20 +623,24 @@ def script_theorems(its, job):
     """O3's are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
     crates = its.theorems_needed()
     if job == "o3-theorems": return crates
-    rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: guess(its.prove, c))
+    rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: timed("quick", c) or guess(its.prove, c))
     return [["flat"], *rest][int(job.split("-")[-1]) - 1]
 
 
-def script_wrong(its, job):
-    """The weights are guesses. One that `theorem` has to refuse, and the control, go through every crate's contracts first, and in Quick
+def script_weight(its, kind, variant):
+    """A guess. One that `theorem` has to refuse, and the control, go through every crate's contracts first, and in Quick
     through `flat`'s theorem."""
+    if seconds := timed(kind, variant[0]): return seconds
+    if kind == "o3-wrong": return 5 if (variant[-1] or "").endswith("theorem") else 2
+    want = its.refused_by(variant)
+    return 16 if want is None or want[1] == "theorem" else 3
+
+
+def script_wrong(its, job):
+    """The job's variants, where no run has shared them out."""
     kind, number = job.rsplit("-", 1)
     of = {variant[0]: variant for variant in its.WRONG}
-    def weight(name):
-        if kind == "o3-wrong": return 5 if (of[name][-1] or "").endswith("theorem") else 2
-        want = its.refused_by(of[name])
-        return 16 if want is None or want[1] == "theorem" else 3
-    weights = {name: weight(name) for name in of}  # once each, as refused_by reads the sources
+    weights = {name: script_weight(its, kind, of[name]) for name in of}  # once each, as refused_by reads the sources
     return [of[n] for n in split(list(of), GROUPS[kind], weights.get)[int(number) - 1]]
 
 
@@ -627,6 +680,7 @@ class Result:
     def command(self, name, code, seconds, usage):
         peak = usage.ru_maxrss // (1024 if sys.platform == "linux" else 1 << 20)
         with self.lock: self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
+        return peak
 
 
 def inputs_of(lines):
@@ -745,8 +799,33 @@ class Kept:
         with self.result.lock: self.result.has["kept"][name] = it
 
 
+# What rattle and AnTT say where memory ran out: Rust's own words for a refused allocation, and AnTT's two (antt-cli).
+NO_MEMORY = r"memory allocation of \d+ bytes failed|antt: out of (room|memory)"
+
+
+class OutOfMemory(Exception):
+    """A step that memory ran out for. It isn't a refusal, which a wrong variant would count as a pass of the check."""
+
+
+def out_of_memory(code, said):
+    """Signal 9 is how Linux ends the largest process when the machine has no more."""
+    return code == -9 or code != 0 and bool(re.search(NO_MEMORY, said))
+
+
+def threads_of(words): return int(words[words.index("--threads") + 1]) if "--threads" in words else 1
+
+
+def with_one_thread(words):
+    at = words.index("--threads") + 1
+    return [*words[:at], "1", *words[at + 1:]]
+
+
 def measured(result, note=lambda crate, step, code: None, kept=None):
-    """prove.py's `run`, which also notes the time and the peak memory. `kept` is for steps that a later run may take."""
+    """prove.py's `run`, which also notes and prints the time and the peak memory. `kept` is for steps that a later run may take.
+
+    A step that memory ran out for is run once more with one thread, from nothing, as a theorem takes more memory with each. The number of
+    threads is in no step's key (rattle-store's IGNORED), as the sources and the kernel's check are the same with any. If it runs out again,
+    or had one thread, that is a fault of the job: OutOfMemory, never an answer that a script could read as a refusal."""
     def run(words, cwd):
         start = time.time()
         name = f"{words[words.index('--crate-name') + 1]} {words[1]}"
@@ -758,10 +837,27 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
             return 0, ""
         if kept:
             with result.lock: result.has["anew"][name] = kept.why(name, before)
-        code, text, usage = one_step.run(words, cwd)
+        def once(words, start):
+            code, text, usage = one_step.run(words, cwd)
+            peak = result.command(name, code, time.time() - start, usage)
+            threads = f", with {threads_of(words)} threads" if "--threads" in words else ""
+            print(f"  {name}: peak memory {peak} MB, {time.time() - start:.0f} s{threads}", flush=True)
+            return code, text
         step, crate = words[1], words[words.index("--crate-name") + 1]
+        code, text = once(words, start)
+        if out_of_memory(code, text) and threads_of(words) > 1:
+            print(f"::warning::{name}: out of memory with {threads_of(words)} threads (exit status {code}). It runs once more, with 1 thread.", flush=True)
+            if "--output" in words:
+                at = os.path.join(cwd, words[words.index("--output") + 1])
+                for path in (at, at + ".cache"):
+                    if os.path.isdir(path): shutil.rmtree(path)
+                    elif os.path.lexists(path): os.remove(path)
+            words = with_one_thread(words)
+            code, text = once(words, time.time())
+        if out_of_memory(code, text):
+            note(crate, step, code)
+            raise OutOfMemory(f"{name}: out of memory with {threads_of(words)} thread(s), exit status {code}. That is no verdict on the sources.\n{text[-3000:]}")
         if kept and one_step.accepted(code): kept.keep(name, words, cwd, before, text)
-        result.command(name, code, time.time() - start, usage)
         note(crate, step, code)
         if code < 0: text += f"\nended by signal {-code}, which may mean too little memory"
         return code, text
@@ -769,9 +865,9 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
 
 
 def may_keep(job):
-    """Jobs whose steps a later run may take. The wrong variants always run, but for those of part `darwin`, and `recheck` always reads
+    """Jobs whose steps a later run may take. The wrong variants are taken row by row (`run_rows`), and `recheck` always reads
     all terms."""
-    return re.search(r"-(ground|theorems|all|shared)(-|$)|^x86-tests-|^darwin-wrong-", job) is not None
+    return re.search(r"-(ground|theorems|all|shared|long)(-|$)|^x86-tests-", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -785,9 +881,16 @@ class Lines(io.TextIOBase):
     def flush(self): self.to.flush()
 
 
+# Threads of a large crate's theorem, on a machine with 4 cores and 16 GB; a large crate that isn't here gets 1. These are the ones that
+# took over 10 minutes. Peak memory with 1 thread in run 52133686750, in MB: proof_terms 8757, simplify 8178, resolve 6626,
+# statements 5452, elaborate 4915, types 4064, typeck 3944, descriptions 3045. Each step prints its peak, so set these by the next runs.
+# A step that memory runs out for is run again with 1 (measured).
+THEOREM_THREADS = {"proof_terms": 3, "simplify": 3, "resolve": 3, "statements": 4, "elaborate": 4, "types": 4, "typeck": 4, "descriptions": 4}
+
+
 def is_big(prove, crate):
-    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one,
-    except for ARM64: there the largest took 2.2 GB with one, of 16."""
+    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get the number in
+    THEOREM_THREADS, or 1, except for ARM64: there the largest took 2.2 GB with one, of 16."""
     if not getattr(prove, "UNMEASURED", False): return False
     with open(f"{REPO}/rattle/{folder_of(prove.CRATES[crate][0])}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
 
@@ -802,7 +905,7 @@ def given(Proof, prove):
         def contracts(self, crate): self.have(crate, "contracts"); return 0, ""
         def theorem(self, crate):
             threads = prove.THREADS
-            if is_big(prove, crate): prove.THREADS = "1"
+            if is_big(prove, crate): prove.THREADS = str(min(THEOREM_THREADS.get(crate, 1), int(threads)))
             try: super().theorem(crate)
             finally: prove.THREADS = threads
     return Given
@@ -828,12 +931,30 @@ def x86_all(prove, Proof, tree, crates, result):
                 code, said = own.contracts(d)
                 if code: raise prove.Surprise(f"{d} contracts was refused:\n{said[:6000]}")
             proof.theorem(crate)
-        except prove.Surprise as e:
+        except (prove.Surprise, OutOfMemory) as e:
             refused.append(crate)
             for s in ("theorem", "typing"):
                 if f"x86 {crate} {s}" not in result.has["steps"]: result.step(f"x86 {crate} {s}", "not tried")
             print(f"REFUSED: {crate}: {e}", flush=True)
     if refused: raise prove.Surprise(f"refused, with the reasons in the log: {', '.join(refused)}")
+
+
+def x86_long(prove, Proof, tree, crates, result):
+    """A job `x86-long-N`: what `x86_all` needs of the ground, which is the logic and the interfaces and contracts below the crates, and
+    then the theorems. The steps of the logic and the contracts are `x86-ground`'s, and aren't noted here."""
+    if not crates: return
+    own, threads = Proof(tree, prove.OUT + "/proved"), prove.THREADS
+    own.logic()
+    if prove.JOBS > 1: prove.THREADS = str(max(1, int(prove.THREADS) // 2))
+    def contracts(crate):
+        code, said = own.contracts(crate)
+        if code: raise prove.Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
+    import layers
+    below = list(dict.fromkeys(d for c in crates for d in [*prove.below(c), c]))
+    layers.together([task for d in below for task in ((d + " interface", [e + " interface" for e in prove.below(d)], lambda d=d: own.interface(d)),
+                                                       (d + " contracts", [d + " interface", *(e + " contracts" for e in prove.below(d))], lambda d=d: contracts(d)))], prove.JOBS)
+    prove.THREADS = threads
+    x86_all(prove, Proof, tree, crates, result)
 
 
 def outcome(prove, crate, step, found):
@@ -892,14 +1013,7 @@ def run_script(job, out, result):
         layers.together([(c, prove.below(c), lambda c=c: must(c, "contracts")) for c in its.crates_needed()], prove.JOBS)
     elif "-theorems" in job:
         for crate in script_theorems(its, job): must(crate, "theorem")
-    else:
-        prove.run, failed = measured(result), []
-        for variant in script_wrong(its, job):
-            name = variant_name(part, variant, getattr(its, "UNORDERED", ()))
-            try: its.one_wrong(tree, proof, variant)
-            except prove.Surprise as e: failed.append(variant[0]); result.step(name, "shows nothing"); print(f"FAILED: {e}", flush=True)
-            else: result.step(name)
-        if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
+    else: return run_rows(Rows(job.rsplit("-", 1)[0], prove, its), job, result)
 
 
 def snapshot(tree):
@@ -962,104 +1076,544 @@ def one_by_one(prove, what, call, lists, done, bad, back):
         if not any(getattr(prove, listed) for listed in lists): return None
 
 
-def wrong(prove, tree, job, result):
+# ---------------------------------------------------------------------------------------------------- the rows
+
+# The lists of wrong variants, whose rows a later run may take, and the ground job of each, which shares them out.
+ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong": "o3-ground", "quick-wrong": "quick-ground"}
+# The rows' tables in the scripts, which aren't a part of the code that a row's key has. A row's own value is.
+TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
+# Where the rows of a list are run. These functions and all that they reach here are in each row's key.
+# Where the reach that a row's key has of this file starts: what runs and judges a row, what makes the copy that it runs in
+# (`run_in_copy`) and what puts in place what its job starts from (`unpack`).
+RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows", "run_in_copy", "unpack")
+# What no row's key has: it decides which job runs which row, or fetches what a key then has to match. So a new cut of the jobs
+# runs no row again.
+CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
+       r"|script_wrong|earlier|earlier_rows|earlier_library|result_names|CRATE_JOBS")
+COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
+
+
+class Rows:
+    """One list of wrong variants: each row's name, its value, the steps that it gives, and its key."""
+    def __init__(self, kind, prove, its=None):
+        self.kind, self.prove, self.its, self.part = kind, prove, its, kind.split("-")[0]
+        self.tree = prove.OUT + "/tree" if prove else None
+        self.of = {v[0]: v for v in its.WRONG} if its else {}
+        self.owned = self.written = None
+
+    def names(self):
+        if self.kind == "darwin-wrong": return darwin_names()
+        if self.its: return list(self.of)
+        words = [("word", n) for n, *_ in self.prove.WRONG_WORDS]
+        return [COMMENT] * bool(words) + [f"{k} {n}" for k, n in changes(self.prove)]
+
+    def steps(self, row):
+        if self.kind == "darwin-wrong": return [darwin_step(row)]
+        if self.its: return [variant_name(self.part, self.of[row], getattr(self.its, "UNORDERED", ()))]
+        if row == COMMENT: return ["arm64 control accepted: only a comment"]
+        kind, name = row.split(" ", 1)
+        if kind == "several": return several(self.prove, name)
+        if kind in LISTS: return [listed_step(self.prove, kind, name)]
+        first = [said_accepted(self.prove, name) if name in controls_of(self.prove) else f"arm64 wrong one refused: {SINGLE.get(name, name)}"]
+        return first + [f"arm64 control accepted: {SINGLE['first_value']}"] * (row == "single first_value")
+
+    def guess(self, row):
+        """Seconds, until a run has measured the row."""
+        if self.kind == "darwin-wrong": return darwin_weight(row)
+        if self.its: return script_weight(self.its, self.kind, self.of[row])
+        return weight_of(self.prove, ("word", row) if row == COMMENT else tuple(row.split(" ", 1)))
+
+    def value(self, row):
+        if self.kind == "darwin-wrong":
+            its = darwin_rows()
+            return [its["alarms"], its["rings"]] if row == "alarms" else [its["controls"].get(row) or its["wrong"][row], row in its["premises"], row in its["controls"]]
+        if self.its:
+            variant = self.of[row]
+            return [variant, variant in getattr(self.its, "UNORDERED", ()), self.its.refused_by(variant) if self.part == "quick" else None]
+        if row == COMMENT: return row
+        kind, name = row.split(" ", 1)
+        if kind == "single": return name
+        if kind == "several": return [getattr(self.prove, l) for l in SEVERAL[name][1] if hasattr(self.prove, l)]
+        if kind in LISTS: return [it for it in getattr(self.prove, LISTS[kind][1]) if it[0] == name]
+        listed = {"word": "WRONG_WORDS", "theorem": "WRONG_THEOREMS", "system": "WRONG_SYSTEM", "threads": "WRONG_THREADS"}[kind]
+        return [it for it in getattr(self.prove, listed) if it[1 if kind == "threads" else 0] == name]
+
+    def declared(self, row):
+        """The crates that a row reads, if no command of it names them. All other files are in every row's key."""
+        if self.kind == "darwin-wrong": return self.closure("arm64_darwin")
+        if row.startswith("threads "): return [["repo", "rattle"]]  # no crate, so only those of all rows
+        # order/'s own script has AnTT read its crate's files, with no command of the compiler that would name the crate.
+        if row == "several order": return [["tree", "rattle/" + self.prove.CRATES["arm64_order"][0]]]
+        return []
+
+    def closure(self, crate):
+        return [["tree", "rattle/" + self.prove.CRATES[c][0]] for c in [*self.prove.below(crate), crate]]
+
+    def scripts(self):
+        its = [f"{ARM64}/prove.py"] + [f"{ARM64}/{SCRIPTS[p][0]}" for p in {"o3": ["o3"], "quick": ["o3", "quick"]}.get(self.part, [])]
+        return its + [DARWIN] * (self.part == "darwin")
+
+    def code(self):
+        """The code that runs a row of this list and judges it."""
+        arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
+        scripts = self.scripts()
+        return [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
+                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
+
+    def owners(self):
+        """Each keyed file of the repository with the crate folder that it belongs to, or None."""
+        if self.owned is None:
+            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()}
+            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
+            over = f"rattle/{self.prove.A}over/"
+            self.owned = {p: rows.owner(p, crates, (), shared) for p in rows.listing(REPO)}
+            for path in self.owned:  # a file of over/ belongs to the crate that it takes the place of
+                if path.startswith(over): self.owned[path] = rows.owner("rattle/" + path.removeprefix(over), crates, (), shared)
+        return self.owned
+
+    def read(self, folders):
+        """The files of the repository that are in the key of a row whose commands name these folders: all but those of other
+        crates, and the scripts whose text is in `code`, without the rows' tables."""
+        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts())}
+        covered.add(os.path.relpath(pin.HERE + "/pin.json", REPO))  # which earlier results count, and no command reads it
+        named, owners = {path for _, path in folders}, self.owners()
+        return [(p, what) for p, what in sorted(rows.listing(REPO).items()) if p not in covered and (owners[p] is None or owners[p] in named)]
+
+    def made(self):
+        """The files of the tree that lay_out writes, instead of linking them: what they are made from may belong to a crate that
+        is out of a row's key. Asked first before any row has changed the tree."""
+        if self.written is None:
+            tops = ["rattle/build", f"rattle/{self.prove.B}abi/tables/listings"]
+            found = [os.path.join(at, n) for top in tops for at, _, names in os.walk(f"{self.tree}/{top}") for n in names]
+            self.written = sorted((os.path.relpath(p, self.tree), rows.file_sum(p)) for p in found if not os.path.islink(p))
+        return self.written
+
+    def key(self, row, folders):
+        code = self.code()
+        read = hashlib.sha256("".join(f"{path}\0{what}\n" for path, what in self.read(folders)).encode())
+        tools = [rows.file_sum(os.environ[t]) for t in ("RATTLE", "ANTT", "ANTT_CORE") if os.path.isfile(os.environ.get(t, ""))]
+        return rows.key([self.kind, row, tools, code, self.value(row), self.made(), read.hexdigest()])
+
+    def unneeded(self, crate):
+        """The files that a command about this crate is run without, or about none."""
+        needed = {path for _, path in self.closure(crate)} if crate in self.prove.CRATES else set()
+        return [p for p, of in self.owners().items() if of is not None and of not in needed]
+
+    def refuses(self, row, entry):
+        """Why an earlier result of the row isn't taken, or None."""
+        if FROM_NOTHING: return "a run from nothing takes nothing"
+        if not entry: return "there is no earlier result of it"
+        try:
+            if not rows.usable(entry) or set(entry["steps"]) != set(self.steps(row)): return "the earlier result is too old, not whole, or of another version"
+            if TOGETHER and not counts(entry): return "the earlier result doesn't count as proved from nothing"
+            if entry["key"] != self.key(row, entry["folders"]): return "the row, a file that it rests on, the checker or the code that judges it has changed"
+        except Exception as e: return f"the earlier result can't be read: {type(e).__name__}: {e}"
+        return None
+
+
+class Recorder:
+    """Notes, for each row, the commands that the scripts run for it and what they say: which crates they read, whether each
+    changed file's crate was among them, the lines that are printed and the refusals that are kept."""
+    def __init__(self, its, tree):
+        self.its, self.tree, self.before, self.found = its, tree, snapshot(tree), {}
+        self.aside, self.lock = rows.is_copy(REPO), threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.folders, self.edited, self.lines, self.texts, self.start = set(), {}, [], [], time.time()
+
+    def clean(self): return snapshot(self.tree) == self.before
+
+    def wrap(self, run):
+        def recorded(words, cwd):
+            crate = None
+            try: crate = words[words.index("--crate-name") + 1]; self.command(words[1], crate)
+            except Exception as e: self.edited["?"] = False; print(f"  not noted, so the row isn't stored: {e}", flush=True)
+            if not self.aside or crate is None: return run(words, cwd)
+            with self.lock, rows.hidden(REPO, self.its.unneeded(crate)): return run(words, cwd)
+        return recorded
+
+    def command(self, step, crate):
+        prove = self.its.prove
+        self.folders |= {tuple(f) for f in self.its.closure(crate)}
+        for path in not_links(self.tree):  # a changed file takes a link's place, so no link is read
+            it = self.before.get(path)
+            if it and it[0] == "file":
+                with open(path, "rb") as f:
+                    if f.read() == it[1]: continue
+            at = os.path.relpath(path, self.tree + "/rattle")
+            owner = max((c for c in prove.CRATES if at.startswith(prove.CRATES[c][0] + "/")), key=lambda c: len(prove.CRATES[c][0]), default=None)
+            in_logic = step == "logic" and any(at.startswith(f + "/") for _, f in prove.LOGIC + prove.X86_LOGIC)
+            self.edited[path] = self.edited.get(path, False) or owner == crate or in_logic
+            if owner: self.folders.add(("tree", "rattle/" + prove.CRATES[owner][0]))
+
+    def done(self, row):
+        self.found[row] = {"folders": self.folders, "unread": [p for p, read in self.edited.items() if not read], "lines": self.lines,
+                           "texts": self.texts, "seconds": round(time.time() - self.start, 1)}
+        self.reset()
+
+
+def not_links(folder):
+    """The files below it that aren't links. A link to a folder isn't followed."""
+    with os.scandir(folder) as its:
+        for it in its:
+            if it.is_symlink(): continue
+            if it.is_dir(): yield from not_links(it.path)
+            else: yield it.path
+
+
+def rows_file(kind, out): return f"{out}/proved/rows-{kind}.json"
+
+
+def share(job, prove, result):
+    """At the end of a ground job: which job of each list runs which row, so that they end together. A row that will likely
+    be taken weighs next to nothing, and any other what it took last time. The jobs check each row's key themselves, so this
+    only decides who does what, and which of the rows that could be taken run all the same."""
+    for kind, ground in ROWS.items():
+        if ground != job: continue
+        try:
+            its = load_script(kind.split("-")[0], prove.OUT) if kind.split("-")[0] in SCRIPTS else None
+            of = Rows(kind, its.prove if its else prove, its)
+            earlier = {}
+            if at := os.environ.get("EARLIER_ROWS"):
+                with open(at) as f: earlier = json.load(f).get(kind, {})
+            entries, times, names = earlier.get("entries", {}), earlier.get("times", {}), of.names()
+            could = [n for n in names if of.refuses(n, entries.get(n)) is None]
+            sample = rows.sample(f"{os.environ['RUN']} {kind}", could)
+            skipped = set(could) - set(sample)
+            groups = split([n for n in names if n != COMMENT], GROUPS[kind], lambda n: 1 if n in skipped else times.get(n) or of.guess(n))
+            for group_ in groups:  # wrong_words runs its control wherever it runs rows
+                if COMMENT in names and any(n.startswith("word ") for n in group_): group_.insert(0, COMMENT)
+            with open(rows_file(kind, prove.OUT), "w") as f: json.dump({"assign": groups, "sample": sample, "entries": {n: entries[n] for n in names if n in entries}}, f)
+            print(f"{kind}: {len(names)} rows, of which {len(could)} can be taken and {len(sample)} of those run all the same")
+        except Exception as e: print(f"::warning::{kind}: the rows couldn't be shared out, so all of them run: {type(e).__name__}: {e}", flush=True)
+
+
+def shared_out(of, job, out):
+    """The job's rows, the earlier results of those that could be taken, and those of them that run all the same."""
+    kind, number = job.rsplit("-", 1)
+    try:
+        with open(rows_file(kind, out)) as f: its = json.load(f)
+        mine = its["assign"][int(number) - 1]
+        every = [n for group_ in its["assign"] for n in group_ if n != COMMENT]
+        if sorted(every) != sorted(n for n in of.names() if n != COMMENT) or set(mine) - set(of.names()): raise ValueError("the rows are others")
+        return mine, its["entries"], [n for n in its["sample"] if n in mine]
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        if os.path.exists(rows_file(kind, out)): print(f"::warning::{job}: the shares can't be read, so the job has its usual rows: {e}", flush=True)
+        if of.its: mine = [v[0] for v in script_wrong(of.its, job)]
+        elif kind == "darwin-wrong": mine = group(None, job)
+        else:
+            mine = [f"{k} {n}" for k, n in group(of.prove, job)]
+            if any(n.startswith("word ") for n in mine): mine.insert(0, COMMENT)
+        return mine, {}, []
+
+
+def run_rows(of, job, result):
+    """Takes each of the job's rows whose earlier result still stands, runs the others, and notes what a later run may take."""
+    mine, entries, sample = shared_out(of, job, of.prove.OUT)
+    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": []}
+    todo = []
+    for name in mine:
+        entry = entries.get(name)
+        why = of.refuses(name, entry) or name in sample and "it could be taken, and runs as the check on that"
+        if why: said["ran"][name] = why; todo.append(name); continue
+        said["taken"][name] = {"run": entry["run"], "date": entry["date"]}
+        said["kept"][name] = entry
+        print(f"  {name}: from run {entry['run']}", flush=True)
+        for step, got in entry["steps"].items(): result.step(step, got)
+    result.write()
+    planned = list(dict.fromkeys(s for n in mine for s in of.steps(n)))
+    if not todo: return planned
+    import refused
+    if rows.is_copy(REPO): of.owners(); of.made()  # before the first row, so that nothing that a row writes is among them
+    recorder, keep = Recorder(of, of.tree), refused.keep
+    def kept(folder, name, text): recorder.texts.append(text or ""); keep(folder, name, text)
+    refused.keep = kept
+    fault = None
+    try: {"arm64-wrong": arm64_rows, "darwin-wrong": darwin_run_rows}.get(of.kind, script_rows)(of, todo, result, recorder)
+    except of.prove.Surprise as e: fault = e
+    finally: refused.keep = keep
+    clean = recorder.clean()
+    if not clean: print("::warning::a row left the tree changed, so none of this job's rows is stored", flush=True)
+    for name, it in recorder.found.items():
+        if name not in todo: continue
+        said["seconds"][name] = it["seconds"]
+        got = {step: result.has["steps"].get(step, "not tried") for step in of.steps(name)}
+        new = None
+        try:
+            folders = sorted(map(list, it["folders"] | {tuple(f) for f in of.declared(name)}))
+            judged = rows.judgement(it["lines"], it["texts"], ((of.prove.OUT, "OUT"), (REPO, "REPO")))
+            new = {"version": rows.VERSION, "run": result.has["run"], "commit": result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
+                   "date": round(time.time()), "folders": folders, "steps": got, "judged": judged, "seconds": it["seconds"]}
+        except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
+        if name in sample:
+            said["checked"][name] = "same" if new and rows.same(entries[name], new) else "differs"
+            if said["checked"][name] == "differs":
+                said["stale"].append(name)
+                print(f"STALE: {name}: run {entries[name]['run']} stored {entries[name]['steps']} {entries[name]['judged']}, and now it is {got} {new and new['judged']}", flush=True)
+                continue
+        if not new or not clean or not recorder.aside or not all(v.startswith("accepted") for v in got.values()): continue
+        if it["unread"]: print(f"  {name}: no command read the crate of {', '.join(os.path.relpath(p, of.tree) for p in it['unread'])}, so the row isn't stored", flush=True); continue
+        if not it["folders"] and not of.declared(name): print(f"  {name}: nothing says what it reads, so the row isn't stored", flush=True); continue
+        try: said["kept"][name] = new | {"key": of.key(name, folders)}
+        except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
+    result.write()
+    if said["stale"]: raise of.prove.Surprise(f"an earlier run's stored result no longer holds, though its key is the same: {'; '.join(said['stale'])}" + (f"\n{fault}" if fault else ""))
+    if fault: raise fault
+    return planned
+
+
+def script_rows(of, todo, result, recorder):
+    """O3's and Quick's, one at a time."""
+    its, prove, tree = of.its, of.prove, of.tree
+    proof = prove.Proof(tree, its.OUT + "/proved")
+    run, prove.run, failed = prove.run, recorder.wrap(measured(result)), []
+    try:
+        for name in todo:
+            if not recorder.clean(): put_back(tree, recorder.before)
+            recorder.reset()
+            step, = of.steps(name)
+            try:
+                with contextlib.redirect_stdout(Lines(sys.stdout, recorder.lines.append)): its.one_wrong(tree, proof, of.of[name])
+            except prove.Surprise as e: failed.append(name); result.step(step, "shows nothing"); print(f"FAILED: {e}", flush=True)
+            else: result.step(step)
+            recorder.done(name)
+    finally: prove.run = run
+    if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
+
+
+def arm64_rows(of, todo, result, recorder):
+    """prove.py's functions, with their lists cut down to the rows that run."""
+    wrong(of.prove, of.tree, todo, result, recorder)
+
+
+def wrong(prove, tree, todo, result, recorder):
     unseen, done, bad = of_order(prove), set(), []
+    its = [tuple(n.split(" ", 1)) for n in todo if n != COMMENT]
     def see(line):
-        if m := re.fullmatch(r"accepted: control, (.*)", line): done.add(m[1]); result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
+        recorder.lines.append(line)
+        if m := re.fullmatch(r"accepted: control, (.*)", line):
+            if m[1] == "only a comment" and about == "":
+                if COMMENT in todo: result.step("arm64 control accepted: only a comment"); recorder.done(COMMENT)
+                else: recorder.reset()
+                return
+            done.add(m[1]); result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
         elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): done.add(m[1]); result.step(f"arm64 wrong one refused: {about}{m[1]}")
-    about = ""
-    prove.run = measured(result)
+        else: return
+        if row: recorder.done(f"{row if isinstance(row, str) else row[m[1]]} {m[1]}")
+    about = row = ""
+    prove.run = recorder.wrap(measured(result))
     proof = prove.Proof(tree, prove.OUT + "/proved")
-    its = group(prove, job)
     of = lambda kind: {n for k, n in its if k == kind}
     prove.WRONG_WORDS = [w for w in prove.WRONG_WORDS if w[0] in of("word")]
     prove.WRONG_THEOREMS = [w for w in prove.WRONG_THEOREMS if w[0] in of("theorem")]
     system = [w for w in getattr(prove, "WRONG_SYSTEM", ()) if w[0] in of("system")]
     threads = [w for w in getattr(prove, "WRONG_THREADS", ()) if w[1] in of("threads")]
     before = snapshot(tree)
-    def tried(what, call, *lists): one_by_one(prove, what, call, lists, done, bad, lambda: put_back(tree, before))
+    def back(): put_back(tree, before); recorder.reset()
+    def tried(what, call, *lists): recorder.reset(); one_by_one(prove, what, call, lists, done, bad, back)
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
-        if prove.WRONG_WORDS: tried("wrong_words", lambda: prove.wrong_words(tree, proof), "WRONG_WORDS")
+        row = "word"
+        if prove.WRONG_WORDS or COMMENT in todo: tried("wrong_words", lambda: prove.wrong_words(tree, proof), "WRONG_WORDS")
+        row = "theorem"
         if prove.WRONG_THEOREMS: tried("wrong_theorems", lambda: prove.wrong_theorems(tree, proof), "WRONG_THEOREMS")
+        row = "system"
         if system: prove.WRONG_SYSTEM = system; tried("wrong_system", lambda: prove.wrong_system(tree, proof), "WRONG_SYSTEM")
+        row = "threads"
         if threads: prove.WRONG_THREADS = threads; tried("wrong_threads", lambda: prove.wrong_threads(), "WRONG_THREADS")
+        for function in SEVERAL:
+            listed = {kind: its_list for kind, (of_function, its_list) in LISTS.items() if of_function == function}
+            row = {name: kind for kind in listed for name in of(kind)}
+            if not row: continue
+            about = SEVERAL[function][0] + ", "
+            for kind, its_list in listed.items(): setattr(prove, its_list, [it for it in getattr(prove, its_list) if it[0] in of(kind)])
+            tried(function, lambda: getattr(prove, function)(tree, proof), *listed.values())
+        row = ""
+        about = " "  # not wrong_words' any more, so a control with that name is a row's
         for name in SINGLE:
-            if name in of("single"): tried(SINGLE[name], lambda: getattr(prove, name)(tree, proof))
+            if name in of("single"): about = ""; tried(SINGLE[name], lambda: getattr(prove, name)(tree, proof)); recorder.done(f"single {name}")
         for name in of("several"):
             about = SEVERAL[name][0] + ", "
             tried(name, lambda: getattr(prove, name)(tree, proof), *(l for l in SEVERAL[name][1] if hasattr(prove, l)))
+            recorder.done(f"several {name}")
     if bad: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
 
 
-def darwin_base(prove, proof, kept):
-    """What every row of darwin/tests/wrong.py rests on: the compiler, the key of arm64_darwin's contracts, which has all that is below
-    the crate, the files of the two crates whose texts rows change, and the lines that try a row and judge it."""
-    seen = []
-    run, prove.run = prove.run, lambda words, cwd: (seen.append((words, cwd)), (0, ""))[1]
-    try: proof.contracts("arm64_darwin")
-    finally: prove.run = run
-    found = kept.key(*seen[-1])
-    if not found: return None
-    files = {}
-    for crate in (os.path.dirname(os.path.dirname(DARWIN)), ARM64 + "/../macho"):
-        for at, _, names in os.walk(os.path.realpath(crate)):
-            for n in names:
-                p = os.path.join(at, n)
-                if p != os.path.realpath(DARWIN) and "__pycache__" not in p: files[os.path.relpath(p, REPO)] = sum_of(p)
-    with open(DARWIN) as f: text = f.read()
-    checker = hashlib.sha256(text[text.index("\nproof = prove.Proof"):].encode()).hexdigest()
-    return [found[0], sorted(files.items()), checker, sum_of(ARM64 + "/refused.py"), STEP]
-
-
-def darwin_key(base, name):
-    its = darwin_rows()
-    row = [its["alarms"], its["rings"]] if name == "alarms" else [its["controls"].get(name) or its["wrong"][name], name in its["premises"], name in its["controls"]]
-    return hashlib.sha256(json.dumps([base, name, row], default=sorted).encode()).hexdigest()
-
-
-def darwin_wrong(prove, tree, job, result):
-    """Runs darwin/tests/wrong.py, as it is, for the job's rows. A row that an earlier run saw with the same key is taken from it."""
-    proof, kept = prove.Proof(tree, prove.OUT + "/proved"), result.keeps
-    prove.run = measured(result)
+def darwin_run_rows(of, todo, result, recorder):
+    """Runs darwin/tests/wrong.py, as it is, for the rows."""
+    prove = of.prove
+    proof = prove.Proof(of.tree, prove.OUT + "/proved")
+    run, prove.run = prove.run, measured(result)
     proof.logic()
-    base = kept and darwin_base(prove, proof, kept)
-    keys, todo = {}, []
-    for name in group(prove, job):
-        entry = f"darwin row {name}"
-        keys[name] = base and darwin_key(base, name)
-        old = kept and kept.old.get(entry)
-        if old and keys[name] and old["key"] == keys[name] and old.get("step") == STEP:
-            with result.lock: result.has["reused"][entry] = old["run"]
-            kept.note(entry, old)
-            print(f"  {name}: from run {old['run']}", flush=True)
-            result.step(darwin_step(name))
-            continue
-        todo.append(name)
-        if kept:
-            with result.lock:
-                result.has["anew"][entry] = ("there is no earlier run to take from" if not kept.earlier else "the earlier run has no result of it"
-                                             if entry not in kept.all else "the row, a file that it rests on or the checker has changed")
-    if not todo: return
+    prove.run = recorder.wrap(prove.run)
     good, alarm = {}, []
     def see(line):
         for name in todo:
-            if line.startswith((f"ok  {name}: ", f"BAD {name}: ")): good[name] = line.startswith("ok ")
+            if line.startswith((f"ok  {name}: ", f"BAD {name}: ")):
+                good[name] = line.startswith("ok ")
+                recorder.lines.append(line)
+                with contextlib.suppress(OSError):
+                    with open(f"{prove.OUT}/said/{name.replace('/', '-')}.txt") as f: recorder.texts.append(f.read())
+                recorder.done(name)
+                return
+        recorder.lines.append(line)
         if re.fullmatch(r"\d+ errors", line) or line.startswith(("ALARM: ", "BROKEN: ")): alarm.append(line)
-        if "alarms" in todo and line.startswith(("passed: ", "FAILED: ")): good["alarms"] = not alarm
+        if "alarms" in todo and line.startswith(("passed: ", "FAILED: ")):
+            good["alarms"] = not alarm
+            recorder.lines = [l for l in recorder.lines if not l.startswith(("passed: ", "FAILED: "))]  # its counts are of the job's rows
+            with contextlib.suppress(OSError):
+                with open(f"{prove.OUT}/refusals/alarms.txt") as f: recorder.texts.append(f.read())
+            recorder.done("alarms")
     old, sys.argv = sys.argv, [DARWIN, prove.OUT, *todo]
+    recorder.reset()
     try:
         with contextlib.redirect_stdout(Lines(sys.stdout, see)):
-            with open(DARWIN) as f: code = compile(f.read(), DARWIN, "exec")
-            exec(code, {"__file__": DARWIN, "__name__": "__main__"})
+            with open(DARWIN) as f: script = compile(f.read(), DARWIN, "exec")
+            exec(script, {"__file__": DARWIN, "__name__": "__main__"})
     except SystemExit as e:
         if isinstance(e.code, str): raise prove.Surprise(f"wrong.py: {e.code}")
-    finally: sys.argv = old
-    for name in todo:
-        result.step(darwin_step(name), "accepted" if good.get(name) else "shows nothing" if name in good else "not tried")
-        if kept and keys[name] and good.get(name):
-            kept.note(f"darwin row {name}", {"run": result.has["run"], "commit": result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
-                                             "key": keys[name], "exact": "", "said": False, "files": {}, "reads": {}})
+    finally: sys.argv, prove.run = old, run
+    for name in todo: result.step(darwin_step(name), "accepted" if good.get(name) else "shows nothing" if name in good else "not tried")
     if bad := [n for n in todo if not good.get(n)]: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
+
+
+def result_names(repo, pattern):
+    """The jobs that any recent run has left a result of, whose names match. A run of another cut has other jobs than this one.
+    The list of artifacts is the newest first; its first ten pages are some ten runs."""
+    import tools
+    found = set()
+    try:
+        for page in range(1, 11):
+            its = json.loads(tools.gh("api", f"repos/{repo}/actions/artifacts?per_page=100&page={page}"))["artifacts"]
+            found |= {m[1] for it in its if not it["expired"] and (m := re.fullmatch(f"result-({pattern})", it["name"]))}
+            if len(its) < 100: break
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e: print(f"  the artifacts can't be listed: {e}")
+    return found
+
+
+def earlier_rows(kind, folder):
+    """What earlier runs with this very compiler stored of a list's rows, and what each row took. Rows move between the jobs, so
+    all of their results are read. A row that a later run found stale isn't taken."""
+    import tools
+    entries, times, stale, unread = {}, {}, {}, {}
+    def read(run, name):
+        """A result of the job `name` of an earlier run, or None. Its times and what it found stale are noted."""
+        try:
+            if TOGETHER and run != pin.pin()["run"] and not on_main(run, repo): return None
+            shutil.rmtree(folder, ignore_errors=True)
+            tools.download(run, f"result-{name}", folder + "/said", repo)
+            with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+            if (said["job"], said["run"]) != (name, run): return None
+            its = said.get("rows", {})
+            for row, seconds in its.get("seconds", {}).items():
+                if int(run) >= times.get(row, (0, 0))[0]: times[row] = (int(run), seconds)
+            for row in its.get("stale", []): stale[row] = max(int(run), stale.get(row, 0))
+            return said
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+            print(f"  run {run} has no result to read any more: {e}")
+    try:
+        repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
+        own_names = [f"{kind}-{i + 1}" for i in range(GROUPS[kind])]
+        for name in [*own_names, *sorted(result_names(repo, rf"{kind}-\d+") - set(own_names))]:
+            first = [pin.pin()["run"]] if TOGETHER else []
+            own_run = [pin.pin()["daily"]["run"]] if DAILY else []  # the run that a daily checker is from, as in `earlier`
+            runs = [run for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo), *own_run]) if run != os.environ["RUN"]]
+            for at, run in enumerate(runs):
+                try:
+                    # What a run found stale counts above whatever its tests say, as that only makes rows run.
+                    if not (said := read(run, name)) or said["used"].get("rattle") != own or not said.get("finished") or not tested(run, repo): continue
+                    for row, entry in said.get("rows", {}).get("kept", {}).items():
+                        if int(run) >= entries.get(row, (0, None))[0]: entries[row] = (int(run), entry)
+                    unread[name] = runs[at + 1:]
+                    break
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+                    print(f"  run {run} has no result to read any more: {e}")
+        # A job's newest good run may be newer than the one that another job's entry is from, and a run between the two may have
+        # found that row stale: rows move between the jobs. So what is newer than the oldest entry is read for that too.
+        oldest = min((run for run, _ in entries.values()), default=0)
+        for name, runs in unread.items():
+            for run in runs:
+                if int(run) > oldest: read(run, name)
+    except (Exception, SystemExit) as e: print(f"::warning::{kind}: earlier runs couldn't be read, so rows run: {e}")
+    shutil.rmtree(folder, ignore_errors=True)
+    entries = {row: entry for row, (run, entry) in entries.items() if run > stale.get(row, 0)}
+    print(f"{kind}: earlier runs have {len(entries)} rows by the same compiler")
+    return {"entries": entries, "times": {row: seconds for row, (_, seconds) in times.items()}}
+
+
+def pooled(want, by_job):
+    """The rows are shared out in the run, so a list's steps have to be somewhere among its jobs, and each in one. Only the
+    control with a changed comment may be in several."""
+    found = []
+    for kind in ROWS:
+        jobs_of = [j for j in want if kind_of(j) == kind]
+        if not jobs_of: continue
+        steps, seen = dict.fromkeys(s for j in jobs_of for s in want[j]), {}
+        for job in jobs_of:
+            for step, got in by_job.get(job, {"steps": {}})["steps"].items():
+                if step not in steps: found.append(f"{step} ({job}): a step that isn't in the list")
+                elif step in seen and not step.endswith("only a comment"): found.append(f"{step}: in both {seen[step]} and {job}")
+                seen[step] = job
+                if step in steps and got != "accepted": found.append(f"{step} ({job}): {got}")
+        found += [f"{step} ({kind}): missing" for step in steps if step not in seen]
+    return found
+
+
+def rows_told(results, now=None):
+    """What the verdict says of the rows, and what is wrong with how they were taken."""
+    said = [r["rows"] for r in results if "rows" in r]
+    taken = list({(r["kind"], n): it for r in said for n, it in r["taken"].items()}.values())  # the control may be in several jobs
+    total, found = len({(r["kind"], n) for r in said for n in [*r["taken"], *r["ran"]]}), []
+    if not total: return "", found
+    for kind in dict.fromkeys(r["kind"] for r in said):
+        its = [r for r in said if r["kind"] == kind]
+        sample = [n for r in its for n in r["sample"]]
+        if any(r["taken"] for r in its) and not sample: found.append(f"{kind}: rows were taken, and none of those that could be ran as the check on that")
+        found += [f"{kind}: {n} was to run as the check, and did not" for r in its for n in r["sample"] if n not in r["ran"] or n in r["taken"]]
+        found += [f"{kind}: the stored result of {n} no longer holds" for r in its for n in r["stale"]]
+    if not taken: return f"0 of {total} wrong variants taken from earlier runs.", found
+    oldest = min(taken, key=lambda it: it["date"])
+    checked = sum(v == "same" for r in said for v in r["checked"].values())
+    return (f"{len(taken)} of {total} wrong variants taken from earlier runs, the oldest last run {int(((now or time.time()) - oldest['date']) // 86400)} days ago, "
+            f"in run {oldest['run']}. {checked} more that could be taken ran again, and said the same."
+            + (f" The taken ones are from runs {', '.join(runs)}." if len(runs := sorted({it['run'] for it in taken})) > 1 else "")), found
+
+
+# ---------------------------------------------------------------------------------------------------- the library's key
+
+def library_key():
+    """Everything that the job `library` reads: mac-library.sh takes all else out of the tree that it builds in."""
+    import tools
+    lines = [f"seed {os.environ.get('SEED_SHA256', '')}", f"crates {' '.join(library_crates())}", f"step {STEP}",
+             f"code {rows.code(os.path.abspath(__file__), 'GROUPS|SECONDS|LAST_STEP', ('run_library',))}"]
+    for path in tools.library_inputs():
+        at = f"{REPO}/{path}"
+        lines.append(f"link {path} {os.readlink(at)}" if os.path.islink(at) else f"{'program' if os.access(at, os.X_OK) else 'file'} {path} {sum_of(at)}")
+    return rows.key(lines)
+
+
+def earlier_library(key):
+    """The newest result of the job from an earlier run with this key, or None. A fault here means that it runs."""
+    import tools
+    folder = tempfile.mkdtemp()
+    try:
+        repo = os.environ["GITHUB_REPOSITORY"]
+        first = [pin.pin()["run"]] if TOGETHER else []
+        for run in dict.fromkeys([*first, *tools.runs_with("result-library", repo)]):
+            if run == os.environ["RUN"]: continue
+            if TOGETHER and run not in first and not on_main(run, repo): continue
+            if not tested(run, repo): continue
+            shutil.rmtree(folder, ignore_errors=True)
+            tools.download(run, "result-library", folder, repo)
+            with open(folder + "/library.json") as f: said = json.load(f)
+            whole = said.get("whole", {})
+            if (said["job"], said["run"], whole.get("key")) != ("library", run, key) or not said.get("finished"): continue
+            if not -rows.SKEW <= rows.age(whole) <= rows.MAX_AGE or TOGETHER and not counts(whole): continue
+            if set(said["steps"]) != set(library_steps()) or set(said["steps"].values()) != {"accepted"}: continue
+            return said
+    except (Exception, SystemExit) as e: print(f"::warning::library: earlier runs couldn't be read, so it runs: {e} {getattr(e, 'stderr', '') or ''}")
+    finally: shutil.rmtree(folder, ignore_errors=True)
+    return None
 
 
 def model(prove, result):
@@ -1128,16 +1682,15 @@ def run(job, out):
     earlier = os.path.abspath(os.environ["EARLIER"]) if os.environ.get("EARLIER") else ""
     result.keeps = Kept(result, earlier or None) if may_keep(job) and "rattle" in result.has["used"] else None
     if os.path.exists(out + "/used.json"): result.has["used"] |= json.load(open(out + "/used.json"))
-    tree = prove.OUT + "/tree"
+    tree, planned = prove.OUT + "/tree", None
     try:
         if job.startswith(("arm64", "darwin")) and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result); own_checks.run_mac_tables(result, prove)
         elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
-        elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
+        elif job.split("-")[0] in SCRIPTS: planned = run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
-        elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
-        elif job.startswith("darwin-wrong-"): darwin_wrong(prove, tree, job, result)
+        elif job.startswith(("arm64-wrong-", "darwin-wrong-")): planned = run_rows(Rows(job.rsplit("-", 1)[0], prove), job, result)
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
         elif job == "x86-original": own_checks.run_original(result)
@@ -1148,6 +1701,7 @@ def run(job, out):
             if job.startswith("x86"): Proof = for_x86(prove, kind_of(job)); lay_out_x86(prove, tree)
             if job == "x86-ground": ground(prove, Proof, tree, result)
             elif kind_of(job) in ("x86-all", "x86-tests", "x86-shared"): x86_all(prove, Proof, tree, group(prove, job), result)
+            elif kind_of(job) == "x86-long": x86_long(prove, Proof, tree, group(prove, job), result)
             else:
                 side = job.split("-")[0]
                 found, left_out = {}, prove.parts.left_out
@@ -1155,11 +1709,12 @@ def run(job, out):
                 prove.parts.left_out = kept
                 prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)), result.keeps)
                 prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
-        planned = fresh("steps", job).splitlines()
+        if job in ROWS.values(): share(job, prove, result)
+        if planned is None: planned = fresh("steps", job).splitlines()
         if more := [s for s in result.has["steps"] if s not in planned]: raise prove.Surprise(f"not in the plan, so `expected` lacks them: {', '.join(more)}")
         missing = [s for s in planned if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
-    except prove.Surprise as e:
+    except (prove.Surprise, OutOfMemory) as e:
         result.has["fault"] = str(e)[:20000]; result.write()
         sys.exit(f"FAILED: {job}: {e}")
     result.has["scripts"] = scripts()
@@ -1197,77 +1752,101 @@ def on_main(run, repo):
     return json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}"))["head_branch"] == "main"
 
 
+def tested(run, repo):
+    """Whether a run may give steps: its job `tool-tests`, which tests the tools that note them, is green. A run from before that job had those
+    tests in `plan`, without which no step ran. This is GitHub's own list of the jobs, not something that the run wrote."""
+    import tools
+    jobs = json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100"))["jobs"]
+    if all(j["conclusion"] == "success" for j in jobs if j["name"] == "tool-tests"): return True
+    print(f"  run {run}: its tool-tests aren't green, so nothing is taken from it")
+    return False
+
+
+# The jobs that share crates out among themselves. The two kinds of the compiler's shared crates are one family.
+CRATE_JOBS = re.compile(r"(x86-shared|x86-long|x86-all|x86-tests|x86-theorems|arm64-theorems|quick-theorems)-\d+")
+
+
 def earlier(job, folder):
-    """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
-    A fault here only means that all steps run."""
-    if job.startswith("darwin-wrong-"): return earlier_rows(job, folder)
+    """What the newest runs with this very compiler left of the job's steps, put together in `folder`. A step is found by its name,
+    which has its crate, and taken by its key: so it may be from a job of another name, as jobs are cut anew. To put a check
+    together it is, of each job, the run with the most steps that count. A fault here only means that steps run."""
+    if kinds := [k for k, ground in ROWS.items() if ground == job]:
+        found = {kind: earlier_rows(kind, folder + "-rows") for kind in kinds}
+        with open(folder + "-rows.json", "w") as f: json.dump(found, f)
     import tools
     repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
-    def said_by(run):
-        """The run's result, if it has steps to take."""
-        shutil.rmtree(folder, ignore_errors=True)
-        tools.download(run, f"result-{job}", folder + "/said", repo)
-        with open(f"{folder}/said/{job}.json") as f: said = json.load(f)
-        if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not said["made"].get(job + ".tar.zst"): return None
-        if not said.get("finished"): print(f"  run {run}: {job} failed or didn't end there, so nothing is taken from it"); return None
+    def said_by(run, name):
+        """The run's result of the job `name`, if it has steps to take."""
+        shutil.rmtree(folder + "/said", ignore_errors=True)
+        tools.download(run, f"result-{name}", folder + "/said", repo)
+        with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+        if (said["job"], said["run"], said["used"].get("rattle")) != (name, run, own) or not said.get("kept") or not said["made"].get(name + ".tar.zst"): return None
+        if not said.get("finished"): print(f"  run {run}: {name} failed or didn't end there, so nothing is taken from it"); return None
         return said
-    def found():
-        runs = (run for run in tools.runs_with(f"result-{job}", repo) if run != os.environ["RUN"])
+    def found(name):
+        runs = (run for run in tools.runs_with(f"result-{name}", repo) if run != os.environ["RUN"])
         if not TOGETHER:
-            for run in runs:
-                if said := said_by(run): yield said
+            # A daily run also has the run that its checker is from, which may be far down the list, or not in it.
+            own_run = [pin.pin()["daily"]["run"]] if DAILY else []
+            for run in itertools.chain(runs, own_run):
+                if tested(run, repo) and (said := said_by(run, name)): yield said
             return
         old = []
         for run in dict.fromkeys([pin.pin()["run"], *runs]):  # the pin's own first, as many runs may have come after it
             try:
                 if run != pin.pin()["run"] and not on_main(run, repo): continue
-                if (said := said_by(run)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
+                if not tested(run, repo): continue
+                if (said := said_by(run, name)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
             except (OSError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}")
         for _, said in sorted(old, key=lambda it: -it[0]): yield said
+    def fetched(said, name, names):
+        """Puts the files of these steps of the job into the folder."""
+        part = f"{folder}/part"
+        shutil.rmtree(part, ignore_errors=True)
+        tools.download(said["run"], name, part + "/in", repo)
+        with contextlib.redirect_stdout(sys.stderr): unpack(f"{part}/in/{name}.tar.zst", part, said["made"][name + ".tar.zst"])
+        os.makedirs(folder + "/proved", exist_ok=True)
+        for file in {n for step in names for n in said["kept"][step].get("files", ())}:
+            if os.path.lexists(f"{part}/proved/{file}") and not os.path.lexists(f"{folder}/proved/{file}"): os.rename(f"{part}/proved/{file}", f"{folder}/proved/{file}")
+        shutil.rmtree(part)
+    shutil.rmtree(folder, ignore_errors=True)
     try:
-        for said in found():
-            run, sum_ = said["run"], said["made"][job + ".tar.zst"]
-            shutil.rmtree(folder, ignore_errors=True)
-            try: tools.download(run, job, folder + "/in", repo)
-            except subprocess.CalledProcessError: continue  # it is kept for a shorter time than the result
-            with contextlib.redirect_stdout(sys.stderr): unpack(f"{folder}/in/{job}.tar.zst", folder, sum_)
-            with open(folder + "/result.json", "w") as f: json.dump(said, f)
-            print(f"{job}: run {run} has {len(said['kept'])} steps by the same compiler, of commit {said['commit']}")
+        jobs_of, wanted = [job], None  # the jobs that may have proved a step, and the steps that are asked for
+        if m := CRATE_JOBS.fullmatch(job):
+            kind = "x86-(shared|long)" if m[1] in ("x86-shared", "x86-long") else m[1]
+            jobs_of += sorted(result_names(repo, kind + r"-\d+") - {job})
+            wanted = {step.split(" ", 1)[1] for step in fresh("steps", job).splitlines()}
+        chosen, saids = {}, {}  # each step with the newest run's (job, entry)
+        for name in jobs_of:
+            try:
+                for said in found(name):
+                    saids[name] = said
+                    for step, entry in said["kept"].items():
+                        entry = {"run": said["run"], **entry}
+                        if (wanted is not None and step not in wanted) or (TOGETHER and not counts(entry)): continue
+                        if step not in chosen or int(said["run"]) > int(saids[chosen[step][0]]["run"]): chosen[step] = name, entry
+                    break
+            except (Exception, SystemExit) as e: print(f"::warning::{name}: an earlier run couldn't be read: {e} {getattr(e, 'stderr', '') or ''}")
+        for name in sorted({name for name, _ in chosen.values()}):
+            said, its = saids[name], [step for step, (of, _) in chosen.items() if of == name]
+            try:
+                fetched(said, name, its)
+                print(f"{job}: {len(its)} steps of run {said['run']}, job {name}, by the same compiler, of commit {said['commit']}")
+            except (Exception, SystemExit) as e:  # an archive is kept for a shorter time than the result
+                print(f"  {name} of run {said['run']}: its outputs can't be had, so its steps run: {e}")
+                for step in its: del chosen[step]
+        if chosen:
+            used = [saids[name] for name, _ in chosen.values()]
+            newest = max(used, key=lambda said: int(said["run"]))
+            with open(folder + "/result.json", "w") as f:
+                json.dump({"run": newest["run"], "commit": newest["commit"], "used": {"rattle": own},
+                           "kept": {step: entry for step, (_, entry) in chosen.items()}}, f)
+            shutil.rmtree(folder + "/said", ignore_errors=True)
             return
     except (Exception, SystemExit) as e:
         print(f"::warning::{job}: an earlier run couldn't be read, so every step runs: {e} {getattr(e, 'stderr', '') or ''}")
     shutil.rmtree(folder, ignore_errors=True)
     print(f"{job}: no earlier run with this compiler has steps to take")
-
-
-def earlier_rows(job, folder):
-    """The rows of part `darwin` that the newest finished runs with this very compiler saw. Rows move between the jobs when one is added,
-    so each job reads all of their results. Nothing but the results is read."""
-    import tools
-    kept = {}
-    try:
-        repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
-        for i in range(GROUPS["darwin-wrong"]):
-            name = f"darwin-wrong-{i + 1}"
-            first = [pin.pin()["run"]] if TOGETHER else []
-            for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo)]):
-                if run == os.environ["RUN"]: continue
-                try:
-                    if TOGETHER and run not in first and not on_main(run, repo): continue
-                    shutil.rmtree(folder, ignore_errors=True)
-                    tools.download(run, f"result-{name}", folder + "/said", repo)
-                    with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
-                except (OSError, ValueError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}"); continue
-                if (said["job"], said["run"], said["used"].get("rattle")) != (name, run, own) or not said.get("finished"): continue
-                for entry, it in said.get("kept", {}).items():
-                    if not TOGETHER or counts({"run": run, **it}): kept.setdefault(entry, {"run": run, **it})
-                break
-    except (Exception, SystemExit) as e: print(f"::warning::{job}: earlier runs couldn't be read, so rows run: {e}")
-    shutil.rmtree(folder, ignore_errors=True)
-    if not kept: print(f"{job}: no earlier run with this compiler has rows to take"); return
-    os.makedirs(folder)
-    with open(folder + "/result.json", "w") as f: json.dump({"run": "", "used": {"rattle": own}, "kept": kept}, f)
-    print(f"{job}: earlier runs have {len(kept)} rows by the same compiler")
 
 
 def unpack(archive, out, sum=None):
@@ -1393,13 +1972,15 @@ def broken(results, tools, lists={}):
             found += [f"{r['job']}: {name} read a {n} that no step here made or took" for n, sum in it.get("reads", {}).items()
                       if (n, sum) not in made and lists.get(r["job"].split("-")[0], {}).get(n) != sum]
         found += [f"{r['job']}: {name} was taken, and nothing says from where" for name in r.get("reused", {}) if name not in r.get("kept", {})]
+        its = r.get("rows", {})
+        found += [f"{r['job']}: the row {name} was taken, and doesn't count as proved from nothing" for name in its.get("taken", {}) if not counts(its["kept"].get(name, {"run": ""}))]
     return found
 
 
 def faults(want, results, needs, commit, run, tools, may_reuse=False):
     """Everything that keeps this from being a pass. `want` has each job with its steps."""
-    ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
-    if ids - {"plan", "hardware", "library"}: ids.add("build")
+    ids = {"plan", "tool-tests"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
+    if ids - {"plan", "tool-tests", "hardware", "library"}: ids.add("build")
     found = [f"job {name}: {needs[name]['result'] if name in needs else 'the verdict did not wait for it'}"
              for name in sorted(ids | set(needs)) if needs.get(name, {}).get("result") != ("success" if name in ids else "skipped")]
     by_job = {}
@@ -1415,16 +1996,18 @@ def faults(want, results, needs, commit, run, tools, may_reuse=False):
             if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
         if r["job"] not in ("hardware", "antt-tests", "library") and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
         if r.get("reused") and not may_reuse: found.append(f"{r['job']}: steps of runs {', '.join(origins([r]))}, and this run may take none")
+        if (r.get("rows", {}).get("taken") or r.get("whole", {}).get("taken")) and not may_reuse: found.append(f"{r['job']}: results of earlier runs, and this run may take none")
     in_part = parts_of(results)
     for job, steps in want.items():
         if job not in by_job: found.append(f"{job}: no result at all")
-        for step in steps:
+        for step in [] if kind_of(job) in ROWS else steps:
             got = by_job.get(job, {"steps": {}})["steps"].get(step, "missing")
             should = in_part.get(step, "accepted")
             if got != should: found.append(f"{step} ({job}): {got}" + (f", and not `{should}`" if got.startswith("accepted") else ""))
     for r in results:
-        found += [f"{step} ({r['job']}): a step that isn't in the list" for step in r["steps"] if step not in want.get(r["job"], [])]
-    return found
+        if kind_of(r["job"]) not in ROWS or r["job"] not in want:
+            found += [f"{step} ({r['job']}): a step that isn't in the list" for step in r["steps"] if step not in want.get(r["job"], [])]
+    return found + pooled(want, by_job)
 
 
 def table(results):
@@ -1448,16 +2031,30 @@ def verdict(parts, folder, needs):
     found += other_scripts([r for r in results if not (from_mac and r["job"] == "hardware")])  # that one ran the pinned commit's
     if TOGETHER: found += broken(results, tools, lists_read(results))
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
-    is_full = set(parts) >= set(PARTS) and not reused
+    of_rows, more = rows_told(results)
+    found += more
+    taken = len({(r["rows"]["kind"], n) for r in results if "rows" in r for n in r["rows"]["taken"]})
+    whole = [r["whole"]["run"] for r in results if r.get("whole", {}).get("taken")]
+    old = ([f"{taken} WRONG VARIANTS TAKEN from earlier runs"] if taken else []) + [f"THE LIBRARY'S PROOFS TAKEN WHOLE from run {run}" for run in whole]
+    is_full = set(parts) >= set(PARTS) and not reused and not old and not DAILY
     lists = [r["left_out"] for r in results if "left_out" in r]
     in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
     full = "ACCEPTED: the full check for ARM64 and macOS" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
-    head = "FAILED" if found else full if is_full else ("ACCEPTED" + (f", {reused} OF {count} STEPS REUSED from runs {', '.join(origins(results))}" if reused else "") + f", BUT THIS IS NO FULL CHECK{' FROM NOTHING' if reused else ''}: "
-        + ("the parts " if reused else "only ") + ' '.join(parts)) + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
+    head = "FAILED" if found else full if is_full else ("ACCEPTED" + (f", {reused} OF {count} STEPS REUSED from runs {', '.join(origins(results))}" if reused else "") + "".join(f", {it}" for it in old)
+        + f", BUT THIS IS NO FULL CHECK{' FROM NOTHING' if reused or old else ''}: " + ("the parts " if reused or old else "only ") + ' '.join(parts)) + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
     if TOGETHER and not found:
         head = (f"ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: {count - reused} of {count} steps ran now, and {reused} are from "
-                f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
+                f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + "".join(f", {it}" for it in old) + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
                 + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
+    daily, differ = pin.pin()["daily"] if DAILY else {}, []
+    if DAILY:
+        found += [f"{name} has the sum {sum or 'of nothing'}, and pin.json's daily checker has {daily[name]}" for name, sum in tools.items() if sum != daily[name]]
+        try: pin.have(daily["commit"]); differ = pin.changed(daily["commit"], commit)
+        except (OSError, subprocess.SubprocessError) as e: found.append(f"the files that differ from the pinned compiler's can't be listed: {e}")
+        if found: head = "FAILED"
+        else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, itself accepted at {daily['commit'][:9]} in run {daily['run']}, accepts these sources. "
+                      f"{count - reused} of {count} steps ran now" + (f", {reused} are from runs {', '.join(origins(results))}" if reused else "") + "".join(f", {it}" for it in old)
+                      + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}") + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
     if from_mac and not found: head += f". The model's test on a Mac didn't run now, and is from run {from_mac}, as nothing that it rests on has changed"
     rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
     if rests and not found: head += ". " + ". ".join(rests)
@@ -1472,10 +2069,16 @@ def verdict(parts, folder, needs):
           + (f"**Run {its['run']} ended red, in jobs that no run takes from, those with wrong variants and the second checks, and in no other.** Nothing was taken from them, and all of those of the parts named here ran now:\n\n"
              + "".join(f"- `{n}`: {why}\n" for n, why in its["red"].items()) + "\n" if its.get("red") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
+    if DAILY:
+        by = (f"**This doesn't say that the commit's own compiler accepts these sources, or its own.** The proofs were checked by the `rattle` for x86-64 Linux with the sum {daily['rattle']}, "
+              f"with its AnTT and `antt-core`, built from commit {daily['commit']}. This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
+              "A run from nothing says it: the weekly one, and the one before a release. The part `library` uses a compiler of its own, not the pinned one.\n\n"
+              + (f"{len(differ)} files that a check's answer may rest on differ from the pinned compiler's commit:\n\n" + "".join(f"- `{n}`\n" for n in differ[:100])
+                 + (f"- and {len(differ) - 100} more\n" if len(differ) > 100 else "") if differ else "No file that a check's answer may rest on differs from the pinned compiler's commit.") + "\n\n")
     # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
     full_check = "yes" if is_full and not found else "no"
     if to := os.environ.get("GITHUB_OUTPUT"):
-        short = "FAILED" if found else f"ACCEPTED, {reused} of {count} steps reused, {'the full check' if is_full else 'no full check from nothing'}"
+        short = "FAILED" if found else f"ACCEPTED{' BY THE PINNED COMPILER (daily)' if DAILY else ''}, {reused} of {count} steps reused" + (f", {taken} wrong variants taken" if taken else "") + f", {'the full check' if is_full else 'no full check from nothing'}"
         with open(to, "a") as f: f.write(f"said={short}\nfull={full_check}\n")
     said = [f"## {head}", "", f"full: {full_check}. Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +
@@ -1488,15 +2091,30 @@ def verdict(parts, folder, needs):
         said += ["Wrong changes that no theorem here catches. The scripts list them, and ask that they are accepted:", "", *(f"- {s.replace(' wrong one accepted', '')}" for s in unseen), ""]
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
-    said += [*told_library(parts), ""]
+    said += [*(l.replace(LIBRARY_RAN, f"as run {', '.join(whole)} proved them from the same input, and not again here") if whole else l for l in told_library(parts)), ""]
     if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
+    if of_rows: said += [of_rows, ""]
+    said += [f"The library's proofs weren't run here: they are taken whole from run {run}, which had the same input." for run in whole] + [""] * bool(whole)
     short, each = reuse(results)
     if reused: said += short
     print("\n".join(said))
     if to := os.environ.get("GITHUB_STEP_SUMMARY"):  # GitHub takes 1 MiB of it at most
         with open(to, "a") as f: f.write("\n".join(said + (each if reused and len("\n".join(each)) < 500_000 else [])) + "\n" + table(results)[:400_000] + "\n")
     sys.exit(1 if found else 0)
+
+
+def of_rows(job): return job in ROWS.values() or job.rsplit("-", 1)[0] in ROWS
+
+
+def run_in_copy(job, out):
+    """A job of wrong variants, or the ground job that they start from, runs in a copy of the repository with the files that
+    `rows.keyed` names and no others, so that no result can rest on a file that isn't in its row's key."""
+    out = os.path.abspath(out)
+    copy = out + "-keyed"
+    rows.export(REPO, copy)
+    words = [sys.executable, "-B", f"{copy}/rattle/tools/ci-proofs/ci_proofs.py", "run", job, out]
+    return subprocess.run(words, cwd=copy, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).returncode
 
 
 def main():
@@ -1512,6 +2130,7 @@ def main():
         case ["expected", parts]:
             for job, steps in expected(asked(parts)).items():
                 for step in steps: print(f"{job}\t{step}")
+        case ["run", job, out] if of_rows(job) and not rows.is_copy(REPO): sys.exit(run_in_copy(job, out))
         case ["run", job, out]: run(job, out)
         case ["pack", job, out, archive]: pack(job, out, archive)
         case ["unpack", archive, out, *sum] if len(sum) < 2: unpack_or_fetch(archive, out, *sum)
