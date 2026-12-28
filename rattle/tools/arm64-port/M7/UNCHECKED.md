@@ -150,6 +150,24 @@ yet: the one that no run jumps past our barriers will.
 - **A run that keeps its barriers stays allowed** (`fenced_call_allowed` in `order/lemmas/Example.antt`), and so do runs in turns, whose
   graphs have every dependency. That without the order it is refused is what `never_from_nothing` and `circle_with_one` there show.
 
+## No run jumps past our barriers (`order/lemmas/Turned.antt`, `Forever.antt`): what it takes (28 December)
+
+`Turned.none_is_bad` (runs that end) and `Forever.endless_none_is_bad` (runs that go on) say: if the words run in turns make no bad
+step, a run that Arm allows makes none. `bad` isn't said there, and nothing uses the theorems yet: that `bad` means a jump past our
+barriers is the glue's to show.
+
+- **Assumed of the processor and of xnu:** `HasCrossingDependencies` (above), `HasWordsDependencies`, the model's rules, and for runs
+  that go on `FinitelyBefore` (above). The kernel's barriers around calls are asked of no more than steps after no bad step.
+- **Left to the glue, so not yet shown of our code:** `never` (no run in turns makes the bad step; it needs a theorem about control
+  flow in turns, which `NoRaces` and `KeepsBarriers` don't give), `quiet_runs`, `bad_after_barrier`, `to_call`, `to_link`,
+  `fenced`, and that `bad` holds of every arrival at a call's stub but by its `BL` with `DMB ISH` before and after, and of a
+  `pthread_create` that asks for any call stub as the start routine.
+- **Tearing of `LDP` and `STP`:** nothing says that two registers are stored or loaded as one. The pieces of the run that is given are
+  chosen by whoever applies the theorem, each single-copy atomic (`one_load`, `one_store`); the run that the proof builds cuts plain
+  accesses into bytes, and that it is allowed is proved.
+- **No concrete run is shown to meet all the premises**, and none that meets all but `never` and does make a bad step. Two readers
+  found the finite theorem neither circular nor empty, by reading. No wrong variant of it has been tried.
+
 ## The calls that threads make (`CallsReach`)
 
 `arm64/darwin/lemmas/Reached.antt` (`calls_reach`) gives `CallsReach` for all nine words that stand for a call of libSystem
