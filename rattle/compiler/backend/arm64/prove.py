@@ -1001,8 +1001,8 @@ WRONG_SYSTEM = [
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
     # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
     ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_clock_gettime))) (some c_clock_gettime)\n      none))))))))))))))))",
-       "(cond (eqb a (stub_of (call_text c_clock_gettime))) (some c_clock_gettime)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))))")], "CallPlaces"),
+     [("(cond (eqb a (stub_of (call_text c_pread))) (some c_pread)\n      none)))))))))))))))))",
+       "(cond (eqb a (stub_of (call_text c_pread))) (some c_pread)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none))))))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
 ]
 

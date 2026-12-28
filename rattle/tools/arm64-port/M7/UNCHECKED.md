@@ -79,25 +79,26 @@ also gives it for fifteen calls by name that touch no memory: `close`, `lseek`, 
 where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has no word: some of its commands
 write memory.
 
-**Calls by name that fill one buffer of the caller's: `getentropy` and `clock_gettime`.** Its word stores all of the buffer, with any bytes,
+**Calls by name that fill one buffer of the caller's: `getentropy`, `clock_gettime` and `pread`.** Its word stores all of the buffer, with any bytes,
 whether the call succeeds or fails (the row asks nothing of the bytes then), and that store is an access of the calling
 thread: a thread that reads or writes a byte of the buffer meanwhile is in a race. The trace has the call and what the
 buffer then holds. A null pointer to `getentropy` is no buffer, as the row has it. `clock_gettime`'s buffer is its row's 16 bytes,
-whatever the pointer. A `getentropy` of more than 256 bytes, or a `clock_gettime` of a clock above 16, doesn't pass the
-row's test, and nothing is said of it. `CallExample.antt` runs them. `order/lemmas/FilledByCall.antt` has two threads,
+whatever the pointer. `pread`'s buffer is the `count` bytes at its pointer, all of which the word may change, and a success is a count of at
+most `count`. A `getentropy` of more than 256 bytes, or a `clock_gettime` of a clock above 16, doesn't pass the
+row's test, and nothing is said of it. `CallExample.antt` runs the first two. `order/lemmas/FilledByCall.antt` has two threads,
 one that fills a byte by `getentropy` and one that loads it: no run in turns has a race where the load comes after a flag
 that the first thread releases, and one has where it doesn't. It shows the premises of the theorem of the order (no race,
 the barriers) for that code, not an ARM64 run of it, and its flag stands for a lock or a join.
 
-**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto`, `pwrite`, `nanosleep` and `pread`.**
+**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto`, `pwrite` and `nanosleep`.**
 A call's word has at most one access, and only one that writes. `recvfrom` as `std` passes it fills the buffer and the
 address and reads and writes the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct
-and may fill another; `pwrite` reads its buffer. `pread` fills its buffer and isn't followed yet. Nothing is said of a thread that calls one of them by name. The theorem about programs
+and may fill another; `pwrite` reads its buffer. Nothing is said of a thread that calls one of them by name. The theorem about programs
 without threads covers the first four as before.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
-slice: today `getentropy` alone. (An empty Rust slice and `NULL` are followed.) Its row lends no such buffer, so it finds
-no transfer there, and `Behaves` assumes nothing of it (`is_covered`).
+slice: `getentropy` and `pread`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
+such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`).
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
   nothing of what comes after it.
@@ -110,14 +111,14 @@ no transfer there, and `Behaves` assumes nothing of it (`is_covered`).
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-eight functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-nine functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy` and `clock_gettime`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime` and `pread`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. `getentropy` and `clock_gettime` were asked on macOS 26.7.2 (M3) alone, with the same
+  address with a name that the proofs ask about. `getentropy`, `clock_gettime` and `pread` were asked on macOS 26.7.2 (M3) alone, with the same
   answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
@@ -134,7 +135,6 @@ the build:
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
-- `pread` isn't guarded: nothing is said of a thread that calls it by name.
 
 ## The theorem of threads (`source_theorem`)
 

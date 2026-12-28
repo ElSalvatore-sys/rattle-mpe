@@ -198,6 +198,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a filled buffer is read without the flag having been found", FILLED, "not waits ||", "true ||", "no_races"),
     ("a buffer that a call fills is said to be one byte longer", FILLED, "accesses_of (answers c_getentropy) s ≡ some (writes 64 1)",
      "accesses_of (answers c_getentropy) s ≡ some (writes 64 2)", "the_call"),
+    ("`pread` is said to store one byte past its buffer", FILLED, "accesses_of (answers c_pread) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_pread) s ≡ some (writes 64 2)", "the_pread"),
     # The accesses of the ARM64 model.
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),
