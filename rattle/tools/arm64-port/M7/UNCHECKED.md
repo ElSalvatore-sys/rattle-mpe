@@ -160,13 +160,24 @@ barriers is the glue's to show.
   that go on `FinitelyBefore` (above). The kernel's barriers around calls are asked of no more than steps after no bad step.
 - **Left to the glue, so not yet shown of our code:** `never` (no run in turns makes the bad step; it needs a theorem about control
   flow in turns, which `NoRaces` and `KeepsBarriers` don't give), `quiet_runs`, `bad_after_barrier`, `to_call`, `to_link`,
-  `fenced`, and that `bad` holds of every arrival at a call's stub but by its `BL` with `DMB ISH` before and after, and of a
-  `pthread_create` that asks for any call stub as the start routine.
+  `fenced`, and what its `bad` holds of: every arrival at a call's stub but by its `BL` with `DMB ISH` before and after, and an
+  arrival at the create stub whose X2 is a protected place (X2 has to land, so every call's stub must be protected). Never of a
+  call's own step, nor of the step from a call to the barrier behind it.
+- **`quiet_runs` is false of a program that hands data to a new thread (found 28 December, not yet mended).** It asks for no race in
+  all turns that `Threads.Allowed` allows, and that asks nothing of a thread's start: the new thread may load before the thread that
+  starts it has stored. So for such a program both theorems say nothing. It has to ask it of the turns that are also in order of the
+  starts (`Starts`, `order/lemmas/Dropped.antt`), and `never` has to get the same (`darwin/lemmas/Sourced.antt` has both). Read, not
+  shown by a lemma.
 - **Tearing of `LDP` and `STP`:** nothing says that two registers are stored or loaded as one. The pieces of the run that is given are
   chosen by whoever applies the theorem, each single-copy atomic (`one_load`, `one_store`); the run that the proof builds cuts plain
   accesses into bytes, and that it is allowed is proved.
-- **No concrete run is shown to meet all the premises**, and none that meets all but `never` and does make a bad step. Two readers
-  found the finite theorem neither circular nor empty, by reading. No wrong variant of it has been tried.
+- **Runs that meet all the premises** (`order/lemmas/Witness.antt`, `WitnessCalls.antt`): one thread that spills a pair and copies a
+  word of it, also with the `STP` cut per register, and one thread that maps a page, stores to it and writes it out. One that makes a
+  bad step and meets all but `never`. All are runs in turns, so with every dependency and nothing out of order, and in the one with
+  calls `bad` is empty. **No run with a second thread meets them**, so `is_form`, `to_call` and `to_link` have never been met. No
+  wrong variant of the theorems has been tried.
+- **A premise shut out every call but mapping (mended 28 December).** The kernel's sizes were asked of every word, and `to_create`,
+  `to_write` and the other such words have the small kernel's. Now of page words alone (`PageSizes`; `Witness.calls_admitted`).
 
 ## The calls that threads make (`CallsReach`)
 
