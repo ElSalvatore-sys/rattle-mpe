@@ -344,6 +344,12 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the CASAL of the example has no DMB ISHLD behind", "WitnessUnmap", "cond (eqb pc 24) 0xD50339BF", "cond (eqb pc 24) 0xD503201F", "fenced_here"),
     ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
     ("an ordinary stub is entered by a B", "WitnessReturn", "branch = 0x94000002", "branch = 0x14000002", "by_bl_is_good"),
+    # What the image's check gives (`IsImageChecked`), made weaker.
+    ("a direct branch may go into a protected place", "NeverRun", "→ is_indirect i ≡ false → protected (next_pc i s) ≡ true → comes", "→ is_indirect i ≡ true → protected (next_pc i s) ≡ true → comes", "arrives_well"),
+    ("a mapping call returns to a CASAL without its barrier", "NeverRun", "× ((is_fenced_at word_at (at + 12) ≡ true) × (at % 4 ≡ 0))", "× ((at % 4 ≡ 0) × (at % 4 ≡ 0))", "arrived"),
+    ("a thread starts at a CASAL without its barrier", "NeverPast", "pub entry_fenced : is_fenced_at word_at entry ≡ true", "pub entry_fenced : entry ≡ entry", "starts_open"),
+    ("something comes to a protected place that isn't a barred call, without the create's barrier", "NeverRun", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands word_at place", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true\n      → (is_for_call (word_at place) ≡ true) ⊎ ((op_of (word_at place) ≡ none) ⊎ ((n : ℕ) × (decode (word_at place) ≡ some (richer (Richer.call n)))))", "checked"),
+    ("a BR may stand at a protected place", "NeverRun", "    ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n))))\n", "    ⊎ (((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n)))) ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (br n))))\n", "br_open"),
 ]
 
 

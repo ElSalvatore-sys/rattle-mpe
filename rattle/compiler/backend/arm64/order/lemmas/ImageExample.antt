@@ -1,0 +1,828 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`NeverRun.IsImageChecked` is met by an image with protected places**, so the theorem that takes it (no run is ever
+-- bad) isn't about none. Two barred calls of one mapping stub from two places, and, when `creates` is true, the call of
+-- the stub that starts a thread. When it is false the program has no such stub, and the record is filled all the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
+from Arm64.Decode use Instr, adr, decode, richer
+from Arm64.Execute use Machine, execute, next_pc
+from Arm64.RicherRuns use extended
+from Arm64.Richer use Richer
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call, is_for_pages, op_of, to_create, to_tell, to_map, to_map_start, to_map_zeros
+from Rattle.arm64_order.specs.Lemmas.Fenced use
+    Begins, IsCalled, a_mapping, a_small_mapping, a_small_unmapping, an_unmapping
+from Rattle.arm64_order.specs.Lemmas.NeverPast use IsCreateSite
+from Rattle.arm64_order.specs.Lemmas.NeverRun use IsImageChecked, Stands, is_indirect
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use is_fenced_at, is_memory_call, isn't_exchange
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, false≢true, true, true≢false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The places of the image that have a word of their own, and `rest`: everywhere else, where the word is 0.
+pub data Spot : Type 0 where
+  before_one : Spot
+  jump_one : Spot
+  behind_one : Spot
+  before_two : Spot
+  jump_two : Spot
+  behind_two : Spot
+  adr_spot : Spot
+  dmb_spot : Spot
+  bl_spot : Spot
+  map_spot : Spot
+  zeros_spot : Spot
+  start_spot : Spot
+  create_spot : Spot
+  end_spot : Spot
+  exit_spot : Spot
+  rest : Spot
+
+abbrev address : Spot → ℕ
+address before_one = 0x100
+address jump_one = 0x104
+address behind_one = 0x108
+address before_two = 0x200
+address jump_two = 0x204
+address behind_two = 0x208
+address adr_spot = 0x300
+address dmb_spot = 0x304
+address bl_spot = 0x308
+address map_spot = 0x400
+address zeros_spot = 0x400 + 2 ^ 64
+address start_spot = 0x400 + 2 ^ 64 + 2 ^ 64
+address create_spot = 0x500
+-- A thread's end: its `BL` to the stub of `pthread_exit`, where it stops.
+address end_spot = 0x600
+address exit_spot = 0x700
+address rest = 0
+
+abbrev pub all_spots : List Spot
+all_spots = before_one ∷ jump_one ∷ behind_one ∷ before_two ∷ jump_two ∷ behind_two ∷ adr_spot ∷ dmb_spot ∷ bl_spot
+    ∷ map_spot ∷ zeros_spot ∷ start_spot ∷ create_spot ∷ end_spot ∷ exit_spot ∷ []
+
+abbrev choose : Bool → Spot → Spot → Spot
+choose true x _ = x
+choose false _ other = other
+
+abbrev found : (a : ℕ) → List Spot → Spot
+found _ [] = rest
+found a (x ∷ more) = choose (eqb a (address x)) x (found a more)
+
+abbrev spot : ℕ → Spot
+spot a = found a all_spots
+
+abbrev is_rest : Spot → Bool
+is_rest rest = true
+is_rest _ = false
+
+-- A place with a word of its own is at its address.
+placed_in : (a : ℕ) → (spots : List Spot) → is_rest (found a spots) ≡ false → a ≡ address (found a spots)
+placed_in _ [] no_word = absurd (false≢true (sym no_word))
+placed_in a (x ∷ more) has = by (eqb a (address x)) refl (placed_in a more) has
+  where
+    by : (same : Bool) → eqb a (address x) ≡ same
+        → (is_rest (found a more) ≡ false → a ≡ address (found a more))
+        → is_rest (choose same x (found a more)) ≡ false → a ≡ address (choose same x (found a more))
+    by true is _ _ = grind_qf only is
+    by false _ further on = further on
+
+placed : (a : ℕ) → (s : Spot) → spot a ≡ s → is_rest s ≡ false → a ≡ address s
+placed a s is has =
+    subst (λ k. a ≡ address k) is (placed_in a all_spots (ap is_rest is ∙ has))
+
+abbrev word_of : (creates : Bool) → Spot → ℕ
+word_of _ before_one = 0xD5033BBF
+word_of _ jump_one = 0x940000BF
+word_of _ behind_one = 0xD5033BBF
+word_of _ before_two = 0xD5033BBF
+word_of _ jump_two = 0x9400007F
+word_of _ behind_two = 0xD5033BBF
+word_of _ adr_spot = 0x100002A2
+word_of _ dmb_spot = 0xD5033BBF
+word_of _ bl_spot = 0x9400007E
+word_of _ map_spot = to_map
+word_of _ zeros_spot = to_map_zeros
+word_of _ start_spot = to_map_start
+word_of creates create_spot = cond creates to_create to_tell
+word_of _ end_spot = 0x94000040
+word_of _ exit_spot = 0
+word_of _ rest = 0
+
+abbrev shut : Spot → Bool
+shut jump_one = true
+shut jump_two = true
+shut dmb_spot = true
+shut bl_spot = true
+shut map_spot = true
+shut create_spot = true
+shut exit_spot = true
+shut _ = false
+
+abbrev stub : Spot → Bool
+stub map_spot = true
+stub zeros_spot = true
+stub start_spot = true
+stub create_spot = true
+stub exit_spot = true
+stub _ = false
+
+-- Who may come where.
+abbrev may : Spot → Spot → Bool
+may before_one jump_one = true
+may before_two jump_two = true
+may jump_one map_spot = true
+may jump_two map_spot = true
+may adr_spot dmb_spot = true
+may dmb_spot bl_spot = true
+may bl_spot create_spot = true
+may end_spot exit_spot = true
+may _ _ = false
+
+abbrev pub word_at : (creates : Bool) → (address : ℕ) → ℕ
+word_at creates a = word_of creates (spot a)
+
+abbrev pub protected : (address : ℕ) → Bool
+protected a = shut (spot a)
+
+abbrev pub comes : (origin address : ℕ) → Bool
+comes o a = may (spot o) (spot a)
+
+abbrev pub holds : (address : ℕ) → Bool
+holds a = stub (spot a)
+
+-- Who may come to each place that is shut.
+at_jump_one : (x : Spot) → may x jump_one ≡ true → (x ≡ before_one)
+at_jump_one before_one _ = refl
+at_jump_one jump_one it = absurd (false≢true it)
+at_jump_one behind_one it = absurd (false≢true it)
+at_jump_one before_two it = absurd (false≢true it)
+at_jump_one jump_two it = absurd (false≢true it)
+at_jump_one behind_two it = absurd (false≢true it)
+at_jump_one adr_spot it = absurd (false≢true it)
+at_jump_one dmb_spot it = absurd (false≢true it)
+at_jump_one bl_spot it = absurd (false≢true it)
+at_jump_one map_spot it = absurd (false≢true it)
+at_jump_one zeros_spot it = absurd (false≢true it)
+at_jump_one start_spot it = absurd (false≢true it)
+at_jump_one create_spot it = absurd (false≢true it)
+at_jump_one end_spot it = absurd (false≢true it)
+at_jump_one exit_spot it = absurd (false≢true it)
+at_jump_one rest it = absurd (false≢true it)
+
+at_jump_two : (x : Spot) → may x jump_two ≡ true → (x ≡ before_two)
+at_jump_two before_one it = absurd (false≢true it)
+at_jump_two jump_one it = absurd (false≢true it)
+at_jump_two behind_one it = absurd (false≢true it)
+at_jump_two before_two _ = refl
+at_jump_two jump_two it = absurd (false≢true it)
+at_jump_two behind_two it = absurd (false≢true it)
+at_jump_two adr_spot it = absurd (false≢true it)
+at_jump_two dmb_spot it = absurd (false≢true it)
+at_jump_two bl_spot it = absurd (false≢true it)
+at_jump_two map_spot it = absurd (false≢true it)
+at_jump_two zeros_spot it = absurd (false≢true it)
+at_jump_two start_spot it = absurd (false≢true it)
+at_jump_two create_spot it = absurd (false≢true it)
+at_jump_two end_spot it = absurd (false≢true it)
+at_jump_two exit_spot it = absurd (false≢true it)
+at_jump_two rest it = absurd (false≢true it)
+
+into_map : (x : Spot) → may x map_spot ≡ true → (x ≡ jump_one) ⊎ (x ≡ jump_two)
+into_map before_one it = absurd (false≢true it)
+into_map jump_one _ = inl refl
+into_map behind_one it = absurd (false≢true it)
+into_map before_two it = absurd (false≢true it)
+into_map jump_two _ = inr refl
+into_map behind_two it = absurd (false≢true it)
+into_map adr_spot it = absurd (false≢true it)
+into_map dmb_spot it = absurd (false≢true it)
+into_map bl_spot it = absurd (false≢true it)
+into_map map_spot it = absurd (false≢true it)
+into_map zeros_spot it = absurd (false≢true it)
+into_map start_spot it = absurd (false≢true it)
+into_map create_spot it = absurd (false≢true it)
+into_map end_spot it = absurd (false≢true it)
+into_map exit_spot it = absurd (false≢true it)
+into_map rest it = absurd (false≢true it)
+
+at_dmb : (x : Spot) → may x dmb_spot ≡ true → (x ≡ adr_spot)
+at_dmb before_one it = absurd (false≢true it)
+at_dmb jump_one it = absurd (false≢true it)
+at_dmb behind_one it = absurd (false≢true it)
+at_dmb before_two it = absurd (false≢true it)
+at_dmb jump_two it = absurd (false≢true it)
+at_dmb behind_two it = absurd (false≢true it)
+at_dmb adr_spot _ = refl
+at_dmb dmb_spot it = absurd (false≢true it)
+at_dmb bl_spot it = absurd (false≢true it)
+at_dmb map_spot it = absurd (false≢true it)
+at_dmb zeros_spot it = absurd (false≢true it)
+at_dmb start_spot it = absurd (false≢true it)
+at_dmb create_spot it = absurd (false≢true it)
+at_dmb end_spot it = absurd (false≢true it)
+at_dmb exit_spot it = absurd (false≢true it)
+at_dmb rest it = absurd (false≢true it)
+
+at_bl : (x : Spot) → may x bl_spot ≡ true → (x ≡ dmb_spot)
+at_bl before_one it = absurd (false≢true it)
+at_bl jump_one it = absurd (false≢true it)
+at_bl behind_one it = absurd (false≢true it)
+at_bl before_two it = absurd (false≢true it)
+at_bl jump_two it = absurd (false≢true it)
+at_bl behind_two it = absurd (false≢true it)
+at_bl adr_spot it = absurd (false≢true it)
+at_bl dmb_spot _ = refl
+at_bl bl_spot it = absurd (false≢true it)
+at_bl map_spot it = absurd (false≢true it)
+at_bl zeros_spot it = absurd (false≢true it)
+at_bl start_spot it = absurd (false≢true it)
+at_bl create_spot it = absurd (false≢true it)
+at_bl end_spot it = absurd (false≢true it)
+at_bl exit_spot it = absurd (false≢true it)
+at_bl rest it = absurd (false≢true it)
+
+into_exit : (x : Spot) → may x exit_spot ≡ true → (x ≡ end_spot)
+into_exit before_one it = absurd (false≢true it)
+into_exit jump_one it = absurd (false≢true it)
+into_exit behind_one it = absurd (false≢true it)
+into_exit before_two it = absurd (false≢true it)
+into_exit jump_two it = absurd (false≢true it)
+into_exit behind_two it = absurd (false≢true it)
+into_exit adr_spot it = absurd (false≢true it)
+into_exit dmb_spot it = absurd (false≢true it)
+into_exit bl_spot it = absurd (false≢true it)
+into_exit map_spot it = absurd (false≢true it)
+into_exit zeros_spot it = absurd (false≢true it)
+into_exit start_spot it = absurd (false≢true it)
+into_exit create_spot it = absurd (false≢true it)
+into_exit end_spot _ = refl
+into_exit exit_spot it = absurd (false≢true it)
+into_exit rest it = absurd (false≢true it)
+
+into_create : (x : Spot) → may x create_spot ≡ true → (x ≡ bl_spot)
+into_create before_one it = absurd (false≢true it)
+into_create jump_one it = absurd (false≢true it)
+into_create behind_one it = absurd (false≢true it)
+into_create before_two it = absurd (false≢true it)
+into_create jump_two it = absurd (false≢true it)
+into_create behind_two it = absurd (false≢true it)
+into_create adr_spot it = absurd (false≢true it)
+into_create dmb_spot it = absurd (false≢true it)
+into_create bl_spot _ = refl
+into_create map_spot it = absurd (false≢true it)
+into_create zeros_spot it = absurd (false≢true it)
+into_create start_spot it = absurd (false≢true it)
+into_create create_spot it = absurd (false≢true it)
+into_create end_spot it = absurd (false≢true it)
+into_create exit_spot it = absurd (false≢true it)
+into_create rest it = absurd (false≢true it)
+
+mod _ (creates : Bool) where
+  abbrev w : ℕ → ℕ
+  w = word_at creates
+
+  -- ## What the words decode to
+
+  abbrev barrier : Instr
+  barrier = richer Richer.barrier
+
+  abbrev call : (offset : ℕ) → Instr
+  call offset = richer (Richer.call offset)
+
+  dmb_means : decode 0xD5033BBF ≡ some barrier
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  dmb_means = refl
+
+  jump_one_means : decode 0x940000BF ≡ some (call 0xBF)
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  jump_one_means = refl
+
+  jump_two_means : decode 0x9400007F ≡ some (call 0x7F)
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  jump_two_means = refl
+
+  bl_means : decode 0x9400007E ≡ some (call 0x7E)
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  bl_means = refl
+
+  nothing_means : decode 0 ≡ none
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  nothing_means = refl
+
+  -- The word 0 is no `CASAL`, so it asks for no barrier.
+  zero_fenced : (a : ℕ) → w a ≡ 0 → is_fenced_at w a ≡ true
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  zero_fenced a is = isn't_exchange w a 0 is refl
+
+  -- ## The calls
+
+  one_called : IsCalled w 0x100
+  one_called = record {
+    is_low = omega;
+    has_barrier = refl;
+    is_word = omega;
+    offset = 0xBF;
+    is_call = jump_one_means;
+    has_other = refl;
+  }
+
+  two_called : IsCalled w 0x200
+  two_called = record {
+    is_low = omega;
+    has_barrier = refl;
+    is_word = omega;
+    offset = 0x7F;
+    is_call = jump_two_means;
+    has_other = refl;
+  }
+
+  create_is_no_map : (c : Bool) → eqb (cond c to_create to_tell) to_map ≡ false
+  create_is_no_map true = refl
+  create_is_no_map false = refl
+
+  create_is_no_page : (c : Bool) → is_for_pages (cond c to_create to_tell) ≡ false
+  create_is_no_page true = refl
+  create_is_no_page false = refl
+
+  -- ## Which places have the words of calls
+
+  maps : (x : Spot) → eqb (word_of creates x) to_map ≡ true → x ≡ map_spot
+  maps before_one it = absurd (false≢true it)
+  maps jump_one it = absurd (false≢true it)
+  maps behind_one it = absurd (false≢true it)
+  maps before_two it = absurd (false≢true it)
+  maps jump_two it = absurd (false≢true it)
+  maps behind_two it = absurd (false≢true it)
+  maps adr_spot it = absurd (false≢true it)
+  maps dmb_spot it = absurd (false≢true it)
+  maps bl_spot it = absurd (false≢true it)
+  maps map_spot _ = refl
+  maps zeros_spot it = absurd (false≢true it)
+  maps start_spot it = absurd (false≢true it)
+  maps create_spot it = absurd (false≢true (sym (create_is_no_map creates) ∙ it))
+  maps end_spot it = absurd (false≢true it)
+  maps exit_spot it = absurd (false≢true it)
+  maps rest it = absurd (false≢true it)
+
+  no_pages : (x : Spot) → is_for_pages (word_of creates x) ≡ true → ⊥
+  no_pages before_one it = false≢true it
+  no_pages jump_one it = false≢true it
+  no_pages behind_one it = false≢true it
+  no_pages before_two it = false≢true it
+  no_pages jump_two it = false≢true it
+  no_pages behind_two it = false≢true it
+  no_pages adr_spot it = false≢true it
+  no_pages dmb_spot it = false≢true it
+  no_pages bl_spot it = false≢true it
+  no_pages map_spot it = false≢true it
+  no_pages zeros_spot it = false≢true it
+  no_pages start_spot it = false≢true it
+  no_pages create_spot it = false≢true (sym (create_is_no_page creates) ∙ it)
+  no_pages end_spot it = false≢true it
+  no_pages exit_spot it = false≢true it
+  no_pages rest it = false≢true it
+
+  begins_pages : {word : ℕ} → Begins word → is_for_pages word ≡ true
+  begins_pages a_mapping = refl
+  begins_pages an_unmapping = refl
+  begins_pages a_small_mapping = refl
+  begins_pages a_small_unmapping = refl
+
+  never_begins : (place : ℕ) → Begins (w place) → ⊥
+  never_begins place begins = no_pages (spot place) (begins_pages begins)
+
+  mapping_at : (place : ℕ) → Begins (w place) ⊎ (w place ≡ to_map) → spot place ≡ map_spot
+  mapping_at place it = elim it [
+    | inl begins ↦ absurd (never_begins place begins)
+    | inr is ↦ maps (spot place) (ap (λ x. eqb x to_map) is)
+  ]
+
+  creating : (x : Spot) → eqb (word_of creates x) to_create ≡ true → x ≡ create_spot
+  creating before_one it = absurd (false≢true it)
+  creating jump_one it = absurd (false≢true it)
+  creating behind_one it = absurd (false≢true it)
+  creating before_two it = absurd (false≢true it)
+  creating jump_two it = absurd (false≢true it)
+  creating behind_two it = absurd (false≢true it)
+  creating adr_spot it = absurd (false≢true it)
+  creating dmb_spot it = absurd (false≢true it)
+  creating bl_spot it = absurd (false≢true it)
+  creating map_spot it = absurd (false≢true it)
+  creating zeros_spot it = absurd (false≢true it)
+  creating start_spot it = absurd (false≢true it)
+  creating create_spot _ = refl
+  creating end_spot it = absurd (false≢true it)
+  creating exit_spot it = absurd (false≢true it)
+  creating rest it = absurd (false≢true it)
+
+  create_at : (place : ℕ) → w place ≡ to_create → spot place ≡ create_spot
+  create_at place is = creating (spot place) (ap (λ x. eqb x to_create) is)
+
+  -- ## Where the words go on to
+
+  barrier_moves : (s : Registers) → next_pc barrier s ≡ (s.pc + 4) % 2 ^ 64
+  unfolding Arm64.RicherRuns.next_richer
+  barrier_moves _ = refl
+
+  call_moves : (s : Registers) → (k : ℕ) → next_pc (call k) s ≡ (s.pc + extended 28 64 (4 * k)) % 2 ^ 64
+  unfolding Arm64.RicherRuns.next_richer
+  call_moves _ _ = refl
+
+  adr_moves : (s : Registers) → next_pc (adr 2 84) s ≡ (s.pc + 4) % 2 ^ 64
+  adr_moves _ = refl
+
+  adr_means : decode 0x100002A2 ≡ some (adr 2 84)
+  unfolding decode
+  adr_means = refl
+
+  end_means : decode 0x94000040 ≡ some (call 0x40)
+  unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  end_means = refl
+
+  -- The word 0 has no operation.
+  stopped : op_of 0 ≡ none
+  unfolding Rattle.arm64_order.specs.Lemmas.Calls.op_of Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  stopped = refl
+
+  one_of : (i j : Instr) → (word : Option Instr) → word ≡ some i → word ≡ some j → i ≡ j
+  one_of i _ _ is other = ap (λ o. elim o [ | none ↦ i | some v ↦ v ]) (sym is ∙ other)
+
+  reads : (address_ : ℕ) → (x : Spot) → spot address_ ≡ x → (j : Option Instr) → decode (word_of creates x) ≡ j
+      → decode (w address_) ≡ j
+  reads _ _ is _ means = ap (λ y. decode (word_of creates y)) is ∙ means
+
+  -- ## The record
+
+  direct_from : (s : Registers) → (i : Instr) → is_for_call (w s.pc) ≡ false → decode (w s.pc) ≡ some i
+      → protected (next_pc i s) ≡ true → (x : Spot) → spot s.pc ≡ x → comes s.pc (next_pc i s) ≡ true
+  direct_from s i _ means shuts before_one is =
+      let same : i ≡ barrier = one_of i barrier (decode (w s.pc)) means (reads s.pc before_one is (some barrier) dmb_means) in
+      let target : next_pc i s ≡ 0x104 =
+        ap (λ k. next_pc k s) same ∙ barrier_moves s
+        ∙ ap (λ p. (p + 4) % 2 ^ 64) (placed s.pc before_one is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x104)) is
+  direct_from s i _ means shuts jump_one is =
+      let same : i ≡ (call 0xBF) = one_of i (call 0xBF) (decode (w s.pc)) means (reads s.pc jump_one is (some (call 0xBF)) jump_one_means) in
+      let target : next_pc i s ≡ 0x400 =
+        ap (λ k. next_pc k s) same ∙ call_moves s 0xBF
+        ∙ ap (λ p. (p + extended 28 64 (4 * 0xBF)) % 2 ^ 64) (placed s.pc jump_one is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x400)) is
+  direct_from s i _ means shuts behind_one is =
+      let same : i ≡ barrier = one_of i barrier (decode (w s.pc)) means (reads s.pc behind_one is (some barrier) dmb_means) in
+      let target : next_pc i s ≡ 0x10C =
+        ap (λ k. next_pc k s) same ∙ barrier_moves s
+        ∙ ap (λ p. (p + 4) % 2 ^ 64) (placed s.pc behind_one is refl) in
+      absurd (false≢true (sym (ap protected target) ∙ shuts))
+  direct_from s i _ means shuts before_two is =
+      let same : i ≡ barrier = one_of i barrier (decode (w s.pc)) means (reads s.pc before_two is (some barrier) dmb_means) in
+      let target : next_pc i s ≡ 0x204 =
+        ap (λ k. next_pc k s) same ∙ barrier_moves s
+        ∙ ap (λ p. (p + 4) % 2 ^ 64) (placed s.pc before_two is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x204)) is
+  direct_from s i _ means shuts jump_two is =
+      let same : i ≡ (call 0x7F) = one_of i (call 0x7F) (decode (w s.pc)) means (reads s.pc jump_two is (some (call 0x7F)) jump_two_means) in
+      let target : next_pc i s ≡ 0x400 =
+        ap (λ k. next_pc k s) same ∙ call_moves s 0x7F
+        ∙ ap (λ p. (p + extended 28 64 (4 * 0x7F)) % 2 ^ 64) (placed s.pc jump_two is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x400)) is
+  direct_from s i _ means shuts behind_two is =
+      let same : i ≡ barrier = one_of i barrier (decode (w s.pc)) means (reads s.pc behind_two is (some barrier) dmb_means) in
+      let target : next_pc i s ≡ 0x20C =
+        ap (λ k. next_pc k s) same ∙ barrier_moves s
+        ∙ ap (λ p. (p + 4) % 2 ^ 64) (placed s.pc behind_two is refl) in
+      absurd (false≢true (sym (ap protected target) ∙ shuts))
+  direct_from s i _ means shuts adr_spot is =
+      let same : i ≡ (adr 2 84) = one_of i (adr 2 84) (decode (w s.pc)) means (reads s.pc adr_spot is (some (adr 2 84)) adr_means) in
+      let target : next_pc i s ≡ 0x304 =
+        ap (λ k. next_pc k s) same ∙ adr_moves s
+        ∙ ap (λ p. (p + 4) % 2 ^ 64) (placed s.pc adr_spot is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x304)) is
+  direct_from s i _ means shuts dmb_spot is =
+      let same : i ≡ barrier = one_of i barrier (decode (w s.pc)) means (reads s.pc dmb_spot is (some barrier) dmb_means) in
+      let target : next_pc i s ≡ 0x308 =
+        ap (λ k. next_pc k s) same ∙ barrier_moves s
+        ∙ ap (λ p. (p + 4) % 2 ^ 64) (placed s.pc dmb_spot is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x308)) is
+  direct_from s i _ means shuts bl_spot is =
+      let same : i ≡ (call 0x7E) = one_of i (call 0x7E) (decode (w s.pc)) means (reads s.pc bl_spot is (some (call 0x7E)) bl_means) in
+      let target : next_pc i s ≡ 0x500 =
+        ap (λ k. next_pc k s) same ∙ call_moves s 0x7E
+        ∙ ap (λ p. (p + extended 28 64 (4 * 0x7E)) % 2 ^ 64) (placed s.pc bl_spot is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x500)) is
+  direct_from s _ ordinary _ _ map_spot is =
+      absurd (true≢false (sym (ap (λ y. is_for_call (word_of creates y)) is) ∙ ordinary))
+  direct_from s _ ordinary _ _ zeros_spot is =
+      absurd (true≢false (sym (ap (λ y. is_for_call (word_of creates y)) is) ∙ ordinary))
+  direct_from s _ ordinary _ _ start_spot is =
+      absurd (true≢false (sym (ap (λ y. is_for_call (word_of creates y)) is) ∙ ordinary))
+  direct_from s i ordinary means _ create_spot is = by creates refl
+    where
+      by : (c : Bool) → creates ≡ c → comes s.pc (next_pc i s) ≡ true
+      by true has =
+          let word : w s.pc ≡ to_create = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          absurd (true≢false (sym (ap is_for_call word) ∙ ordinary))
+      by false has =
+          let word : w s.pc ≡ to_tell = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          absurd (true≢false (sym (ap is_for_call word) ∙ ordinary))
+  direct_from s i _ means shuts end_spot is =
+      let same : i ≡ (call 0x40) = one_of i (call 0x40) (decode (w s.pc)) means (reads s.pc end_spot is (some (call 0x40)) end_means) in
+      let target : next_pc i s ≡ 0x700 =
+        ap (λ k. next_pc k s) same ∙ call_moves s 0x40
+        ∙ ap (λ p. (p + extended 28 64 (4 * 0x40)) % 2 ^ 64) (placed s.pc end_spot is refl) in
+      ap (λ n. comes s.pc n) target ∙ ap (λ y. may y (spot 0x700)) is
+  direct_from s i _ means _ exit_spot is =
+      absurd (none-ne-some i (sym (reads s.pc exit_spot is none nothing_means) ∙ means))
+  direct_from s i _ means _ rest is =
+      absurd (none-ne-some i (sym (reads s.pc rest is none nothing_means) ∙ means))
+
+  abbrev is_a_call : Option Instr → Bool
+  is_a_call (some (richer (Richer.call _))) = true
+  is_a_call _ = false
+
+  no_call_here : (origin offset : ℕ) → decode (w origin) ≡ some (call offset) → (j : Option Instr)
+      → decode (w origin) ≡ j → is_a_call j ≡ false → ⊥
+  no_call_here _ _ means _ other not_one = true≢false (sym (ap is_a_call (sym other ∙ means)) ∙ not_one)
+
+  behind_from : (origin offset : ℕ) → is_for_call (w origin) ≡ false → decode (w origin) ≡ some (call offset)
+      → (x : Spot) → spot origin ≡ x → protected ((origin + 4) % 2 ^ 64) ≡ false
+  behind_from origin offset _ means before_one is =
+      absurd (no_call_here origin offset means (some barrier) (reads origin before_one is (some barrier) dmb_means) refl)
+  behind_from origin _ _ _ jump_one is = ap (λ p. protected ((p + 4) % 2 ^ 64)) (placed origin jump_one is refl)
+  behind_from origin offset _ means behind_one is =
+      absurd (no_call_here origin offset means (some barrier) (reads origin behind_one is (some barrier) dmb_means) refl)
+  behind_from origin offset _ means before_two is =
+      absurd (no_call_here origin offset means (some barrier) (reads origin before_two is (some barrier) dmb_means) refl)
+  behind_from origin _ _ _ jump_two is = ap (λ p. protected ((p + 4) % 2 ^ 64)) (placed origin jump_two is refl)
+  behind_from origin offset _ means behind_two is =
+      absurd (no_call_here origin offset means (some barrier) (reads origin behind_two is (some barrier) dmb_means) refl)
+  behind_from origin offset _ means adr_spot is =
+      absurd (no_call_here origin offset means (some (adr 2 84)) (reads origin adr_spot is (some (adr 2 84)) adr_means) refl)
+  behind_from origin offset _ means dmb_spot is =
+      absurd (no_call_here origin offset means (some barrier) (reads origin dmb_spot is (some barrier) dmb_means) refl)
+  behind_from origin _ _ _ bl_spot is = ap (λ p. protected ((p + 4) % 2 ^ 64)) (placed origin bl_spot is refl)
+  behind_from origin _ ordinary _ map_spot is =
+      absurd (true≢false (sym (ap (λ y. is_for_call (word_of creates y)) is) ∙ ordinary))
+  behind_from origin _ ordinary _ zeros_spot is =
+      absurd (true≢false (sym (ap (λ y. is_for_call (word_of creates y)) is) ∙ ordinary))
+  behind_from origin _ ordinary _ start_spot is =
+      absurd (true≢false (sym (ap (λ y. is_for_call (word_of creates y)) is) ∙ ordinary))
+  behind_from origin offset ordinary means create_spot is = by creates refl
+    where
+      by : (c : Bool) → creates ≡ c → protected ((origin + 4) % 2 ^ 64) ≡ false
+      by true has =
+          let word : w origin ≡ to_create = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          absurd (true≢false (sym (ap is_for_call word) ∙ ordinary))
+      by false has =
+          let word : w origin ≡ to_tell = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          absurd (true≢false (sym (ap is_for_call word) ∙ ordinary))
+  behind_from origin _ _ _ end_spot is = ap (λ p. protected ((p + 4) % 2 ^ 64)) (placed origin end_spot is refl)
+  behind_from origin offset _ means exit_spot is =
+      absurd (no_call_here origin offset means none (reads origin exit_spot is none nothing_means) refl)
+  behind_from origin offset _ means rest is =
+      absurd (no_call_here origin offset means none (reads origin rest is none nothing_means) refl)
+
+  -- What stands at each shut place: a call's word at the stubs, a barred `BL` or the barrier in front of it in the text.
+  stands_here : (a : ℕ) → (x : Spot) → spot a ≡ x → shut x ≡ true → Stands w a
+  stands_here _ before_one _ it = absurd (false≢true it)
+  stands_here a jump_one is _ = inr (inr (inr (0xBF, reads a jump_one is (some (call 0xBF)) jump_one_means)))
+  stands_here _ behind_one _ it = absurd (false≢true it)
+  stands_here _ before_two _ it = absurd (false≢true it)
+  stands_here a jump_two is _ = inr (inr (inr (0x7F, reads a jump_two is (some (call 0x7F)) jump_two_means)))
+  stands_here _ behind_two _ it = absurd (false≢true it)
+  stands_here _ adr_spot _ it = absurd (false≢true it)
+  stands_here a dmb_spot is _ =
+      let next : spot (a + 4) ≡ bl_spot = ap (λ p. spot (p + 4)) (placed a dmb_spot is refl) in
+      inr (inr (inl (ap (word_of creates) is, (0x7E, reads (a + 4) bl_spot next (some (call 0x7E)) bl_means))))
+  stands_here a bl_spot is _ = inr (inr (inr (0x7E, reads a bl_spot is (some (call 0x7E)) bl_means)))
+  stands_here _ map_spot is _ = inl (ap (λ y. is_for_call (word_of creates y)) is)
+  stands_here _ zeros_spot _ it = absurd (false≢true it)
+  stands_here _ start_spot _ it = absurd (false≢true it)
+  stands_here a create_spot is _ = by creates refl
+    where
+      by : (c : Bool) → creates ≡ c → Stands w a
+      by true has =
+          let word : w a ≡ to_create = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          inl (ap is_for_call word)
+      by false has =
+          let word : w a ≡ to_tell = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          inl (ap is_for_call word)
+  stands_here _ end_spot _ it = absurd (false≢true it)
+  stands_here _ exit_spot is _ = inr (inl (ap (λ y. op_of (word_of creates y)) is ∙ stopped))
+  stands_here _ rest _ it = absurd (false≢true it)
+
+  stubs_hold : (x : Spot) → is_for_call (word_of creates x) ≡ true → stub x ≡ true
+  stubs_hold before_one it = absurd (false≢true it)
+  stubs_hold jump_one it = absurd (false≢true it)
+  stubs_hold behind_one it = absurd (false≢true it)
+  stubs_hold before_two it = absurd (false≢true it)
+  stubs_hold jump_two it = absurd (false≢true it)
+  stubs_hold behind_two it = absurd (false≢true it)
+  stubs_hold adr_spot it = absurd (false≢true it)
+  stubs_hold dmb_spot it = absurd (false≢true it)
+  stubs_hold bl_spot it = absurd (false≢true it)
+  stubs_hold map_spot _ = refl
+  stubs_hold zeros_spot _ = refl
+  stubs_hold start_spot _ = refl
+  stubs_hold create_spot _ = refl
+  stubs_hold end_spot it = absurd (false≢true it)
+  stubs_hold exit_spot it = absurd (false≢true it)
+  stubs_hold rest it = absurd (false≢true it)
+
+  held_here : (a : ℕ) → (x : Spot) → spot a ≡ x → stub x ≡ true → a < 2 ^ 64 → shut x ≡ true
+  held_here _ before_one _ it _ = absurd (false≢true it)
+  held_here _ jump_one _ it _ = absurd (false≢true it)
+  held_here _ behind_one _ it _ = absurd (false≢true it)
+  held_here _ before_two _ it _ = absurd (false≢true it)
+  held_here _ jump_two _ it _ = absurd (false≢true it)
+  held_here _ behind_two _ it _ = absurd (false≢true it)
+  held_here _ adr_spot _ it _ = absurd (false≢true it)
+  held_here _ dmb_spot _ it _ = absurd (false≢true it)
+  held_here _ bl_spot _ it _ = absurd (false≢true it)
+  held_here _ map_spot _ _ _ = refl
+  held_here a zeros_spot is _ low =
+      let far : a ≡ address zeros_spot = placed a zeros_spot is refl in
+      absurd (omega only (far, low))
+  held_here a start_spot is _ low =
+      let far : a ≡ address start_spot = placed a start_spot is refl in
+      absurd (omega only (far, low))
+  held_here _ create_spot _ _ _ = refl
+  held_here _ end_spot _ it _ = absurd (false≢true it)
+  held_here _ exit_spot _ _ _ = refl
+  held_here _ rest _ it _ = absurd (false≢true it)
+
+  high : (a : ℕ) → 2 ^ 64 ≤ a → (x : Spot) → spot a ≡ x → shut x ≡ false
+  high _ _ before_one _ = refl
+  high a far jump_one is =
+      let low : a ≡ address jump_one = placed a jump_one is refl in
+      absurd (omega only (far, low))
+  high _ _ behind_one _ = refl
+  high _ _ before_two _ = refl
+  high a far jump_two is =
+      let low : a ≡ address jump_two = placed a jump_two is refl in
+      absurd (omega only (far, low))
+  high _ _ behind_two _ = refl
+  high _ _ adr_spot _ = refl
+  high a far dmb_spot is =
+      let low : a ≡ address dmb_spot = placed a dmb_spot is refl in
+      absurd (omega only (far, low))
+  high a far bl_spot is =
+      let low : a ≡ address bl_spot = placed a bl_spot is refl in
+      absurd (omega only (far, low))
+  high a far map_spot is =
+      let low : a ≡ address map_spot = placed a map_spot is refl in
+      absurd (omega only (far, low))
+  high _ _ zeros_spot _ = refl
+  high _ _ start_spot _ = refl
+  high a far create_spot is =
+      let low : a ≡ address create_spot = placed a create_spot is refl in
+      absurd (omega only (far, low))
+  high _ _ end_spot _ = refl
+  high a far exit_spot is =
+      let low : a ≡ address exit_spot = placed a exit_spot is refl in
+      absurd (omega only (far, low))
+  high _ _ rest _ = refl
+
+  -- Whoever comes to a stub is a `BL`.
+  from_bl : (origin target : ℕ) → (x : Spot) → spot target ≡ x → stub x ≡ true → target < 2 ^ 64
+      → comes origin target ≡ true → (offset : ℕ) × (decode (w origin) ≡ some (call offset))
+  from_bl _ _ before_one _ it _ _ = absurd (false≢true it)
+  from_bl _ _ jump_one _ it _ _ = absurd (false≢true it)
+  from_bl _ _ behind_one _ it _ _ = absurd (false≢true it)
+  from_bl _ _ before_two _ it _ _ = absurd (false≢true it)
+  from_bl _ _ jump_two _ it _ _ = absurd (false≢true it)
+  from_bl _ _ behind_two _ it _ _ = absurd (false≢true it)
+  from_bl _ _ adr_spot _ it _ _ = absurd (false≢true it)
+  from_bl _ _ dmb_spot _ it _ _ = absurd (false≢true it)
+  from_bl _ _ bl_spot _ it _ _ = absurd (false≢true it)
+  from_bl origin _ map_spot is _ _ came =
+      elim (into_map (spot origin) (ap (λ y. may (spot origin) y) (sym is) ∙ came)) [
+        | inl one ↦ (0xBF, reads origin jump_one one (some (call 0xBF)) jump_one_means)
+        | inr two ↦ (0x7F, reads origin jump_two two (some (call 0x7F)) jump_two_means)
+      ]
+  from_bl _ target zeros_spot is _ low _ =
+      let far : target ≡ address zeros_spot = placed target zeros_spot is refl in
+      absurd (omega only (far, low))
+  from_bl _ target start_spot is _ low _ =
+      let far : target ≡ address start_spot = placed target start_spot is refl in
+      absurd (omega only (far, low))
+  from_bl origin _ create_spot is _ _ came =
+      let at_bl = into_create (spot origin) (ap (λ y. may (spot origin) y) (sym is) ∙ came) in
+      (0x7E, reads origin bl_spot at_bl (some (call 0x7E)) bl_means)
+  from_bl _ _ end_spot _ it _ _ = absurd (false≢true it)
+  from_bl origin _ exit_spot is _ _ came =
+      let at_end = into_exit (spot origin) (ap (λ y. may (spot origin) y) (sym is) ∙ came) in
+      (0x40, reads origin end_spot at_end (some (call 0x40)) end_means)
+  from_bl _ _ rest _ it _ _ = absurd (false≢true it)
+
+  what : (pc : ℕ) → (x : Spot) → spot pc ≡ x → (w pc < 2 ^ 32)
+      ⊎ (Begins (w pc)
+      ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × Begins (w first) × (w pc ≡ suc (w first)))
+      ⊎ ((is_memory_call (w pc) ≡ false)
+      ⊎ ((w pc ≡ to_map)
+      ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × (w first ≡ to_map) × (w pc ≡ to_map_zeros))
+      ⊎ ((first : ℕ) × (pc ≡ first + 2 ^ 64 + 2 ^ 64) × (w first ≡ to_map) × (w pc ≡ to_map_start)))))))
+  what _ before_one is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ jump_one is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ behind_one is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ before_two is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ jump_two is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ behind_two is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ adr_spot is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ dmb_spot is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ bl_spot is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ map_spot is = inr (inr (inr (inr (inl (ap (word_of creates) is)))))
+  what pc zeros_spot is =
+      inr (inr (inr (inr (inr (inl (0x400, placed pc zeros_spot is refl, refl, ap (word_of creates) is))))))
+  what pc start_spot is =
+      inr (inr (inr (inr (inr (inr (0x400, placed pc start_spot is refl, refl, ap (word_of creates) is))))))
+  what pc create_spot is = by creates refl
+    where
+      by : (c : Bool) → creates ≡ c → (w pc < 2 ^ 32)
+          ⊎ (Begins (w pc)
+          ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × Begins (w first) × (w pc ≡ suc (w first)))
+          ⊎ ((is_memory_call (w pc) ≡ false)
+          ⊎ ((w pc ≡ to_map)
+          ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × (w first ≡ to_map) × (w pc ≡ to_map_zeros))
+          ⊎ ((first : ℕ) × (pc ≡ first + 2 ^ 64 + 2 ^ 64) × (w first ≡ to_map) × (w pc ≡ to_map_start)))))))
+      by true has =
+          let word : w pc ≡ to_create = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          inr (inr (inr (inl (ap is_memory_call word))))
+      by false has =
+          let word : w pc ≡ to_tell = ap (word_of creates) is ∙ ap (λ c. cond c to_create to_tell) has in
+          inr (inr (inr (inl (ap is_memory_call word))))
+  what _ end_spot is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ exit_spot is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+  what _ rest is = inl (subst⁻¹ (λ v. v < 2 ^ 32) (ap (word_of creates) is) omega)
+
+  barred : (origin : ℕ) → (place : ℕ) → Begins (w place) ⊎ (w place ≡ to_map) → comes origin place ≡ true
+      → (at : ℕ) × IsCalled w at × (origin ≡ at + 4) × (protected (at + 4) ≡ true)
+          × ((other : ℕ) → comes other (at + 4) ≡ true → other ≡ at)
+          × ((is_fenced_at w (at + 12) ≡ true) × (at % 4 ≡ 0))
+  barred origin place mapping came =
+      let is = mapping_at place mapping in
+      elim (into_map (spot origin) (ap (λ y. may (spot origin) y) (sym is) ∙ came)) [
+        | inl one ↦
+            (0x100, one_called, placed origin jump_one one refl, refl,
+              (λ other it. placed other before_one (at_jump_one (spot other) it) refl), (zero_fenced 0x10C refl, refl))
+        | inr two ↦
+            (0x200, two_called, placed origin jump_two two refl, refl,
+              (λ other it. placed other before_two (at_jump_two (spot other) it) refl), (zero_fenced 0x20C refl, refl))
+      ]
+
+  site : IsCreateSite w protected comes 0x308 0x304 0x300 0x354
+  site = record {
+    shut_bl = refl;
+    only_bl = λ origin it. placed origin dmb_spot (at_bl (spot origin) it) refl;
+    shut_dmb = refl;
+    only_dmb = λ origin it. placed origin adr_spot (at_dmb (spot origin) it) refl;
+    is_adr = refl;
+    is_dmb = refl;
+    is_entry = refl;
+    bl_small = omega;
+    dmb_in_front = refl;
+    bl_plain = refl;
+    bl_offset = 0x7E;
+    bl_is = bl_means;
+    entry_fenced = zero_fenced 0x354 refl;
+  }
+
+  held : (origin target : ℕ) → origin % 4 ≡ 0 → holds target ≡ true → target < 2 ^ 64 → comes origin target ≡ true
+      → is_for_call (w origin) ≡ false → (i : Instr) → decode (w origin) ≡ some i
+      → ((offset : ℕ) × (i ≡ richer (Richer.call offset)))
+          ⊎ ((holds origin ≡ true) × ((now : Machine) → (execute i now).registers.x 30 ≡ now.registers.x 30))
+  held origin target _ has low came _ i means =
+      let (offset, is) = from_bl origin target (spot target) refl has low came in
+      inl (offset, one_of i (call offset) (decode (w origin)) means is)
+
+  -- **So the record is filled**, with a create's site and without one.
+  pub checked : IsImageChecked w protected comes holds 0x308 0x304 0x300 0x354 0
+  checked = record {
+    create_shut = λ place is. ap shut (create_at place is);
+    create_only = λ origin place is came.
+        let at_stub = ap (λ y. may (spot origin) y) (sym (create_at place is)) ∙ came in
+        placed origin bl_spot (into_create (spot origin) at_stub) refl;
+    created = λ _ _. site;
+    unshut_entry = refl;
+    low_entry = omega;
+    unshut_main = refl;
+    low_main = omega;
+    begins_shut = λ place mapping. ap shut (mapping_at place mapping);
+    begins_barred = barred;
+    second_words = λ place begins. absurd (never_begins place begins);
+    map_words = λ place is.
+        let here = placed place map_spot (mapping_at place (inr is)) refl in
+        (ap (λ p. w (p + 2 ^ 64)) here, ap (λ p. w (p + 2 ^ 64 + 2 ^ 64)) here);
+    words = λ pc. what pc (spot pc) refl;
+    comes_stands = λ _ place _ shuts. stands_here place (spot place) refl shuts;
+    direct = λ s i _ ordinary means _ shuts _. direct_from s i ordinary means shuts (spot s.pc) refl;
+    calls_held = λ a is. stubs_hold (spot a) is;
+    held_shut = λ a has low. held_here a (spot a) refl has low;
+    high_open = λ a far. high a far (spot a) refl;
+    held_from = held;
+    after_call = λ origin offset _ ordinary means. behind_from origin offset ordinary means (spot origin) refl;
+  }
