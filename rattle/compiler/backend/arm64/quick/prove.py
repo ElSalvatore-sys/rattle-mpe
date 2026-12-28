@@ -279,13 +279,14 @@ WRONG += [
 # build's answer, which is of the source, to the program that the objects hold.
 THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
 WRONG += [
-    ("a check of threads that takes every system call", THREADS_CHECK,
-     "if is_among(call.name(), covered) {", "if is_among(call.name(), covered) || true {", "mac_objects/Answers"),
+    ("a check of threads that drops a statement's refusal", THREADS_CHECK,
+     "check_statement(statement, covered)?;", "let _ = check_statement(statement, covered);", "mac_objects/Threads"),
     ("an answer about threads that reads no call", THREADS_CHECK,
      "*threads = check_threads(crates, COVERED);", "*threads = Ok(());", "mac_objects/Threads"),
     ("an -O3 build whose answer about threads is of the source, not of the MIR that it compiled",
      "compiler/backend/build/mac/optimized/src/lib.rt",
-     "threads_for(&finished.units, config, &mut threads);", "threads_for(crates, config, &mut threads);",
+     "threads_for(&finished.units, config, &mut threads);",
+     "threads_for(&finished.units, config, &mut threads);\n    threads_for(source, config, &mut threads);",
      "mac_optimized/Answers"),
     ("a quick build whose answer about threads isn't the check's", "compiler/backend/build/mac/quick/src/lib.rt",
      "mac_objects::threads_for(crates, config, &mut threads);",
