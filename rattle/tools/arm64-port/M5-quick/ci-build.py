@@ -13,7 +13,7 @@ work = temp / mode
 start = time.monotonic()
 subprocess.run(["nice", "-n", "10", "/opt/homebrew/bin/bash", "rattle/tools/release/build-native.sh",
                 "--work", work, "--compiler", temp / "stage1b-bootstrap-arm64-macos",
-                "--cache", temp / "quick-cache", "--quick-arm64", "--no-bundle", "--jobs", "3"],
+                "--cache", temp / "quick-cache", "--proved-quick", "--no-bundle", "--jobs", "3"],
                check=True)
 elapsed = time.monotonic() - start
 rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
