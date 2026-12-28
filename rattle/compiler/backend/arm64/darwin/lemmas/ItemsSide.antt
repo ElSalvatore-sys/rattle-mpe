@@ -9,21 +9,27 @@ use Rattle.arm64_darwin.specs.Lemmas.ProgramSide
 from Rattle.base.specs.Text use Text
 from Rattle.codegen.specs.Closed use IsClosed
 from Rattle.codegen.specs.Crate use Crate
-from Rattle.codegen.specs.Internal.Copies use AreListed
+from Rattle.codegen.specs.Internal.Copies use AreListed, with_foreign
 from Rattle.codegen.specs.Internal.Covered use HaveNoInputStatic
 from Rattle.codegen.specs.Internal.Definitions use IsPartOf, flattened
 from Rattle.codegen.specs.Internal.Fills use FillsObjects
 from Rattle.codegen.specs.Internal.Index use declarations_of
-from Rattle.codegen.specs.Internal.Objects use HoldsItems, IsComplete
+from Rattle.codegen.specs.Internal.Objects use HoldsCompiled, HoldsItems, IsComplete, IsMacCode
+from RattleInstances.Proofs.Calls.Trees use Foreign
+from Rattle.codegen.types use unlinked-Unlinked as Unlinked
+from Prim.Native.String use String
+from std.Option use Option
+from RattleDenotation.Platform use SystemCall
 from Rattle.codegen.specs.Internal.Parts use OwnsData
 from Rattle.codegen.specs.Program use code_of
 from Rattle.link.specs.Link use definitions_of, local_id, local_ids
 from Rattle.mac_objects.specs.Program use IsMacProgramOf
 from Rattle.runtime.specs.Routines use Hole
 from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use symbol-Symbol as Symbol
+from RattleBehavior.Behavior use Source
 from Rattle.x64_linking.specs.Objects use HoldsCode
 from Rattle.x64_linking.specs.Statics use HoldsStatic
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
 from RattleLanguage.Syntax use StaticId, ThreadLocal
 from std.Option use some
 from Rattle.runtime.specs.Stubs use runtime_names, stubs_from
@@ -90,41 +96,37 @@ has_no_instances instances listed i callee =
 
 -- ## `items`
 
-mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate} {main_id : ℕ}
-    {objects written : List Object} {rest : List (RefValue Text)}
-    (closed : IsClosed (link x86_64 limits macos_calls (map code_of crates)))
-    {covered : Bool}
-    (built : IsMacProgramOf limits config crates main_id objects covered)
-    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)) where
+-- The objects and one with the stubs: what `written` defines.
+abbrev pub linked : List Object → List (RefValue Text) → List Object
+linked objects rest =
+    objects ++ (record { definitions = stubs_from 0 (runtime_names ++ rest); imports = [] } ∷ [])
+
+mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate}
+    {objects : List Object}
+    {code : Unlinked} (has_code : IsMacCode limits config crates code objects)
+    (rest : List (RefValue Text)) where
 
   abbrev stubs : List Definition
   stubs = stubs_from 0 (runtime_names ++ rest)
 
-  -- The objects and one with the stubs: what `written` defines.
-  abbrev linked : List Object
-  linked = objects ++ (record { definitions = stubs; imports = [] } ∷ [])
-
-  linked_is : definitions_of linked ≡ definitions_of objects ++ stubs
+  pub linked_is : definitions_of (linked objects rest) ≡ definitions_of objects ++ stubs
   unfolding flat_map
   linked_is =
       flat_map_appended (λ (object : Object). object.definitions) objects
           (record { definitions = stubs; imports = [] } ∷ [])
       ∙ ap (λ tail. definitions_of objects ++ tail) (append_nothing stubs)
 
-  holes_written : holes_of (definitions_of written) ≡ holes_of (definitions_of objects)
-  holes_written = ProgramSide.holes_written objects written rest written_is
+  holes_written : holes_of (definitions_of (linked objects rest)) ≡ holes_of (definitions_of objects)
+  holes_written = ProgramSide.holes_written objects (linked objects rest) rest linked_is
 
-  same : definitions_of linked ≡ definitions_of written
-  same = linked_is ∙ sym written_is
-
-  complete : IsComplete limits crates built.code built.has_code.ids built.has_code.holes linked
+  pub complete : IsComplete limits crates code has_code.ids has_code.holes (linked objects rest)
   unfolding flat_map
   complete =
-      let old = built.has_code.is_complete in
+      let old = has_code.is_complete in
       record {
         has_own =
-            subst (λ (whole : List Definition). IsPartOf (flattened built.code.batches) whole) (sym linked_is)
-                (part_of_longer (flattened built.code.batches) (definitions_of objects) stubs old.has_own);
+            subst (λ (whole : List Definition). IsPartOf (flattened code.batches) whole) (sym linked_is)
+                (part_of_longer (flattened code.batches) (definitions_of objects) stubs old.has_own);
         depth_fits = old.depth_fits;
         tables =
             let (own, inside, defines) = old.tables in
@@ -134,7 +136,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
             (own, in_appended own objects _ inside, has);
         holders = old.holders;
         fills = record {
-          has_holes = old.fills.has_holes ∙ sym (ap holes_of same ∙ holes_written);
+          has_holes = old.fills.has_holes ∙ sym holes_written;
           are_holders = old.fills.are_holders;
           starts = old.fills.starts;
         };
@@ -148,35 +150,96 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                 old.locals;
       }
 
-  pub items : HoldsItems macos_calls config
-      (record { program = link x86_64 limits macos_calls (map code_of crates); main = main_call main_id; config = config })
+mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate}
+    {objects written : List Object} {rest : List (RefValue Text)}
+    {code : Unlinked} (has_code : IsMacCode limits config crates code objects)
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)) where
+
+  abbrev same : definitions_of (linked objects rest) ≡ definitions_of written
+  same = linked_is has_code rest ∙ sym written_is
+
+  -- What the objects with the stubs hold of a program, `written` holds too: they define the same. What is beside the
+  -- code is left to whoever links it (`HoldsCompiled`).
+  pub on_written : (source : Source) (instances other : Instances) → instances ≡ other
+      → (main : ℕ) (entry : Symbol)
+      → HoldsCompiled macos_calls config source instances main entry has_code.ids has_code.holes (linked objects rest)
+      → HoldsCompiled macos_calls config source other main entry has_code.ids has_code.holes written
+  on_written source instances other same_instances main entry it = record {
+    fits = it.fits;
+    choices = it.choices;
+    code = subst (λ definitions. HoldsCode source.program it.choices definitions) same it.code;
+    has_copies = it.has_copies ∙ same_instances;
+    statics = record {
+      compiled = it.statics.compiled;
+      each = λ item inside.
+          subst (λ definitions. HoldsStatic source.program definitions item (it.statics.compiled item.id)) same
+              (it.statics.each item inside);
+      ids_differ = it.statics.ids_differ;
+    };
+    fills = it.fills;
+    locals = subst (λ definitions. (id : StaticId) → IsIn id (local_ids definitions)
+          → (item : ThreadLocal) × (source.program.declarations.thread_locals id ≡ some item))
+        same it.locals;
+    by_thunk = it.by_thunk;
+    is_entry = it.is_entry;
+    has_entry = it.has_entry;
+  }
+
+-- The same, of what `HoldsItems` says.
+abbrev pub compiled_of : {table : String → Option SystemCall} → {config : RuntimeConfig} → {source : Source}
+    → {instances : Instances} → {main : ℕ} → {entry : Symbol} → {ids : List ℕ} → {holes : List Hole}
+    → {objects : List Object}
+    → HoldsItems table config source instances main entry ids holes objects
+    → HoldsCompiled table config source instances main entry ids holes objects
+compiled_of it = record {
+  fits = it.fits;
+  choices = it.choices;
+  code = it.code;
+  has_copies = it.has_copies;
+  statics = it.statics;
+  fills = it.fills;
+  locals = it.locals;
+  by_thunk = it.by_thunk;
+  is_entry = it.is_entry;
+  has_entry = it.has_entry;
+}
+
+-- ## `items`
+
+mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate} {main_id : ℕ}
+    {objects written : List Object} {rest : List (RefValue Text)}
+    (closed : IsClosed (link x86_64 limits macos_calls (map code_of crates)))
+    {covered : Bool}
+    (built : IsMacProgramOf limits config crates main_id objects covered)
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)) where
+
+  pub items : (any : Foreign) → HoldsCompiled macos_calls config
+      (record {
+        program = with_foreign (link x86_64 limits macos_calls (map code_of crates)) any;
+        main = main_call main_id;
+        config = config;
+      })
       built.holds.instances main_id built.code.entry.symbol built.has_code.ids built.has_code.holes written
-  items =
-      let held = built.is_code_for.with_runtime macos_calls built.has_code.ids built.has_code.holes linked complete in
-      let it = held.if_closed closed in
-      record {
-        fits = it.fits;
-        choices = it.choices;
-        code = subst (λ definitions. HoldsCode (link x86_64 limits macos_calls (map code_of crates))
-            it.choices definitions) same it.code;
-        has_copies =
-            it.has_copies
-            ∙ has_no_instances held.instances held.are_listed
-            ∙ sym (has_no_instances built.holds.instances built.holds.are_listed);
-        statics = record {
-          compiled = it.statics.compiled;
-          each = λ item inside.
-              subst (λ definitions. HoldsStatic (link x86_64 limits macos_calls (map code_of crates)) definitions item
-                  (it.statics.compiled item.id)) same (it.statics.each item inside);
-          ids_differ = it.statics.ids_differ;
-        };
-        fills = it.fills;
-        locals = subst (λ definitions. (id : StaticId) → IsIn id (local_ids definitions)
-              → (item : ThreadLocal) × ((link x86_64 limits macos_calls (map code_of crates)).declarations.thread_locals
-                  id ≡ some item))
-            same it.locals;
-        foreign = holds_no_foreign (definitions_of written);
-        by_thunk = it.by_thunk;
-        is_entry = it.is_entry;
-        has_entry = it.has_entry;
-      }
+  items any =
+      let held =
+        (built.is_code_for.compiled any).with_runtime macos_calls built.has_code.ids built.has_code.holes
+            (linked objects rest) (complete built.has_code rest) in
+      -- Closed, whatever is beside the code.
+      let it = held.if_closed (record {
+        terms = closed.terms;
+        methods = closed.methods;
+        bodies = closed.bodies;
+        static_terms = closed.static_terms;
+        static_functions = closed.static_functions;
+        static_values = closed.static_values;
+      }) in
+      on_written built.has_code written_is
+          (record {
+            program = with_foreign (link x86_64 limits macos_calls (map code_of crates)) any;
+            main = main_call main_id;
+            config = config;
+          })
+          held.instances built.holds.instances
+          (has_no_instances held.instances held.are_listed
+            ∙ sym (has_no_instances built.holds.instances built.holds.are_listed))
+          main_id built.code.entry.symbol it

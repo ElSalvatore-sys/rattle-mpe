@@ -1,0 +1,1937 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The values of the changed run.** A kept load may now read from another store (`source'`), so what stores after it leave may be
+-- different. Here the new values are computed by rounds from the old ones, and it is shown that they settle, that the way of each
+-- kept step is the old one, and so that each kept store leaves what the thread's step leaves.
+
+from Arm64.State use Registers
+from std.Option use Option, some
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Before, Graph, In, IsFormed, Loads, Ob, Pair, Releases, Stores, after_acquire, after_swap, before_release, depended,
+    Kind, fence, in_one, initial, plain_store, release_store, seen, swap_load, swap_store, swaps, then_ob, up_to
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, HasWordsDependencies, ReadsOwn
+from Rattle.arm64_order.specs.Lemmas.Choice use ordered_both, updated_kind
+from Rattle.arm64_order.specs.Lemmas.Crossing use AcrossCalls, Decides, HasCrossingDependencies, a_size, an_address, the_way
+from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clean, made_by, over_fence, some_between
+from Rattle.arm64_order.specs.Lemmas.Held use Held, decided_early, held_clean, held_earlier, held_ran, kept_ob
+from Rattle.arm64_order.specs.Lemmas.Landed use Anchor, Early, Made
+from Rattle.arm64_order.specs.Lemmas.Needed use
+    Need, Reads, directly, goes_on, it_reads, itself, needs_later, passed, reaches_later, through
+from Rattle.arm64_order.specs.Lemmas.Needs use
+    in_part,    Needs, Reaches, Spot, TakesFrom, by_address, by_branch, by_size, by_value, counter, felt, kept, loaded, zeros
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run, does_here, gave, in_all, is_third_of_three, may_store, state_is, store_kind,
+    table_and_page
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, does
+from Rattle.arm64_order.specs.Lemmas.Calls use op_of
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Settled use Steers, same_left, same_way, steered_counter, steered_way
+from Rattle.arm64_order.specs.Lemmas.Staged use needs_too
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, alike_found, found, found_value, Parts, both_true, code, covered, does_load, does_order, finds, in_the_step, loads, not_both, quiet, remakes, state,
+    stores, touches, updates
+from Rattle.arm64_order.specs.Lemmas.Threads use History
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `m` rounds of `width` and `s` more.
+pub rounds : (width m s : ℕ) → ℕ
+rounds _ zero s = s
+rounds width (suc m) s = width + rounds width m s
+
+pub rounds_more : (width m s : ℕ) → rounds width m s ≡ rounds width m 0 + s
+unfolding rounds
+rounds_more _ zero s = omega
+rounds_more width (suc m) s =
+    let before = rounds_more width m s in
+    omega only before
+
+pub rounds_below : (width low high : ℕ) → low < high → rounds width low width ≤ rounds width high 0
+unfolding rounds
+rounds_below _ _ zero less = absurd (omega only less)
+rounds_below width low (suc high) less =
+    elim (ℕ_discrete low high) [
+      | yes same ↦
+          let whole = rounds_more width low width in
+          let at_high = ap (λ m. rounds width m 0) same in
+          omega only (whole, at_high)
+      | no other ↦
+          let before = rounds_below width low high (omega only (less, other)) in
+          omega only before
+    ]
+
+-- An ordered step that stores releases.
+pub released_kind : (d : Does) → does_order d ≡ true → may_store d true → {kind : Kind} {system : Bool} → kind ≡ store_kind d
+    → system ≡ false → (kind ≡ release_store) ⊎ ((kind ≡ swap_store) × (system ≡ false))
+released_kind quiet _ may _ _ = absurd (grind only may)
+released_kind (loads _ _ _) _ may _ _ = absurd (grind only may)
+released_kind (stores true _ _) _ _ is _ = inl is
+released_kind (stores false _ _) orders _ _ _ = absurd (grind only orders)
+released_kind (updates _ _) _ _ is program = inr (is, program)
+released_kind (remakes _ _) _ _ is program = inr (is, program)
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    {spawns : Registers → Option ℕ} (has : HasUnfenced (arm64 word_at) start parts g r first spawns)
+    (formed : IsFormed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m))
+    (anchor : Anchor g formed at number is_finite bad is_bad)
+    (deps : HasCrossingDependencies word_at start parts g r is_run first has)
+    (words : HasWordsDependencies word_at start parts g r is_run first has)
+    (barred_before : BarredBefore word_at start parts g r is_run first has bad is_bad)
+    (barred_after : BarredAfter word_at start parts g r is_run first has bad is_bad)
+    (bad_after_barrier : (t c m : ℕ) → r.ran t m → bad (suc t) m → Clean word_at start parts g r is_run first has bad is_bad t m → c ≤ m
+        → (arm64 word_at).calls (r.before t c) ≡ true
+        → (f : ℕ) × (c < f) × (f < m) × ((arm64 word_at).orders (r.before t f) ≡ some fence))
+    (bad_ran : (t m : ℕ) → bad (suc t) m → r.ran t m)
+    (bad_real : (u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t))
+    -- Where each load reads from now, and what is left of the run: an order of the events that keeps to `Ob`, and what an event
+    -- that isn't a store of the run has.
+    (source' : (load : ℕ) → ℕ) (rank : (event : ℕ) → ℕ) (rest : (event : ℕ) → ℕ)
+    (rank_up : (x y : ℕ) → y < number → Ob g x y → rank x < rank y) where
+  abbrev HeldAt : (t n : ℕ) → Type 0
+  HeldAt t n = Held word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor t n
+
+  abbrev EarlyAt : (x : ℕ) → Type 0
+  EarlyAt x = Early g formed at number is_finite bad is_bad x
+
+  abbrev MadeAt : (x : ℕ) → Type 0
+  MadeAt x = Made g formed at number is_finite bad is_bad x
+
+  abbrev D : (t n : ℕ) → Does
+  D t n = does_here (arm64 word_at) start parts g r t n
+
+  abbrev Calls : (t n : ℕ) → Bool
+  Calls t n = (arm64 word_at).calls (r.before t n)
+
+  abbrev gv : (t : ℕ) → History
+  gv t = gave (arm64 word_at) start parts g r t
+
+  abbrev reads_at : (t i a : ℕ) → History → Bool
+  reads_at t i a now = (code (arm64 word_at) start parts).reads t i now a
+
+  abbrev clean_to : (t n : ℕ) → HeldAt t n → Clean word_at start parts g r is_run first has bad is_bad t n
+  clean_to t n held = held_clean word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor t n held
+
+  abbrev earlier : (t n m : ℕ) → n ≤ m → HeldAt t m → HeldAt t n
+  earlier t n m le held = held_earlier word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor t n m le held
+
+  abbrev ran_to : (t n : ℕ) → HeldAt t n → (c : ℕ) → c < n → r.ran t c
+  ran_to t n held c low =
+      held_ran word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor bad_ran bad_real t n c held low
+
+  -- A held step was run.
+  ran_held : (t n : ℕ) → HeldAt t n → HeldAt t (suc n) → r.ran t n
+  ran_held t n _ next = ran_to t (suc n) next n omega
+
+  is_under : (x : ℕ) → Stores g x → x < number
+  is_under x is_store = subst (In x) is_finite is_store.0
+
+  dec_made : (x : ℕ) → Dec (Stores g x × (g.kind x ≡ initial → ⊥))
+  dec_made x =
+      elim (dec_lt x number) [
+        | no high ↦ no (λ it. high (is_under x it.0))
+        | yes low ↦
+            elim (is (g.kind x) initial) [
+              | yes first_value ↦ no (λ it. it.1 first_value)
+              | no other ↦
+                  elim (is (g.kind x) plain_store) [
+                    | yes one ↦ yes ((subst⁻¹ (In x) is_finite low, inr (inl one)), other)
+                    | no not_one ↦
+                        elim (is (g.kind x) release_store) [
+                          | yes two ↦ yes ((subst⁻¹ (In x) is_finite low, inr (inr (inl two))), other)
+                          | no not_two ↦
+                              elim (is (g.kind x) swap_store) [
+                                | yes three ↦ yes ((subst⁻¹ (In x) is_finite low, inr (inr (inr three))), other)
+                                | no not_three ↦ no (λ it. elim it.0.1 [
+                                    | inl a ↦ other a
+                                    | inr (inl b) ↦ not_one b
+                                    | inr (inr (inl c)) ↦ not_two c
+                                    | inr (inr (inr d)) ↦ not_three d
+                                  ])
+                              ]
+                        ]
+                  ]
+            ]
+      ]
+
+  -- ## The values
+
+  -- What each access gives, where `worth` says what each store holds.
+  abbrev pub gives : (worth : (store : ℕ) → ℕ) → (t : ℕ) → History
+  gives worth t j a =
+      let n = parts.number t j in
+      cond (does_load (D t n) && covered (arm64 word_at) start parts t j (D t n) a) (worth (source' (r.load t n a))) 0
+
+  -- What step `n` leaves, where the thread is given that.
+  abbrev pub left : (now : History) → (t n a : ℕ) → ℕ
+  left now t n a =
+      (arm64 word_at).leaves (state (arm64 word_at) start parts t n now)
+        (finds (arm64 word_at) start parts t n (state (arm64 word_at) start parts t n now) now) a
+
+  abbrev made_value : (now : (t : ℕ) → History) → (x : ℕ) → Stores g x × (g.kind x ≡ initial → ⊥) → ℕ
+  made_value now x made =
+      let it = has.belongs x made.0 made.1 in
+      left (now it.0) it.0 it.1 (g.location x)
+
+  chosen : (now : (t : ℕ) → History) → (x : ℕ) → Dec (Stores g x × (g.kind x ≡ initial → ⊥)) → ℕ
+  chosen now x (yes made) = made_value now x made
+  chosen _ x (no _) = g.value x
+
+  pub pick_worth : (values : (x : ℕ) → ℕ) → (y : ℕ) → Dec (y < number) → ℕ
+  pick_worth values y (yes _) = values y
+  pick_worth _ y (no _) = rest y
+
+  abbrev worth_of : (values : (x : ℕ) → ℕ) → (y : ℕ) → ℕ
+  worth_of values y = pick_worth values y (dec_lt y number)
+
+  pub value : (round x : ℕ) → ℕ
+  value zero x = g.value x
+  value (suc round) x = chosen (gives (worth_of (value round))) x (dec_made x)
+
+  abbrev pub worth : (round y : ℕ) → ℕ
+  worth round = worth_of (value round)
+
+  abbrev H : (round t : ℕ) → History
+  H round = gives (worth round)
+
+  pub value_zero : (x : ℕ) → value 0 x ≡ g.value x
+  unfolding value
+  value_zero _ = refl
+
+  chosen_other : (now : (t : ℕ) → History) (x : ℕ) (d : Dec (Stores g x × (g.kind x ≡ initial → ⊥))) → (Stores g x × (g.kind x ≡ initial → ⊥) → ⊥)
+      → chosen now x d ≡ g.value x
+  unfolding chosen
+  chosen_other _ _ (yes made) not = absurd (not made)
+  chosen_other _ _ (no _) _ = refl
+
+  pub value_other : (round x : ℕ) → (Stores g x × (g.kind x ≡ initial → ⊥) → ⊥) → value round x ≡ g.value x
+  unfolding value
+  value_other zero x _ = refl
+  value_other (suc round) x not = chosen_other (gives (worth_of (value round))) x (dec_made x) not
+
+  -- ## A store of the run and the access that has its byte
+
+  pub record Wrote (t x : ℕ) : Type 0 where
+    pub step : ℕ
+    pub piece : ℕ
+    pub at_slot : g.slot x ≡ step
+    pub ran_it : r.ran t step
+    pub too : r.stores_too t step ≡ true
+    pub has_byte : in_all parts.limit (D t step) (g.location x) ≡ true
+    pub is_store : r.store t step (g.location x) ≡ x
+    pub number_of : parts.number t piece ≡ step
+    pub under_next : piece < parts.first t (suc (parts.number t piece))
+    pub from : parts.first t step ≤ piece
+    pub below : piece < parts.first t (suc step)
+    pub touched : covered (arm64 word_at) start parts t piece (D t step) (g.location x) ≡ true
+
+  pub wrote : (t x : ℕ) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → Wrote t x
+  wrote t x st_x made mine =
+      let it = made_by word_at start parts g r is_run first has bad is_bad t x st_x made mine in
+      let n = g.slot x in
+      let piece = is_run.has_all t n (g.location x) it.0 it.2 in
+      let j = r.piece_of t n (g.location x) in
+      let number_j : parts.number t j ≡ n = parts.is_in t n j piece.0 piece.1 in
+      record {
+        step = n;
+        piece = j;
+        at_slot = refl;
+        ran_it = it.0;
+        too = it.1;
+        has_byte = it.2;
+        is_store = it.3;
+        number_of = number_j;
+        under_next = subst⁻¹ (λ m. j < parts.first t (suc m)) number_j piece.1;
+        from = piece.0;
+        below = piece.1;
+        touched = piece.2;
+      }
+
+  -- What the machine does at a step, as the history that it gave says it.
+  pub does_gave : (t n : ℕ) → r.ran t n → (arm64 word_at).does (state (arm64 word_at) start parts t n (gv t)) ≡ D t n
+  does_gave t n ran =
+      ap (arm64 word_at).does (state_is (arm64 word_at) start parts g r is_run t n
+        (λ m less. is_run.from_the_start t n m ran (omega only less)))
+
+  -- A load of an access of a step that was run.
+  pub record Read (t i a : ℕ) : Type 0 where
+    pub loads : does_load (D t (parts.number t i)) ≡ true
+    pub touched : covered (arm64 word_at) start parts t i (D t (parts.number t i)) a ≡ true
+    pub has_byte : in_all parts.limit (D t (parts.number t i)) a ≡ true
+    pub event : Loads g (r.load t (parts.number t i) a)
+    pub mine : g.thread (r.load t (parts.number t i) a) ≡ suc t
+    pub slot : g.slot (r.load t (parts.number t i) a) ≡ parts.number t i
+    pub place : g.location (r.load t (parts.number t i) a) ≡ a
+
+  pub read : (t i a : ℕ) → r.ran t (parts.number t i) → reads_at t i a (gv t) ≡ true → Read t i a
+  read t i a ran rd =
+      let n = parts.number t i in
+      let two = both_true (does_load (D t n)) (covered (arm64 word_at) start parts t i (D t n) a)
+          (subst (λ d. (does_load d && covered (arm64 word_at) start parts t i d a) ≡ true) (does_gave t n ran) rd) in
+      let byte = in_the_step parts.limit (D t n) (parts.offset t i) (parts.size t i) a two.1 in
+      let it = has.loads_it t n a ran two.0 byte in
+      record {
+        loads = two.0;
+        touched = two.1;
+        has_byte = byte;
+        event = it.0;
+        mine = it.2.0;
+        slot = it.2.1;
+        place = it.2.2;
+      }
+
+  -- The pieces of an update are one, so its loads are one access.
+  pub updated : (t i x : ℕ) → (w : Wrote t x) → parts.number t i ≡ w.step → i < parts.first t (suc (parts.number t i))
+      → does_load (D t w.step) ≡ true → (i ≡ w.piece) × (does_order (D t w.step) ≡ true)
+  updated t i x w same one does_it =
+      let may : may_store (D t w.step) true =
+        subst (may_store (D t w.step)) w.too (has.which_store t w.step w.ran_it) in
+      let order = (ordered_both (D t w.step) does_it may).0 in
+      let alone_it = is_run.orders_alone t w.step w.ran_it order in
+      let high : i < parts.first t (suc w.step) = subst (λ m. i < parts.first t (suc m)) same one in
+      let low = parts.is_begun t i in
+      let at_low = ap (parts.first t) same in
+      (omega only (alone_it, low, high, at_low, w.from, w.below), order)
+
+  -- The access of a store's step that has its byte.
+  alone : (t store x : ℕ) → (w : Wrote t x) → w.step ≡ parts.number t store → store < parts.first t (suc (parts.number t store))
+      → covered (arm64 word_at) start parts t store (D t (parts.number t store)) (g.location x) ≡ true
+          ⊎ (code (arm64 word_at) start parts).covers t store (gv t) (g.location x) ≡ true
+      → store ≡ w.piece
+  alone t store x w same under it =
+      let n = parts.number t store in
+      let ran : r.ran t n = subst (r.ran t) same w.ran_it in
+      let touched : covered (arm64 word_at) start parts t store (D t n) (g.location x) ≡ true =
+        elim it [
+          | inl here ↦ here
+          | inr gave_it ↦
+              subst (λ d. covered (arm64 word_at) start parts t store d (g.location x) ≡ true) (does_gave t n ran) gave_it
+        ] in
+      let byte = in_the_step parts.limit (D t n) (parts.offset t store) (parts.size t store) (g.location x) touched in
+      let one = is_run.has_once t n store (g.location x) ran (parts.is_begun t store) under touched in
+      one ∙ ap (λ m. r.piece_of t m (g.location x)) (sym same) ∙ sym piece_is
+    where
+      piece_is : w.piece ≡ r.piece_of t w.step (g.location x)
+      piece_is =
+          is_run.has_once t w.step w.piece (g.location x) w.ran_it w.from w.below w.touched
+
+  -- ## What a load is ordered before
+
+  -- A call at or between a load and a later store of its thread orders them.
+  pub over_call : (t i a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → HeldAt t w.step
+      → r.ran t (parts.number t i) → reads_at t i a (gv t) ≡ true → parts.number t i < w.step
+      → (c : ℕ) → parts.number t i ≤ c → c ≤ w.step → Calls t c ≡ true
+      → Ob g (r.load t (parts.number t i) a) x
+  over_call t i a x w st_x made mine held ran_i rd less c from to is_call =
+      let n = parts.number t i in
+      let it = read t i a ran_i rd in
+      go (Calls t n) refl
+    where
+      above_own : Calls t (parts.number t i) ≡ false → Dec (parts.number t i ≡ c) → parts.number t i < c
+      above_own says (yes same) = absurd (not_both (subst⁻¹ (λ k. Calls t k ≡ true) same is_call) says)
+      above_own _ (no other) = omega only (from, other)
+
+      go : (own : Bool) → Calls t (parts.number t i) ≡ own → Ob g (r.load t (parts.number t i) a) x
+      go true says =
+          let n = parts.number t i in
+          let it = read t i a ran_i rd in
+          let kept_apart = barred_after t n w.step (g.location x) w.ran_it less says (clean_to t w.step held) w.has_byte in
+          kept_ob word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor deps barred_before
+            barred_after bad_after_barrier bad_ran bad_real t n w.step a (r.load t n a) x kept_apart less ran_i w.ran_it says
+            it.loads it.has_byte refl st_x made mine w.at_slot
+      go false says =
+          let n = parts.number t i in
+          let it = read t i a ran_i rd in
+          let later : n < c = above_own says (ℕ_discrete n c) in
+          let ran_c : r.ran t c = is_run.from_the_start t w.step c w.ran_it to in
+          let clean : Clean word_at start parts g r is_run first has bad is_bad t c =
+            clean_to t c (earlier t c w.step to held) in
+          elim (barred_before t n c a ran_c later is_call clean it.has_byte) [
+            | inl (m, after, until, is_dmb) ↦
+                over_fence word_at start parts g r is_run first has bad is_bad t m (r.load t n a) x
+                  (is_run.from_the_start t w.step m w.ran_it (omega only (until, to))) is_dmb (inl it.event) (inr st_x) it.mine
+                  mine (subst⁻¹ (λ s. s < m) it.slot after) (omega only (until, to, w.at_slot))
+            | inr in_call ↦
+                absurd (elim in_call [
+                  | inl one ↦ not_both one.1 says
+                  | inr two ↦ not_both two.6 says
+                ])
+          ]
+
+  -- ## Needs
+
+  abbrev pub covers_at : (t store a : ℕ) → Type 0
+  covers_at t store a = (code (arm64 word_at) start parts).covers t store (gv t) a ≡ true
+
+  -- A load of an access finds what a store of the thread left, where the loads read from `from'`.
+  abbrev pub Finds : (from' : (load : ℕ) → ℕ) → (t later store : ℕ) → Type 0
+  Finds from' t later store =
+      (a : ℕ) × (reads_at t later a (gv t) ≡ true)
+      × (Stores g (r.store t (parts.number t store) a)) × (g.kind (r.store t (parts.number t store) a) ≡ initial → ⊥)
+      × (g.thread (r.store t (parts.number t store) a) ≡ suc t)
+      × (g.slot (r.store t (parts.number t store) a) ≡ parts.number t store)
+      × (g.location (r.store t (parts.number t store) a) ≡ a)
+      × (r.store t (parts.number t store) a ≡ from' (r.load t (parts.number t later) a))
+      × (parts.number t store < parts.number t later)
+      -- The store's access is the one of its step that has the byte.
+      × (store < parts.first t (suc (parts.number t store))) × (covers_at t store a)
+
+  abbrev pub Keeps : (from' : (load : ℕ) → ℕ) → (t store later : ℕ) → Type 0
+  Keeps from' t store later = Finds from' t later store
+
+  abbrev Wd : (t n : ℕ) → ℕ
+  Wd t n = word_at (state (arm64 word_at) start parts t n (gv t)).pc
+
+  abbrev Own : (t store load : ℕ) → Type 0
+  Own t = ReadsOwn word_at start parts g r is_run first has t
+
+  -- What `Finds g.source` finds is what `ReadsOwn` says.
+  is_own : (t store later : ℕ) → Keeps g.source t store later → Own t store later
+  is_own t store later it = (it.0, it.1, it.7, it.10)
+
+  retake : {t access : ℕ} {from : Spot} {keeps keeps' : (store load : ℕ) → Type 0}
+      → TakesFrom parts t (Wd t) keeps access from → TakesFrom parts t (Wd t) keeps' access from
+  retake takes = record {
+    bytes = takes.bytes;
+    far = takes.far;
+    not_before = takes.not_before;
+    not_after = takes.not_after;
+    feels = takes.feels;
+  }
+
+  reaches_old : {t load step : ℕ} {spot : Spot} → Reaches parts t (Wd t) (Keeps g.source t) load step spot
+      → Reaches parts t (Wd t) (Own t) load step spot
+  reaches_old (loaded it) = loaded it
+  reaches_old (felt bytes before feels) = felt bytes (reaches_old before) feels
+  reaches_old {t} (kept {store} {later} before takes keeps less into) =
+      kept (reaches_old before) (retake takes) (is_own t store later keeps) less into
+
+  -- An ordered step of the program's words that stores releases.
+  released : (t x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → does_order (D t w.step) ≡ true
+      → Calls t w.step ≡ false → Releases g x
+  released t x w st_x _ orders calls_not =
+      let store_it = has.stores_it t w.step (g.location x) w.ran_it w.too w.has_byte in
+      let kind : g.kind x ≡ store_kind (D t w.step) =
+        subst (λ y. g.kind y ≡ store_kind (D t w.step)) w.is_store store_it.1 in
+      let program : g.by_system x ≡ false =
+        subst (λ y. g.by_system y ≡ false) w.is_store
+          (has.stores_by t w.step (g.location x) w.ran_it w.too w.has_byte ∙ calls_not) in
+      (st_x.0, released_kind (D t w.step) orders
+          (subst (may_store (D t w.step)) w.too (has.which_store t w.step w.ran_it)) kind program)
+
+  -- **A load that a store needs, as the thread did it, is before the store.**
+  pub old_needs : (t i j a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+      → HeldAt t w.step → parts.number t w.piece ≡ w.step → reads_at t i a (gv t) ≡ true
+      → Needs parts t (Wd t) (Own t) i w.piece → Ob g (r.load t (parts.number t i) a) x
+  old_needs t i _ a x w st_x made mine held number_j rd needs =
+      let n = parts.number t i in
+      let less : n < w.step = subst (λ m. n < m) w.number_of (needs_later needs) in
+      let ran_i : r.ran t n = is_run.from_the_start t w.step n w.ran_it (omega only less) in
+      let it = read t i a ran_i rd in
+      go (Calls t n) refl ran_i it less
+    where
+      dependency : does_order (D t w.step) ≡ false
+          → (w.piece < parts.first t (suc (parts.number t w.piece))) × r.ran t (parts.number t w.piece)
+          → r.stores_too t (parts.number t w.piece) ≡ true
+          → (code (arm64 word_at) start parts).covers t w.piece (gv t) (g.location x) ≡ true
+          → r.store t (parts.number t w.piece) (g.location x) ≡ x
+          → (arm64 word_at).does (state (arm64 word_at) start parts t (parts.number t w.piece) (gv t)) ≡ D t w.step
+          → ((c : ℕ) → parts.number t i < c → c ≤ w.step → Calls t c ≡ false)
+          → Needs parts t (Wd t) (Own t) i w.piece → Read t i a
+          → g.depends (r.load t (parts.number t i) a) x ≡ true
+      dependency plain there does_store covers is_store at_j none needs it =
+          let to_j : (n : ℕ) → parts.number t i < n → n ≤ parts.number t w.piece → Calls t n ≡ false =
+            λ n low high. none n low (omega only (high, w.number_of)) in
+          elim needs [
+            | by_value reaches takes ↦
+                words (r.load t (parts.number t i) a) x (record {
+                  thread = t;
+                  from = i;
+                  to = w.piece;
+                  loaded = a;
+                  stored = g.location x;
+                  is_there = there;
+                  does_store = does_store;
+                  is_plain = ap does_order at_j ∙ plain;
+                  does_read = rd;
+                  does_cover = covers;
+                  is_load = refl;
+                  is_store = is_store;
+                  needs = by_value reaches takes;
+                  no_call = to_j;
+                })
+            | by_address {step} bytes low reaches feels ↦ across step (an_address bytes reaches feels) low
+            | by_size {step} bytes low reaches feels ↦ across step (a_size bytes reaches feels) low
+            | by_branch {step} low reaches ↦ across step (the_way reaches) low
+          ]
+        where
+          across : (pivot : ℕ) → Decides word_at start parts g r is_run first has t i pivot → pivot ≤ parts.number t w.piece
+              → g.depends (r.load t (parts.number t i) a) x ≡ true
+          across pivot decides low =
+              deps (r.load t (parts.number t i) a) x (record {
+                thread = t;
+                from = i;
+                to = w.piece;
+                loaded = a;
+                stored = g.location x;
+                pivot = pivot;
+                is_there = there;
+                does_store = does_store;
+                does_read = rd;
+                does_cover = covers;
+                is_load = refl;
+                is_store = is_store;
+                not_after = low;
+                decides = decides;
+                no_call = λ n above under. none n above (omega only (under, low, w.number_of));
+              })
+
+      by_order : (ordered : Bool) → does_order (D t w.step) ≡ ordered → Before g (r.load t (parts.number t i) a) x
+          → (arm64 word_at).does (state (arm64 word_at) start parts t (parts.number t w.piece) (gv t)) ≡ D t w.step
+          → ((c : ℕ) → parts.number t i < c → c ≤ w.step → Calls t c ≡ false)
+          → r.ran t (parts.number t i) → Read t i a → parts.number t i < w.step → Ob g (r.load t (parts.number t i) a) x
+      by_order true orders before _ none _ it less =
+          let calls_not : Calls t w.step ≡ false = none w.step less omega in
+          let releases : Releases g x =
+            released t x w st_x made orders calls_not in
+          before_release (inl it.event) before releases
+      by_order false plain before at_j none ran_i it less =
+          let there : (w.piece < parts.first t (suc (parts.number t w.piece))) × r.ran t (parts.number t w.piece) =
+            (w.under_next, subst⁻¹ (r.ran t) w.number_of w.ran_it) in
+          let does_store : r.stores_too t (parts.number t w.piece) ≡ true =
+            subst⁻¹ (λ m. r.stores_too t m ≡ true) w.number_of w.too in
+          let covers : (code (arm64 word_at) start parts).covers t w.piece (gv t) (g.location x) ≡ true =
+            subst⁻¹ (λ d. covered (arm64 word_at) start parts t w.piece d (g.location x) ≡ true) at_j w.touched in
+          let is_store : r.store t (parts.number t w.piece) (g.location x) ≡ x =
+            subst⁻¹ (λ m. r.store t m (g.location x) ≡ x) w.number_of w.is_store in
+          depended it.event st_x before (dependency plain there does_store covers is_store at_j none needs it)
+
+      uncalled : ((c : ℕ) → parts.number t i < c → c ≤ w.step → Calls t c ≡ false)
+          → r.ran t (parts.number t i) → Read t i a → parts.number t i < w.step → Ob g (r.load t (parts.number t i) a) x
+      uncalled none ran_i it less =
+          let n = parts.number t i in
+          let before : Before g (r.load t n a) x =
+            (it.mine ∙ sym mine, omega only (it.slot, w.at_slot, less)) in
+          let at_j : (arm64 word_at).does (state (arm64 word_at) start parts t (parts.number t w.piece) (gv t)) ≡ D t w.step =
+            ap (λ m. (arm64 word_at).does (state (arm64 word_at) start parts t m (gv t))) w.number_of
+            ∙ does_gave t w.step w.ran_it in
+          by_order (does_order (D t w.step)) refl before at_j none ran_i it less
+
+      go : (own : Bool) → Calls t (parts.number t i) ≡ own → r.ran t (parts.number t i) → Read t i a
+          → parts.number t i < w.step → Ob g (r.load t (parts.number t i) a) x
+      go true says ran_i _ less =
+          over_call t i a x w st_x made mine held ran_i rd less (parts.number t i) omega (omega only less) says
+      go false _ ran_i it less =
+          elim (some_between (λ c. Calls t c) (parts.number t i) (suc w.step)) [
+            | inl found_call ↦
+                over_call t i a x w st_x made mine held ran_i rd less found_call.0 (omega only found_call.1)
+                  (omega only found_call.2) found_call.3
+            | inr none ↦ uncalled (λ c low high. none c low (omega only high)) ran_i it less
+          ]
+
+  -- ## The same, where a load reads from another store
+
+  -- `from'` is where the loads read from: where they did, or from a store of the thread that is before the load anyway.
+  mod _ (from' : (load : ℕ) → ℕ)
+      (own_before : (t l : ℕ) → Loads g l → g.thread l ≡ suc t → HeldAt t (g.slot l) → Stores g (from' l)
+        → g.thread (from' l) ≡ suc t → (from' l ≡ g.source l) ⊎ Ob g (from' l) l) where
+    abbrev NewNeeds : (t i j : ℕ) → Type 0
+    NewNeeds t i j = Needs parts t (Wd t) (Keeps from' t) i j
+
+    -- From load `i` to load `m` by stores and loads that are ordered.
+    abbrev pub Chain : (t i m : ℕ) → Type 0
+    Chain t i m =
+        (m ≡ i) ⊎ ((c : ℕ) × (reads_at t m c (gv t) ≡ true) × (parts.number t i < parts.number t m)
+          × ((a : ℕ) → reads_at t i a (gv t) ≡ true → Ob g (r.load t (parts.number t i) a) (r.load t (parts.number t m) c)))
+
+    along : (t i m a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → HeldAt t w.step
+        → reads_at t i a (gv t) ≡ true → Chain t i m → Needs parts t (Wd t) (Own t) m w.piece
+        → Ob g (r.load t (parts.number t i) a) x
+    along t i m a x w st_x made mine held rd (inl same) needs =
+        old_needs t i w.piece a x w st_x made mine held w.number_of rd
+          (subst (λ k. Needs parts t (Wd t) (Own t) k w.piece) same needs)
+    along t i m a x w st_x made mine held rd (inr link) needs =
+        then_ob (link.3 a rd) (old_needs t m w.piece link.0 x w st_x made mine held w.number_of link.1 needs)
+
+    split : (t i step : ℕ) (spot : Spot) → ((c : ℕ) → c < step → r.ran t c) → HeldAt t step
+        → Reaches parts t (Wd t) (Keeps from' t) i step spot
+        → (m : ℕ) × Chain t i m × Reaches parts t (Wd t) (Own t) m step spot
+    split t i _ _ _ _ (loaded it) = (i, inl refl, loaded it)
+    split t i _ _ ran held (felt {step} {from} bytes before feels) =
+        let it = split t i step from (λ c low. ran c (omega only low)) (earlier t step (suc step) omega held) before in
+        (it.0, it.1, felt bytes it.2 feels)
+    split t i _ _ ran held (kept {store} {later} {from} before takes keeps less into) =
+        let it = split t i (parts.number t store) from (λ c low. ran c (omega only (low, less)))
+            (earlier t (parts.number t store) (suc (parts.number t later)) (omega only less) held) before in
+        let a = keeps.0 in
+        let s = r.store t (parts.number t store) a in
+        let l = r.load t (parts.number t later) a in
+        let ran_later : r.ran t (parts.number t later) = ran (parts.number t later) omega in
+        let load_it = read t later a ran_later keeps.1 in
+        elim (ℕ_discrete (from' l) (g.source l)) [
+          | yes same ↦
+              let old : Own t store later = (a, keeps.1, keeps.7 ∙ same, keeps.10) in
+              (it.0, it.1, kept it.2 (retake takes) old less into)
+          | no other ↦
+              let l_held : HeldAt t (g.slot l) =
+                subst⁻¹ (HeldAt t) load_it.slot (earlier t (parts.number t later) (suc (parts.number t later)) omega held) in
+              let ordered : Ob g s l =
+                elim (own_before t l load_it.event load_it.mine l_held (subst (Stores g) keeps.7 keeps.2)
+                    (subst (λ y. g.thread y ≡ suc t) keeps.7 keeps.4)) [
+                  | inl same ↦ absurd (other same)
+                  | inr before_it ↦ subst⁻¹ (λ y. Ob g y l) keeps.7 before_it
+                ] in
+              let w = wrote t s keeps.2 keeps.3 keeps.4 in
+              let at_store : w.step ≡ parts.number t store = sym w.at_slot ∙ keeps.5 in
+              let s_held : HeldAt t w.step =
+                subst⁻¹ (HeldAt t) at_store (earlier t (parts.number t store) (suc (parts.number t later)) (omega only less) held) in
+              let same_piece : store ≡ w.piece =
+                alone t store s w at_store keeps.9 (inr (subst⁻¹ (λ y. covers_at t store y) keeps.6 keeps.10)) in
+              let needs_s : Needs parts t (Wd t) (Own t) it.0 w.piece =
+                by_value (subst (λ k. Reaches parts t (Wd t) (Own t) it.0 (parts.number t k) from) same_piece it.2)
+                  (subst (λ k. TakesFrom parts t (Wd t) (Own t) k from) same_piece (retake takes)) in
+              let into_s : (x : ℕ) → reads_at t i x (gv t) ≡ true → Ob g (r.load t (parts.number t i) x) s =
+                λ x rd. along t i it.0 x s w keeps.2 keeps.3 keeps.4 s_held rd it.1 needs_s in
+              let chain : Chain t i later =
+                inr (a, keeps.1, chain_less t i it.0 store later it.1 it.2 less,
+                  λ x rd. then_ob (into_s x rd) ordered) in
+              (later, chain, loaded into)
+        ]
+      where
+        chain_less : (t i m store later : ℕ) → Chain t i m → Reaches parts t (Wd t) (Own t) m (parts.number t store) from
+            → parts.number t store < parts.number t later → parts.number t i < parts.number t later
+        chain_less t i m store later chain reaches less =
+            let from_m = reaches_later reaches in
+            elim chain [
+              | inl same ↦ omega only (from_m, less, ap (parts.number t) same)
+              | inr link ↦ omega only (link.2, from_m, less)
+            ]
+
+  -- ## All that a store's value goes by
+  --
+  -- Its access needs some loads, and where such a load reads a store of the thread, what that one needs, and so on. Each of them
+  -- needs the store's access directly, or lies before an update of the thread on the way there.
+  abbrev pub NeedOf : (from' : (load : ℕ) → ℕ) → (t i j : ℕ) → Type 0
+  NeedOf from' t i j = Need word_at start parts gv (Keeps from') (Finds from') t i j
+
+  pub record Through (t i n : ℕ) : Type 0 where
+    pub update : ℕ
+    pub it : Wrote t update
+    pub is_store : Stores g update
+    pub not_first : g.kind update ≡ initial → ⊥
+    pub mine : g.thread update ≡ suc t
+    pub loads : does_load (D t it.step) ≡ true
+    pub after : parts.number t i ≤ it.step
+    pub before : it.step ≤ n
+
+  abbrev pub Way : (from' : (load : ℕ) → ℕ) → (t i j : ℕ) → Type 0
+  Way from' t i j = (i ≡ j) ⊎ Needs parts t (Wd t) (Keeps from' t) i j ⊎ Through t i (parts.number t j)
+
+  way_order : (from' : (load : ℕ) → ℕ) (t i j : ℕ) → Way from' t i j → parts.number t i ≤ parts.number t j
+  way_order _ t i j (inl same) =
+      let at_i = ap (parts.number t) same in
+      omega only at_i
+  way_order _ _ _ _ (inr (inl needs)) =
+      let less = needs_later needs in
+      omega only less
+  way_order _ _ _ _ (inr (inr thr)) = omega only (thr.after, thr.before)
+
+  -- An access that reads is of a step that loads.
+  loads_of : (from' : (load : ℕ) → ℕ) (t i n : ℕ) → Reads word_at start parts gv (Keeps from') t i → r.ran t n → parts.number t i ≡ n
+      → does_load (D t n) ≡ true
+  loads_of _ t i n reads ran same =
+      let ran_i : r.ran t (parts.number t i) = subst⁻¹ (r.ran t) same ran in
+      subst (λ m. does_load (D t m) ≡ true) same (read t i reads.1.0 ran_i reads.1.1).loads
+
+  dec_true : (b : Bool) → Dec (b ≡ true)
+  dec_true true = yes refl
+  dec_true false = no (λ wrong. grind only wrong)
+
+  -- From an access to a later one that finds a store's needs: `i` to the store `store`, which `later` finds, and `later` to `j`.
+  way_case : (from' : (load : ℕ) → ℕ) (t i j later store x : ℕ) → (found : Finds from' t later store) → NeedOf from' t i store
+      → Reads word_at start parts gv (Keeps from') t later
+      → (w_s : Wrote t (r.store t (parts.number t store) found.0)) → w_s.step ≡ parts.number t store
+      → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → w.step ≡ parts.number t j
+      → Way from' t i store → Way from' t later j → Way from' t i j
+  way_case from' t i j later store x found to_store reads_later w_s at_store w x_store x_made x_mine at_j front back =
+      elim (dec_true (does_load (D t w_s.step))) [
+        | yes update ↦
+            let first_order = way_order from' t i store front in
+            let next_order = way_order from' t later j back in
+            let less : parts.number t store < parts.number t later = found.8 in
+            inr (inr (record {
+              update = r.store t (parts.number t store) found.0;
+              it = w_s;
+              is_store = found.2;
+              not_first = found.3;
+              mine = found.4;
+              loads = update;
+              after = omega only (first_order, at_store);
+              before = omega only (next_order, less, at_store);
+            }))
+        | no plain ↦
+            let next_order = way_order from' t later j back in
+            let less : parts.number t store < parts.number t later = found.8 in
+            elim front [
+              | inl same ↦
+                  -- Then the store's access loads too, so it is an update.
+                  let here : parts.number t i ≡ w_s.step = ap (parts.number t) same ∙ sym at_store in
+                  absurd (plain (loads_of from' t i w_s.step (it_reads word_at start parts gv (Keeps from') to_store) w_s.ran_it here))
+              | inr more ↦
+                  elim more [
+                    | inl needs ↦
+                        elim back [
+                          | inl same ↦
+                              -- `j` is `later`, which loads and stores: an update.
+                              let here : parts.number t later ≡ w.step = ap (parts.number t) same ∙ sym at_j in
+                              let order = needs_later needs in
+                              inr (inr (record {
+                                update = x;
+                                it = w;
+                                is_store = x_store;
+                                not_first = x_made;
+                                mine = x_mine;
+                                loads = loads_of from' t later w.step reads_later w.ran_it here;
+                                after = omega only (order, less, here);
+                                before = omega only (at_j);
+                              }))
+                          | inr further ↦
+                              elim further [
+                                | inl next ↦ inr (inl (through i store later j found less needs next))
+                                | inr thr ↦
+                                    let order = needs_later needs in
+                                    inr (inr (record {
+                                      update = thr.update;
+                                      it = thr.it;
+                                      is_store = thr.is_store;
+                                      not_first = thr.not_first;
+                                      mine = thr.mine;
+                                      loads = thr.loads;
+                                      after = omega only (order, less, thr.after);
+                                      before = thr.before;
+                                    }))
+                              ]
+                        ]
+                    | inr thr ↦
+                        inr (inr (record {
+                          update = thr.update;
+                          it = thr.it;
+                          is_store = thr.is_store;
+                          not_first = thr.not_first;
+                          mine = thr.mine;
+                          loads = thr.loads;
+                          after = thr.after;
+                          before = omega only (thr.before, next_order, less);
+                        }))
+                  ]
+            ]
+      ]
+
+  pub way_of : (from' : (load : ℕ) → ℕ) (t i j : ℕ) → NeedOf from' t i j → (x : ℕ) → (w : Wrote t x) → Stores g x
+      → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → w.step ≡ parts.number t j → Way from' t i j
+  way_of _ _ _ _ (directly needs _) _ _ _ _ _ _ = inr (inl needs)
+  way_of _ _ _ _ (itself same _) _ _ _ _ _ _ = inl same
+  way_of from' t i j (passed later store to_j reads_later finds to_store) x w x_store x_made x_mine at_j =
+      let s = r.store t (parts.number t store) finds.0 in
+      let w_s = wrote t s finds.2 finds.3 finds.4 in
+      let at_store : w_s.step ≡ parts.number t store = sym w_s.at_slot ∙ finds.5 in
+      way_case from' t i j later store x finds to_store reads_later w_s at_store w x_store x_made x_mine at_j
+        (way_of from' t i store to_store s w_s finds.2 finds.3 finds.4 at_store)
+        (way_of from' t later j to_j x w x_store x_made x_mine at_j)
+
+  -- ## An update's load and store
+
+  -- The load and the store of a byte of an update of the thread.
+  pair_at : (t c b : ℕ) → r.ran t c → does_load (D t c) ≡ true → r.stores_too t c ≡ true
+      → in_all parts.limit (D t c) b ≡ true
+      → Pair g (r.load t c b) (r.store t c b) × (g.by_system (r.store t c b) ≡ Calls t c)
+  pair_at t c b ran does_it too byte =
+      let may : may_store (D t c) true = subst (may_store (D t c)) too (has.which_store t c ran) in
+      let update = ordered_both (D t c) does_it may in
+      let load_it = has.loads_it t c b ran does_it byte in
+      let store_it = has.stores_it t c b ran too byte in
+      let pair : Pair g (r.load t c b) (r.store t c b) =
+        (load_it.0.0, store_it.0.0, load_it.1 ∙ update.1, store_it.1 ∙ updated_kind (D t c) does_it may,
+          load_it.2.0 ∙ sym store_it.2.0, load_it.2.1 ∙ sym store_it.2.1, load_it.2.2 ∙ sym store_it.2.2) in
+      (pair, has.stores_by t c b ran too byte)
+
+  -- **What a load of an update read is before what the update stores**, at any of its bytes.
+  source_before : (t i a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+      → parts.number t i ≡ w.step → r.ran t (parts.number t i) → reads_at t i a (gv t) ≡ true
+      → ¬ (g.thread (g.source (r.load t (parts.number t i) a)) ≡ g.thread (r.load t (parts.number t i) a))
+      → Ob g (g.source (r.load t (parts.number t i) a)) x
+  source_before t i a x w _ _ _ same ran_i rd apart =
+      let it = read t i a ran_i rd in
+      let n = parts.number t i in
+      let b = g.location x in
+      let does_it : does_load (D t n) ≡ true = it.loads in
+      let too : r.stores_too t n ≡ true = subst⁻¹ (λ m. r.stores_too t m ≡ true) same w.too in
+      let byte_b : in_all parts.limit (D t n) b ≡ true =
+        subst⁻¹ (λ m. in_all parts.limit (D t m) b ≡ true) same w.has_byte in
+      let store_is : r.store t n b ≡ x = subst⁻¹ (λ m. r.store t m b ≡ x) same w.is_store in
+      let may : may_store (D t n) true = subst (may_store (D t n)) too (has.which_store t n ran_i) in
+      let update = ordered_both (D t n) does_it may in
+      let alone_it = is_run.orders_alone t n ran_i update.0 in
+      let piece_a = is_run.has_all t n a ran_i it.has_byte in
+      let piece_b = is_run.has_all t n b ran_i byte_b in
+      let one_piece : r.piece_of t n a ≡ r.piece_of t n b =
+        omega only (alone_it, piece_a.0, piece_a.1, piece_b.0, piece_b.1) in
+      let other = r.load t n b in
+      let one : g.is_one (r.load t n a) other ≡ true =
+        has.one_load t n a b ran_i does_it it.has_byte byte_b one_piece in
+      let load_b = has.loads_it t n b ran_i does_it byte_b in
+      let from = formed.has_source (r.load t n a) it.event in
+      let to_other : Ob g (g.source (r.load t n a)) other = in_one (inl from, apart) load_b.0.0 one in
+      let pair : Pair g other x =
+        subst (Pair g other) store_is (pair_at t n b ran_i does_it too byte_b).0 in
+      then_ob to_other (swaps pair)
+
+  -- ## A load that a store needs is before the store, at an earlier step
+
+  needs_old : {t i j : ℕ} → Needs parts t (Wd t) (Keeps g.source t) i j → Needs parts t (Wd t) (Own t) i j
+  needs_old (by_value reaches takes) = by_value (reaches_old reaches) (retake takes)
+  needs_old (by_address bytes low reaches feels) = by_address bytes low (reaches_old reaches) feels
+  needs_old (by_size bytes low reaches feels) = by_size bytes low (reaches_old reaches) feels
+  needs_old (by_branch low reaches) = by_branch low (reaches_old reaches)
+
+  -- By an update of the thread between them: a barrier to both sides.
+  by_update_ob : (t i a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+      → r.ran t (parts.number t i) → reads_at t i a (gv t) ≡ true → parts.number t i < w.step
+      → Calls t (parts.number t i) ≡ false → ((c : ℕ) → parts.number t i < c → c ≤ w.step → Calls t c ≡ false)
+      → Through t i w.step → Ob g (r.load t (parts.number t i) a) x
+  by_update_ob t i a x w st_x made mine ran_i rd less own none thr =
+      let n = parts.number t i in
+      let c = thr.it.step in
+      let it = read t i a ran_i rd in
+      let order = (ordered_both (D t c) thr.loads
+          (subst (may_store (D t c)) thr.it.too (has.which_store t c thr.it.ran_it))).0 in
+      elim (ℕ_discrete n c) [
+        | yes same ↦
+            let too : r.stores_too t n ≡ true = subst⁻¹ (λ m. r.stores_too t m ≡ true) same thr.it.too in
+            let both = pair_at t n a ran_i it.loads too it.has_byte in
+            let store_it = has.stores_it t n a ran_i too it.has_byte in
+            let before : Before g (r.store t n a) x =
+              (store_it.2.0 ∙ sym mine, omega only (store_it.2.1, w.at_slot, less)) in
+            then_ob (swaps both.0) (after_swap both.0 (both.1 ∙ own) before (inr st_x))
+        | no other ↦
+            let above : n < c = omega only (other, thr.after) in
+            let calls_c : Calls t c ≡ false = none c above thr.before in
+            elim (ℕ_discrete c w.step) [
+              | yes last ↦
+                  let before : Before g (r.load t n a) x = (it.mine ∙ sym mine, omega only (it.slot, w.at_slot, less)) in
+                  let order_w : does_order (D t w.step) ≡ true = subst (λ m. does_order (D t m) ≡ true) last order in
+                  let calls_w : Calls t w.step ≡ false = subst (λ m. Calls t m ≡ false) last calls_c in
+                  before_release (inl it.event) before (released t x w st_x made order_w calls_w)
+              | no earlier_than ↦
+                  let low : c < w.step = omega only (earlier_than, thr.before) in
+                  let u = thr.update in
+                  let both = pair_at t c (g.location u) thr.it.ran_it thr.loads thr.it.too thr.it.has_byte in
+                  let pair : Pair g (r.load t c (g.location u)) u = subst (Pair g (r.load t c (g.location u))) thr.it.is_store both.0 in
+                  let program : g.by_system u ≡ false =
+                    subst (λ y. g.by_system y ≡ false) thr.it.is_store (both.1 ∙ calls_c) in
+                  let to_u : Before g (r.load t n a) u =
+                    (it.mine ∙ sym thr.mine, omega only (it.slot, thr.it.at_slot, above)) in
+                  let from_u : Before g u x = (thr.mine ∙ sym mine, omega only (thr.it.at_slot, w.at_slot, low)) in
+                  then_ob (before_release (inl it.event) to_u (released t u thr.it thr.is_store thr.not_first order calls_c))
+                    (after_swap pair program from_u (inr st_x))
+            ]
+      ]
+
+  pub ob_to : (t i a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+      → HeldAt t w.step → NeedOf g.source t i w.piece → reads_at t i a (gv t) ≡ true
+      → parts.number t i < w.step → Ob g (r.load t (parts.number t i) a) x
+  ob_to t i a x w st_x made mine held needed rd less =
+      by_call (Calls t (parts.number t i)) refl
+    where
+      ran_i : r.ran t (parts.number t i)
+      ran_i = is_run.from_the_start t w.step (parts.number t i) w.ran_it (omega only less)
+
+      by_way : Calls t (parts.number t i) ≡ false → ((c : ℕ) → parts.number t i < c → c ≤ w.step → Calls t c ≡ false)
+          → Way g.source t i w.piece → Ob g (r.load t (parts.number t i) a) x
+      by_way _ _ (inl same) = absurd (omega only (less, w.number_of, ap (parts.number t) same))
+      by_way _ _ (inr (inl needs)) = old_needs t i w.piece a x w st_x made mine held w.number_of rd (needs_old needs)
+      by_way own none (inr (inr thr)) =
+          by_update_ob t i a x w st_x made mine ran_i rd less own none
+            (record {
+              update = thr.update;
+              it = thr.it;
+              is_store = thr.is_store;
+              not_first = thr.not_first;
+              mine = thr.mine;
+              loads = thr.loads;
+              after = thr.after;
+              before = omega only (thr.before, w.number_of);
+            })
+
+      by_call : (own : Bool) → Calls t (parts.number t i) ≡ own → Ob g (r.load t (parts.number t i) a) x
+      by_call true says =
+          over_call t i a x w st_x made mine held ran_i rd less (parts.number t i) omega (omega only less) says
+      by_call false says =
+          elim (some_between (λ c. Calls t c) (parts.number t i) (suc w.step)) [
+            | inl found_call ↦
+                over_call t i a x w st_x made mine held ran_i rd less found_call.0 (omega only found_call.1)
+                  (omega only found_call.2) found_call.3
+            | inr none_above ↦
+                by_way says (λ c low high. none_above c low (omega only high))
+                  (way_of g.source t i w.piece needed x w st_x made mine (sym w.number_of))
+          ]
+
+  -- ## The values that don't change
+  --
+  -- What a thread is kept as far as: `stp` steps. A store that is placed before every tainted one is of a kept step, a thread's load
+  -- reads an earlier step of its own thread, and a load of a kept step whose store is kept reads that still.
+  mod _ (stp : (thread : ℕ) → ℕ)
+      (kept_early : (x : ℕ) → MadeAt x → EarlyAt x → g.slot x < stp (g.thread x))
+      (own_earlier : (l : ℕ) → Loads g l → MadeAt (g.source l) → g.thread (g.source l) ≡ g.thread l
+        → g.slot (g.source l) < g.slot l)
+      (source_same : (l : ℕ) → Loads g l → g.slot l < stp (g.thread l)
+        → (g.kind (g.source l) ≡ initial) ⊎ (g.slot (g.source l) < stp (g.thread (g.source l))) → source' l ≡ g.source l) where
+    -- All that the value of the access `j` goes by is read as before, from stores of its thread or early ones.
+    abbrev pub Good : (t j : ℕ) → Type 0
+    Good t j =
+        (i a : ℕ) → NeedOf g.source t i j → reads_at t i a (gv t) ≡ true
+          → (source' (r.load t (parts.number t i) a) ≡ g.source (r.load t (parts.number t i) a))
+            × (MadeAt (g.source (r.load t (parts.number t i) a))
+              → (g.thread (g.source (r.load t (parts.number t i) a)) ≡ suc t) ⊎ EarlyAt (g.source (r.load t (parts.number t i) a)))
+
+    held_early : (t x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → EarlyAt x
+        → HeldAt t w.step
+    held_early _ x w st_x made mine early =
+        inr (x, (st_x, made), early, inl (mine, omega only (w.at_slot)))
+
+    -- **All that an early store's value goes by is early.**
+    pub early_good : (t x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → EarlyAt x
+        → Good t w.piece
+    early_good t x w st_x made mine early i a needed rd =
+        let order = way_order g.source t i w.piece (way_of g.source t i w.piece needed x w st_x made mine (sym w.number_of)) in
+        let at_piece = w.number_of in
+        let low : parts.number t i ≤ w.step = omega only (order, at_piece) in
+        let ran_i : r.ran t (parts.number t i) = is_run.from_the_start t w.step (parts.number t i) w.ran_it low in
+        let it = read t i a ran_i rd in
+        let l = r.load t (parts.number t i) a in
+        let s = g.source l in
+        let other_early : MadeAt s → (g.thread s ≡ suc t → ⊥) → EarlyAt s =
+          λ made_s other u tainted.
+            let apart : ¬ (g.thread s ≡ g.thread l) = λ same. other (same ∙ it.mine) in
+            let below : Ob g s x = sources_before ran_i it apart in
+            let one = at.keeps below in
+            let two = early u tainted in
+            omega only (one, two) in
+        let early_or_own : MadeAt s → (g.thread s ≡ suc t) ⊎ EarlyAt s =
+          λ made_s. elim (ℕ_discrete (g.thread s) (suc t)) [
+            | yes own ↦ inl own
+            | no other ↦ inr (other_early made_s other)
+          ] in
+        let x_kept = kept_early x (st_x, made) early in
+        let at_x = w.at_slot in
+        let same_thread : g.thread x ≡ g.thread l = mine ∙ sym it.mine in
+        let l_kept : g.slot l < stp (g.thread l) =
+          subst (λ u. g.slot l < stp u) same_thread (omega only (it.slot, at_x, low, x_kept)) in
+        let s_stores : Stores g s = (formed.has_source l it.event).0 in
+        let s_kept : (g.kind s ≡ initial) ⊎ (g.slot s < stp (g.thread s)) =
+          elim (is (g.kind s) initial) [
+            | yes first_value ↦ inl first_value
+            | no other ↦
+                let made_s : MadeAt s = (s_stores, other) in
+                elim (ℕ_discrete (g.thread s) (g.thread l)) [
+                  | yes own ↦
+                      let before = own_earlier l it.event made_s own in
+                      inr (subst⁻¹ (λ u. g.slot s < stp u) own (omega only (before, l_kept)))
+                  | no apart ↦
+                      inr (kept_early s made_s (other_early made_s (λ same. apart (same ∙ sym it.mine))))
+                ]
+          ] in
+        (source_same l it.event l_kept s_kept, early_or_own)
+      where
+        -- A store of another thread that the load reads is before the early one.
+        sources_before : r.ran t (parts.number t i) → Read t i a
+            → ¬ (g.thread (g.source (r.load t (parts.number t i) a)) ≡ g.thread (r.load t (parts.number t i) a))
+            → Ob g (g.source (r.load t (parts.number t i) a)) x
+        sources_before ran_i it apart =
+            let l = r.load t (parts.number t i) a in
+            let order = way_order g.source t i w.piece (way_of g.source t i w.piece needed x w st_x made mine (sym w.number_of)) in
+            let at_piece = w.number_of in
+            elim (ℕ_discrete (parts.number t i) w.step) [
+              | yes same ↦ source_before t i a x w st_x made mine same ran_i rd apart
+              | no other ↦
+                  let less : parts.number t i < w.step = omega only (other, order, at_piece) in
+                  let load_x : Ob g l x =
+                    ob_to t i a x w st_x made mine (held_early t x w st_x made mine early) needed rd less in
+                  then_ob (seen (formed.has_source l it.event) apart) load_x
+            ]
+
+    -- ## Each store leaves what it left
+
+    pub pick_under : (values : (x : ℕ) → ℕ) (y : ℕ) (d : Dec (y < number)) → y < number → pick_worth values y d ≡ values y
+    unfolding pick_worth
+    pick_under _ _ (yes _) _ = refl
+    pick_under _ _ (no high) low = absurd (high low)
+
+    pub pick_over : (values : (x : ℕ) → ℕ) (y : ℕ) (d : Dec (y < number)) → ¬ (y < number) → pick_worth values y d ≡ rest y
+    unfolding pick_worth
+    pick_over _ _ (yes low) high = absurd (high low)
+    pick_over _ _ (no _) _ = refl
+
+    pick_same : (k' : ℕ) (y : ℕ) (d : Dec (y < number)) → value (suc k') y ≡ value k' y
+        → pick_worth (value (suc k')) y d ≡ pick_worth (value k') y d
+    unfolding pick_worth
+    pick_same _ _ (yes _) same_value_of = same_value_of
+    pick_same _ _ (no _) _ = refl
+
+    chosen_is : (now : (t : ℕ) → History) (x : ℕ) (d : Dec (Stores g x × (g.kind x ≡ initial → ⊥))) (t : ℕ) → (w : Wrote t x)
+        → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+        → chosen now x d ≡ left (now t) t w.step (g.location x)
+    unfolding chosen
+    chosen_is _ _ (no not) _ _ st_x made _ = absurd (not (st_x, made))
+    chosen_is now x (yes made') t w _ _ mine =
+        let it = has.belongs x made'.0 made'.1 in
+        let store_it = has.stores_it it.0 it.1 (g.location x) it.2 it.3 it.4 in
+        let thread_it : g.thread x ≡ suc it.0 = subst (λ y. g.thread y ≡ suc it.0) it.5 store_it.2.0 in
+        let slot_it : g.slot x ≡ it.1 = subst (λ y. g.slot y ≡ it.1) it.5 store_it.2.1 in
+        let at_slot = w.at_slot in
+        let same_t : it.0 ≡ t = omega only (thread_it, mine) in
+        let same_n : it.1 ≡ w.step = omega only (slot_it, at_slot) in
+        ap (λ n. left (now it.0) it.0 n (g.location x)) same_n
+        ∙ ap (λ u. left (now u) u w.step (g.location x)) same_t
+
+    pub value_is : (k x t : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+        → value (suc k) x ≡ left (H k t) t w.step (g.location x)
+    unfolding value
+    value_is k x t w st_x made mine = chosen_is (H k) x (dec_made x) t w st_x made mine
+
+    -- What the thread is given, as it did it, is what the machine was given.
+    pub finds_got : (t n : ℕ) → r.ran t n → (a : ℕ)
+        → finds (arm64 word_at) start parts t n (state (arm64 word_at) start parts t n (gv t)) (gv t) a
+          ≡ cond (does_load (D t n) && in_all parts.limit (D t n) a) (g.value (g.source (r.load t n a))) 0
+    finds_got t n ran a =
+        ap (λ d. found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) d (gv t) a)
+          (does_gave t n ran)
+        ∙ go (does_load (D t n) && in_all parts.limit (D t n) a) refl
+      where
+        value_here : ℕ
+        value_here = g.value (g.source (r.load t n a))
+
+        here : (piece : ℕ) → parts.first t n ≤ piece → piece < parts.first t n + (parts.first t (suc n) - parts.first t n)
+            → parts.number t piece ≡ n
+        here piece low high = parts.is_in t n piece low (omega only (low, high))
+
+        gave_value : (piece : ℕ) → parts.number t piece ≡ n
+            → does_load (D t n) && covered (arm64 word_at) start parts t piece (D t n) a ≡ true → gv t piece a ≡ value_here
+        gave_value piece is_n it =
+            subst⁻¹ (λ m. cond (does_load (D t m) && covered (arm64 word_at) start parts t piece (D t m) a)
+                (g.value (g.source (r.load t m a))) 0 ≡ value_here) is_n
+              (ap (λ c. cond c value_here 0) it)
+
+        go : (all_of_it : Bool) → does_load (D t n) && in_all parts.limit (D t n) a ≡ all_of_it
+            → found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (D t n) (gv t) a
+              ≡ cond all_of_it value_here 0
+        go true it =
+            let two = both_true (does_load (D t n)) (in_all parts.limit (D t n) a) it in
+            let has_piece = is_run.has_all t n a ran two.1 in
+            found_value (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (D t n) (gv t) a
+              value_here
+              (λ piece low high touched. gave_value piece (here piece low high) touched)
+              (inl (r.piece_of t n a, has_piece.0, omega only (has_piece.0, has_piece.1), rw (two.0, has_piece.2) refl))
+        go false nothing =
+            found_value (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (D t n) (gv t) a 0
+              (λ piece low high touched.
+                let two = both_true (does_load (D t n))
+                    (touches parts.limit (D t n) (parts.offset t piece) (parts.size t piece) a) touched in
+                absurd (not_both (rw (two.0,
+                  in_the_step parts.limit (D t n) (parts.offset t piece) (parts.size t piece) a two.1) refl) nothing))
+              (inr refl)
+
+    -- The value that the graph has is what the step leaves.
+    pub value_was : (t x : ℕ) → (w : Wrote t x) → g.value x ≡ left (gv t) t w.step (g.location x)
+    value_was t x w =
+        let n = w.step in
+        let b = g.location x in
+        let store_it = has.stores_it t n b w.ran_it w.too w.has_byte in
+        let were : state (arm64 word_at) start parts t n (gv t) ≡ r.before t n =
+          state_is (arm64 word_at) start parts g r is_run t n
+            (λ m less. is_run.from_the_start t n m w.ran_it (omega only less)) in
+        let given : finds (arm64 word_at) start parts t n (state (arm64 word_at) start parts t n (gv t)) (gv t)
+            ≡ (λ a. cond (does_load (D t n) && in_all parts.limit (D t n) a) (g.value (g.source (r.load t n a))) 0) =
+          fun_ext (finds_got t n w.ran_it) in
+        subst (λ y. g.value y ≡ left (gv t) t n b) w.is_store
+          (store_it.3
+           ∙ sym (ap (λ s. (arm64 word_at).leaves s
+                 (finds (arm64 word_at) start parts t n (state (arm64 word_at) start parts t n (gv t)) (gv t)) b) were
+               ∙ ap (λ (bytes : ℕ → ℕ). (arm64 word_at).leaves (r.before t n) bytes b) given))
+
+    -- One round: what the step leaves, where the round before gave each store what it had.
+    one_round : (k x t : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t → Good t w.piece
+        → ((s u : ℕ) → (ws : Wrote u s) → Stores g s → (g.kind s ≡ initial → ⊥) → g.thread s ≡ suc u → Good u ws.piece
+          → value k s ≡ g.value s)
+        → left (H k t) t w.step (g.location x) ≡ left (gv t) t w.step (g.location x)
+    one_round k x t w st_x made mine good ih =
+        let n = w.step in
+        let b = g.location x in
+        let bytes = finds (arm64 word_at) start parts t n (state (arm64 word_at) start parts t n (H k t)) (H k t) in
+        let at_piece = w.number_of in
+        let touched : in_part (Wd t (parts.number t w.piece)) parts.limit (parts.offset t w.piece)
+            (parts.size t w.piece) (state (arm64 word_at) start parts t (parts.number t w.piece) (gv t)) b ≡ true =
+          let at_does : (arm64 word_at).does
+              (state (arm64 word_at) start parts t (parts.number t w.piece) (gv t)) ≡ D t n =
+            ap (λ m. (arm64 word_at).does (state (arm64 word_at) start parts t m (gv t))) w.number_of
+            ∙ does_gave t n w.ran_it in
+          subst⁻¹ (λ d. covered (arm64 word_at) start parts t w.piece d b ≡ true) at_does w.touched in
+        let left_same = same_left word_at start parts t (gv t) (H k t) (Keeps g.source t) w.piece same bytes b touched in
+        let moved : (arm64 word_at).leaves (state (arm64 word_at) start parts t n (H k t)) bytes b
+            ≡ (arm64 word_at).leaves (state (arm64 word_at) start parts t n (gv t)) bytes b =
+          subst (λ m. (arm64 word_at).leaves (state (arm64 word_at) start parts t m (H k t)) bytes b
+              ≡ (arm64 word_at).leaves (state (arm64 word_at) start parts t m (gv t)) bytes b) w.number_of left_same in
+        moved ∙ ap (λ (given : ℕ → ℕ). (arm64 word_at).leaves (state (arm64 word_at) start parts t n (gv t)) given b)
+          given_same
+      where
+        reads_one : (i a : ℕ) → NeedOf g.source t i w.piece → reads_at t i a (gv t) ≡ true
+            → Reads word_at start parts gv (Keeps g.source) t i
+        reads_one i a needed rd =
+            let it = it_reads word_at start parts gv (Keeps g.source) needed in
+            (it.0, (a, rd))
+
+        other_thread : (s : ℕ) → Stores g s → (g.kind s ≡ initial → ⊥) → EarlyAt s → value k s ≡ g.value s
+        other_thread s st_s made_s early = go (g.thread s) refl
+          where
+            go : (u : ℕ) → g.thread s ≡ u → value k s ≡ g.value s
+            go zero says = absurd (made_s ((formed.initial_apart s st_s.0).1 says))
+            go (suc u) says =
+                let ws = wrote u s st_s made_s says in
+                ih s u ws st_s made_s says (early_good u s ws st_s made_s says early)
+
+        -- A source that the access goes by holds what it held.
+        worth_same : (i a : ℕ) → NeedOf g.source t i w.piece → reads_at t i a (gv t) ≡ true → r.ran t (parts.number t i)
+            → worth k (source' (r.load t (parts.number t i) a)) ≡ g.value (g.source (r.load t (parts.number t i) a))
+        worth_same i a needed rd ran_i =
+            let it = read t i a ran_i rd in
+            let l = r.load t (parts.number t i) a in
+            let s = g.source l in
+            let both = good i a needed rd in
+            let from = formed.has_source l it.event in
+            let under : s < number = is_under s from.0 in
+            ap (λ y. worth k y) both.0
+            ∙ pick_under (value k) s (dec_lt s number) under
+            ∙ elim (is (g.kind s) initial) [
+              | yes first_value ↦ value_other k s (λ made_it. made_it.1 first_value)
+              | no other_kind ↦
+                  let made_s : MadeAt s = (from.0, other_kind) in
+                  elim (both.1 made_s) [
+                    | inl own ↦
+                        let ws = wrote t s from.0 other_kind own in
+                        let before : g.slot s < g.slot l = own_earlier l it.event made_s (own ∙ sym it.mine) in
+                        let at_s = ws.at_slot in
+                        let less : parts.number t ws.piece < parts.number t i =
+                          omega only (before, at_s, ws.number_of, it.slot) in
+                        let store_is : r.store t (parts.number t ws.piece) a ≡ s =
+                          subst⁻¹ (λ m. r.store t m a ≡ s) ws.number_of
+                            (subst (λ b. r.store t ws.step b ≡ s) (from.3 ∙ it.place) ws.is_store) in
+                        let covers : (code (arm64 word_at) start parts).covers t ws.piece (gv t) a ≡ true =
+                          let at_s_does : (arm64 word_at).does
+                              (state (arm64 word_at) start parts t (parts.number t ws.piece) (gv t)) ≡ D t ws.step =
+                            ap (λ m. (arm64 word_at).does (state (arm64 word_at) start parts t m (gv t))) ws.number_of
+                            ∙ does_gave t ws.step ws.ran_it in
+                          subst⁻¹ (λ d. covered (arm64 word_at) start parts t ws.piece d a ≡ true) at_s_does
+                            (subst (λ b. covered (arm64 word_at) start parts t ws.piece (D t ws.step) b ≡ true)
+                              (from.3 ∙ it.place) ws.touched) in
+                        let finds_it : Finds g.source t i ws.piece =
+                          (a, rd, subst⁻¹ (Stores g) store_is from.0,
+                            subst⁻¹ (λ y. g.kind y ≡ initial → ⊥) store_is other_kind,
+                            subst⁻¹ (λ y. g.thread y ≡ suc t) store_is own,
+                            subst⁻¹ (λ y. g.slot y ≡ parts.number t ws.piece) store_is (at_s ∙ sym ws.number_of),
+                            subst⁻¹ (λ y. g.location y ≡ a) store_is (from.3 ∙ it.place),
+                            store_is, less, ws.under_next, covers) in
+                        let closed : Good t ws.piece =
+                          λ i' a' needed' rd'.
+                            good i' a' (passed i ws.piece needed (reads_one i a needed rd) finds_it needed') rd' in
+                        ih s t ws from.0 other_kind own closed
+                    | inr early ↦ other_thread s from.0 other_kind early
+                  ]
+            ]
+
+        -- An access that the store's value goes by is given what it was given.
+        gave_same : (i a : ℕ) → NeedOf g.source t i w.piece → reads_at t i a (gv t) ≡ true → r.ran t (parts.number t i)
+            → gv t i a ≡ H k t i a
+        gave_same i a needed rd ran_i =
+            ap (λ v. cond (does_load (D t (parts.number t i))
+                  && covered (arm64 word_at) start parts t i (D t (parts.number t i)) a) v 0)
+              (sym (worth_same i a needed rd ran_i))
+
+        same : (access a : ℕ) → access < parts.first t (suc (parts.number t access))
+            → parts.number t access < parts.number t w.piece → Needs parts t (Wd t) (Keeps g.source t) access w.piece
+            → does_load (does (op_of (Wd t (parts.number t access)))
+                  (state (arm64 word_at) start parts t (parts.number t access) (gv t)))
+                && touches parts.limit (does (op_of (Wd t (parts.number t access)))
+                      (state (arm64 word_at) start parts t (parts.number t access) (gv t)))
+                    (parts.offset t access) (parts.size t access) a ≡ true
+            → gv t access a ≡ H k t access a
+        same access a one less needs rd =
+            let low : parts.number t access ≤ w.step = omega only (less, w.number_of) in
+            gave_same access a (directly needs (one, (a, rd))) rd
+              (is_run.from_the_start t w.step (parts.number t access) w.ran_it low)
+
+        -- What the step itself loads is of the store's own access.
+        own_piece : (b piece : ℕ) → parts.first t w.step ≤ piece
+            → piece < parts.first t w.step + (parts.first t (suc w.step) - parts.first t w.step)
+            → does_load (D t w.step) && touches parts.limit (D t w.step) (parts.offset t piece) (parts.size t piece) b ≡ true
+            → gv t piece b ≡ H k t piece b
+        own_piece b piece low high touched =
+            let n = w.step in
+            let is_n : parts.number t piece ≡ n = parts.is_in t n piece low (omega only (low, high)) in
+            let one : piece < parts.first t (suc (parts.number t piece)) =
+              subst⁻¹ (λ m. piece < parts.first t (suc m)) is_n (omega only (low, high)) in
+            let two = both_true (does_load (D t n))
+                (touches parts.limit (D t n) (parts.offset t piece) (parts.size t piece) b) touched in
+            let is_piece = (updated t piece x w is_n one two.0).0 in
+            let at_does : (arm64 word_at).does (state (arm64 word_at) start parts t (parts.number t piece) (gv t)) ≡ D t n =
+              ap (λ m. (arm64 word_at).does (state (arm64 word_at) start parts t m (gv t))) is_n ∙ did_it in
+            let rd : reads_at t piece b (gv t) ≡ true =
+              subst⁻¹ (λ d. does_load d && covered (arm64 word_at) start parts t piece d b ≡ true) at_does touched in
+            gave_same piece b (itself is_piece (one, (b, rd))) rd (subst⁻¹ (r.ran t) is_n w.ran_it)
+          where
+            did_it : (arm64 word_at).does (state (arm64 word_at) start parts t w.step (gv t)) ≡ D t w.step
+            did_it = does_gave t w.step w.ran_it
+
+        way : (arm64 word_at).does (state (arm64 word_at) start parts t w.step (H k t))
+            ≡ (arm64 word_at).does (state (arm64 word_at) start parts t w.step (gv t))
+        way = same_way word_at start parts t (gv t) (H k t) (Keeps g.source t) w.piece same w.step (omega only (w.number_of))
+
+        given_same : finds (arm64 word_at) start parts t w.step (state (arm64 word_at) start parts t w.step (H k t)) (H k t)
+            ≡ finds (arm64 word_at) start parts t w.step (state (arm64 word_at) start parts t w.step (gv t)) (gv t)
+        given_same =
+            let n = w.step in
+            let did = does_gave t n w.ran_it in
+            fun_ext (λ b.
+              ap (λ d. found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) d (H k t) b)
+                (way ∙ did)
+              ∙ alike_found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (D t n)
+                (H k t) (gv t) b
+                (λ piece low high touched. sym (own_piece b piece low high touched))
+              ∙ sym (ap (λ d. found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) d
+                    (gv t) b) did))
+
+    -- **What the changed run stores is what it stored**, by rounds.
+    pub same_value : (k x t : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+        → Good t w.piece → value k x ≡ g.value x
+    same_value zero x _ _ _ _ _ _ = value_zero x
+    same_value (suc k) x t w st_x made mine good =
+        value_is k x t w st_x made mine
+        ∙ one_round k x t w st_x made mine good (λ s u ws a b c d. same_value k s u ws a b c d)
+        ∙ sym (value_was t x w)
+
+    -- ## The way of each kept step
+    --
+    -- What steers a step that the thread is kept as far as, its counter, an address or a size, goes by loads that are early. So
+    -- what they read is what they read, and each such step goes as it went.
+    -- Two steps that load are no neighbours of one call, and the third step of the mapping call loads nothing.
+    no_neighbour : (one other : Does) → does_load one ≡ true → does_load other ≡ true → table_and_page one other ≡ true → ⊥
+    no_neighbour (stores false _ _) _ one _ _ = not_both one refl
+    no_neighbour (remakes _ _) (stores false _ _) _ other _ = not_both other refl
+    no_neighbour quiet _ _ _ wrong = grind only wrong
+    no_neighbour (loads _ _ _) _ _ _ wrong = grind only wrong
+    no_neighbour (stores true _ _) _ _ _ wrong = grind only wrong
+    no_neighbour (updates _ _) _ _ _ wrong = grind only wrong
+    no_neighbour (remakes _ _) quiet _ _ wrong = grind only wrong
+    no_neighbour (remakes _ _) (loads _ _ _) _ _ wrong = grind only wrong
+    no_neighbour (remakes _ _) (stores true _ _) _ _ wrong = grind only wrong
+    no_neighbour (remakes _ _) (updates _ _) _ _ wrong = grind only wrong
+    no_neighbour (remakes _ _) (remakes _ _) _ _ wrong = grind only wrong
+
+    no_third : (d : Does) → does_load d ≡ true → is_third_of_three d ≡ true → ⊥
+    no_third (stores false _ _) one _ = not_both one refl
+    no_third quiet _ wrong = grind only wrong
+    no_third (loads _ _ _) _ wrong = grind only wrong
+    no_third (stores true _ _) _ wrong = grind only wrong
+    no_third (updates _ _) _ wrong = grind only wrong
+    no_third (remakes _ _) _ wrong = grind only wrong
+
+    mod _ (held_low : (t n : ℕ) → HeldAt t n → n < stp (suc t)) where
+      -- **As far as a thread goes as it went**: what is kept, and the one step more of the thread whose step is bad.
+      abbrev pub Within : (t n : ℕ) → Type 0
+      Within t n = HeldAt t n ⊎ ((suc t ≡ anchor.thread) × n ≤ suc anchor.step)
+
+      earlier_within : (t n m : ℕ) → n ≤ m → Within t m → Within t n
+      earlier_within t n m le within =
+          elim within [
+            | inl held ↦ inl (earlier t n m le held)
+            | inr it ↦ inr (it.0, omega only (le, it.1))
+          ]
+
+      -- What is before a step that a thread goes to is kept.
+      held_below : (t step n : ℕ) → n < step → Within t step → HeldAt t n
+      held_below t step n less within =
+          elim within [
+            | inl held ↦ earlier t n step (omega only less) held
+            | inr it ↦
+                let low : n ≤ anchor.step = omega only (less, it.1) in
+                inl (inl (sym it.0, low))
+          ]
+
+      below_low : (t step n : ℕ) → n < step → Within t step → n < stp (suc t)
+      below_low t step n less within = held_low t n (held_below t step n less within)
+
+      ran_within : (t n : ℕ) → Within t n → (c : ℕ) → c < n → r.ran t c
+      ran_within t n within c low =
+          elim within [
+            | inl held ↦ ran_to t n held c low
+            | inr it ↦
+                let at_bad : bad (suc t) anchor.step =
+                  subst⁻¹ (λ x. bad x anchor.step) it.0 anchor.is_outermost.it in
+                is_run.from_the_start t anchor.step c (bad_ran t anchor.step at_bad) (omega only (low, it.1))
+          ]
+
+      -- **A store of an update is before every later load of its thread**, by the order of one swap or by what is around calls.
+      update_before : (t c n a u : ℕ) → (w : Wrote t u) → w.step ≡ c → does_load (D t c) ≡ true → Stores g u
+          → (g.kind u ≡ initial → ⊥) → g.thread u ≡ suc t → c < n → HeldAt t n → r.ran t n → does_load (D t n) ≡ true
+          → in_all parts.limit (D t n) a ≡ true → Ob g u (r.load t n a)
+      update_before t c n a u w at_c loads_c st_u made mine less held ran loads_n byte =
+          by_call (Calls t c) refl
+        where
+          loads_w : does_load (D t w.step) ≡ true
+          loads_w = subst⁻¹ (λ m. does_load (D t m) ≡ true) at_c loads_c
+
+          order : does_order (D t w.step) ≡ true
+          order = (ordered_both (D t w.step) loads_w
+              (subst (may_store (D t w.step)) w.too (has.which_store t w.step w.ran_it))).0
+
+          by_call : (own : Bool) → Calls t c ≡ own → Ob g u (r.load t n a)
+          by_call false says =
+              let b = g.location u in
+              let both = pair_at t w.step b w.ran_it loads_w w.too w.has_byte in
+              let pair : Pair g (r.load t w.step b) u = subst (Pair g (r.load t w.step b)) w.is_store both.0 in
+              let program : g.by_system u ≡ false =
+                subst (λ y. g.by_system y ≡ false) w.is_store (both.1 ∙ subst⁻¹ (λ m. Calls t m ≡ false) at_c says) in
+              let it = has.loads_it t n a ran loads_n byte in
+              let before : Before g u (r.load t n a) =
+                (mine ∙ sym it.2.0, omega only (w.at_slot, at_c, less, it.2.1)) in
+              after_swap pair program before (inl it.0)
+          by_call true says =
+              let it = has.loads_it t n a ran loads_n byte in
+              let kept_apart = barred_after t c n a ran less says (clean_to t n held) byte in
+              elim kept_apart [
+                | inl (m, after, until, is_dmb) ↦
+                    over_fence word_at start parts g r is_run first has bad is_bad t m u (r.load t n a)
+                      (is_run.from_the_start t n m ran (omega only until)) is_dmb (inr st_u) (inl it.0) mine it.2.0
+                      (omega only (w.at_slot, at_c, after)) (subst⁻¹ (λ s. m < s) it.2.1 until)
+                | inr call ↦
+                    elim call [
+                      | inl (_, _, _, shape) ↦
+                          absurd (no_neighbour (D t c) (D t n) loads_c loads_n shape)
+                      | inr (_, _, _, _, _, _, _, _, third, _) ↦ absurd (no_third (D t n) loads_n third)
+                    ]
+              ]
+
+      -- What a load reads of another thread is before what the load is before.
+      source_early : (t i a : ℕ) → Read t i a → (x : ℕ)
+          → ((g.thread (g.source (r.load t (parts.number t i) a)) ≡ g.thread (r.load t (parts.number t i) a) → ⊥)
+            → Ob g (g.source (r.load t (parts.number t i) a)) x)
+          → EarlyAt x → (g.thread (g.source (r.load t (parts.number t i) a)) ≡ suc t → ⊥)
+          → EarlyAt (g.source (r.load t (parts.number t i) a))
+      source_early _ _ _ it _ before early other u tainted =
+          let one = at.keeps (before (λ same. other (same ∙ it.mine))) in
+          let two = early u tainted in
+          omega only (one, two)
+
+      -- A load of a step that the thread is kept as far as, whose source of another thread is early: it reads what it read.
+      load_fine : (t i a : ℕ) → parts.number t i < stp (suc t) → r.ran t (parts.number t i) → Read t i a
+          → ((g.thread (g.source (r.load t (parts.number t i) a)) ≡ suc t → ⊥)
+            → EarlyAt (g.source (r.load t (parts.number t i) a)))
+          → (source' (r.load t (parts.number t i) a) ≡ g.source (r.load t (parts.number t i) a))
+            × (MadeAt (g.source (r.load t (parts.number t i) a))
+              → (g.thread (g.source (r.load t (parts.number t i) a)) ≡ suc t) ⊎ EarlyAt (g.source (r.load t (parts.number t i) a)))
+      load_fine t i a below _ it other_early =
+          let l = r.load t (parts.number t i) a in
+          let s = g.source l in
+          let early_or_own : MadeAt s → (g.thread s ≡ suc t) ⊎ EarlyAt s =
+            λ _. elim (ℕ_discrete (g.thread s) (suc t)) [
+              | yes own ↦ inl own
+              | no other ↦ inr (other_early other)
+            ] in
+          let l_kept : g.slot l < stp (g.thread l) =
+            subst⁻¹ (λ u. g.slot l < stp u) it.mine (omega only (it.slot, below)) in
+          let s_stores : Stores g s = (formed.has_source l it.event).0 in
+          let s_kept : (g.kind s ≡ initial) ⊎ (g.slot s < stp (g.thread s)) =
+            elim (is (g.kind s) initial) [
+              | yes first_value ↦ inl first_value
+              | no other ↦
+                  let made_s : MadeAt s = (s_stores, other) in
+                  elim (ℕ_discrete (g.thread s) (g.thread l)) [
+                    | yes own ↦
+                        let before = own_earlier l it.event made_s own in
+                        inr (subst⁻¹ (λ u. g.slot s < stp u) own (omega only (before, l_kept)))
+                    | no apart ↦
+                        inr (kept_early s made_s (other_early (λ same. apart (same ∙ sym it.mine))))
+                  ]
+            ] in
+          (source_same l it.event l_kept s_kept, early_or_own)
+
+      decides_of : (t i step : ℕ) (spot : Spot) → Reaches parts t (Wd t) (Own t) i step spot
+          → Steers word_at start parts t (gv t) (gv t) (Own t) step spot
+          → Decides word_at start parts g r is_run first has t i step
+      decides_of t i step _ reaches (inl same) =
+          the_way (subst (λ s. Reaches parts t (Wd t) (Own t) i step s) same reaches)
+      decides_of _ _ _ _ reaches (inr (inl feels)) = an_address zeros reaches feels
+      decides_of _ _ _ _ reaches (inr (inr feels)) = a_size zeros reaches feels
+
+      early_of : (t i a step : ℕ) → Decides word_at start parts g r is_run first has t i step
+          → reads_at t i a (gv t) ≡ true → Within t step → EarlyAt (r.load t (parts.number t i) a)
+      early_of t i a step decides rd within =
+          decided_early word_at start parts g r is_run first has formed at number is_finite bad is_bad anchor deps barred_before
+            barred_after bad_after_barrier bad_ran bad_real t i step a (r.load t (parts.number t i) a) decides rd refl within
+
+      -- **What a load's own store goes by is read as before, where the load decides something that is kept.**
+      deciding_good : (t i a step : ℕ) (spot : Spot) → Reaches parts t (Wd t) (Own t) i step spot
+          → Steers word_at start parts t (gv t) (gv t) (Own t) step spot → Within t step → r.ran t (parts.number t i)
+          → Read t i a → reads_at t i a (gv t) ≡ true → (w : Wrote t (g.source (r.load t (parts.number t i) a)))
+          → Stores g (g.source (r.load t (parts.number t i) a))
+          → (g.kind (g.source (r.load t (parts.number t i) a)) ≡ initial → ⊥)
+          → g.thread (g.source (r.load t (parts.number t i) a)) ≡ suc t
+          → Good t w.piece
+      deciding_good t i a step spot reaches steers held ran_i it rd w st_s made mine i' a' needed rd' =
+          let l = r.load t (parts.number t i) a in
+          let s = g.source l in
+          let n = parts.number t i in
+          let below : n < step = reaches_later reaches in
+          let held_n : HeldAt t n = held_below t step n below held in
+          let source_first : w.step < n =
+            let before = own_earlier l it.event (st_s, made) (mine ∙ sym it.mine) in
+            omega only (before, w.at_slot, it.slot) in
+          let way = way_of g.source t i' w.piece needed s w st_s made mine (sym w.number_of) in
+          let low : parts.number t i' ≤ w.step = omega only (way_order g.source t i' w.piece way, w.number_of) in
+          let ran_m : r.ran t (parts.number t i') = is_run.from_the_start t w.step (parts.number t i') w.ran_it low in
+          let load_m = read t i' a' ran_m rd' in
+          let m_below : parts.number t i' < step = omega only (low, source_first, below) in
+          let fine = load_fine t i' a' (below_low t step (parts.number t i') m_below held) ran_m load_m in
+          let of_early : EarlyAt (r.load t (parts.number t i') a') → _ =
+            λ m_early. fine (source_early t i' a' load_m (r.load t (parts.number t i') a')
+              (seen (formed.has_source (r.load t (parts.number t i') a') load_m.event)) m_early) in
+          elim way [
+            | inl same ↦
+                -- The store's step loads too: an update, so it is before the load that reads it.
+                let at_i = ap (parts.number t) same in
+                let at_piece = w.number_of in
+                let loads_w : does_load (D t w.step) ≡ true =
+                  subst (λ m. does_load (D t m) ≡ true) (omega only (at_i, at_piece)) load_m.loads in
+                let s_before : Ob g s l =
+                  update_before t w.step n a s w refl loads_w st_s made mine source_first held_n ran_i it.loads it.has_byte in
+                let s_early : EarlyAt s =
+                  λ u tainted.
+                    let one = at.keeps s_before in
+                    let two = early_of t i a step (decides_of t i step spot reaches steers) rd held u tainted in
+                    omega only (one, two) in
+                early_good t s w st_s made mine s_early i' a' needed rd'
+            | inr more ↦
+                elim more [
+                  | inl needs ↦ of_early (by_needs (needs_old needs))
+                  | inr thr ↦
+                      let c = thr.it.step in
+                      let u = thr.update in
+                      let c_first : c < n = omega only (thr.before, w.number_of, source_first) in
+                      let u_before : Ob g u l =
+                        update_before t c n a u thr.it refl thr.loads thr.is_store thr.not_first thr.mine c_first held_n ran_i
+                          it.loads it.has_byte in
+                      let u_early : EarlyAt u =
+                        λ v tainted.
+                          let one = at.keeps u_before in
+                          let two = early_of t i a step (decides_of t i step spot reaches steers) rd held v tainted in
+                          omega only (one, two) in
+                      fine (source_early t i' a' load_m u
+                        (source_to ran_m load_m rd' thr (earlier t c n (omega only c_first) held_n)) u_early)
+                ]
+          ]
+        where
+          -- A load that the store needs decides what its load decides.
+          by_needs : Needs parts t (Wd t) (Own t) i' w.piece → EarlyAt (r.load t (parts.number t i') a')
+          by_needs (by_value {from = from} reaching takes) =
+              let n = parts.number t i in
+              let store_is : r.store t (parts.number t w.piece) a ≡ g.source (r.load t n a) = same_store in
+              let ran_to : r.ran t (parts.number t w.piece) = subst⁻¹ (r.ran t) w.number_of w.ran_it in
+              let its_place : g.location (g.source (r.load t n a)) ≡ a =
+                (formed.has_source (r.load t n a) (read t i a ran_i rd).event).3 ∙ (read t i a ran_i rd).place in
+              let covers_a : covers_at t w.piece a =
+                subst (λ b. (code (arm64 word_at) start parts).covers t w.piece (gv t) b ≡ true) its_place
+                  (subst⁻¹ (λ d. covered (arm64 word_at) start parts t w.piece d (g.location (g.source (r.load t n a))) ≡ true)
+                    (does_gave t (parts.number t w.piece) ran_to ∙ ap (D t) w.number_of) w.touched) in
+              let is_kept : Own t w.piece i = (a, rd, store_is, covers_a) in
+              let less : parts.number t w.piece < n = order_of in
+              early_of t i' a' step
+                (decides_of t i' step spot (goes_on i' w.piece i is_kept less from reaching takes reaches) steers) rd' held
+            where
+              order_of : parts.number t w.piece < parts.number t i
+              order_of =
+                  let before = own_earlier (r.load t (parts.number t i) a) it.event (st_s, made) (mine ∙ sym it.mine) in
+                  omega only (before, w.at_slot, it.slot, w.number_of)
+
+              same_store : r.store t (parts.number t w.piece) a ≡ g.source (r.load t (parts.number t i) a)
+              same_store =
+                  subst⁻¹ (λ m. r.store t m a ≡ g.source (r.load t (parts.number t i) a)) w.number_of
+                    (subst (λ b. r.store t w.step b ≡ g.source (r.load t (parts.number t i) a))
+                      ((formed.has_source (r.load t (parts.number t i) a) it.event).3 ∙ it.place) w.is_store)
+          by_needs (by_address {step = step'} bytes under reaching feels) =
+              early_of t i' a' step' (an_address bytes reaching feels) rd' (earlier_within t step' step (order_of step' under) held)
+            where
+              order_of : (step' : ℕ) → step' ≤ parts.number t w.piece → step' ≤ step
+              order_of step' under' =
+                  let below = reaches_later reaches in
+                  let before = own_earlier (r.load t (parts.number t i) a) it.event (st_s, made) (mine ∙ sym it.mine) in
+                  omega only (under', below, before, w.at_slot, it.slot, w.number_of)
+          by_needs (by_size {step = step'} bytes under reaching feels) =
+              early_of t i' a' step' (a_size bytes reaching feels) rd' (earlier_within t step' step (order_of step' under) held)
+            where
+              order_of : (step' : ℕ) → step' ≤ parts.number t w.piece → step' ≤ step
+              order_of step' under' =
+                  let below = reaches_later reaches in
+                  let before = own_earlier (r.load t (parts.number t i) a) it.event (st_s, made) (mine ∙ sym it.mine) in
+                  omega only (under', below, before, w.at_slot, it.slot, w.number_of)
+          by_needs (by_branch {step = step'} under reaching) =
+              early_of t i' a' step' (the_way reaching) rd' (earlier_within t step' step (order_of step' under) held)
+            where
+              order_of : (step' : ℕ) → step' ≤ parts.number t w.piece → step' ≤ step
+              order_of step' under' =
+                  let below = reaches_later reaches in
+                  let before = own_earlier (r.load t (parts.number t i) a) it.event (st_s, made) (mine ∙ sym it.mine) in
+                  omega only (under', below, before, w.at_slot, it.slot, w.number_of)
+
+          -- A store of another thread that such a load reads is before the update that the need goes by.
+          source_to : r.ran t (parts.number t i') → Read t i' a' → reads_at t i' a' (gv t) ≡ true
+              → (thr : Through t i' (parts.number t w.piece)) → HeldAt t thr.it.step
+              → (g.thread (g.source (r.load t (parts.number t i') a')) ≡ g.thread (r.load t (parts.number t i') a') → ⊥)
+              → Ob g (g.source (r.load t (parts.number t i') a')) thr.update
+          source_to ran_m load_m rd_m thr held_c apart =
+              let m = parts.number t i' in
+              let c = thr.it.step in
+              let u = thr.update in
+              let above : m ≤ c = thr.after in
+              elim (ℕ_discrete m c) [
+                | yes same ↦
+                    source_before t i' a' u thr.it thr.is_store thr.not_first thr.mine same ran_m rd_m apart
+                | no other ↦
+                    let less : m < c = omega only (other, above) in
+                    then_ob (seen (formed.has_source (r.load t m a') load_m.event) apart) (before_update (Calls t m) refl less)
+              ]
+            where
+              before_update : (own : Bool) → Calls t (parts.number t i') ≡ own → parts.number t i' < thr.it.step
+                  → Ob g (r.load t (parts.number t i') a') thr.update
+              before_update true says less =
+                  over_call t i' a' thr.update thr.it thr.is_store thr.not_first thr.mine held_c ran_m rd_m less
+                    (parts.number t i') omega (omega only less) says
+              before_update false says less =
+                  let m = parts.number t i' in
+                  elim (some_between (λ c. Calls t c) m (suc thr.it.step)) [
+                    | inl found_call ↦
+                        over_call t i' a' thr.update thr.it thr.is_store thr.not_first thr.mine held_c ran_m rd_m less
+                          found_call.0 (omega only found_call.1) (omega only found_call.2) found_call.3
+                    | inr none_above ↦
+                        by_update_ob t i' a' thr.update thr.it thr.is_store thr.not_first thr.mine ran_m rd_m less says
+                          (λ c low high. none_above c low (omega only high))
+                          (record {
+                            update = thr.update;
+                            it = thr.it;
+                            is_store = thr.is_store;
+                            not_first = thr.not_first;
+                            mine = thr.mine;
+                            loads = thr.loads;
+                            after = thr.after;
+                            before = omega;
+                          })
+                  ]
+
+      -- What the source of a load holds after some rounds, where the load decides something that is kept.
+      decided_worth : (k t i a step : ℕ) (spot : Spot) → Reaches parts t (Wd t) (Own t) i step spot
+          → Steers word_at start parts t (gv t) (gv t) (Own t) step spot → Within t step → reads_at t i a (gv t) ≡ true
+          → r.ran t (parts.number t i)
+          → worth k (source' (r.load t (parts.number t i) a)) ≡ g.value (g.source (r.load t (parts.number t i) a))
+      decided_worth k t i a step spot reaches steers held rd ran_i =
+          let it = read t i a ran_i rd in
+          let l = r.load t (parts.number t i) a in
+          let s = g.source l in
+          let below : parts.number t i < step = reaches_later reaches in
+          let l_early = early_of t i a step (decides_of t i step spot reaches steers) rd held in
+          let fine = load_fine t i a (below_low t step (parts.number t i) below held) ran_i it
+              (source_early t i a it l (seen (formed.has_source l it.event)) l_early) in
+          let from = formed.has_source l it.event in
+          let under : s < number = is_under s from.0 in
+          ap (λ y. worth k y) fine.0
+          ∙ pick_under (value k) s (dec_lt s number) under
+          ∙ elim (is (g.kind s) initial) [
+            | yes first_value ↦ value_other k s (λ made_it. made_it.1 first_value)
+            | no other_kind ↦
+                let made_s : MadeAt s = (from.0, other_kind) in
+                elim (fine.1 made_s) [
+                  | inl own ↦
+                      let ws = wrote t s from.0 other_kind own in
+                      same_value k s t ws from.0 other_kind own
+                        (deciding_good t i a step spot reaches steers held ran_i it rd ws from.0 other_kind own)
+                  | inr early ↦ other_thread s from.0 other_kind early
+                ]
+          ]
+        where
+          other_thread : (s : ℕ) → Stores g s → (g.kind s ≡ initial → ⊥) → EarlyAt s → value k s ≡ g.value s
+          other_thread s st_s made_s early = go (g.thread s) refl
+            where
+              go : (u : ℕ) → g.thread s ≡ u → value k s ≡ g.value s
+              go zero says = absurd (made_s ((formed.initial_apart s st_s.0).1 says))
+              go (suc u) says =
+                  let ws = wrote u s st_s made_s says in
+                  same_value k s u ws st_s made_s says (early_good u s ws st_s made_s says early)
+
+      -- **Each step that the thread is kept as far as goes as it went**, whatever the round.
+      pub steered : (k t n : ℕ) → Within t n
+          → ((step : ℕ) → step ≤ n
+            → (state (arm64 word_at) start parts t step (H k t)).pc ≡ (state (arm64 word_at) start parts t step (gv t)).pc)
+            × ((step : ℕ) → step ≤ n
+              → (arm64 word_at).does (state (arm64 word_at) start parts t step (H k t))
+                ≡ (arm64 word_at).does (state (arm64 word_at) start parts t step (gv t)))
+      steered k t n held =
+          (λ step low. steered_counter word_at start parts t (gv t) (H k t) (Own t) n same step low,
+            λ step low. steered_way word_at start parts t (gv t) (H k t) (Own t) n same step low)
+        where
+          same : (access a step : ℕ) (from : Spot) → access < parts.first t (suc (parts.number t access)) → step ≤ n
+              → Reaches parts t (Wd t) (Own t) access step from → Steers word_at start parts t (gv t) (H k t) (Own t) step from
+              → does_load (does (op_of (Wd t (parts.number t access)))
+                    (state (arm64 word_at) start parts t (parts.number t access) (gv t)))
+                  && touches parts.limit (does (op_of (Wd t (parts.number t access)))
+                        (state (arm64 word_at) start parts t (parts.number t access) (gv t)))
+                      (parts.offset t access) (parts.size t access) a ≡ true
+              → gv t access a ≡ H k t access a
+          same access a step from _ low reaches steers rd =
+              let below : parts.number t access < step = reaches_later reaches in
+              let held_step : Within t step = earlier_within t step n low held in
+              let ran_i : r.ran t (parts.number t access) =
+                ran_within t n held (parts.number t access) (omega only (below, low)) in
+              ap (λ v. cond (does_load (D t (parts.number t access))
+                    && covered (arm64 word_at) start parts t access (D t (parts.number t access)) a) v 0)
+                (sym (decided_worth k t access a step from reaches steers held_step rd ran_i))
+
+      -- ## The rounds settle
+      --
+      -- Where the changed run reads a store of another thread, that store has a smaller rank than the one that goes by what is
+      -- read. So by rounds each store has its value once those of smaller rank have theirs.
+      mod _ (kept_held : (t n : ℕ) → n < stp (suc t) → HeldAt t n)
+          (only_plain : (l : ℕ) → Loads g l → g.slot l < stp (g.thread l) → g.kind l ≡ swap_load → source' l ≡ g.source l)
+          (new_source : (l : ℕ) → Loads g l → g.slot l < stp (g.thread l)
+            → (MadeAt (source' l) → ⊥)
+              ⊎ (MadeAt (source' l) × (g.slot (source' l) < stp (g.thread (source' l)))
+                × (g.location (source' l) ≡ g.location l)
+                × (((g.thread (source' l) ≡ g.thread l) × (g.slot (source' l) < g.slot l))
+                  ⊎ ((g.thread (source' l) ≡ g.thread l → ⊥) × (rank (source' l) < rank l)))))
+          (own_before : (t l : ℕ) → Loads g l → g.thread l ≡ suc t → HeldAt t (g.slot l) → Stores g (source' l)
+            → g.thread (source' l) ≡ suc t → (source' l ≡ g.source l) ⊎ Ob g (source' l) l) where
+        -- **A load that a store needs, as the changed run does it, is before the store.**
+        pub new_ob : (t i a x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+            → HeldAt t w.step → NeedOf source' t i w.piece → reads_at t i a (gv t) ≡ true → parts.number t i < w.step
+            → Ob g (r.load t (parts.number t i) a) x
+        new_ob t i a x w st_x made mine held needed rd less =
+            by_call (Calls t (parts.number t i)) refl
+          where
+            ran_i : r.ran t (parts.number t i)
+            ran_i = is_run.from_the_start t w.step (parts.number t i) w.ran_it (omega only less)
+
+            by_needs : Needs parts t (Wd t) (Keeps source' t) i w.piece → Ob g (r.load t (parts.number t i) a) x
+            by_needs (by_value {from = from} reaching takes) =
+                let it = split source' own_before t i (parts.number t w.piece) from
+                    (λ c low. is_run.from_the_start t w.step c w.ran_it (omega only (low, w.number_of)))
+                    (subst⁻¹ (HeldAt t) w.number_of held) reaching in
+                along source' own_before t i it.0 a x w st_x made mine held rd it.1 (by_value it.2 (retake takes))
+            by_needs (by_address {step = step} bytes under reaching feels) =
+                let it = split source' own_before t i step _
+                    (λ c low. is_run.from_the_start t w.step c w.ran_it (omega only (low, under, w.number_of)))
+                    (earlier t step w.step (omega only (under, w.number_of)) held) reaching in
+                along source' own_before t i it.0 a x w st_x made mine held rd it.1 (by_address bytes under it.2 feels)
+            by_needs (by_size {step = step} bytes under reaching feels) =
+                let it = split source' own_before t i step _
+                    (λ c low. is_run.from_the_start t w.step c w.ran_it (omega only (low, under, w.number_of)))
+                    (earlier t step w.step (omega only (under, w.number_of)) held) reaching in
+                along source' own_before t i it.0 a x w st_x made mine held rd it.1 (by_size bytes under it.2 feels)
+            by_needs (by_branch {step = step} under reaching) =
+                let it = split source' own_before t i step _
+                    (λ c low. is_run.from_the_start t w.step c w.ran_it (omega only (low, under, w.number_of)))
+                    (earlier t step w.step (omega only (under, w.number_of)) held) reaching in
+                along source' own_before t i it.0 a x w st_x made mine held rd it.1 (by_branch under it.2)
+
+            by_way : Calls t (parts.number t i) ≡ false → ((c : ℕ) → parts.number t i < c → c ≤ w.step → Calls t c ≡ false)
+                → Way source' t i w.piece → Ob g (r.load t (parts.number t i) a) x
+            by_way _ _ (inl same) = absurd (omega only (less, w.number_of, ap (parts.number t) same))
+            by_way _ _ (inr (inl needs)) = by_needs needs
+            by_way own none (inr (inr thr)) =
+                by_update_ob t i a x w st_x made mine ran_i rd less own none
+                  (record {
+                    update = thr.update;
+                    it = thr.it;
+                    is_store = thr.is_store;
+                    not_first = thr.not_first;
+                    mine = thr.mine;
+                    loads = thr.loads;
+                    after = thr.after;
+                    before = omega only (thr.before, w.number_of);
+                  })
+
+            by_call : (own : Bool) → Calls t (parts.number t i) ≡ own → Ob g (r.load t (parts.number t i) a) x
+            by_call true says =
+                over_call t i a x w st_x made mine held ran_i rd less (parts.number t i) omega (omega only less) says
+            by_call false says =
+                elim (some_between (λ c. Calls t c) (parts.number t i) (suc w.step)) [
+                  | inl found_call ↦
+                      over_call t i a x w st_x made mine held ran_i rd less found_call.0 (omega only found_call.1)
+                        (omega only found_call.2) found_call.3
+                  | inr none_above ↦
+                      by_way says (λ c low high. none_above c low (omega only high))
+                        (way_of source' t i w.piece needed x w st_x made mine (sym w.number_of))
+                ]
+
+        -- A store of another thread that the changed run reads, in all that a store goes by.
+        abbrev pub Dep : (t j y : ℕ) → Type 0
+        Dep t j y =
+            (i : ℕ) × (a : ℕ) × NeedOf source' t i j × (reads_at t i a (gv t) ≡ true)
+              × (source' (r.load t (parts.number t i) a) ≡ y) × MadeAt y × (g.thread y ≡ suc t → ⊥)
+
+        -- **Such a store has a smaller rank.**
+        pub dep_lower : (t x : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+            → g.slot x < stp (suc t) → (y : ℕ) → Dep t w.piece y → rank y < rank x
+        dep_lower t x w st_x made mine x_kept y (i, a, needed, rd, is_y, made_y, other) =
+            let order = way_order source' t i w.piece (way_of source' t i w.piece needed x w st_x made mine (sym w.number_of)) in
+            let low : parts.number t i ≤ w.step = omega only (order, w.number_of) in
+            let ran_i : r.ran t (parts.number t i) = is_run.from_the_start t w.step (parts.number t i) w.ran_it low in
+            let it = read t i a ran_i rd in
+            let l = r.load t (parts.number t i) a in
+            let l_kept : g.slot l < stp (g.thread l) =
+              subst⁻¹ (λ u. g.slot l < stp u) it.mine (omega only (it.slot, low, w.at_slot, x_kept)) in
+            let under : x < number = is_under x st_x in
+            elim (new_source l it.event l_kept) [
+              | inl not_made ↦ absurd (not_made (subst⁻¹ MadeAt is_y made_y))
+              | inr more ↦
+                  elim more.3 [
+                    | inl own ↦
+                        absurd (other (subst (λ s. g.thread s ≡ suc t) is_y (own.0 ∙ it.mine)))
+                    | inr away ↦
+                        elim (ℕ_discrete (parts.number t i) w.step) [
+                          | yes same ↦
+                              -- The step loads and stores: the load is an update's, which reads what it read.
+                              let too : r.stores_too t (parts.number t i) ≡ true =
+                                subst⁻¹ (λ m. r.stores_too t m ≡ true) same w.too in
+                              let may : may_store (D t (parts.number t i)) true =
+                                subst (may_store (D t (parts.number t i))) too (has.which_store t (parts.number t i) ran_i) in
+                              let kind : g.kind l ≡ swap_load =
+                                (has.loads_it t (parts.number t i) a ran_i it.loads it.has_byte).1
+                                ∙ (ordered_both (D t (parts.number t i)) it.loads may).1 in
+                              let kept_source : source' l ≡ g.source l = only_plain l it.event l_kept kind in
+                              let apart : ¬ (g.thread (g.source l) ≡ g.thread l) =
+                                λ same_thread. away.0 (ap g.thread kept_source ∙ same_thread) in
+                              let below : Ob g (g.source l) x =
+                                source_before t i a x w st_x made mine same ran_i rd apart in
+                              subst (λ s. rank s < rank x) (sym kept_source ∙ is_y) (rank_up (g.source l) x under below)
+                          | no earlier_than ↦
+                              let less : parts.number t i < w.step = omega only (earlier_than, low) in
+                              let held : HeldAt t w.step = kept_held t w.step (omega only (w.at_slot, x_kept)) in
+                              let below : Ob g l x = new_ob t i a x w st_x made mine held needed rd less in
+                              let one = rank_up l x under below in
+                              let two = away.1 in
+                              subst (λ s. rank s < rank x) is_y (omega only (one, two))
+                        ]
+                  ]
+            ]
+
+        -- One round more, where the rounds before have settled for all that it reads.
+        settle_round : (k x t m : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+            → g.slot x < stp (suc t) → ((y : ℕ) → Dep t w.piece y → rank y < m)
+            → (width : ℕ) → ((y : ℕ) → MadeAt y → g.slot y < width) → rounds width m (g.slot x) < suc k
+            → ((s u m' : ℕ) → (ws : Wrote u s) → Stores g s → (g.kind s ≡ initial → ⊥) → g.thread s ≡ suc u
+              → g.slot s < stp (suc u) → ((y : ℕ) → Dep u ws.piece y → rank y < m')
+              → rounds width m' (g.slot s) < k → value (suc k) s ≡ value k s)
+            → left (H (suc k) t) t w.step (g.location x) ≡ left (H k t) t w.step (g.location x)
+        settle_round k x t m w st_x made mine x_kept bounded width under_width enough ih =
+            let n = w.step in
+            let b = g.location x in
+            let s1 = state (arm64 word_at) start parts t n (H (suc k) t) in
+            let s0 = state (arm64 word_at) start parts t n (H k t) in
+            let bytes = finds (arm64 word_at) start parts t n s0 (H k t) in
+            let touched : in_part (word_at (state (arm64 word_at) start parts t (parts.number t w.piece) (H (suc k) t)).pc)
+                parts.limit (parts.offset t w.piece) (parts.size t w.piece)
+                (state (arm64 word_at) start parts t (parts.number t w.piece) (H (suc k) t)) b ≡ true =
+              subst⁻¹ (λ d. covered (arm64 word_at) start parts t w.piece d b ≡ true) (did (suc k) w.number_of) w.touched in
+            let left_same = same_left word_at start parts t (H (suc k) t) (H k t) (Keeps source' t) w.piece same bytes b
+                touched in
+            let moved : (arm64 word_at).leaves s0 bytes b ≡ (arm64 word_at).leaves s1 bytes b =
+              subst (λ j. (arm64 word_at).leaves (state (arm64 word_at) start parts t j (H k t)) bytes b
+                  ≡ (arm64 word_at).leaves (state (arm64 word_at) start parts t j (H (suc k) t)) bytes b)
+                w.number_of left_same in
+            ap (λ (given : ℕ → ℕ). (arm64 word_at).leaves s1 given b) given_same ∙ sym moved
+          where
+            held : HeldAt t w.step
+            held = kept_held t w.step (omega only (w.at_slot, x_kept))
+
+            -- The way up to the store's step is the one that the thread went, in each round.
+            did : (round : ℕ) {j : ℕ} → j ≡ w.step
+                → (arm64 word_at).does (state (arm64 word_at) start parts t j (H round t)) ≡ D t w.step
+            did round at_j =
+                ap (λ j. (arm64 word_at).does (state (arm64 word_at) start parts t j (H round t))) at_j
+                ∙ (steered round t w.step (inl held)).1 w.step omega
+                ∙ does_gave t w.step w.ran_it
+
+            did_at : (round j : ℕ) → j ≤ w.step
+                → (arm64 word_at).does (state (arm64 word_at) start parts t j (H round t))
+                  ≡ (arm64 word_at).does (state (arm64 word_at) start parts t j (gv t))
+            did_at round j low = (steered round t w.step (inl held)).1 j low
+
+            of_thread : (y : ℕ) → MadeAt y → g.slot y < stp (g.thread y) → rank y < m → (u : ℕ) → g.thread y ≡ u
+                → value (suc k) y ≡ value k y
+            of_thread y made_y _ _ zero says = absurd (made_y.1 ((formed.initial_apart y made_y.0.0).1 says))
+            of_thread y made_y y_kept lower (suc u) says =
+                let wy = wrote u y made_y.0 made_y.1 says in
+                let kept_y : g.slot y < stp (suc u) = subst (λ v. g.slot y < stp v) says y_kept in
+                let enough_y : rounds width (rank y) (g.slot y) < k =
+                  let one = rounds_more width (rank y) (g.slot y) in
+                  let two = rounds_more width (rank y) width in
+                  let three = rounds_below width (rank y) m lower in
+                  let four = rounds_more width m (g.slot x) in
+                  let narrow = under_width y made_y in
+                  omega only (one, two, three, four, narrow, enough) in
+                ih y u (rank y) wy made_y.0 made_y.1 says kept_y
+                  (λ z dz. dep_lower u y wy made_y.0 made_y.1 says kept_y z dz) enough_y
+
+            -- What a load of the access reads holds what it held a round before.
+            settled_value : (i a : ℕ) → NeedOf source' t i w.piece → reads_at t i a (gv t) ≡ true
+                → parts.number t i ≤ w.step
+                → value (suc k) (source' (r.load t (parts.number t i) a)) ≡ value k (source' (r.load t (parts.number t i) a))
+            settled_value i a needed rd low =
+                let ran_i : r.ran t (parts.number t i) = is_run.from_the_start t w.step (parts.number t i) w.ran_it low in
+                let it = read t i a ran_i rd in
+                let l = r.load t (parts.number t i) a in
+                let y = source' l in
+                let l_kept : g.slot l < stp (g.thread l) =
+                  subst⁻¹ (λ u. g.slot l < stp u) it.mine (omega only (it.slot, low, w.at_slot, x_kept)) in
+                elim (new_source l it.event l_kept) [
+                  | inl not_made ↦ value_other (suc k) y not_made ∙ sym (value_other k y not_made)
+                  | inr more ↦
+                      let made_y = more.0 in
+                      elim more.3 [
+                        | inl own ↦
+                            let mine_y : g.thread y ≡ suc t = own.0 ∙ it.mine in
+                            let wy = wrote t y made_y.0 made_y.1 mine_y in
+                            let at_y = wy.at_slot in
+                            let before : g.slot y < g.slot l = own.1 in
+                            let less : parts.number t wy.piece < parts.number t i =
+                              omega only (before, at_y, wy.number_of, it.slot) in
+                            let at_place : g.location y ≡ a = more.2 ∙ it.place in
+                            let store_is : r.store t (parts.number t wy.piece) a ≡ y =
+                              subst⁻¹ (λ j. r.store t j a ≡ y) wy.number_of
+                                (subst (λ b. r.store t wy.step b ≡ y) at_place wy.is_store) in
+                            let covers : (code (arm64 word_at) start parts).covers t wy.piece (gv t) a ≡ true =
+                              let at_does : (arm64 word_at).does
+                                  (state (arm64 word_at) start parts t (parts.number t wy.piece) (gv t)) ≡ D t wy.step =
+                                ap (λ j. (arm64 word_at).does (state (arm64 word_at) start parts t j (gv t))) wy.number_of
+                                ∙ does_gave t wy.step wy.ran_it in
+                              subst⁻¹ (λ d. covered (arm64 word_at) start parts t wy.piece d a ≡ true) at_does
+                                (subst (λ b. covered (arm64 word_at) start parts t wy.piece (D t wy.step) b ≡ true)
+                                  at_place wy.touched) in
+                            let finds_it : Finds source' t i wy.piece =
+                              (a, rd, subst⁻¹ (Stores g) store_is made_y.0,
+                                subst⁻¹ (λ z. g.kind z ≡ initial → ⊥) store_is made_y.1,
+                                subst⁻¹ (λ z. g.thread z ≡ suc t) store_is mine_y,
+                                subst⁻¹ (λ z. g.slot z ≡ parts.number t wy.piece) store_is (at_y ∙ sym wy.number_of),
+                                subst⁻¹ (λ z. g.location z ≡ a) store_is at_place,
+                                store_is, less, wy.under_next, covers) in
+                            let y_below : g.slot y < g.slot x =
+                              omega only (before, it.slot, low, w.at_slot) in
+                            let deps_y : (z : ℕ) → Dep t wy.piece z → rank z < m =
+                              λ z (i', a', needed', rd', is_z, made_z, other_z).
+                                bounded z (i', a', passed i wy.piece needed
+                                    (it_reads word_at start parts gv (Keeps source') needed) finds_it needed',
+                                  rd', is_z, made_z, other_z) in
+                            let enough_y : rounds width m (g.slot y) < k =
+                              let one = rounds_more width m (g.slot y) in
+                              let two = rounds_more width m (g.slot x) in
+                              omega only (one, two, y_below, enough) in
+                            ih y t m wy made_y.0 made_y.1 mine_y (subst (λ u. g.slot y < stp u) mine_y more.1) deps_y
+                              enough_y
+                        | inr away ↦
+                            let other_y : g.thread y ≡ suc t → ⊥ = λ same. away.0 (same ∙ sym it.mine) in
+                            let lower : rank y < m = bounded y (i, a, needed, rd, refl, made_y, other_y) in
+                            of_thread y made_y more.1 lower (g.thread y) refl
+                      ]
+                ]
+
+            -- So the accesses that the store goes by are given the same.
+            gave_alike : (i a : ℕ) → NeedOf source' t i w.piece → reads_at t i a (gv t) ≡ true
+                → parts.number t i ≤ w.step → H (suc k) t i a ≡ H k t i a
+            gave_alike i a needed rd low =
+                let y = source' (r.load t (parts.number t i) a) in
+                ap (λ v. cond (does_load (D t (parts.number t i))
+                      && covered (arm64 word_at) start parts t i (D t (parts.number t i)) a) v 0)
+                  (pick_same k y (dec_lt y number) (settled_value i a needed rd low))
+
+            same : (access a : ℕ) → access < parts.first t (suc (parts.number t access))
+                → parts.number t access < parts.number t w.piece
+                → Needs parts t (λ j. word_at (state (arm64 word_at) start parts t j (H (suc k) t)).pc) (Keeps source' t)
+                    access w.piece
+                → does_load (does (op_of (word_at (state (arm64 word_at) start parts t (parts.number t access) (H (suc k) t)).pc))
+                      (state (arm64 word_at) start parts t (parts.number t access) (H (suc k) t)))
+                    && touches parts.limit
+                      (does (op_of (word_at (state (arm64 word_at) start parts t (parts.number t access) (H (suc k) t)).pc))
+                        (state (arm64 word_at) start parts t (parts.number t access) (H (suc k) t)))
+                      (parts.offset t access) (parts.size t access) a ≡ true
+                → H (suc k) t access a ≡ H k t access a
+            same access a one less needs rd =
+                let low : parts.number t access ≤ w.step = omega only (less, w.number_of) in
+                let at_does = did_at (suc k) (parts.number t access) low
+                    ∙ does_gave t (parts.number t access)
+                      (is_run.from_the_start t w.step (parts.number t access) w.ran_it low) in
+                let at_gave = did_at (suc k) (parts.number t access) low in
+                let rd_gave : reads_at t access a (gv t) ≡ true =
+                  subst (λ d. does_load d && covered (arm64 word_at) start parts t access d a ≡ true) at_gave rd in
+                let words : (j : ℕ) → j ≤ w.step
+                    → word_at (state (arm64 word_at) start parts t j (H (suc k) t)).pc ≡ Wd t j =
+                  λ j below. ap word_at ((steered (suc k) t w.step (inl held)).0 j below) in
+                let old : Needs parts t (Wd t) (Keeps source' t) access w.piece =
+                  needs_too parts t (Wd t) (λ j. word_at (state (arm64 word_at) start parts t j (H (suc k) t)).pc)
+                    (Keeps source' t) (Keeps source' t) w.step words (λ _ _ _ _ it. it) (omega only (w.number_of)) needs in
+                gave_alike access a (directly old (one, (a, rd_gave))) rd_gave low
+
+            own_piece : (b piece : ℕ) → parts.first t w.step ≤ piece
+                → piece < parts.first t w.step + (parts.first t (suc w.step) - parts.first t w.step)
+                → does_load (D t w.step) && touches parts.limit (D t w.step) (parts.offset t piece) (parts.size t piece) b
+                  ≡ true
+                → H (suc k) t piece b ≡ H k t piece b
+            own_piece b piece low high touched =
+                let n = w.step in
+                let is_n : parts.number t piece ≡ n = parts.is_in t n piece low (omega only (low, high)) in
+                let one : piece < parts.first t (suc (parts.number t piece)) =
+                  subst⁻¹ (λ j. piece < parts.first t (suc j)) is_n (omega only (low, high)) in
+                let two = both_true (does_load (D t n))
+                    (touches parts.limit (D t n) (parts.offset t piece) (parts.size t piece) b) touched in
+                let is_piece = (updated t piece x w is_n one two.0).0 in
+                let at_does : (arm64 word_at).does (state (arm64 word_at) start parts t (parts.number t piece) (gv t))
+                    ≡ D t n =
+                  ap (λ j. (arm64 word_at).does (state (arm64 word_at) start parts t j (gv t))) is_n
+                  ∙ does_gave t n w.ran_it in
+                let rd : reads_at t piece b (gv t) ≡ true =
+                  subst⁻¹ (λ d. does_load d && covered (arm64 word_at) start parts t piece d b ≡ true) at_does touched in
+                gave_alike piece b (itself is_piece (one, (b, rd))) rd (omega only (is_n))
+
+            given_same : finds (arm64 word_at) start parts t w.step
+                  (state (arm64 word_at) start parts t w.step (H (suc k) t)) (H (suc k) t)
+                ≡ finds (arm64 word_at) start parts t w.step (state (arm64 word_at) start parts t w.step (H k t)) (H k t)
+            given_same =
+                let n = w.step in
+                fun_ext (λ b.
+                  ap (λ d. found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) d
+                        (H (suc k) t) b) (did (suc k) refl)
+                  ∙ alike_found (arm64 word_at) start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n)
+                    (D t n) (H (suc k) t) (H k t) b (λ piece low high touched. own_piece b piece low high touched)
+                  ∙ sym (ap (λ d. found (arm64 word_at) start parts t (parts.first t n)
+                        (parts.first t (suc n) - parts.first t n) d (H k t) b) (did k refl)))
+
+        -- **By enough rounds a kept store holds what one round more leaves it.**
+        pub stable : (k x t m : ℕ) → (w : Wrote t x) → Stores g x → (g.kind x ≡ initial → ⊥) → g.thread x ≡ suc t
+            → g.slot x < stp (suc t) → ((y : ℕ) → Dep t w.piece y → rank y < m)
+            → (width : ℕ) → ((y : ℕ) → MadeAt y → g.slot y < width) → rounds width m (g.slot x) < k
+            → value (suc k) x ≡ value k x
+        stable zero _ _ _ _ _ _ _ _ _ _ _ enough = absurd (omega only enough)
+        stable (suc k) x t m w st_x made mine x_kept bounded width under_width enough =
+            value_is (suc k) x t w st_x made mine
+            ∙ settle_round k x t m w st_x made mine x_kept bounded width under_width enough
+              (λ s u m' ws a b c d e f. stable k s u m' ws a b c d e width under_width f)
+            ∙ sym (value_is k x t w st_x made mine)

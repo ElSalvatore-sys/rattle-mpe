@@ -4,10 +4,12 @@
 //! Linking pieces.
 
 ghost { from Rattle.codegen.specs.Internal.Copies use HoldsBeside, IsBuiltBeside, IsBuiltWith };
-ghost { from Rattle.codegen.specs.Internal.Definitions use WithRuntime, flattened };
+ghost { from Rattle.codegen.specs.Internal.Definitions use AreLast, WithRuntime, flattened };
 ghost { from Rattle.codegen.specs.Internal.Index use Every };
 ghost { from Rattle.codegen.specs.Internal.Objects use IsCodeFor };
-ghost { from Rattle.codegen.specs.Internal.Pieces use AreJoined, IsLinkOf, IsLinked, IsPiece };
+ghost {
+  from Rattle.codegen.specs.Internal.Pieces use
+    AreJoined, IsJoinOf, IsLinkOf, IsLinked, IsPiece, IsStarted };
 ghost { from Rattle.object.types use symbol-Symbol as Symbols };
 ghost { from Rattle.runtime.specs.Object use wanted_by };
 ghost { from RattleInstances.Proofs.Calls.Trees use Foreign };
@@ -66,7 +68,7 @@ where
 #[never_panics]
 pub fn link_with<level l>(
     pieces: Vec<Piece>,
-    mut more: Vec<Definition>,
+    more: Vec<Definition>,
     copies: &[crate::Named<mir::PackedFunction>],
     main: ItemId,
     limits: CompilationConfig,
@@ -78,21 +80,8 @@ where
     logic l
     ensures { IfOk result (IsLinkOf limits config pieces more copies.now main) }
 {
-    let (origins, mut joined) = join_whole(pieces, limits)?;
-    used::check_none(origins.as_slice())?;
-    joined.append(&mut more);
-    let declared = declaration_in(joined.as_slice(), main).ok_or(BuildError::NoMain)?;
-    let started = crate::copies::listed::start(copies, main, &declared, limits, joined);
-    let (entry, definitions, first) = match started {
-        Ok(started) => started,
-        Err(refusal) => return Err(BuildError::refused(declared.name(), refusal)),
-    };
-
-    let mut batches = Vec::new();
-    add_in_batches(definitions, &mut batches);
-
+    let (origins, batches, declared, first) = started(pieces, more, copies, main, limits)?;
     // `more` has no MIR that would show which system calls it makes.
-    let declared = declared.with_symbol(entry);
     let unlinked = Unlinked::of(&batches, &declared, &first);
     let (objects, holders) = with_runtime(batches, declared, &Calls::all(), first, limits, config)?;
     let all = objects.as_slice();
@@ -105,6 +94,68 @@ where
         )),
         Err(error) => Err(BuildError::Link(error)),
     }
+}
+
+/// [`link_with`] up to the code: no runtime is added and nothing is linked, so another system's code can be. What it
+/// gives first has the code's limits, `main` and origins, for the checks against crates. It has no bytes, and no
+/// thread locals to check: those are the runtime's to check.
+#[never_panics]
+pub fn join_with<level l>(
+    pieces: Vec<Piece>,
+    more: Vec<Definition>,
+    copies: &[crate::Named<mir::PackedFunction>],
+    main: ItemId,
+    limits: CompilationConfig,
+) -> Result<(Linked, Unlinked), BuildError>
+where
+    l >= 1,
+    logic l
+    ensures { IfOk result (λ it. IsJoinOf limits pieces more copies.now main it.0 it.1) }
+{
+    let (origins, batches, declared, first) = started(pieces, more, copies, main, limits)?;
+    let unlinked = Unlinked::of(&batches, &declared, &first);
+    let code = Linked::new(
+        limits,
+        main,
+        origins,
+        Vec::new(),
+        Vec::new(),
+        link::Rope::new(),
+        Unlinked::of(&batches, &declared, &first),
+    );
+    Ok((code, unlinked))
+}
+
+/// The pieces' code and `more`, with what the runtime calls and the copies that it first puts behind descriptors.
+#[never_panics]
+fn started<level l>(
+    pieces: Vec<Piece>,
+    mut more: Vec<Definition>,
+    copies: &[crate::Named<mir::PackedFunction>],
+    main: ItemId,
+    limits: CompilationConfig,
+) -> Result<(Vec<Origin>, Vec<Batch>, Declaration, Vec<ItemId>), BuildError>
+where
+    l >= 1,
+    logic l
+    ensures {
+        IfOk result (λ it.
+          IsStarted limits pieces more copies.now main it.0 (flattened it.1) it.2.symbol it.3)
+    }
+{
+    let (origins, mut joined) = join_whole(pieces, limits)?;
+    used::check_none(origins.as_slice())?;
+    joined.append(&mut more);
+    let declared = declaration_in(joined.as_slice(), main).ok_or(BuildError::NoMain)?;
+    let listed = crate::copies::listed::start(copies, main, &declared, limits, joined);
+    let (entry, definitions, first) = match listed {
+        Ok(listed) => listed,
+        Err(refusal) => return Err(BuildError::refused(declared.name(), refusal)),
+    };
+
+    let mut batches = Vec::new();
+    add_in_batches(definitions, &mut batches);
+    Ok((origins, batches, declared.with_symbol(entry), first))
 }
 
 /// Links the pieces and checks them against the crates. Each copy is one of those crates' functions, and
@@ -199,6 +250,10 @@ where
           → (foreign : Foreign) → HoldsBeside config foreign more
           → IsCodeFor foreign limits config crates.now copies.now main it
     }
+    // The other definitions are the last of the code's.
+    ensures holds_more {
+        IfOk result λ it. AreLast more (flattened it.batches)
+    }
 {
     let (_, unlinked) = beside(pieces, crates, copies, more, main, limits, config, false, pool)?;
     Ok(unlinked)
@@ -232,6 +287,9 @@ where
           Every IsPiece pieces
           → (foreign : Foreign) → HoldsBeside config foreign more
           → IsCodeFor foreign limits config crates.now copies.now main it.1
+    }
+    ensures holds_more {
+        IfOk result λ it. AreLast more (flattened it.1.batches)
     }
 {
     let (origins, joined) = join_whole(pieces, limits)?;

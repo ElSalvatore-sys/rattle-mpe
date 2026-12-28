@@ -12,11 +12,11 @@ from Rattle.arm64_order.specs.Graph use
     Before, Graph, IsAllowed, IsFormed, Loads, Ob, Stores, after_acquire, after_fence, after_load_fence, after_swap,
     before_fence, before_load_fence, before_release, depended, in_one, in_the_call, missed, overwritten, release_acquire, same_place, seen, pthread_create_starts,
     swaps, then_ob
-from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, gives, is_its_drawing, its_drawing, its_needs, model_in_turns
+from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, is_its_drawing, its_drawing, its_needs, model_in_turns
 from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
 from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.Needed use NeedsIt, needs_later
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, HasUnfenced, IsRun, Run, gave
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
 from Rattle.arm64_order.specs.Lemmas.Places use holds, takes
@@ -51,7 +51,7 @@ mod _ (g : Graph) (fewer : (load store : ℕ) → Bool) where
     still_ob (after_load_fence a b c) = after_load_fence a b c
     still_ob (depended a b c d) = depended a b c (is_fewer _ _ a b c d)
     still_ob (then_ob a b) = then_ob (still_ob a) (still_ob b)
-    still_ob (pthread_create_starts a b c d) = pthread_create_starts a b c d
+    still_ob (pthread_create_starts a b c) = pthread_create_starts a b c
 
     pub fewer_are_allowed : IsAllowed g → IsAllowed with_these
     fewer_are_allowed allowed = record {
@@ -71,26 +71,35 @@ mod _ (g : Graph) (fewer : (load store : ℕ) → Bool) where
     are_paired = formed.are_paired;
     has_load = formed.has_load;
     stores_once = formed.stores_once;
+    starts_end = formed.starts_end;
     one_access = formed.one_access;
   }
 
 -- ## The words' own
+--
+-- What `ByWords` and `HasWordsDependencies` say takes nothing of the barriers around calls, so they ask `HasUnfenced` alone.
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
-    {spawns : Registers → Option ℕ} (has : HasEvents (arm64 word_at) start parts g r first spawns)
-    (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j)) where
+    {spawns : Registers → Option ℕ} (has : HasUnfenced (arm64 word_at) start parts g r first spawns) where
+  -- `Machine.There`, which names a record that it takes nothing from.
+  abbrev pub WordsThere : (t j : ℕ) → Type 0
+  WordsThere t j = (j < parts.first t (suc (parts.number t j))) × r.ran t (parts.number t j)
+
   abbrev pub its_code : Code
   its_code = code (arm64 word_at) start parts
 
+  -- `Followed.gives`.
   abbrev pub its_gives : (thread : ℕ) → History
-  its_gives = gives word_at start parts g r is_run first has is_known
+  its_gives = gave (arm64 word_at) start parts g r
 
-  -- The load reads the thread's own store.
+  -- The load reads the thread's own store: a byte that access `store` itself has, not merely one that its step stores. Of STP's two
+  -- accesses the one that has the byte, so that what is stored from the other register is no way to it.
   abbrev pub ReadsOwn : (thread store load : ℕ) → Type 0
   ReadsOwn t k l =
       (a : ℕ) × (its_code.reads t l (its_gives t) a ≡ true)
       × (r.store t (parts.number t k) a ≡ g.source (r.load t (parts.number t l) a))
+      × (its_code.covers t k (its_gives t) a ≡ true)
 
   -- One is a load of access `from` and the other a plain store of access `to`, and `Needs` has a way between those.
   pub record ByWords (load store : ℕ) : Type 0 where
@@ -99,7 +108,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     pub to : ℕ
     pub loaded : ℕ
     pub stored : ℕ
-    pub is_there : There (arm64 word_at) start parts g r is_run first has thread to
+    pub is_there : WordsThere thread to
     pub does_store : r.stores_too thread (parts.number thread to) ≡ true
     pub is_plain : its_code.is_atomic thread to (its_gives thread) ≡ false
     pub does_read : its_code.reads thread from (its_gives thread) loaded ≡ true
@@ -107,7 +116,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     pub is_load : r.load thread (parts.number thread from) loaded ≡ load
     pub is_store : r.store thread (parts.number thread to) stored ≡ store
     pub needs : NeedsIt word_at start parts its_gives ReadsOwn thread from to
-    -- Where a call of the system lies between them, its barriers order them, and Arm knows of no dependency.
+    -- Where a call of the system lies between them, its barriers order them. A run may have jumped past those: a branch, an address or a
+    -- size that the load decides, with no call of the system between the load and it, still orders the load before every later store.
+    -- `Crossing.AcrossCalls` asks that.
     pub no_call : (n : ℕ) → parts.number thread from < n → n ≤ parts.number thread to → (arm64 word_at).calls (r.before thread n) ≡ false
 
   -- ## The graph of the run has them
@@ -119,7 +130,12 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   abbrev pub HasWordsDependencies : Type 0
   HasWordsDependencies = (load store : ℕ) → ByWords load store → g.depends load store ≡ true
 
-  mod _ (deps : HasWordsDependencies) (formed : IsFormed g) (allowed : IsAllowed g) (ordered : Ordered g) where
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    {spawns : Registers → Option ℕ} (has : HasEvents (arm64 word_at) start parts g r first spawns)
+    (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j)) where
+  mod _ (deps : HasWordsDependencies word_at start parts g r is_run first has.unfenced) (formed : IsFormed g) (allowed : IsAllowed g)
+      (ordered : Ordered g) where
     pub graph_has_dependencies : HasDependencies word_at start parts g r is_run first has is_known formed allowed ordered
     graph_has_dependencies t i j is_there does_store is_plain needs reads no_call =
         (needs_later needs, reads.1, λ a b does_read does_cover.
@@ -141,7 +157,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           }))
 
   -- This decides nothing about the program: it is only how a `Bool` can say it.
-  mod _ (is_dependency : (load store : ℕ) → Dec (ByWords load store)) where
+  mod _ (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run first has.unfenced load store)) where
     abbrev pub of_words : Graph
     of_words = with_these g (λ load store. holds (is_dependency load store))
 
@@ -169,22 +185,24 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
     pub has_of_words : HasEvents (arm64 word_at) start parts of_words run_of_words first spawns
     has_of_words = record {
-      loads_it = has.loads_it;
-      stores_it = has.stores_it;
-      loads_by = has.loads_by;
-      stores_by = has.stores_by;
-      which_store = has.which_store;
-      leaves_it = has.leaves_it;
-      belongs = has.belongs;
-      starts_with = has.starts_with;
-      loads_belong = has.loads_belong;
-      starts_it = has.starts_it;
-      started_from = has.started_from;
-      one_load = has.one_load;
-      one_store = has.one_store;
-      fences_it = has.fences_it;
-      fenced_by = has.fenced_by;
-      always_stores = has.always_stores;
+      unfenced = record {
+        loads_it = has.loads_it;
+        stores_it = has.stores_it;
+        loads_by = has.loads_by;
+        stores_by = has.stores_by;
+        which_store = has.which_store;
+        leaves_it = has.leaves_it;
+        belongs = has.belongs;
+        starts_with = has.starts_with;
+        loads_belong = has.loads_belong;
+        starts_it = has.starts_it;
+        started_from = has.started_from;
+        one_load = has.one_load;
+        one_store = has.one_store;
+        fences_it = has.fences_it;
+        fenced_by = has.fenced_by;
+        always_stores = has.always_stores;
+      };
       is_fenced_before = has.is_fenced_before;
       is_fenced_after = has.is_fenced_after;
     }
@@ -211,7 +229,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
               no_call = no_call;
             }))
 
-      mod _ (no_races : NoRaces its_code first) (barriers : KeepsBarriers its_code first) where
+      mod _ (no_races : NoRaces (code (arm64 word_at) start parts) first) (barriers : KeepsBarriers (code (arm64 word_at) start parts) first) where
         abbrev pub WordsInTurns : Type 0
         WordsInTurns =
             InTurns (on_arm64
@@ -233,11 +251,11 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
     {spawns : Registers → Option ℕ} (has : HasEvents (arm64 word_at) start parts g r first spawns)
     (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j))
-    (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run first has is_known load store)) where
+    (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run first has.unfenced load store)) where
   pub of_words_has : HasWordsDependencies word_at start parts (of_words word_at start parts g r is_run first has is_known is_dependency)
       (run_of_words word_at start parts g r is_run first has is_known is_dependency)
       (is_run_of_words word_at start parts g r is_run first has is_known is_dependency) first
-      (has_of_words word_at start parts g r is_run first has is_known is_dependency) is_known
+      (has_of_words word_at start parts g r is_run first has is_known is_dependency).unfenced
   of_words_has l s it = takes (is_dependency l s) (record {
     thread = it.thread;
     from = it.from;

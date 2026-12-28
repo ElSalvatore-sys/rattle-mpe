@@ -1,0 +1,251 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of the adapter that a build writes for a declared C function, for three signatures. `adapter_of` in
+-- `Marshalling.antt` is what the other lemmas of such a call are about. Here it is shown to be a list of instructions
+-- and references to symbols, and the list's words are written out. `tests/rattle-mac/routine_words.py` looks for those
+-- words in a built program, so a build that writes another adapter is noticed.
+--
+-- A reference to a symbol is given in the form that a build has, and its last word, which the linker fills in, is 0.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Marshalling use
+    adapter_of, answering_of, keeping, load_arg, passing, place
+from Rattle.arm64_darwin.specs.Declared use Kind, eight, flag, four, number, one, two
+from Rattle.arm64_darwin.specs.Lemmas.Adapting use
+    Save, all_saved, at_rsp, lifts, saves, saving
+from Rattle.assembler.specs.Assembler use Fragment, Is, ◌▹◌
+from Rattle.mac_objects.specs.Declared use Emitted, emitted, onto, plain, symbolic
+from Rattle.assembler.specs.Encoding use relative_words, words_of
+from Rattle.assembler.specs.Instructions use
+    Add, Alu, And, Bits16, Bits32, Bits64, Bits8, Call, Cmp, Double, FromXmm, Imm, Instruction,
+    JumpIf, Less, Load, LoadAddress, Mov, MovAbs, R10, R15, Rax, Rcx, Reg, RelativeOp, Ret, Rsp,
+    FarJumpIf, SignExtend, Store
+from Rattle.object.types use Overflow, Runtime, symbol-Symbol as Symbol
+from RattleIntegers.Integer use pos
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The adapter's parts
+
+abbrev pub entry_list : List Emitted
+entry_list = [ plain (MovAbs Rax (2 ^ 64 - 472)), plain (Alu Add Rax (Reg Rsp)),
+    plain (Alu Cmp Rax (Reg R15)), symbolic (JumpIf Less) (Runtime Overflow),
+    plain (Alu Add Rax (Imm (pos 112))), plain (Mov Rsp (Reg Rax)) ]
+
+abbrev pub save_emitted : Save → Emitted
+save_emitted (saves offset from) = plain (Store Bits64 (at_rsp offset) from)
+save_emitted (lifts from) = plain (FromXmm Double Rax from)
+
+abbrev pub save_list : List Save → List Emitted
+save_list [] = []
+save_list (first ∷ others) = save_emitted first ∷ save_list others
+
+abbrev pub load_list : Kind → (offset : ℕ) → List Emitted
+load_list flag offset =
+    [ plain (Load Rax Bits8 (at_rsp offset)), plain (Alu And Rax (Imm (pos 1))) ]
+load_list (number one false) offset = [ plain (Load Rax Bits8 (at_rsp offset)) ]
+load_list (number one true) offset =
+    [ plain (Load Rax Bits8 (at_rsp offset)), plain (SignExtend Rax Bits8) ]
+load_list (number two false) offset = [ plain (Load Rax Bits16 (at_rsp offset)) ]
+load_list (number two true) offset =
+    [ plain (Load Rax Bits16 (at_rsp offset)), plain (SignExtend Rax Bits16) ]
+load_list (number four false) offset = [ plain (Load Rax Bits32 (at_rsp offset)) ]
+load_list (number four true) offset =
+    [ plain (Load Rax Bits32 (at_rsp offset)), plain (SignExtend Rax Bits32) ]
+load_list (number eight _) offset = [ plain (Load Rax Bits64 (at_rsp offset)) ]
+
+abbrev pub passing_list : (index : ℕ) → List Kind → List Emitted
+passing_list _ [] = []
+passing_list index (kind ∷ others) =
+    load_list kind (place index)
+      ++ (plain (Store Bits64 (at_rsp (8 * index)) Rax) ∷ passing_list (suc index) others)
+
+abbrev pub calling_list : (call_c stub : Symbol) → List Emitted
+calling_list call_c stub = [ symbolic (LoadAddress Rax) stub, plain (Store Bits64 (at_rsp 72) Rax),
+    plain (Mov Rax (Imm (pos 0))), plain (Store Bits64 (at_rsp 80) Rax),
+    plain (Mov R10 (Reg Rsp)), symbolic Call call_c ]
+
+abbrev pub keeping_list : Kind → List Emitted
+keeping_list flag = [ plain (Load Rcx Bits8 (at_rsp 0)), plain (Store Bits8 (at_rsp 224) Rcx) ]
+keeping_list (number one _) =
+    [ plain (Load Rcx Bits8 (at_rsp 0)), plain (Store Bits8 (at_rsp 224) Rcx) ]
+keeping_list (number two _) =
+    [ plain (Load Rcx Bits16 (at_rsp 0)), plain (Store Bits16 (at_rsp 224) Rcx) ]
+keeping_list (number four _) =
+    [ plain (Load Rcx Bits32 (at_rsp 0)), plain (Store Bits32 (at_rsp 224) Rcx) ]
+keeping_list (number eight _) =
+    [ plain (Load Rcx Bits64 (at_rsp 0)), plain (Store Bits64 (at_rsp 224) Rcx) ]
+
+abbrev pub leaving_list : List Emitted
+leaving_list = [ plain (Alu Add Rsp (Imm (pos 360))) ]
+
+-- All but the last instruction, which is `ret`.
+abbrev pub adapter_list : (call_c stub : Symbol) → List Kind → Kind → List Emitted
+adapter_list call_c stub parameters result =
+    entry_list
+      ++ (save_list all_saved
+        ++ (passing_list 0 parameters
+          ++ (calling_list call_c stub
+            ++ (keeping_list result ++ (load_list result 224 ++ leaving_list)))))
+
+-- ## It is `adapter_of`
+
+onto_both : (xs ys : List Emitted) (rest : Fragment)
+    → onto (xs ++ ys) rest ≡ onto xs (onto ys rest)
+onto_both [] _ _ = refl
+onto_both (first ∷ others) ys rest = ap (λ (after : Fragment). emitted first ▹ after) (onto_both others ys rest)
+
+saving_is : (list : List Save) (rest : Fragment) → onto (save_list list) rest ≡ saving list rest
+saving_is [] _ = refl
+saving_is (saves offset from ∷ others) rest =
+    ap (λ (after : Fragment). Is (Store Bits64 (at_rsp offset) from) ▹ after) (saving_is others rest)
+saving_is (lifts from ∷ others) rest =
+    ap (λ (after : Fragment). Is (FromXmm Double Rax from) ▹ after) (saving_is others rest)
+
+load_is : (kind : Kind) (offset : ℕ) (rest : Fragment)
+    → onto (load_list kind offset) rest ≡ load_arg kind offset rest
+load_is flag _ _ = refl
+load_is (number one false) _ _ = refl
+load_is (number one true) _ _ = refl
+load_is (number two false) _ _ = refl
+load_is (number two true) _ _ = refl
+load_is (number four false) _ _ = refl
+load_is (number four true) _ _ = refl
+load_is (number eight _) _ _ = refl
+
+passing_is : (index : ℕ) (parameters : List Kind) (rest : Fragment)
+    → onto (passing_list index parameters) rest ≡ passing index parameters rest
+passing_is _ [] _ = refl
+passing_is index (kind ∷ others) rest =
+    let store = Is (Store Bits64 (at_rsp (8 * index)) Rax) in
+    onto_both (load_list kind (place index))
+      (plain (Store Bits64 (at_rsp (8 * index)) Rax) ∷ passing_list (suc index) others) rest
+    ∙ load_is kind (place index) (store ▹ onto (passing_list (suc index) others) rest)
+    ∙ ap (λ (after : Fragment). load_arg kind (place index) (store ▹ after))
+        (passing_is (suc index) others rest)
+
+keeping_is : (result : Kind) (rest : Fragment) → onto (keeping_list result) rest ≡ keeping result rest
+keeping_is flag _ = refl
+keeping_is (number one _) _ = refl
+keeping_is (number two _) _ = refl
+keeping_is (number four _) _ = refl
+keeping_is (number eight _) _ = refl
+
+answering_is : (result : Kind)
+    → onto (keeping_list result ++ (load_list result 224 ++ leaving_list)) (Is Ret)
+      ≡ answering_of result
+answering_is result =
+    let last = onto leaving_list (Is Ret) in
+    onto_both (keeping_list result) (load_list result 224 ++ leaving_list) (Is Ret)
+    ∙ ap (onto (keeping_list result)) (onto_both (load_list result 224) leaving_list (Is Ret))
+    ∙ keeping_is result (onto (load_list result 224) last)
+    ∙ ap (keeping result) (load_is result 224 last)
+
+pub adapter_is_listed : (call_c stub : Symbol) (parameters : List Kind) (result : Kind)
+    → onto (adapter_list call_c stub parameters result) (Is Ret)
+      ≡ adapter_of call_c stub parameters result
+adapter_is_listed call_c stub parameters result =
+    let answer = keeping_list result ++ (load_list result 224 ++ leaving_list) in
+    let called = calling_list call_c stub ++ answer in
+    let passed = passing_list 0 parameters ++ called in
+    let saved = save_list all_saved ++ passed in
+    let after_call = onto (calling_list call_c stub) (answering_of result) in
+    onto_both entry_list saved (Is Ret)
+    ∙ ap (onto entry_list)
+        (onto_both (save_list all_saved) passed (Is Ret)
+          ∙ saving_is all_saved (onto passed (Is Ret))
+          ∙ ap (saving all_saved)
+              (onto_both (passing_list 0 parameters) called (Is Ret)
+                ∙ passing_is 0 parameters (onto called (Is Ret))
+                ∙ ap (passing 0 parameters)
+                    (onto_both (calling_list call_c stub) answer (Is Ret)
+                      ∙ ap (onto (calling_list call_c stub)) (answering_is result))))
+
+-- ## Its words
+
+abbrev pub symbol_words : RelativeOp → List ℕ
+symbol_words (JumpIf c) = relative_words (FarJumpIf c)
+symbol_words op = relative_words op
+
+abbrev pub emitted_words : Emitted → List ℕ
+emitted_words (plain i) = words_of i
+emitted_words (symbolic op _) = symbol_words op ++ [ 0 ]
+
+abbrev pub words_in : List Emitted → List ℕ
+words_in [] = words_of Ret
+words_in (first ∷ others) = emitted_words first ++ words_in others
+
+-- `getpid`: no arguments, and an `i32`.
+abbrev pub getpid_words : List ℕ
+getpid_words = [
+    0x92803AE0, 0xAA0403F1, 0xAB110000, 0xD500401F, 0xAA0F03F1, 0xEB11001F,
+    0x540000CA, 0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, 0,
+    0xD2800E11, 0xAB110000, 0xD500401F, 0xAA0003E4, 0xF80F0087, 0xF80F8086,
+    0x91040090, 0xF8000202, 0x91042090, 0xF8000201, 0x91044090, 0xF8000208,
+    0x91046090, 0xF8000209, 0x9E660000, 0x91048090, 0xF8000200, 0x9E660020,
+    0x9104A090, 0xF8000200, 0x9E660040, 0x9104C090, 0xF8000200, 0x9E660060,
+    0x9104E090, 0xF8000200, 0x9E660080, 0x91050090, 0xF8000200, 0x9E6600A0,
+    0x91052090, 0xF8000200, 0x9E6600C0, 0x91054090, 0xF8000200, 0x9E6600E0,
+    0x91056090, 0xF8000200, 0x91058090, 0xF800020B, 0x100000B0, 0x98000071,
+    0x8B110200, 0x14000002, 0, 0xF8048080, 0xD2800000, 0xF8050080,
+    0xAA0403EA, 0x10000070, 0xF81F8C90, 0, 0xB8400081, 0xB80E0081,
+    0xB84E0080, 0x93407C00, 0xD2802D11, 0xAB110084, 0xD500401F, 0xF8408490,
+    0xD65F0200 ]
+
+pub getpid_is_written : (call_c stub : Symbol)
+    → words_in (adapter_list call_c stub [] (number four true)) ≡ getpid_words
+getpid_is_written _ _ = refl
+
+-- `narrow`: an `i8` and a `u16`, and a `bool`.
+abbrev pub narrow_words : List ℕ
+narrow_words = [
+    0x92803AE0, 0xAA0403F1, 0xAB110000, 0xD500401F, 0xAA0F03F1, 0xEB11001F,
+    0x540000CA, 0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, 0,
+    0xD2800E11, 0xAB110000, 0xD500401F, 0xAA0003E4, 0xF80F0087, 0xF80F8086,
+    0x91040090, 0xF8000202, 0x91042090, 0xF8000201, 0x91044090, 0xF8000208,
+    0x91046090, 0xF8000209, 0x9E660000, 0x91048090, 0xF8000200, 0x9E660020,
+    0x9104A090, 0xF8000200, 0x9E660040, 0x9104C090, 0xF8000200, 0x9E660060,
+    0x9104E090, 0xF8000200, 0x9E660080, 0x91050090, 0xF8000200, 0x9E6600A0,
+    0x91052090, 0xF8000200, 0x9E6600C0, 0x91054090, 0xF8000200, 0x9E6600E0,
+    0x91056090, 0xF8000200, 0x91058090, 0xF800020B, 0x384F0080, 0x93401C00,
+    0xF8000080, 0x784F8080, 0xF8008080, 0x100000B0, 0x98000071, 0x8B110200,
+    0x14000002, 0, 0xF8048080, 0xD2800000, 0xF8050080, 0xAA0403EA,
+    0x10000070, 0xF81F8C90, 0, 0x38400081, 0x380E0081, 0x384E0080,
+    0xD2800031, 0xEA110000, 0xD2802D11, 0xAB110084, 0xD500401F, 0xF8408490,
+    0xD65F0200 ]
+
+pub narrow_is_written : (call_c stub : Symbol)
+    → words_in (adapter_list call_c stub [ number one true, number two false ] flag) ≡ narrow_words
+narrow_is_written _ _ = refl
+
+-- `eight`: seven of the kinds, two of them on the caller's stack, and a `u64`.
+abbrev pub eight_words : List ℕ
+eight_words = [
+    0x92803AE0, 0xAA0403F1, 0xAB110000, 0xD500401F, 0xAA0F03F1, 0xEB11001F,
+    0x540000CA, 0x100000B0, 0x98000071, 0x8B110210, 0xD61F0200, 0,
+    0xD2800E11, 0xAB110000, 0xD500401F, 0xAA0003E4, 0xF80F0087, 0xF80F8086,
+    0x91040090, 0xF8000202, 0x91042090, 0xF8000201, 0x91044090, 0xF8000208,
+    0x91046090, 0xF8000209, 0x9E660000, 0x91048090, 0xF8000200, 0x9E660020,
+    0x9104A090, 0xF8000200, 0x9E660040, 0x9104C090, 0xF8000200, 0x9E660060,
+    0x9104E090, 0xF8000200, 0x9E660080, 0x91050090, 0xF8000200, 0x9E6600A0,
+    0x91052090, 0xF8000200, 0x9E6600C0, 0x91054090, 0xF8000200, 0x9E6600E0,
+    0x91056090, 0xF8000200, 0x91058090, 0xF800020B, 0x384F0080, 0x93401C00,
+    0xF8000080, 0x384F8080, 0xF8008080, 0x91040090, 0x78400200, 0x93403C00,
+    0xF8010080, 0x91042090, 0x78400200, 0xF8018080, 0x91044090, 0xB8400200,
+    0x93407C00, 0xF8020080, 0x91046090, 0xB8400200, 0xF8028080, 0x9105C090,
+    0x38400200, 0xD2800031, 0xEA110000, 0xF8030080, 0x9105E090, 0xF8400200,
+    0xF8038080, 0x100000B0, 0x98000071, 0x8B110200, 0x14000002, 0,
+    0xF8048080, 0xD2800000, 0xF8050080, 0xAA0403EA, 0x10000070, 0xF81F8C90,
+    0, 0xF8400081, 0xF80E0081, 0xF84E0080, 0xD2802D11, 0xAB110084,
+    0xD500401F, 0xF8408490, 0xD65F0200 ]
+
+-- getpid 73 3
+-- narrow 79 3
+-- eight 99 3
+
+pub eight_is_written : (call_c stub : Symbol)
+    → words_in (adapter_list call_c stub [ number one true, number one false, number two true, number two false, number four true,
+      number four false, flag, number eight true ] (number eight false)) ≡ eight_words
+eight_is_written _ _ = refl
+

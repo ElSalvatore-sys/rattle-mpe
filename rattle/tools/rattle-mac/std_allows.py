@@ -32,6 +32,7 @@ import lay_std
 from std_items import blocks, normal, stripped
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+LAYERS = ("sys.rt", os.path.join("sys", "linux.rt"))  # the Mac's layer as it is laid, and Linux's
 ENTRY = re.compile(r'\("([^"]+)",\s*(?:calls_named \[([^\]]*)\]|[A-Za-z_]+)')
 
 # What a call of Linux's is on macOS. A name that isn't here is the same on both.
@@ -56,21 +57,29 @@ def allowances(path):
 
 
 class Function:
-    def __init__(self, key, file, owner, name, body):
+    def __init__(self, key, file, owner, type_name, name, body):
         self.key, self.file, self.owner, self.name, self.body = key, file, owner, name, body
-        self.type = owner.split("-for-")[-1] if owner else None
+        self.type = type_name
 
 
 def impl_name(words):
-    """An `impl` as the keys of allowances name it: `impl-Type`, or `impl-Trait-for-Type`."""
+    """An `impl` as the keys of allowances name it, `Type` or `Trait-for-Type`, each with its arguments, as
+    `Read-for-Arc-File`; and the type's own name, here `Arc`."""
     rest = re.sub(r"^(unsafe )?impl\s*(<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?", "", words).split(" where ")[0]
-    return "-for-".join((re.findall(r"\w+", re.sub(r"<.*?>+", "", part)) or ["?"])[-1] for part in rest.split(" for "))
+    # `normal` leaves no space before a `&` or `[`. `for<` is a bound's and not the impl's.
+    parts = re.split(r"\bfor\b(?!<)", rest.replace("'_", ""))
+    if len(parts) > 1:
+        parts[0] = re.sub(r"^\s*(?:\w+::)+", "", parts[0])
+    name = "-for-".join("-".join(re.findall(r"\w+", part)) or "?" for part in parts)
+    return name, (re.findall(r"\w+", re.sub(r"<.*?>+", "", parts[-1])) or ["?"])[-1]
 
 
 def functions(src):
     found = []
 
-    def walk(text, path, file, owner):
+    impls = collections.Counter()
+
+    def walk(text, path, file, owner, type_name=None):
         for header, body in blocks(text):
             words = normal(re.sub(r"#!?\[(?:[^\[\]]|\[[^\]]*\])*\]", " ", header))
             if body is None:
@@ -79,16 +88,19 @@ def functions(src):
             fn = re.search(r"\bfn (\w+)", words)
             trait = re.match(r"(?:pub(?:\([a-z]+\))? )?(?:unsafe )?trait (\w+)", words)
             if mod:
-                walk(body, path + [mod[1]], file, owner)
+                walk(body, path + [mod[1]], file, owner, type_name)
             elif re.match(r"(unsafe )?impl\b", words):
-                walk(body, path, file, impl_name(words))
+                name, of = impl_name(words)
+                impls[tuple(path), name] += 1
+                nth = impls[tuple(path), name]  # the module's second impl of one name is `NAME-2`
+                walk(body, path, file, name if nth == 1 else f"{name}-{nth}", of)
             elif trait:
-                walk(body, path, file, trait[1])
+                walk(body, path, file, trait[1], trait[1])
             elif fn:
                 key = "::".join(path + ([f"impl-{owner}"] if owner else []) + [fn[1]])
-                found.append(Function(key, file, owner, fn[1], body))
+                found.append(Function(key, file, owner, type_name, fn[1], body))
             elif re.match(r"(macro_rules!|extern)", words):
-                walk(body, path, file, owner)
+                walk(body, path, file, owner, type_name)
 
     for at, _, names in os.walk(src):
         for name in sorted(names):
@@ -117,8 +129,10 @@ def graph(found, src):
             system = f.file.startswith((os.path.join("os", "macos"), os.path.join("os", "linux"), "sys"))
             if path and path[-1] in ("macos", "linux", "sys", "raw", "intrinsics") and not system:
                 direct.add(name)
+                if path[-1] == "sys":  # the layer's own function may make calls under another name
+                    calls.update(g.key for g in by_name.get(name, ()) if g.file in LAYERS)
                 continue
-            if system and (path[-1:] == ["raw"] or f.name == name):
+            if system and (path[-1:] in (["raw"], ["macos"]) or f.name == name):
                 direct.add(name)
                 continue
             for g in by_name.get(name, ()):
