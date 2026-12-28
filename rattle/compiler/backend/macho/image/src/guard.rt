@@ -5,7 +5,8 @@
 //! data and padding alike, so it can only say too often that something is wrong.
 //!
 //! A protected place is a word of one of the four stubs (`mmap`, `munmap`, the mapping call and
-//! `pthread_create`, in this order), or a `BL` to one of them with `DMB ISH` before it.
+//! `pthread_create`, in this order), or a `BL` to one of them with `DMB ISH` before it, or the `DMB ISH` before a
+//! `BL` to `pthread_create`'s. The word before that `DMB ISH` is the `ADR` that leaves `begin` in X2.
 
 ghost { from Rattle.macho_image.specs.Guarded use IsGuarded };
 ghost { from RattleLemmas.Results use IsOk };
@@ -13,6 +14,8 @@ ghost { use std.Bool as boolean };
 ghost { use Rattle.macho_image.specs.Guarded as spec };
 
 const DMB: u32 = 0xD503_3BBF;
+/// `ADR X2, .+84`: the spawn routine's address of `begin`.
+const ADR_BEGIN: u32 = 0x1000_02A2;
 /// The words of a stub, in bytes.
 pub const STUB_BYTES: u64 = 36;
 
@@ -137,10 +140,24 @@ fn is_barred(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     is_bl(w) && word(text, at - 4) == DMB && is_stub_start(stubs, at.wrapping_add(distance(w, WIDE)))
 }
 
+/// Whether the word at `at` is a barred `BL` to `pthread_create`'s stub.
+fn is_create_call(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+    ensures { result ≡ spec.is_create_call text.now stubs.now at }
+{
+    is_barred(text, stubs, at) && at.wrapping_add(distance(word(text, at), WIDE)) == stubs[3]
+}
+
+/// Whether the word at `at` is the `DMB ISH` before a `BL` to `pthread_create`'s stub.
+fn is_before_create(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+    ensures { result ≡ spec.is_before_create text.now stubs.now at }
+{
+    is_create_call(text, stubs, at.wrapping_add(4))
+}
+
 fn is_protected(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     ensures { result ≡ spec.is_protected text.now stubs.now at }
 {
-    in_stubs(stubs, at) || is_barred(text, stubs, at)
+    in_stubs(stubs, at) || is_barred(text, stubs, at) || is_before_create(text, stubs, at)
 }
 
 /// A direct branch enters a protected place only as a barred `BL` to a stub's start, and as the stub's
@@ -171,6 +188,14 @@ fn after_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
     // The first three map or unmap memory; `pthread_create` orders less.
     let memory = stubs[0] == to || stubs[1] == to || stubs[2] == to;
     !memory || word(text, at.wrapping_add(4)) == DMB
+}
+
+/// The word before the `DMB ISH` of a call of `pthread_create` is the `ADR` of `begin`. `begin` is 21 words further on
+/// in the same routine, so the word says where the new thread starts.
+fn create_ok(text: &[u8], stubs: &[u64; 4], at: u64) -> bool
+    ensures { result ≡ spec.create_ok text.now stubs.now at }
+{
+    !is_before_create(text, stubs, at) || (at >= 4 && word(text, at - 4) == ADR_BEGIN)
 }
 
 /// Nothing returns into a protected place, and no entry of a table of branches is one.
@@ -267,13 +292,22 @@ pub fn check(text: &[u8], stubs: &[u64; 4]) -> Result<(), Refused>
     }
     let len = text.len() as u64;
     let mut at = 0;
+    // The one call of `pthread_create` seen so far: the runtime has one, and two are refused.
+    let mut create = None;
     while len >= 4 && at <= len - 4 {
         if !(branch_ok(text, stubs, at)
             && after_ok(text, stubs, at)
             && next_ok(text, stubs, at)
-            && far_ok(text, stubs, at))
+            && far_ok(text, stubs, at)
+            && create_ok(text, stubs, at))
         {
             return Err(Refused::At(at));
+        }
+        if is_create_call(text, stubs, at) {
+            if create.is_some() {
+                return Err(Refused::At(at));
+            }
+            create = Some(at);
         }
         at += 4;
     }

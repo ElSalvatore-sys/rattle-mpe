@@ -1001,6 +1001,12 @@ END_REFUSED = [
     ("an image accepted with a call that maps memory and has no barrier after it", "after_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
          "!memory || word(text, at.wrapping_add(4)) == word(text, at.wrapping_add(4))")]),
+    ("an image accepted with a way to the DMB before the call of pthread_create", "is_protected", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| is_barred(text, stubs, at) || is_before_create(text, stubs, at)\n", "|| is_barred(text, stubs, at)\n")]),
+    ("an image accepted with another word than the ADR before the DMB of pthread_create's call", "create_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN)", "word(text, at - 4) == word(text, at - 4))")]),
+    ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if create.is_some() {", "if create.is_some() && false {")]),
     ("an image accepted with a definition that starts at a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if !guard::start_ok(text, stubs, at) {", "if !guard::start_ok(text, stubs, at) && false {")]),
     ("an image accepted with a reference that isn't a branch to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
