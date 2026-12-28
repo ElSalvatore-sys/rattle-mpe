@@ -1,0 +1,917 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The adapter of a C function of up to eight integers and bools, as `adapters::pushed::call` writes it. It is run
+-- here from its first save, once its frame is made, to its return: C has in X0 to X7 the caller's words, each extended
+-- as its `Kind` says, and the caller has what C gives, extended alike. What MIR says of such a call isn't here.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.arm64_darwin.specs.Declared use Kind, bytes_of, eight, extended, flag, four, number, one, two
+from Rattle.arm64_darwin.specs.Lemmas.Adapting use
+    InFrame, IsAnswered, IsFree, Save, all_saved, are_inside_frame, at_rsp, calling_into,
+    frame_place, frame_size, in_frame, lifts, run_into, same_frame, saving, saves, stays_in_frame, with_rax
+from Rattle.arm64_darwin.specs.Lemmas.CallingCore use CallsC
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.assembler.specs.Assembler use Fragment, Is, Meets, Placement, RefersToSymbol, ◌▹◌
+from Rattle.assembler.specs.Instructions use
+    Add, Alu, And, Bits16, Bits32, Bits64, Bits8, Cmp, FromXmm, Imm, JumpIf, Less, Load, Mov, MovAbs,
+    R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg, Ret, Rsi, Rsp,
+    SignExtend, Store, Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use From, Goal, Runner, World, may_read, rights_of, run
+from Rattle.assembler.specs.Follows use AllPass
+from Rattle.assembler.specs.Loaded use sign_extend
+from Rattle.assembler.specs.Machine use Core, load, set_register, stored, wrap
+from Rattle.object.types use Overflow, Runtime, symbol-Symbol as Symbol
+from RattleFunction.Agreement use IsWellFormed
+from RattleFunction.Operations use is_writable
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use range
+from native.Bool use leb, ltb
+use native.Bits
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Its instructions
+
+abbrev pub load_arg : Kind → (offset : ℕ) → Fragment → Fragment
+load_arg flag offset rest =
+    Is (Load Rax Bits8 (at_rsp offset)) ▹ Is (Alu And Rax (Imm (pos 1))) ▹ rest
+load_arg (number one false) offset rest = Is (Load Rax Bits8 (at_rsp offset)) ▹ rest
+load_arg (number one true) offset rest =
+    Is (Load Rax Bits8 (at_rsp offset)) ▹ Is (SignExtend Rax Bits8) ▹ rest
+load_arg (number two false) offset rest = Is (Load Rax Bits16 (at_rsp offset)) ▹ rest
+load_arg (number two true) offset rest =
+    Is (Load Rax Bits16 (at_rsp offset)) ▹ Is (SignExtend Rax Bits16) ▹ rest
+load_arg (number four false) offset rest = Is (Load Rax Bits32 (at_rsp offset)) ▹ rest
+load_arg (number four true) offset rest =
+    Is (Load Rax Bits32 (at_rsp offset)) ▹ Is (SignExtend Rax Bits32) ▹ rest
+load_arg (number eight _) offset rest = Is (Load Rax Bits64 (at_rsp offset)) ▹ rest
+
+-- Where argument `index` is, from the frame's start: among the saved registers, or on the caller's stack.
+abbrev pub place : (index : ℕ) → ℕ
+place index = cond (ltb index 6) (240 + 8 * index) (368 + 8 * (index - 6))
+
+abbrev pub passing : (index : ℕ) → List Kind → Fragment → Fragment
+passing _ [] rest = rest
+passing index (kind ∷ others) rest =
+    load_arg kind (place index)
+      (Is (Store Bits64 (at_rsp (8 * index)) Rax) ▹ passing (suc index) others rest)
+
+-- The store of C's answer, of the result's own width.
+abbrev pub keeping : Kind → Fragment → Fragment
+keeping flag rest = Is (Load Rcx Bits8 (at_rsp 0)) ▹ Is (Store Bits8 (at_rsp 224) Rcx) ▹ rest
+keeping (number one _) rest = Is (Load Rcx Bits8 (at_rsp 0)) ▹ Is (Store Bits8 (at_rsp 224) Rcx) ▹ rest
+keeping (number two _) rest =
+    Is (Load Rcx Bits16 (at_rsp 0)) ▹ Is (Store Bits16 (at_rsp 224) Rcx) ▹ rest
+keeping (number four _) rest =
+    Is (Load Rcx Bits32 (at_rsp 0)) ▹ Is (Store Bits32 (at_rsp 224) Rcx) ▹ rest
+keeping (number eight _) rest =
+    Is (Load Rcx Bits64 (at_rsp 0)) ▹ Is (Store Bits64 (at_rsp 224) Rcx) ▹ rest
+
+abbrev pub answering_of : Kind → Fragment
+answering_of result =
+    keeping result (load_arg result 224 (Is (Alu Add Rsp (Imm (pos 360))) ▹ Is Ret))
+
+abbrev pub from_saves : (call_c stub : Symbol) → List Kind → Kind → Fragment
+from_saves call_c stub parameters result =
+    saving all_saved (passing 0 parameters (calling_into call_c stub (answering_of result)))
+
+-- The whole adapter: the stack check and the frame, and then the above.
+abbrev pub adapter_of : (call_c stub : Symbol) → List Kind → Kind → Fragment
+adapter_of call_c stub parameters result =
+    Is (MovAbs Rax (2 ^ 64 - 472))
+    ▹ Is (Alu Add Rax (Reg Rsp))
+    ▹ Is (Alu Cmp Rax (Reg R15))
+    ▹ RefersToSymbol (JumpIf Less) (Runtime Overflow)
+    ▹ Is (Alu Add Rax (Imm (pos 112)))
+    ▹ Is (Mov Rsp (Reg Rax))
+    ▹ from_saves call_c stub parameters result
+
+-- The saves of the floats, `rax` and `r11`, which follow the six of words.
+abbrev pub high_saved : List Save
+high_saved = [ lifts Xmm0, saves 288 Rax, lifts Xmm1, saves 296 Rax, lifts Xmm2, saves 304 Rax,
+    lifts Xmm3, saves 312 Rax, lifts Xmm4, saves 320 Rax, lifts Xmm5, saves 328 Rax, lifts Xmm6,
+    saves 336 Rax, lifts Xmm7, saves 344 Rax, saves 352 R11 ]
+
+abbrev pub is_high : Save → Bool
+is_high (saves offset _) = leb 288 offset && leb (offset + 8) frame_size
+is_high (lifts _) = true
+
+abbrev pub are_high : List Save → Bool
+are_high [] = true
+are_high (first ∷ others) = is_high first && are_high others
+
+
+-- ## The low bytes of a word
+
+load_one : (a : ℕ) (m : ℕ → ℕ) → load 1 a m ≡ load 8 a m % 2 ^ 8
+unfolding load
+load_one a m = omega
+
+load_two : (a : ℕ) (m : ℕ → ℕ) → load 2 a m ≡ load 8 a m % 2 ^ 16
+unfolding load
+load_two a m = omega
+
+load_four : (a : ℕ) (m : ℕ → ℕ) → load 4 a m ≡ load 8 a m % 2 ^ 32
+unfolding load
+load_four a m = omega
+
+low_bytes : (kind : Kind) (address : ℕ) (bytes : ℕ → ℕ)
+    → load (bytes_of kind) address bytes ≡ load 8 address bytes % 2 ^ (8 * bytes_of kind)
+low_bytes flag address bytes = load_one address bytes
+low_bytes (number one _) address bytes = load_one address bytes
+low_bytes (number two _) address bytes = load_two address bytes
+low_bytes (number four _) address bytes = load_four address bytes
+low_bytes (number eight _) address bytes =
+    sym (omega only (load-lt 8 address bytes))
+
+sign_one : (w : ℕ) → sign_extend 8 (w % 2 ^ 8) ≡ sign_extend 8 w
+unfolding sign_extend
+sign_one w = 
+    let same : w % 2 ^ 8 % 2 ^ 8 ≡ w % 2 ^ 8 = omega in
+    ap (λ (low : ℕ). cond (ltb low (2 ^ 7)) low (low + (2 ^ 64 - 2 ^ 8))) same
+
+sign_two : (w : ℕ) → sign_extend 16 (w % 2 ^ 16) ≡ sign_extend 16 w
+unfolding sign_extend
+sign_two w = 
+    let same : w % 2 ^ 16 % 2 ^ 16 ≡ w % 2 ^ 16 = omega in
+    ap (λ (low : ℕ). cond (ltb low (2 ^ 15)) low (low + (2 ^ 64 - 2 ^ 16))) same
+
+sign_four : (w : ℕ) → sign_extend 32 (w % 2 ^ 32) ≡ sign_extend 32 w
+unfolding sign_extend
+sign_four w = 
+    let same : w % 2 ^ 32 % 2 ^ 32 ≡ w % 2 ^ 32 = omega in
+    ap (λ (low : ℕ). cond (ltb low (2 ^ 31)) low (low + (2 ^ 64 - 2 ^ 32))) same
+
+-- Only the bytes of its own width count.
+pub extended_low : (kind : Kind) (word : ℕ)
+    → extended kind (word % 2 ^ (8 * bytes_of kind)) ≡ extended kind word
+extended_low flag word = omega
+extended_low (number one false) word = omega
+extended_low (number two false) word = omega
+extended_low (number four false) word = omega
+extended_low (number eight _) word = omega
+extended_low (number one true) word = sign_one word
+extended_low (number two true) word = sign_two word
+extended_low (number four true) word = sign_four word
+
+twice_low : (k : Kind) (w : ℕ) → w % 2 ^ 64 % 2 ^ (8 * bytes_of k) ≡ w % 2 ^ (8 * bytes_of k)
+twice_low flag _ = omega
+twice_low (number one _) _ = omega
+twice_low (number two _) _ = omega
+twice_low (number four _) _ = omega
+twice_low (number eight _) _ = omega
+
+extended_wrap : (kind : Kind) (word : ℕ) → extended kind (word % 2 ^ 64) ≡ extended kind word
+extended_wrap kind word =
+    sym (extended_low kind (word % 2 ^ 64))
+    ∙ ap (extended kind) (twice_low kind word)
+    ∙ extended_low kind word
+
+lowest_bit : (word : ℕ) → bit_and word 1 ≡ word % 2
+lowest_bit word = Bits.bit_and-two-pow-sub-one 1 word
+
+place_low : (index : ℕ) → index < 6 → place index ≡ 240 + 8 * index
+place_low index small = grind_qf only small
+
+place_high : (index : ℕ) → 6 ≤ index → place index ≡ 368 + 8 * (index - 6)
+place_high index large = grind_qf only large
+
+is_either : (index : ℕ) → (index < 6) ⊎ (6 ≤ index)
+is_either _ = omega
+
+-- The caller's word `index`: in a register, or above the return address.
+abbrev pub callers_word : Core → (index : ℕ) → ℕ
+callers_word first index =
+    cond (ltb index 6) (first.register (get_or [ Rdi, Rsi, Rdx, Rcx, R8 ] index R9))
+      (load 8 (first.register Rsp + 8 + 8 * (index - 6)) first.bytes)
+
+past_registers : (j : ℕ) → 6 ≤ j → (first : Core)
+    → callers_word first j ≡ load 8 (first.register Rsp + 8 + 8 * (j - 6)) first.bytes
+past_registers j far first = grind_qf only far
+
+-- What is in the slot of word `j`, once the registers are saved.
+word_saved : (first : Core) (bytes : ℕ → ℕ) (j : ℕ) → j < 8
+    → load 8 (first.register Rsp - frame_size + 240) bytes ≡ callers_word first 0 % 2 ^ 64
+    → load 8 (first.register Rsp - frame_size + 248) bytes ≡ callers_word first 1 % 2 ^ 64
+    → load 8 (first.register Rsp - frame_size + 256) bytes ≡ callers_word first 2 % 2 ^ 64
+    → load 8 (first.register Rsp - frame_size + 264) bytes ≡ callers_word first 3 % 2 ^ 64
+    → load 8 (first.register Rsp - frame_size + 272) bytes ≡ callers_word first 4 % 2 ^ 64
+    → load 8 (first.register Rsp - frame_size + 280) bytes ≡ callers_word first 5 % 2 ^ 64
+    → (6 ≤ j → load 8 (first.register Rsp - frame_size + place j) bytes
+        ≡ load 8 (first.register Rsp + 8 + 8 * (j - 6)) first.bytes)
+    → load 8 (first.register Rsp - frame_size + place j) bytes ≡ callers_word first j % 2 ^ 64
+word_saved _ _ zero _ at0 _ _ _ _ _ _ = at0
+word_saved _ _ (suc zero) _ _ at1 _ _ _ _ _ = at1
+word_saved _ _ (suc (suc zero)) _ _ _ at2 _ _ _ _ = at2
+word_saved _ _ (suc (suc (suc zero))) _ _ _ _ at3 _ _ _ = at3
+word_saved _ _ (suc (suc (suc (suc zero)))) _ _ _ _ _ at4 _ _ = at4
+word_saved _ _ (suc (suc (suc (suc (suc zero))))) _ _ _ _ _ _ at5 _ = at5
+word_saved first bytes (suc (suc (suc (suc (suc (suc k)))))) _ _ _ _ _ _ _ far =
+    let j = suc (suc (suc (suc (suc (suc k))))) in
+    far (omega only tt)
+    ∙ sym (omega only (load-lt 8 (first.register Rsp + 8 + 8 * (j - 6)) first.bytes))
+    ∙ ap (◌% 2 ^ 64) (sym (past_registers j (omega only tt) first))
+
+bytes_few : (kind : Kind) → bytes_of kind ≤ 8
+bytes_few flag = omega
+bytes_few (number one _) = omega
+bytes_few (number two _) = omega
+bytes_few (number four _) = omega
+bytes_few (number eight _) = omega
+
+small_stays : (kind : Kind) (address : ℕ) (bytes : ℕ → ℕ)
+    → load (bytes_of kind) address bytes % 256 ^ bytes_of kind
+      ≡ load (bytes_of kind) address bytes
+small_stays kind address bytes =
+    ap (◌% 256 ^ bytes_of kind) (low_bytes kind address bytes)
+    ∙ twice kind (load 8 address bytes)
+    ∙ sym (low_bytes kind address bytes)
+  where
+    twice : (k : Kind) (n : ℕ) → n % 2 ^ (8 * bytes_of k) % 256 ^ bytes_of k ≡ n % 2 ^ (8 * bytes_of k)
+    twice flag _ = omega
+    twice (number one _) _ = omega
+    twice (number two _) _ = omega
+    twice (number four _) _ = omega
+    twice (number eight _) _ = omega
+
+wider_slots : (block index count address : ℕ)
+    → (address < block + 8 * index) ⊎ (block + 8 * count ≤ address)
+    → (address < block + 8 * suc index) ⊎ (block + 8 * count ≤ address)
+wider_slots _ _ _ _ (inl below) = inl omega
+wider_slots _ _ _ _ (inr above) = inr above
+
+outside_slot : (block index count address start : ℕ)
+    → index < count
+    → start ≡ block + 8 * index
+    → (address < block + 8 * index) ⊎ (block + 8 * count ≤ address)
+    → (address < start) ⊎ (start + 8 ≤ address)
+outside_slot _ _ _ _ _ _ same (inl below) = inl omega
+outside_slot _ _ _ _ _ inside same (inr above) = inr omega
+
+from_zero : (n : ℕ) → n - 0 ≡ n
+from_zero _ = omega
+
+-- What the adapter leaves.
+pub record Passed (low : ℕ) (function : Computes) (parameters : List Kind) (result : Kind)
+    (first : Core) (pc : ℕ) (last : Core) : Type 0 where
+  pub is_there : pc ≡ load 8 (first.register Rsp) first.bytes
+  pub has_popped : last.register Rsp ≡ first.register Rsp + 8
+  pub keeps_rbx : last.register Rbx ≡ first.register Rbx
+  pub keeps_rbp : last.register Rbp ≡ first.register Rbp
+  pub keeps_r12 : last.register R12 ≡ first.register R12
+  pub keeps_r13 : last.register R13 ≡ first.register R13
+  pub keeps_r14 : last.register R14 ≡ first.register R14
+  pub keeps_r15 : last.register R15 ≡ first.register R15
+  pub leaves : (address : ℕ)
+      → (address < low) ⊎ (first.register Rsp ≤ address)
+      → last.bytes address ≡ first.bytes address
+  pub given : ℕ → ℕ
+  pub has_words : (index : ℕ)
+      → index < length parameters
+      → given index % 2 ^ 64
+        ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64
+  pub is_answer : last.register Rax ≡ extended result (function.gives given)
+
+with_rcx : {low word : ℕ} {first before : Core}
+    → InFrame low first before
+    → InFrame low first (set_register Rcx word before)
+with_rcx held = record {
+  has_rsp = held.has_rsp;
+  has_limit = held.has_limit;
+  has_room = held.has_room;
+  is_low = held.is_low;
+  rbx = held.rbx;
+  rbp = held.rbp;
+  r12 = held.r12;
+  r13 = held.r13;
+  r14 = held.r14;
+  r15 = held.r15;
+  leaves = held.leaves;
+}
+
+-- `count` is how many arguments there are. Those from the seventh on are on the caller's stack.
+mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : World runner} (low : ℕ)
+    (first : Core) (writes : IsFree low first (is_writable runner.setting w.memory w.touched))
+    (reads : IsFree low first (may_read w)) (count : ℕ) (at_most : count ≤ 8)
+    (reads_stack : (address : ℕ)
+      → first.register Rsp + 8 ≤ address
+      → address < first.register Rsp + 8 + 8 * (count - 6)
+      → may_read w address ≡ true)
+    (stack_is_low : first.register Rsp + 8 + 8 * (count - 6) < 2 ^ 47) where
+  abbrev block : ℕ
+  block = first.register Rsp - frame_size
+
+  -- Saves that lie above the six words leave what is below them.
+  run_high : (list : List Save) {rest : Fragment} {from to : ℕ} {now : Core}
+      → are_high list ≡ true
+      → saving list rest at from to
+      → InFrame low first now
+      → ((next : ℕ) (after : Core)
+          → rest at next to
+          → InFrame low first after
+          → ((address : ℕ) → address < first.register Rsp - frame_size + 288
+              → after.bytes address ≡ now.bytes address)
+          → From goal w next after)
+      → From goal w from now
+  run_high [] _ code frame then = then _ _ code frame (λ _ _. refl)
+  run_high (saves offset source ∷ others) {now = now} inside code frame then =
+      let small : (288 ≤ offset) × (offset + 8 ≤ frame_size) = grind_qf only inside in
+      let place = frame_place offset frame (omega only small) in
+      run code.first tt
+        (in_frame {low = low} {first = first} (is_writable runner.setting w.memory w.touched) _ 8
+          writes (omega only (place, small, frame.has_room),
+            omega only (place, small, frame.has_room), frame.is_low))
+        refl
+        (run_high others (grind_qf only inside) code.rest
+          (stays_in_frame 8 offset (now.register source) frame small.1)
+          λ next after rest held below. then next after rest held λ address under.
+            below address under
+            ∙ (stored_writes 8 (wrap (now.register Rsp + offset)) (now.register source)
+                now.bytes).keeps address (omega only (place, small, under, frame.has_room)))
+  run_high (lifts source ∷ others) inside code frame then =
+      run code.first tt tt refl
+        (run_high others (grind_qf only inside) code.rest (with_rax _ frame) then)
+
+  -- One argument, or C's answer, to `rax`.
+  run_load : (kind : Kind) (offset : ℕ) {rest : Fragment} {from to : ℕ} {now : Core}
+      → load_arg kind offset rest at from to
+      → InFrame low first now
+      → ((size : ℕ) → size ≤ 8 → AllPass (may_read w) (range (wrap (now.register Rsp + offset)) size))
+      → ((next : ℕ) (after : Core)
+          → rest at next to
+          → InFrame low first after
+          → after.bytes ≡ now.bytes
+          → after.register Rax
+            ≡ extended kind (load 8 (wrap (now.register Rsp + offset)) now.bytes)
+          → From goal w next after)
+      → From goal w from now
+  run_load flag offset {now = now} code frame may then =
+      run code.first tt (may 1 (omega only tt)) refl
+        (run code.rest.first tt tt refl
+          (then _ _ code.rest.rest
+            (same_frame frame refl refl refl refl refl refl refl refl)
+            refl
+            (lowest_bit (load 1 (wrap (now.register Rsp + offset)) now.bytes)
+              ∙ ap (◌% 2) (low_bytes flag (wrap (now.register Rsp + offset)) now.bytes))))
+  run_load (number one false) offset {now = now} code frame may then =
+      run code.first tt (may 1 (omega only tt)) refl
+        (then _ _ code.rest (with_rax _ frame) refl
+          (low_bytes (number one false) (wrap (now.register Rsp + offset)) now.bytes))
+  run_load (number two false) offset {now = now} code frame may then =
+      run code.first tt (may 2 (omega only tt)) refl
+        (then _ _ code.rest (with_rax _ frame) refl
+          (low_bytes (number two false) (wrap (now.register Rsp + offset)) now.bytes))
+  run_load (number four false) offset {now = now} code frame may then =
+      run code.first tt (may 4 (omega only tt)) refl
+        (then _ _ code.rest (with_rax _ frame) refl
+          (low_bytes (number four false) (wrap (now.register Rsp + offset)) now.bytes))
+  run_load (number eight signed) offset {now = now} code frame may then =
+      run code.first tt (may 8 (omega only tt)) refl
+        (then _ _ code.rest (with_rax _ frame) refl
+          (low_bytes (number eight signed) (wrap (now.register Rsp + offset)) now.bytes))
+  run_load (number one true) offset {now = now} code frame may then =
+      let a = wrap (now.register Rsp + offset) in
+      run code.first tt (may 1 (omega only tt)) refl
+        (run code.rest.first tt tt refl
+          (then _ _ code.rest.rest (same_frame frame refl refl refl refl refl refl refl refl) refl
+            (ap (sign_extend 8) (low_bytes (number one true) a now.bytes)
+              ∙ extended_low (number one true) (load 8 a now.bytes))))
+  run_load (number two true) offset {now = now} code frame may then =
+      let a = wrap (now.register Rsp + offset) in
+      run code.first tt (may 2 (omega only tt)) refl
+        (run code.rest.first tt tt refl
+          (then _ _ code.rest.rest (same_frame frame refl refl refl refl refl refl refl refl) refl
+            (ap (sign_extend 16) (low_bytes (number two true) a now.bytes)
+              ∙ extended_low (number two true) (load 8 a now.bytes))))
+  run_load (number four true) offset {now = now} code frame may then =
+      let a = wrap (now.register Rsp + offset) in
+      run code.first tt (may 4 (omega only tt)) refl
+        (run code.rest.first tt tt refl
+          (then _ _ code.rest.rest (same_frame frame refl refl refl refl refl refl refl refl) refl
+            (ap (sign_extend 32) (low_bytes (number four true) a now.bytes)
+              ∙ extended_low (number four true) (load 8 a now.bytes))))
+
+  -- The place of argument `index` may be read.
+  may_read_place : (index size : ℕ)
+      → index < count
+      → size ≤ 8
+      → first.register Rsp + 8 < 2 ^ 47
+      → low + frame_size ≤ first.register Rsp
+      → AllPass (may_read w) (range (block + place index) size)
+  may_read_place index size inside small top has_room = record {
+    each = λ address above below. by_place (is_either index) address above below;
+    is_low = by_top (is_either index);
+  }
+    where
+      by_top : (index < 6) ⊎ (6 ≤ index) → block + place index + size < 2 ^ 47
+      by_top (inl few) = omega only (place_low index few, small, top, has_room, few)
+      by_top (inr many) =
+          omega only (place_high index many, small, stack_is_low, has_room, inside, many, at_most)
+
+      by_place : (index < 6) ⊎ (6 ≤ index)
+          → (address : ℕ)
+          → block + place index ≤ address
+          → address < block + place index + size
+          → may_read w address ≡ true
+      by_place (inl few) address above below =
+          reads address (omega only (above, has_room))
+            (omega only (below, place_low index few, small, few, has_room))
+      by_place (inr many) address above below =
+          reads_stack address (omega only (above, place_high index many, many, has_room))
+            (omega only (below, place_high index many, small, many, inside, has_room))
+
+  -- Slot `j` after the arguments from `index` on: the first of them, or one of the rest.
+  filled_slot : (kind : Kind) (others : List Kind) (index j : ℕ) (words : ℕ → ℕ) (value : ℕ)
+      (stored_bytes last : ℕ → ℕ)
+      → load 8 (block + 8 * index) stored_bytes ≡ value % 2 ^ 64
+      → value ≡ extended kind (words index)
+      → ((address : ℕ) → (address < block + 8 * suc index) ⊎ (block + 8 * count ≤ address)
+          → last address ≡ stored_bytes address)
+      → (suc index ≤ j
+          → load 8 (block + 8 * j) last
+            ≡ extended (get_or others (j - suc index) flag) (words j) % 2 ^ 64)
+      → (j ≡ index) ⊎ (suc index ≤ j)
+      → load 8 (block + 8 * j) last
+        ≡ extended (get_or (kind ∷ others) (j - index) flag) (words j) % 2 ^ 64
+  filled_slot kind others index j words value stored_bytes last stored_is value_is kept _
+      (inl first_one) =
+      let at_first : j - index ≡ 0 = omega only first_one in
+      let same : load 8 (block + 8 * index) last ≡ load 8 (block + 8 * index) stored_bytes =
+        load_cong 8 (block + 8 * index) (block + 8 * index) stored_bytes last
+          λ i few. ap (◌% 256) (kept (block + 8 * index + i) (inl (omega only few))) in
+      ap (λ k. load 8 (block + 8 * k) last) first_one
+      ∙ same ∙ stored_is
+      ∙ ap (◌% 2 ^ 64) value_is
+      ∙ (λ i. extended (get_or (kind ∷ others) (sym at_first i) flag) (words (sym first_one i))
+          % 2 ^ 64)
+  filled_slot kind others index j words _ _ _ _ _ _ rest (inr later) =
+      let is_next : j - index ≡ suc (j - suc index) = omega only later in
+      rest later
+      ∙ ap (λ k. extended (get_or (kind ∷ others) k flag) (words j) % 2 ^ 64) (sym is_next)
+
+  run_passing : (kinds : List Kind) (index : ℕ) (words : ℕ → ℕ) {rest : Fragment} {from to : ℕ}
+      {now : Core}
+      → index + length kinds ≡ count
+      → passing index kinds rest at from to
+      → InFrame low first now
+      → ((j : ℕ) → index ≤ j → j < count → load 8 (block + place j) now.bytes ≡ words j)
+      → ((next : ℕ) (after : Core)
+          → rest at next to
+          → InFrame low first after
+          → ((address : ℕ) → (address < block + 8 * index) ⊎ (block + 8 * count ≤ address)
+              → after.bytes address ≡ now.bytes address)
+          → ((j : ℕ) → index ≤ j → j < count
+              → load 8 (block + 8 * j) after.bytes
+                ≡ extended (get_or kinds (j - index) flag) (words j) % 2 ^ 64)
+          → From goal w next after)
+      → From goal w from now
+  run_passing [] index words all code frame held then =
+      then _ _ code frame (λ _ _. refl) (λ j above below. absurd (omega only (above, below, all)))
+  run_passing (kind ∷ others) index words {now = now} all code frame held then =
+      let inside : index < count = omega only all in
+      let small : index < 8 = omega only (all, at_most) in
+      let top : first.register Rsp + 8 < 2 ^ 47 = frame.is_low in
+      let room : low + frame_size ≤ first.register Rsp = omega only (frame.has_room) in
+      let below_4096 : place index < 4096 = by_small (is_either index) in
+      let from_place : wrap (now.register Rsp + place index) ≡ block + place index =
+        frame_place (place index) frame below_4096 in
+      run_load kind (place index) code frame
+        (λ size few. subst⁻¹ (λ a. AllPass (may_read w) (range a size)) from_place
+          (may_read_place index size inside few top room))
+        λ _ loaded rest_code kept same value.
+          let offset = 8 * index in
+          let at_slot : wrap (loaded.register Rsp + offset) ≡ block + offset =
+            frame_place offset kept (omega only small) in
+          let word = loaded.register Rax in
+          let after_bytes = stored 8 (wrap (loaded.register Rsp + offset)) word loaded.bytes in
+          let wrote = stored_writes 8 (wrap (loaded.register Rsp + offset)) word loaded.bytes in
+          let still = stays_in_frame 8 offset word kept (omega only small) in
+          run rest_code.first tt
+            (in_frame {low = low} {first = first}
+              (is_writable runner.setting w.memory w.touched) _ 8 writes
+              (omega only (at_slot, room), omega only (at_slot, small, room), top))
+            refl
+            (run_passing others (suc index) words (omega only all) rest_code.rest still
+              (λ j above few.
+                load_unchanged 8 (block + place j) wrote
+                  (inr (omega only (at_slot, place_above j, small)))
+                ∙ ap (λ m. load 8 (block + place j) m) same
+                ∙ held j (omega only above) few)
+              λ next after goes frame_after unchanged filled.
+                then next after goes frame_after
+                  (λ address apart.
+                    unchanged address (wider_slots block index count address apart)
+                    ∙ wrote.keeps address
+                      (outside_slot block index count address _ inside at_slot apart)
+                    ∙ ap (λ (m : ℕ → ℕ). m address) same)
+                  λ j above few.
+                    filled_slot kind others index j words word after_bytes after.bytes
+                      (ap (λ a. load 8 a after_bytes) (sym at_slot)
+                        ∙ load-stored 8 (wrap (loaded.register Rsp + offset)) word loaded.bytes)
+                      (value
+                        ∙ ap (extended kind)
+                          (ap (λ a. load 8 a now.bytes) from_place
+                            ∙ held index (omega only) inside))
+                      (λ a apart. unchanged a apart)
+                      (λ later. filled j later few)
+                      (here_or_later j above))
+    where
+      by_small : (index < 6) ⊎ (6 ≤ index) → place index < 4096
+      by_small (inl few) = omega only (place_low index few, few)
+      by_small (inr many) = omega only (place_high index many, all, at_most)
+
+      place_above : (j : ℕ) → 64 ≤ place j
+      place_above j = by_side (is_either j)
+        where
+          by_side : (j < 6) ⊎ (6 ≤ j) → 64 ≤ place j
+          by_side (inl few) = omega only (place_low j few)
+          by_side (inr many) = omega only (place_high j many)
+
+      here_or_later : (j : ℕ) → index ≤ j → (j ≡ index) ⊎ (suc index ≤ j)
+      here_or_later j above = omega only above
+
+  -- C's answer, stored at its own width in the frame.
+  run_keeping : (kind : Kind) {rest : Fragment} {from to : ℕ} {now : Core}
+      → keeping kind rest at from to
+      → InFrame low first now
+      → ((next : ℕ) (after : Core)
+          → rest at next to
+          → InFrame low first after
+          → after.bytes
+            ≡ stored (bytes_of kind) (wrap (now.register Rsp + 224))
+                (load (bytes_of kind) (wrap (now.register Rsp + 0)) now.bytes) now.bytes
+          → From goal w next after)
+      → From goal w from now
+  run_keeping flag {now = now} code frame then =
+      let from_block : wrap (now.register Rsp + 0) ≡ block + 0 =
+        frame_place 0 frame (omega only tt) in
+      let to_kept : wrap (now.register Rsp + 224) ≡ block + 224 =
+        frame_place 224 frame (omega only tt) in
+      let word = load 1 (wrap (now.register Rsp + 0)) now.bytes in
+      run code.first tt
+        (in_frame {low = low} {first = first} (may_read w) _ 1 reads
+          (omega only (from_block, frame.has_room), omega only (from_block, frame.has_room),
+            frame.is_low))
+        refl
+        (run code.rest.first tt
+          (in_frame {low = low} {first = first}
+            (is_writable runner.setting w.memory w.touched) _ 1 writes
+            (omega only (to_kept, frame.has_room), omega only (to_kept, frame.has_room),
+              frame.is_low))
+          refl
+          (then _ _ code.rest.rest
+            (stays_in_frame 1 224 word (with_rcx {word = word} frame) (omega only tt))
+            refl))
+  run_keeping (number one _) {now = now} code frame then =
+      let from_block : wrap (now.register Rsp + 0) ≡ block + 0 =
+        frame_place 0 frame (omega only tt) in
+      let to_kept : wrap (now.register Rsp + 224) ≡ block + 224 =
+        frame_place 224 frame (omega only tt) in
+      let word = load 1 (wrap (now.register Rsp + 0)) now.bytes in
+      run code.first tt
+        (in_frame {low = low} {first = first} (may_read w) _ 1 reads
+          (omega only (from_block, frame.has_room), omega only (from_block, frame.has_room),
+            frame.is_low))
+        refl
+        (run code.rest.first tt
+          (in_frame {low = low} {first = first}
+            (is_writable runner.setting w.memory w.touched) _ 1 writes
+            (omega only (to_kept, frame.has_room), omega only (to_kept, frame.has_room),
+              frame.is_low))
+          refl
+          (then _ _ code.rest.rest
+            (stays_in_frame 1 224 word (with_rcx {word = word} frame) (omega only tt))
+            refl))
+  run_keeping (number two _) {now = now} code frame then =
+      let from_block : wrap (now.register Rsp + 0) ≡ block + 0 =
+        frame_place 0 frame (omega only tt) in
+      let to_kept : wrap (now.register Rsp + 224) ≡ block + 224 =
+        frame_place 224 frame (omega only tt) in
+      let word = load 2 (wrap (now.register Rsp + 0)) now.bytes in
+      run code.first tt
+        (in_frame {low = low} {first = first} (may_read w) _ 2 reads
+          (omega only (from_block, frame.has_room), omega only (from_block, frame.has_room),
+            frame.is_low))
+        refl
+        (run code.rest.first tt
+          (in_frame {low = low} {first = first}
+            (is_writable runner.setting w.memory w.touched) _ 2 writes
+            (omega only (to_kept, frame.has_room), omega only (to_kept, frame.has_room),
+              frame.is_low))
+          refl
+          (then _ _ code.rest.rest
+            (stays_in_frame 2 224 word (with_rcx {word = word} frame) (omega only tt))
+            refl))
+  run_keeping (number four _) {now = now} code frame then =
+      let from_block : wrap (now.register Rsp + 0) ≡ block + 0 =
+        frame_place 0 frame (omega only tt) in
+      let to_kept : wrap (now.register Rsp + 224) ≡ block + 224 =
+        frame_place 224 frame (omega only tt) in
+      let word = load 4 (wrap (now.register Rsp + 0)) now.bytes in
+      run code.first tt
+        (in_frame {low = low} {first = first} (may_read w) _ 4 reads
+          (omega only (from_block, frame.has_room), omega only (from_block, frame.has_room),
+            frame.is_low))
+        refl
+        (run code.rest.first tt
+          (in_frame {low = low} {first = first}
+            (is_writable runner.setting w.memory w.touched) _ 4 writes
+            (omega only (to_kept, frame.has_room), omega only (to_kept, frame.has_room),
+              frame.is_low))
+          refl
+          (then _ _ code.rest.rest
+            (stays_in_frame 4 224 word (with_rcx {word = word} frame) (omega only tt))
+            refl))
+  run_keeping (number eight _) {now = now} code frame then =
+      let from_block : wrap (now.register Rsp + 0) ≡ block + 0 =
+        frame_place 0 frame (omega only tt) in
+      let to_kept : wrap (now.register Rsp + 224) ≡ block + 224 =
+        frame_place 224 frame (omega only tt) in
+      let word = load 8 (wrap (now.register Rsp + 0)) now.bytes in
+      run code.first tt
+        (in_frame {low = low} {first = first} (may_read w) _ 8 reads
+          (omega only (from_block, frame.has_room), omega only (from_block, frame.has_room),
+            frame.is_low))
+        refl
+        (run code.rest.first tt
+          (in_frame {low = low} {first = first}
+            (is_writable runner.setting w.memory w.touched) _ 8 writes
+            (omega only (to_kept, frame.has_room), omega only (to_kept, frame.has_room),
+              frame.is_low))
+          refl
+          (then _ _ code.rest.rest
+            (stays_in_frame 8 224 word (with_rcx {word = word} frame) (omega only tt))
+            refl))
+
+  mod _ (function : Computes) (parameters : List Kind) (result : Kind)
+      (is_sized : function.bits ≡ 8 * bytes_of result) where
+    run_answering : {from to : ℕ} {now : Core}
+        → load 8 (first.register Rsp) first.bytes < 2 ^ 47
+        → answering_of result at from to
+        → (answered : IsAnswered low function first now)
+        → ((index : ℕ) → index < length parameters
+            → answered.given index % 2 ^ 64
+              ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64)
+        → ((pc : ℕ) (last : Core)
+            → Passed low function parameters result first pc last
+            → From goal w pc last)
+        → From goal w from now
+    run_answering {now = now} can_return code answered has_words then =
+        let frame = answered.frame in
+        let count_bytes = bytes_of result in
+        let word = load count_bytes (wrap (now.register Rsp + 0)) now.bytes in
+        run_keeping result code frame λ _ keeper loading kept_frame kept_is.
+          let kept_bytes = keeper.bytes in
+          let at_kept : wrap (keeper.register Rsp + 224) ≡ block + 224 =
+            frame_place 224 kept_frame (omega only tt) in
+          let few : count_bytes ≤ 8 = bytes_few result in
+          run_load result 224 loading kept_frame
+            (λ size small. in_frame {low = low} {first = first} (may_read w) _ size reads
+              (omega only (at_kept, kept_frame.has_room),
+                omega only (at_kept, kept_frame.has_room, small), kept_frame.is_low))
+            λ _ done rest_code done_frame same value.
+              let is_top : wrap (done.register Rsp + 360 + 0) ≡ first.register Rsp =
+                omega only (done_frame.has_rsp, done_frame.has_room, done_frame.is_low) in
+              let has_return : load 8 (wrap (done.register Rsp + 360 + 0)) done.bytes
+                  ≡ load 8 (first.register Rsp) first.bytes =
+                ap (λ place. load 8 place done.bytes) is_top
+                ∙ load_cong 8 (first.register Rsp) (first.register Rsp) first.bytes done.bytes
+                    λ i _. ap (◌% 256) (done_frame.leaves (first.register Rsp + i) (inr omega)) in
+              run rest_code.first tt tt refl (
+                run rest_code.rest
+                  (subst⁻¹ (λ place. place < 2 ^ 47) has_return can_return)
+                  (in_frame {low = low} {first = first} (may_read w) _ 8 reads
+                    (omega only (is_top, done_frame.has_room), omega only is_top,
+                      done_frame.is_low))
+                  refl
+                  (then _ _ (record {
+                    is_there = has_return;
+                    has_popped = ap (λ place. place + 8) is_top;
+                    keeps_rbx = done_frame.rbx;
+                    keeps_rbp = done_frame.rbp;
+                    keeps_r12 = done_frame.r12;
+                    keeps_r13 = done_frame.r13;
+                    keeps_r14 = done_frame.r14;
+                    keeps_r15 = done_frame.r15;
+                    leaves = done_frame.leaves;
+                    given = answered.given;
+                    has_words = has_words;
+                    is_answer =
+                        value
+                        ∙ sym (extended_low result
+                            (load 8 (wrap (keeper.register Rsp + 224)) keeper.bytes))
+                        ∙ ap (extended result)
+                            (sym (low_bytes result (wrap (keeper.register Rsp + 224)) keeper.bytes)
+                              ∙ ap (λ m. load count_bytes (wrap (keeper.register Rsp + 224)) m)
+                                  kept_is
+                              ∙ ap (λ a. load count_bytes a
+                                    (stored count_bytes (wrap (now.register Rsp + 224)) word
+                                      now.bytes))
+                                  (at_kept ∙ sym (frame_place 224 frame (omega only tt)))
+                              ∙ load-stored count_bytes (wrap (now.register Rsp + 224)) word
+                                  now.bytes
+                              ∙ small_stays result (wrap (now.register Rsp + 0)) now.bytes
+                              ∙ low_bytes result (wrap (now.register Rsp + 0)) now.bytes
+                              ∙ ap (λ a. load 8 a now.bytes % 2 ^ (8 * count_bytes))
+                                  (frame_place 0 frame (omega only tt) ∙ omega)
+                              ∙ ap (λ n. load 8 block now.bytes % 2 ^ n) (sym is_sized))
+                        ∙ ap (extended result) answered.is_answer;
+                  })))
+
+    -- From the first save: the frame is made, and the registers that hold words are still the caller's.
+    pub run_marshalled : (call_c stub : Symbol)
+        → CallsC runner.chip runner.setting.image function
+            (at.image.address call_c)
+            (at.image.address stub)
+        → ((bytes : ℕ → ℕ)
+          → IsWellFormed runner.setting w.memory bytes
+          → (address : ℕ) → low ≤ address
+          → address < first.register Rsp + 8
+          → runner.setting.image.bytes address ≡ none)
+        → ImageIsRead runner.setting.image (may_read w)
+        → length parameters ≡ count
+        → {from to : ℕ} {now : Core}
+        → load 8 (first.register Rsp) first.bytes < 2 ^ 47
+        → from_saves call_c stub parameters result at from to
+        → InFrame low first now
+        → now.register Rdi ≡ first.register Rdi
+        → now.register Rsi ≡ first.register Rsi
+        → now.register Rdx ≡ first.register Rdx
+        → now.register Rcx ≡ first.register Rcx
+        → now.register R8 ≡ first.register R8
+        → now.register R9 ≡ first.register R9
+        → ((pc : ℕ) (last : Core)
+            → Passed low function parameters result first pc last
+            → From goal w pc last)
+        → From goal w from now
+    run_marshalled call_c stub calls is_apart sees_image all_of {now = now} can_return code frame
+        has_0 has_1 has_2 has_3 has_4 has_5 then =
+        let R = now.register Rsp in
+        let at_block : R ≡ block = frame.has_rsp in
+        let is_free : (R + 360 ≤ first.register Rsp) × (first.register Rsp < 2 ^ 47) =
+          omega only (frame.has_rsp, frame.has_room, frame.is_low) in
+        let place_at = λ (offset : ℕ) (small : offset < 4096).
+            frame_place offset frame small ∙ ap (λ a. a + offset) (sym at_block) in
+        let in_240 : wrap (R + 240) ≡ R + 240 = place_at 240 (omega only tt) in
+        let in_248 : wrap (R + 248) ≡ R + 248 = place_at 248 (omega only tt) in
+        let in_256 : wrap (R + 256) ≡ R + 256 = place_at 256 (omega only tt) in
+        let in_264 : wrap (R + 264) ≡ R + 264 = place_at 264 (omega only tt) in
+        let in_272 : wrap (R + 272) ≡ R + 272 = place_at 272 (omega only tt) in
+        let in_280 : wrap (R + 280) ≡ R + 280 = place_at 280 (omega only tt) in
+        let may_write =
+          λ (start size : ℕ) (inside : (block ≤ start) × (start + size ≤ first.register Rsp + 8)).
+            in_frame {low = low} {first = first}
+              (is_writable runner.setting w.memory w.touched) start size writes
+              (omega only (inside, frame.has_room), inside.1, frame.is_low) in
+        let b1 = stored 8 (wrap (R + 240)) (now.register Rdi) now.bytes in
+        let b2 = stored 8 (wrap (R + 248)) (now.register Rsi) b1 in
+        let b3 = stored 8 (wrap (R + 256)) (now.register Rdx) b2 in
+        let b4 = stored 8 (wrap (R + 264)) (now.register Rcx) b3 in
+        let b5 = stored 8 (wrap (R + 272)) (now.register R8) b4 in
+        let b6 = stored 8 (wrap (R + 280)) (now.register R9) b5 in
+        let f1 = stays_in_frame 8 240 (now.register Rdi) frame (omega only tt) in
+        let f2 = stays_in_frame 8 248 (now.register Rsi) f1 (omega only tt) in
+        let f3 = stays_in_frame 8 256 (now.register Rdx) f2 (omega only tt) in
+        let f4 = stays_in_frame 8 264 (now.register Rcx) f3 (omega only tt) in
+        let f5 = stays_in_frame 8 272 (now.register R8) f4 (omega only tt) in
+        let f6 = stays_in_frame 8 280 (now.register R9) f5 (omega only tt) in
+        let kept_0 : load 8 (R + 240) b6 ≡ now.register Rdi % 2 ^ 64 =
+          load_unchanged 8 (R + 240) (stored_writes 8 (wrap (R + 280)) (now.register R9) b5)
+              (inl (omega only in_280))
+          ∙ load_unchanged 8 (R + 240) (stored_writes 8 (wrap (R + 272)) (now.register R8) b4)
+              (inl (omega only in_272))
+          ∙ load_unchanged 8 (R + 240) (stored_writes 8 (wrap (R + 264)) (now.register Rcx) b3)
+              (inl (omega only in_264))
+          ∙ load_unchanged 8 (R + 240) (stored_writes 8 (wrap (R + 256)) (now.register Rdx) b2)
+              (inl (omega only in_256))
+          ∙ load_unchanged 8 (R + 240) (stored_writes 8 (wrap (R + 248)) (now.register Rsi) b1)
+              (inl (omega only in_248))
+          ∙ ap (λ a. load 8 a b1) (sym in_240)
+          ∙ load-stored 8 (wrap (R + 240)) (now.register Rdi) now.bytes
+          ∙ omega in
+        let kept_1 : load 8 (R + 248) b6 ≡ now.register Rsi % 2 ^ 64 =
+          load_unchanged 8 (R + 248) (stored_writes 8 (wrap (R + 280)) (now.register R9) b5)
+              (inl (omega only in_280))
+          ∙ load_unchanged 8 (R + 248) (stored_writes 8 (wrap (R + 272)) (now.register R8) b4)
+              (inl (omega only in_272))
+          ∙ load_unchanged 8 (R + 248) (stored_writes 8 (wrap (R + 264)) (now.register Rcx) b3)
+              (inl (omega only in_264))
+          ∙ load_unchanged 8 (R + 248) (stored_writes 8 (wrap (R + 256)) (now.register Rdx) b2)
+              (inl (omega only in_256))
+          ∙ ap (λ a. load 8 a b2) (sym in_248)
+          ∙ load-stored 8 (wrap (R + 248)) (now.register Rsi) b1
+          ∙ omega in
+        let kept_2 : load 8 (R + 256) b6 ≡ now.register Rdx % 2 ^ 64 =
+          load_unchanged 8 (R + 256) (stored_writes 8 (wrap (R + 280)) (now.register R9) b5)
+              (inl (omega only in_280))
+          ∙ load_unchanged 8 (R + 256) (stored_writes 8 (wrap (R + 272)) (now.register R8) b4)
+              (inl (omega only in_272))
+          ∙ load_unchanged 8 (R + 256) (stored_writes 8 (wrap (R + 264)) (now.register Rcx) b3)
+              (inl (omega only in_264))
+          ∙ ap (λ a. load 8 a b3) (sym in_256)
+          ∙ load-stored 8 (wrap (R + 256)) (now.register Rdx) b2
+          ∙ omega in
+        let kept_3 : load 8 (R + 264) b6 ≡ now.register Rcx % 2 ^ 64 =
+          load_unchanged 8 (R + 264) (stored_writes 8 (wrap (R + 280)) (now.register R9) b5)
+              (inl (omega only in_280))
+          ∙ load_unchanged 8 (R + 264) (stored_writes 8 (wrap (R + 272)) (now.register R8) b4)
+              (inl (omega only in_272))
+          ∙ ap (λ a. load 8 a b4) (sym in_264)
+          ∙ load-stored 8 (wrap (R + 264)) (now.register Rcx) b3
+          ∙ omega in
+        let kept_4 : load 8 (R + 272) b6 ≡ now.register R8 % 2 ^ 64 =
+          load_unchanged 8 (R + 272) (stored_writes 8 (wrap (R + 280)) (now.register R9) b5)
+              (inl (omega only in_280))
+          ∙ ap (λ a. load 8 a b5) (sym in_272)
+          ∙ load-stored 8 (wrap (R + 272)) (now.register R8) b4
+          ∙ omega in
+        let kept_5 : load 8 (R + 280) b6 ≡ now.register R9 % 2 ^ 64 =
+          ap (λ a. load 8 a b6) (sym in_280)
+          ∙ load-stored 8 (wrap (R + 280)) (now.register R9) b5
+          ∙ omega in
+        run code.first tt
+          (may_write _ 8 (omega only (in_240, at_block), omega only (in_240, is_free)))
+          refl
+          (
+          run code.rest.first tt
+            (may_write _ 8 (omega only (in_248, at_block), omega only (in_248, is_free)))
+            refl
+            (
+            run code.rest.rest.first tt
+              (may_write _ 8 (omega only (in_256, at_block), omega only (in_256, is_free)))
+              refl
+              (
+              run code.rest.rest.rest.first tt
+                (may_write _ 8 (omega only (in_264, at_block), omega only (in_264, is_free)))
+                refl
+                (
+                run code.rest.rest.rest.rest.first tt
+                  (may_write _ 8 (omega only (in_272, at_block), omega only (in_272, is_free)))
+                  refl
+                  (
+                  run code.rest.rest.rest.rest.rest.first tt
+                    (may_write _ 8 (omega only (in_280, at_block), omega only (in_280, is_free)))
+                    refl
+                    (
+                    run_high high_saved refl code.rest.rest.rest.rest.rest.rest f6
+                      λ _ high after_high held below.
+                        let h = high.bytes in
+                        let slot_0 : load 8 (block + 240) h ≡ callers_word first 0 % 2 ^ 64 =
+                          ap (λ x. load 8 (x + 240) h) (sym at_block)
+              ∙ load_cong 8 (R + 240) (R + 240) b6 h
+                (λ i few. ap (◌% 256) (below (R + 240 + i) (omega only (few, at_block))))
+                          ∙ kept_0 ∙ ap (◌% 2 ^ 64) has_0 in
+                        let slot_1 : load 8 (block + 248) h ≡ callers_word first 1 % 2 ^ 64 =
+                          ap (λ x. load 8 (x + 248) h) (sym at_block)
+              ∙ load_cong 8 (R + 248) (R + 248) b6 h
+                (λ i few. ap (◌% 256) (below (R + 248 + i) (omega only (few, at_block))))
+                          ∙ kept_1 ∙ ap (◌% 2 ^ 64) has_1 in
+                        let slot_2 : load 8 (block + 256) h ≡ callers_word first 2 % 2 ^ 64 =
+                          ap (λ x. load 8 (x + 256) h) (sym at_block)
+              ∙ load_cong 8 (R + 256) (R + 256) b6 h
+                (λ i few. ap (◌% 256) (below (R + 256 + i) (omega only (few, at_block))))
+                          ∙ kept_2 ∙ ap (◌% 2 ^ 64) has_2 in
+                        let slot_3 : load 8 (block + 264) h ≡ callers_word first 3 % 2 ^ 64 =
+                          ap (λ x. load 8 (x + 264) h) (sym at_block)
+              ∙ load_cong 8 (R + 264) (R + 264) b6 h
+                (λ i few. ap (◌% 256) (below (R + 264 + i) (omega only (few, at_block))))
+                          ∙ kept_3 ∙ ap (◌% 2 ^ 64) has_3 in
+                        let slot_4 : load 8 (block + 272) h ≡ callers_word first 4 % 2 ^ 64 =
+                          ap (λ x. load 8 (x + 272) h) (sym at_block)
+              ∙ load_cong 8 (R + 272) (R + 272) b6 h
+                (λ i few. ap (◌% 256) (below (R + 272 + i) (omega only (few, at_block))))
+                          ∙ kept_4 ∙ ap (◌% 2 ^ 64) has_4 in
+                        let slot_5 : load 8 (block + 280) h ≡ callers_word first 5 % 2 ^ 64 =
+                          ap (λ x. load 8 (x + 280) h) (sym at_block)
+              ∙ load_cong 8 (R + 280) (R + 280) b6 h
+                (λ i few. ap (◌% 256) (below (R + 280 + i) (omega only (few, at_block))))
+                          ∙ kept_5 ∙ ap (◌% 2 ^ 64) has_5 in
+                        run_passing parameters 0 (λ j. callers_word first j % 2 ^ 64) (omega only all_of)
+      after_high held
+      (λ j _ inside.
+        word_saved first h j (omega only (inside, at_most)) slot_0 slot_1 slot_2 slot_3 slot_4 slot_5
+          (λ far.
+            let address = first.register Rsp + 8 + 8 * (j - 6) in
+            ap (λ a. load 8 a h) (omega only (place_high j far, frame.has_room, far))
+            ∙ load_cong 8 address address first.bytes h
+                (λ i _. ap (◌% 256) (held.leaves (address + i) (inr omega)))))
+      λ _ passed calling passed_frame _ filled.
+        run_into writes reads function call_c stub calls is_apart sees_image calling passed_frame
+          λ _ after answering_code answered given.
+            run_answering can_return answering_code answered
+              (λ index inside.
+                let in_count : index < count = omega only (inside, all_of) in
+                given index (omega only (in_count, at_most))
+                ∙ filled index (omega only) in_count
+                ∙ ap (λ (k : ℕ). extended (get_or parameters k flag)
+                        (callers_word first index % 2 ^ 64) % 2 ^ 64) (from_zero index)
+                ∙ ap (◌% 2 ^ 64)
+                    (extended_wrap (get_or parameters index flag) (callers_word first index)))
+              then
+                    ))))))

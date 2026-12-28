@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The C functions that a program declares, as far as their arguments and results go: integers of one word or less,
+-- and `bool`. A float, a pointer, a struct and an integer of 128 bits have no `Kind`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Called use Called
+from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.assembler.specs.Loaded use sign_extend
+from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Program use no_foreign_code
+from RattleInstances.Proofs.Calls.Trees use Foreign
+from RattleLanguage.Syntax use FunctionId, IntTy, Ty, i128, u128, i16, i32, i64, i8, u16, u32, u64, u8
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Value, eqb_IntTy, fits, from_bits, int, to_bits
+from RattleTrees.Node use Node, fault, ret, ◌⊕◌
+from RattleTrees.Tree use Tree, node, pure
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+pub data Size : Type 0 where
+  one two four eight : Size
+
+pub data Kind : Type 0 where
+  flag : Kind  -- `bool`
+  number : (size : Size) (is_signed : Bool) → Kind
+
+abbrev pub bytes_of : Kind → ℕ
+bytes_of flag = 1
+bytes_of (number one _) = 1
+bytes_of (number two _) = 2
+bytes_of (number four _) = 4
+bytes_of (number eight _) = 8
+
+-- The 64 bits that C gets for a word whose low bytes are the argument: extended as Apple's ABI asks, by the sign
+-- for a signed one, and by zeros for the rest. A `bool` is its lowest bit. The caller's result is extended alike.
+abbrev pub extended : Kind → ℕ → ℕ
+extended flag word = word % 256 % 2
+extended (number one false) word = word % 2 ^ 8
+extended (number one true) word = sign_extend 8 word
+extended (number two false) word = word % 2 ^ 16
+extended (number two true) word = sign_extend 16 word
+extended (number four false) word = word % 2 ^ 32
+extended (number four true) word = sign_extend 32 word
+extended (number eight _) word = word % 2 ^ 64
+
+-- ## The values of MIR's that such a function takes and gives
+
+abbrev pub int_of : (size : Size) (is_signed : Bool) → IntTy
+int_of one false = u8
+int_of one true = i8
+int_of two false = u16
+int_of two true = i16
+int_of four false = u32
+int_of four true = i32
+int_of eight false = u64
+int_of eight true = i64
+
+abbrev pub ty_of : Kind → Ty
+ty_of flag = Ty.bool
+ty_of (number size is_signed) = Ty.int (int_of size is_signed)
+
+-- An argument or a result of this kind has its bits under this bound.
+abbrev pub bound_of : Kind → ℕ
+bound_of flag = 2
+bound_of kind = 2 ^ (8 * bytes_of kind)
+
+abbrev pub value_of : Kind → (bits : ℕ) → Value
+value_of flag bits = Value.bool (eqb bits 1)
+value_of (number size is_signed) bits =
+    int (int_of size is_signed) (from_bits (int_of size is_signed) bits)
+
+abbrev pub bit_of : Bool → ℕ
+bit_of false = 0
+bit_of true = 1
+
+-- Whether a value is one of this kind, and its bits.
+abbrev pub is_of : Kind → Value → Bool
+is_of flag (Value.bool _) = true
+is_of (number size is_signed) (int ty n) = eqb_IntTy ty (int_of size is_signed) && fits ty n
+is_of _ _ = false
+
+abbrev pub bits_of : Value → ℕ
+bits_of (Value.bool b) = bit_of b
+bits_of (int ty n) = to_bits ty n
+bits_of _ = 0
+
+abbrev pub are_of : List Kind → List Value → Bool
+are_of [] [] = true
+are_of (kind ∷ others) (value ∷ rest) = is_of kind value && are_of others rest
+are_of [] (_ ∷ _) = false
+are_of (_ ∷ _) [] = false
+
+abbrev pub all_bits : List Value → List ℕ
+all_bits [] = []
+all_bits (value ∷ rest) = bits_of value ∷ all_bits rest
+
+-- A number for each type that a kind has, and 0 for the others.
+abbrev pub ty_code : Ty → ℕ
+ty_code Ty.bool = 1
+ty_code (Ty.int u8) = 2
+ty_code (Ty.int i8) = 3
+ty_code (Ty.int u16) = 4
+ty_code (Ty.int i16) = 5
+ty_code (Ty.int u32) = 6
+ty_code (Ty.int i32) = 7
+ty_code (Ty.int u64) = 8
+ty_code (Ty.int i64) = 9
+ty_code _ = 0
+
+-- Whether the type is this one of a kind.
+abbrev pub is_ty : Ty → Concrete → Bool
+is_ty ty (scalar other) = eqb (ty_code ty) (ty_code other)
+is_ty _ _ = false
+
+-- Bits of arguments of these kinds, as many as there are kinds.
+abbrev pub Fit : List Kind → List ℕ → Type 0
+Fit [] [] = Unit
+Fit (kind ∷ others) (first ∷ rest) = (first < bound_of kind) × Fit others rest
+Fit _ _ = ⊥
+
+-- ## The premise about a C function
+--
+-- It gets in X0 and up the arguments' bits, each extended as `extended` says, and answers with `answer` of the bits
+-- alone. X-registers past the arguments don't matter. So a function that reads or writes memory, sets `errno`, calls
+-- back into the program, doesn't come back, or whose answer changes from call to call (the time, `rand`) doesn't meet
+-- it.
+pub record IsTrueOf (function : Computes) (parameters : List Kind) (result : Kind)
+    (answer : List ℕ → ℕ) : Type 0 where
+  pub at_most : length parameters ≤ 8
+  pub is_sized : function.bits ≡ 8 * bytes_of result
+  pub fits : (x : ℕ → ℕ) → function.gives x < 2 ^ (8 * bytes_of result)
+  pub answers : (args : List ℕ) → Fit parameters args → answer args < bound_of result
+  pub computes : (x : ℕ → ℕ) (args : List ℕ)
+      → Fit parameters args
+      → ((i : ℕ) → i < length parameters
+          → x i % 2 ^ 64 ≡ extended (get_or parameters i flag) (get_or args i 0) % 2 ^ 64)
+      → function.gives x ≡ answer args
+
+-- As the tree of an `extern "C"` function of these kinds. MIR has no meaning for other arguments or results.
+abbrev pub gives_declared :
+    (parameters : List Kind) (result : Kind) (answer : List ℕ → ℕ)
+    → (arguments : List Value) (returned : Concrete) → Tree (Op ⊕ Call) Value
+gives_declared parameters result answer arguments returned =
+    cond (are_of parameters arguments && is_ty (ty_of result) returned)
+      (pure (value_of result (answer (all_bits arguments)))) (node fault)
+
+-- ## The functions that a program declares
+
+pub record Declared : Type 0 where
+  pub id : FunctionId  -- in the program
+  pub call_c : FunctionId  -- the routine that calls C
+  pub stub : FunctionId  -- the `b _name` stub
+  pub called : Called  -- the C function: its name, where its address is, and what it computes
+  pub parameters : List Kind
+  pub result : Kind
+  pub answer : List ℕ → ℕ
+
+abbrev pub called_of : List Declared → List Called
+called_of [] = []
+called_of (first ∷ rest) = first.called ∷ called_of rest
+
+-- What MIR takes a call of each of them to do. A function that isn't declared has no code.
+abbrev pub trees_of : List Declared → Foreign
+trees_of [] = no_foreign_code
+trees_of (first ∷ rest) = λ id arguments returned.
+    cond (eqb id first.id)
+      (gives_declared first.parameters first.result first.answer arguments returned)
+      (trees_of rest id arguments returned)

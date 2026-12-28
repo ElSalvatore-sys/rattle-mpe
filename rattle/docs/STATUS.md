@@ -599,6 +599,34 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
+    **A verified program that calls declared C functions, as far as it goes (28 December 2026).**
+    - *Proved:* `mac_declared_program_follows` and `mac_declared_fair_program_follows`
+      ([`MacDeclared.antt`](../compiler/backend/arm64/darwin/lemmas/MacDeclared.antt)): built for macOS and started by it, such a program of one
+      thread does only what its source allows. The C functions take at most 8 integers or `bool`s and return one.
+      Accepted with stored results, not from nothing.
+    - *Assumed of each C function:* that it is as its signature says (`IsTrueOf`,
+      [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer depends on the bits of its arguments alone, it
+      reads and writes no memory, sets no `errno`, doesn't call back, and comes back. And that the contract which the program's
+      `--axiom` names holds of it. `getpid`'s answer is such a function; the time and `rand` aren't.
+    - *What the build does:* a verdict with axioms for macOS, then the program with an adapter for each declared function, by
+      the baseline and `macho_image`. The line says "macOS calls covered by the theorem: yes (mac_declared_program_follows)",
+      names the declared functions whose assumptions it rests on, and says the check of the calls that order memory.
+      The theorem's premises about the build come from contracts: the adapters and the objects (`mac_declared_objects`),
+      each declared name in the table that `dyld` fills (`is_stubbed`), none of them a name of the runtime's (`is_new`), no
+      pointer to a declared function (`check_only_called`). A program that starts a thread, or with another
+      `--table-space`, gets "no".
+    - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature,
+      `usize` and `isize` included; a pointer to a C function (by the verdict); a name that libSystem lacks (at the link);
+      `-O3`; `--native-object` and `--entry`.
+    - *Run on this Mac* ([`declared-refused.sh`](../tests/rattle-mac/declared-refused.sh)): `getgid` answers as `id -g`;
+      signatures of eight integers and of `bool`s; eight different arguments in order, to a C function of the test's own that
+      `dyld` puts in the place of libSystem's `getegid` (the build links libSystem alone). The adapters' words in those files
+      are the ones that the theorem says ([`declared-words.sh`](../tests/rattle-mac/declared-words.sh)).
+    - *The original's verdict with axioms on Linux*, which this work changed: its `assuming` test and that test's variants passed at
+      commit `fbf7ffae3` ([`assuming-x86`](../../.github/workflows/assuming-x86.yml),
+      [run 52202629819](https://github.com/punnerud/rattle-mpe/actions/runs/52202629819)). What came after that commit (the driver
+      that writes the program, and what was merged with it) isn't in that run.
+    - *Not run:* the prover's theorem (`prover_test`) isn't in the usual run; its contracts are checked.
     Moved here from M7.5:
     - [ ] **Programs that link in C.** `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract. Such a
       program is linked with C objects, by our other writer or Apple's `ld`, which have no theorem. The original's theorem about a
@@ -664,7 +692,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       not something we assume.
     One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
     and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
-    Open: arguments to C, in registers and above all **on the stack**, where the routine moves SP; **callbacks**, from C into
+    **Declared C functions of integers and `bool`s** (`mac_declared_program_follows`): up to 8 arguments and one result, called
+    directly, by a program of one thread; each does what its axiom says. The build's premises follow from the build's record
+    ([limits](../tools/arm64-port/M7/UNCHECKED.md)).
+    Open: arguments to C **on the stack**, where the routine moves SP; **callbacks**, from C into
     the program; C functions that read or write the program's memory; `errno`; and other calls and errors.
     What we assume about foreign C is that each function does what its contract says (`HoldsForeign`), and with it that C
     has enough room below the stack pointer that it's called with. The original assumes the same. A guard page is below

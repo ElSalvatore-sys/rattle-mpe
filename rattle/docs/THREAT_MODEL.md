@@ -64,6 +64,8 @@ A premise about the run that the model is asked of (`HasCrossingDependencies` in
 
 Each foreign function's contract becomes an axiom, and one false axiom voids every guarantee, including memory safety. Verifying a program prints these axioms and writes them to `NAME.verdict.axioms`, which is where to look after an up-to-date rebuild. You should read them carefully since [a clause can assume more than it appears to](THREAT_MODEL_DETAILS.md#with-foreign-code). These programs are only verified down to MIR, so we also trust the backend's handling of them, the linker, libc and everything else in the executable.
 
+One case goes further, on arm64 macOS: a program of one thread whose C functions take at most 8 integers or `bool`s and return one, and are only called directly, has a theorem about its process (`mac_declared_program_follows`). There the linker and the executable's other code are covered as in the Mac theorem without C; what each C function does is still only its axiom.
+
 ## With axioms in proofs
 
 A crate can opt into axioms such as excluded middle and choice, and verifying a program prints all of them. We expect AnTT to be consistent with those two, but this has not been proven. Our logic, standard library and compiler don't opt into any.

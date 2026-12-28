@@ -1,0 +1,273 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A check of the units' pointers gives `points_only_to_mir` of the program that they make up.
+
+from Prim.Native.Nat use ℕ
+from Rattle.codegen.specs.Closed use arms_names, body_names, statement_names
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Internal.Index use Every
+from Rattle.codegen.specs.Internal.OnlyCalled use
+    NoneDeclared, not_declared, pointers_of, pointers_of_declaration, pointers_of_function
+from Rattle.codegen.specs.Internal.Pointed use functions_in, id_in, ids_of, pointed_in
+from Rattle.codegen.specs.Lemmas.Parts.Pointed use among_names, is_pointed
+from Rattle.codegen.specs.Program use
+    as_impl, as_static, code_of, function_entry, selected, with_entry, without_id
+from Rattle.codegen.types use unit-Named as Named
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Items use function_of, impl_of, method_of, static_of
+from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
+from Rattle.mir.specs.Types.Items.ItemFunction use Function
+from Rattle.mir.types use item-Declaration as Kinds
+from Rattle.x64_refinement.specs.Internal.Uses use function_constants, in_constants as listed_in
+from RattleGuarantees.Crates use CrateCode, all_code
+from RattleLanguage.Options use all, any
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use Arms, Body, Constant, Constants, Statement, skip, ◌⨾◌
+from RattleRoutines.Pointers use
+    in_arms, in_body, in_constant, in_constants, in_statement, points_only_to_mir
+from RattleTables.Table use IsIn, gather
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], append_assoc, map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌≡◌
+
+mod _ {A : Type 0} (p : A → Bool) where
+  pub all_append : (xs ys : List A) → all p (xs ++ ys) ≡ (all p xs && all p ys)
+  all_append [] _ = refl
+  all_append (_ ∷ rest) ys = grind_qf only (all_append rest ys)
+
+  pub all_of : (xs : List A) → ((x : A) → IsIn x xs → p x ≡ true) → all p xs ≡ true
+  all_of [] _ = refl
+  all_of (first ∷ rest) each =
+      grind_qf only (each first (inl refl), all_of rest (λ x there. each x (inr there)))
+
+  pub of_all : (xs : List A) (x : A) → all p xs ≡ true → IsIn x xs → p x ≡ true
+  of_all [] _ _ nowhere = absurd nowhere
+  of_all (first ∷ rest) x holds (inl here) = grind_qf only (holds, here)
+  of_all (first ∷ rest) x holds (inr there) =
+      let others : all p rest ≡ true = grind_qf only (holds) in
+      of_all rest x others there
+
+pub gather_append : {A B : Type 0} (each : A → List B) (xs ys : List A)
+    → gather each (xs ++ ys) ≡ gather each xs ++ gather each ys
+gather_append _ [] _ = refl
+gather_append each (first ∷ rest) ys =
+    grind_qf only (gather_append each rest ys,
+      append_assoc (each first) (gather each rest) (gather each ys))
+
+pub gather_none : {A : Type 0} (p : ℕ → Bool) (each : A → List ℕ) (xs : List A)
+    → Every (λ (x : A). all p (each x) ≡ true) xs → all p (gather each xs) ≡ true
+gather_none p _ [] _ = refl
+gather_none p each (first ∷ rest) holds =
+    let here : all p (each first) ≡ true = holds.each first (inl refl) in
+    let later : all p (gather each rest) ≡ true =
+      gather_none p each rest record { each = λ x there. holds.each x (inr there) } in
+    grind_qf only (here, later, all_append p (each first) (gather each rest))
+
+pub every_holds : (p : ℕ → Bool) (xs : List ℕ) → Every (λ x. p x ≡ true) xs → all p xs ≡ true
+every_holds p xs holds = all_of p xs (λ x there. holds.each x there)
+
+pub any_none : (p : ℕ → Bool) (xs : List ℕ) → Every (λ x. p x ≡ false) xs → any p xs ≡ false
+any_none _ [] _ = refl
+any_none p (first ∷ rest) holds =
+    let here : p first ≡ false = holds.each first (inl refl) in
+    let later : any p rest ≡ false =
+      any_none p rest record { each = λ x there. holds.each x (inr there) } in
+    grind_qf only (here, later)
+
+pub any_some : (p : ℕ → Bool) (xs : List ℕ) (x : ℕ) → IsIn x xs → p x ≡ true → any p xs ≡ true
+any_some _ [] _ nowhere _ = absurd nowhere
+any_some p (first ∷ rest) x (inl same) holds = grind_qf only (holds, same)
+any_some p (first ∷ rest) x (inr there) holds =
+    let later : any p rest ≡ true = any_some p rest x there holds in
+    grind_qf only (later)
+
+mod _ (has : ℕ → Bool) where
+  mutual
+    pub body_points : (body : Body) → all has (gather id_in (body_names body)) ≡ true
+        → in_body has body ≡ true
+    body_points skip _ = refl
+    body_points (first ⨾ rest) holds =
+        let both : (all has (gather id_in (statement_names first)) ≡ true)
+            × (all has (gather id_in (body_names rest)) ≡ true) =
+          grind_qf only (holds, gather_append id_in (statement_names first) (body_names rest),
+            all_append has (gather id_in (statement_names first))
+              (gather id_in (body_names rest))) in
+        grind_qf only (statement_points first both.0, body_points rest both.1)
+
+    statement_points : (it : Statement) → all has (gather id_in (statement_names it)) ≡ true
+        → in_statement has it ≡ true
+    statement_points (Mir.assign _ (Mir.function_pointer (Mir.FunctionRef.function _ _))) holds =
+        grind_qf only (holds)
+    statement_points (Mir.call _ (Mir.FunctionRef.function _ (_ ∷ _)) _) holds =
+        grind_qf only (holds)
+    statement_points (Mir.with_storage _ _ body) holds = body_points body holds
+    statement_points (Mir.cond _ on_true on_false) holds =
+        let both : (all has (gather id_in (body_names on_true)) ≡ true)
+            × (all has (gather id_in (body_names on_false)) ≡ true) =
+          grind_qf only (holds, gather_append id_in (body_names on_true) (body_names on_false),
+            all_append has (gather id_in (body_names on_true))
+              (gather id_in (body_names on_false))) in
+        grind_qf only (body_points on_true both.0, body_points on_false both.1)
+    statement_points (Mir.switch _ arms) holds = arms_points arms holds
+    statement_points (Mir.block body) holds = body_points body holds
+    statement_points (Mir.loop body) holds = body_points body holds
+    statement_points _ _ = refl
+
+    arms_points : (arms : Arms) → all has (gather id_in (arms_names arms)) ≡ true
+        → in_arms has arms ≡ true
+    arms_points (Mir.arm _ body rest) holds =
+        let both : (all has (gather id_in (body_names body)) ≡ true)
+            × (all has (gather id_in (arms_names rest)) ≡ true) =
+          grind_qf only (holds, gather_append id_in (body_names body) (arms_names rest),
+            all_append has (gather id_in (body_names body))
+              (gather id_in (arms_names rest))) in
+        grind_qf only (body_points body both.0, arms_points rest both.1)
+    arms_points (Mir.otherwise body) holds = body_points body holds
+
+  mutual
+    pub constant_points : (it : Constant) → all has (ids_of (function_constants it)) ≡ true
+        → in_constant has it ≡ true
+    constant_points (Mir.function_constant _ _) holds = grind_qf only (holds)
+    constant_points (Mir.aggregate_constant _ _ fields) holds = constants_points fields holds
+    constant_points (Mir.repeat_constant _ _ element) holds = constant_points element holds
+    constant_points _ _ = refl
+
+    constants_points : (these : Constants) → all has (ids_of (listed_in these)) ≡ true
+        → in_constants has these ≡ true
+    constants_points Mir.no_constants _ = refl
+    constants_points (Mir.next_constant first rest) holds =
+        let both : (all has (ids_of (function_constants first)) ≡ true)
+            × (all has (ids_of (listed_in rest)) ≡ true) =
+          grind_qf only (holds,
+            map-append (λ (it : ℕ × List ℕ). it.0) (function_constants first) (listed_in rest),
+            all_append has (ids_of (function_constants first)) (ids_of (listed_in rest))) in
+        grind_qf only (constant_points first both.0, constants_points rest both.1)
+
+mod _ (declared : List ℕ) where
+  abbrev has : ℕ → Bool
+  has = not_declared declared
+
+  -- One crate's part of `points_only_to_mir`.
+  pub record OfCrate (code : CrateCode) : Type 0 where
+    pub functions : all (λ (one : ℕ × Mir.Function). has one.0 && in_body has one.1.body)
+          code.functions
+          ≡ true
+    pub impls : all (λ (one : ℕ × Mir.Impl).
+            all (λ (it : Mir.FunctionId × List Mir.TermIndex). has it.0) one.1.methods) code.impls
+          ≡ true
+    pub statics : all (λ (one : Mir.Static). in_constant has one.initial) code.statics ≡ true
+
+  function_points : (functions : List (Named Function))
+      → all has (gather pointers_of_function functions) ≡ true
+      → all (λ (one : ℕ × Mir.Function). has one.0 && in_body has one.1.body)
+          (map function_entry functions)
+        ≡ true
+  function_points [] _ = refl
+  function_points (it ∷ rest) holds =
+      let others = gather pointers_of_function rest in
+      let split : (all has (pointers_of_function it) ≡ true) × (all has others ≡ true) =
+        grind_qf only (holds, all_append has (pointers_of_function it) others) in
+      let pointed : all has (pointed_in (body_of it.item.body)) ≡ true =
+        grind_qf only (split.0) in
+      let names = body_names (function_of it.item).body in
+      let written : all has (gather id_in names) ≡ true =
+        all_of has (gather id_in names) (λ id found.
+          let (arguments, listed) = among_names names id found in
+          of_all has _ id pointed (is_pointed it.item id arguments listed)) in
+      grind_qf only (split.0, body_points has (function_of it.item).body written,
+          function_points rest split.1)
+
+  method_points : (methods : List (ℕ × List ℕ)) → all has (ids_of methods) ≡ true
+      → all (λ (it : Mir.FunctionId × List Mir.TermIndex). has it.0) methods ≡ true
+  method_points [] _ = refl
+  method_points (_ ∷ rest) holds =
+      let others : all has (ids_of rest) ≡ true = grind_qf only (holds) in
+      grind_qf only (holds, method_points rest others)
+
+  one_declaration : (id : ℕ) (item : Declaration) (rest : List (Named Declaration))
+      → all has (pointers_of_declaration item) ≡ true
+      → (all (λ (one : ℕ × Mir.Impl).
+              all (λ (it : Mir.FunctionId × List Mir.TermIndex). has it.0) one.1.methods)
+            (selected as_impl rest)
+          ≡ true)
+        × (all (λ (one : Mir.Static). in_constant has one.initial)
+              (map without_id (selected as_static rest))
+            ≡ true)
+      → (all (λ (one : ℕ × Mir.Impl).
+              all (λ (it : Mir.FunctionId × List Mir.TermIndex). has it.0) one.1.methods)
+            (with_entry id (as_impl item) (selected as_impl rest))
+          ≡ true)
+        × (all (λ (one : Mir.Static). in_constant has one.initial)
+              (map without_id (with_entry id (as_static item) (selected as_static rest)))
+            ≡ true)
+  one_declaration _ (Kinds.Impl it) _ holds tail =
+      (grind_qf only (method_points (map method_of it.methods) holds, tail.0), tail.1)
+  one_declaration _ (Kinds.Static it) _ holds tail =
+      (tail.0,
+        grind_qf only (constant_points has (static_of it).initial holds, tail.1))
+  one_declaration _ (Kinds.«Type» _) _ _ tail = tail
+  one_declaration _ (Kinds.ThreadLocal _) _ _ tail = tail
+
+  declaration_points : (declarations : List (Named Declaration))
+      → all has (gather (λ (it : Named Declaration). pointers_of_declaration it.item) declarations)
+        ≡ true
+      → (all (λ (one : ℕ × Mir.Impl).
+              all (λ (it : Mir.FunctionId × List Mir.TermIndex). has it.0) one.1.methods)
+            (selected as_impl declarations)
+          ≡ true)
+        × (all (λ (one : Mir.Static). in_constant has one.initial)
+              (map without_id (selected as_static declarations))
+            ≡ true)
+  declaration_points [] _ = (refl, refl)
+  declaration_points (it ∷ rest) holds =
+      let others = gather (λ (it : Named Declaration). pointers_of_declaration it.item) rest in
+      let split : (all has (pointers_of_declaration it.item) ≡ true) × (all has others ≡ true) =
+        grind_qf only (holds, all_append has (pointers_of_declaration it.item) others) in
+      let tail = declaration_points rest split.1 in
+      one_declaration it.id it.item rest split.0 tail
+
+  crate_points : (unit : Crate) → all has (pointers_of unit) ≡ true → OfCrate (code_of unit)
+  crate_points unit holds =
+      let functions = gather pointers_of_function unit.functions in
+      let declarations =
+        gather (λ (it : Named Declaration). pointers_of_declaration it.item) unit.declarations in
+      let split : (all has functions ≡ true) × (all has declarations ≡ true) =
+        grind_qf only (holds, all_append has functions declarations) in
+      let declared = declaration_points unit.declarations split.1 in
+      record {
+        functions = function_points unit.functions split.0;
+        impls = declared.0;
+        statics = declared.1;
+      }
+
+  crates_points : (units : List Crate) → all has (gather pointers_of units) ≡ true
+      → OfCrate (all_code (map code_of units))
+  crates_points [] _ = record { functions = refl; impls = refl; statics = refl }
+  crates_points (unit ∷ rest) holds =
+      let others = gather pointers_of rest in
+      let split : (all has (pointers_of unit) ≡ true) × (all has others ≡ true) =
+        grind_qf only (holds, all_append has (pointers_of unit) others) in
+      let first = crate_points unit split.0 in
+      let later = crates_points rest split.1 in
+      let code = code_of unit in
+      let more = all_code (map code_of rest) in
+      record {
+        functions = grind_qf only (first.functions, later.functions,
+          all_append (λ (one : ℕ × Mir.Function). has one.0 && in_body has one.1.body)
+            code.functions more.functions);
+        impls = grind_qf only (first.impls, later.impls,
+          all_append (λ (one : ℕ × Mir.Impl).
+              all (λ (it : Mir.FunctionId × List Mir.TermIndex). has it.0) one.1.methods)
+            code.impls more.impls);
+        statics = grind_qf only (first.statics, later.statics,
+          all_append (λ (one : Mir.Static). in_constant has one.initial)
+            code.statics more.statics);
+      }
+
+  -- What the end theorem asks of the build: no pointer to a declared function, and none in a table.
+  pub only_called : (units : List Crate) → NoneDeclared declared (gather pointers_of units)
+      → points_only_to_mir has (all_code (map code_of units)) ≡ true
+  only_called units checked =
+      let parts = crates_points units checked in
+      grind_qf only (parts.functions, parts.impls, parts.statics)

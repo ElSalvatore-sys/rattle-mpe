@@ -1,0 +1,233 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `guard`'s check of a text says. The text is the bytes of the linked text section, and a place is an offset in it.
+-- `stubs` are the places of the stubs of `mmap`, `munmap`, the mapping call and `pthread_create`, in this order.
+--
+-- A protected place is a word of one of the four stubs, or a barred call: `BL` to one of them with `DMB ISH` before it.
+-- At EVERY aligned word of the text, code, data and padding alike:
+--
+-- 1. a direct branch (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`) goes to no protected place, but a barred
+--    call to the start of a stub, and a stub's own `B` over its literal (`branch_ok`);
+-- 2. a barred call of one of the first three has `DMB ISH` after it too (`after_ok`);
+-- 3. no protected place follows a `BL` or a `BLR`, and no entry of a table of branches is one (`next_ok`);
+-- 4. the far forms of a jump and a call go to no protected place, and the far call returns to none (`far_ok`);
+-- 5. each stub is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`).
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.specs.Internal.Sections use size_in, start_of
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.object.specs.Contents use pointers_of, relocations_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use Branch26, Function, contents-Pointer as Pointer, relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.link.types use Text
+from RattleLanguage.Options use all
+from native.List use get_or, length
+from Rattle.core.specs.Sequences.Slice use between
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌, cond
+from std.List use List, [], map, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub word_of : (text : List ℕ) → (at : ℕ) → ℕ
+word_of text at =
+    cond (ltb (length text) 4 || ltb (length text - 4) at) 0
+      (get_or text at 0 + 256 * get_or text (at + 1) 0 + 65536 * get_or text (at + 2) 0
+        + 16777216 * get_or text (at + 3) 0)
+
+-- `value` modulo `size` (a power of two: the field of a branch), as a number with a sign, times four, modulo 2^64.
+abbrev pub distance_of : (value size : ℕ) → ℕ
+distance_of value size =
+    cond (ltb (value % size) (size / 2))
+      (4 * (value % size))
+      ((2 ^ 64 + 4 * (value % size)) - 4 * size)
+
+abbrev pub DMB : ℕ
+DMB = 0xD5033BBF
+
+abbrev pub plus : (a b : ℕ) → ℕ
+plus a b = (a + b) % 2 ^ 64
+
+abbrev pub minus : (a b : ℕ) → ℕ
+minus a b = ((2 ^ 64 + a) - b) % 2 ^ 64
+
+-- ## The words that the check knows
+
+abbrev pub is_b : ℕ → Bool
+is_b w = eqb (bit_and w 0xFC000000) 0x14000000
+
+abbrev pub is_bl : ℕ → Bool
+is_bl w = eqb (bit_and w 0xFC000000) 0x94000000
+
+abbrev pub is_br : ℕ → Bool
+is_br w = eqb (bit_and w 0xFFFFFC1F) 0xD61F0000
+
+abbrev pub is_blr : ℕ → Bool
+is_blr w = eqb (bit_and w 0xFFFFFC1F) 0xD63F0000
+
+abbrev pub is_ret : ℕ → Bool
+is_ret w = eqb (bit_and w 0xFFFFFC1F) 0xD65F0000
+
+abbrev pub is_brk : ℕ → Bool
+is_brk w = eqb (bit_and w 0xFFE0001F) 0xD4200000
+
+abbrev pub is_conditional : ℕ → Bool
+is_conditional w = eqb (bit_and w 0xFF000010) 0x54000000 || eqb (bit_and w 0x7E000000) 0x34000000
+
+abbrev pub is_bit_test : ℕ → Bool
+is_bit_test w = eqb (bit_and w 0x7E000000) 0x36000000
+
+-- Where the word at `at` branches to, if it is a direct branch. `goes` says whether it is one.
+abbrev pub goes : ℕ → Bool
+goes w = is_b w || is_bl w || is_conditional w || is_bit_test w
+
+abbrev pub target_of : (w at : ℕ) → ℕ
+target_of w at =
+    cond (is_b w || is_bl w) (plus at (distance_of w 67108864))
+      (cond (is_conditional w) (plus at (distance_of (w / 32) 524288)) (plus at (distance_of (w / 32) 16384)))
+
+-- ## Protected places
+
+abbrev pub in_stub : (stub at : ℕ) → Bool
+in_stub stub at = ltb (minus at stub) 36
+
+abbrev pub is_stub_start : (stubs : List ℕ) → (at : ℕ) → Bool
+is_stub_start stubs at =
+    eqb (get_or stubs 0 0) at || eqb (get_or stubs 1 0) at || eqb (get_or stubs 2 0) at || eqb (get_or stubs 3 0) at
+
+abbrev pub in_stubs : (stubs : List ℕ) → (at : ℕ) → Bool
+in_stubs stubs at =
+    in_stub (get_or stubs 0 0) at || in_stub (get_or stubs 1 0) at || in_stub (get_or stubs 2 0) at
+      || in_stub (get_or stubs 3 0) at
+
+abbrev pub is_barred : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_barred text stubs at =
+    leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB
+      && is_stub_start stubs (plus at (distance_of (word_of text at) 67108864))
+
+abbrev pub is_protected : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_protected text stubs at = in_stubs stubs at || is_barred text stubs at
+
+-- ## What each word is asked
+
+abbrev pub branch_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+branch_ok text stubs at =
+    let to = target_of (word_of text at) at in
+    not (goes (word_of text at)) || not (is_protected text stubs to)
+      || (is_stub_start stubs to && is_barred text stubs at)
+      || (leb 12 at && is_stub_start stubs (at - 12) && eqb to (plus at 8))
+
+abbrev pub after_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+after_ok text stubs at =
+    let to = plus at (distance_of (word_of text at) 67108864) in
+    not (is_barred text stubs at)
+      || not (eqb (get_or stubs 0 0) to || eqb (get_or stubs 1 0) to || eqb (get_or stubs 2 0) to)
+      || eqb (word_of text (plus at 4)) DMB
+
+abbrev pub next_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+next_ok text stubs at =
+    let w = word_of text at in
+    not ((is_bl w || is_blr w) && is_protected text stubs (plus at 4))
+      && not ((is_b w || (is_br w && not (eqb (bit_and (w / 32) 31) 16)))
+        && is_b (word_of text (plus at 4)) && is_protected text stubs (plus at 4))
+
+-- A number of 32 bits with its sign, modulo 2^64.
+abbrev pub signed : (value : ℕ) → ℕ
+signed value = cond (ltb value (2 ^ 31)) value ((2 ^ 64 - 2 ^ 32) + value)
+
+abbrev pub is_far_jump : (text : List ℕ) → (at : ℕ) → Bool
+is_far_jump text at =
+    eqb (word_of text at) 0x100000B0 && eqb (word_of text (plus at 4)) 0x98000071
+      && eqb (word_of text (plus at 8)) 0x8B110210 && eqb (word_of text (plus at 12)) 0xD61F0200
+
+abbrev pub is_far_call : (text : List ℕ) → (at : ℕ) → Bool
+is_far_call text at =
+    eqb (word_of text at) 0x100000D0 && eqb (word_of text (plus at 4)) 0x98000091
+      && eqb (word_of text (plus at 8)) 0x8B110211 && eqb (word_of text (plus at 12)) 0xF81F8C90
+      && eqb (word_of text (plus at 16)) 0xD63F0220
+
+abbrev pub far_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+far_ok text stubs at =
+    not (is_far_jump text at
+          && is_protected text stubs (plus (plus at 20) (signed (word_of text (plus at 16)))))
+      && not (is_far_call text at
+          && (is_protected text stubs (plus (plus at 24) (signed (word_of text (plus at 20))))
+            || is_protected text stubs (plus at 24)))
+
+abbrev pub falls_nowhere : ℕ → Bool
+falls_nowhere w = is_br w || is_ret w || is_brk w || is_b w || eqb w 0xCCCCCCCC
+
+abbrev pub stub_ok : (text : List ℕ) → (stub : ℕ) → Bool
+stub_ok text stub =
+    not (leb 4 stub && not (falls_nowhere (word_of text (stub - 4))))
+      && eqb (word_of text stub) 0x100000B0 && eqb (word_of text (plus stub 4)) 0x98000071
+      && eqb (word_of text (plus stub 8)) 0x8B110210 && eqb (word_of text (plus stub 12)) 0x14000002
+      && eqb (bit_and (word_of text (plus stub 20)) 0xFFE0001F) 0xD2800011
+      && eqb (word_of text (plus stub 24)) 0x8B110210 && eqb (word_of text (plus stub 28)) 0xF8400210
+      && eqb (word_of text (plus stub 32)) 0xD61F0200
+
+abbrev pub word_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+word_ok text stubs at =
+    branch_ok text stubs at && after_ok text stubs at && next_ok text stubs at && far_ok text stubs at
+
+-- What `check` says where it says yes.
+pub record IsGuarded (text stubs : List ℕ) : Type 0 where
+  pub stubs_are : (index : ℕ) → index < 4 → stub_ok text (get_or stubs index 0) ≡ true
+  pub words_are : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → word_ok text stubs at ≡ true
+
+-- ## The linked program
+--
+-- What `write_guarded` says of the file that it wrote, with the layout that it wrote it with. `calls` are the symbols of
+-- the four stubs.
+
+abbrev pub text_of : (layout : Layout) → (file : Bytes) → Bytes
+text_of layout file =
+    between file (start_of layout.sizes Text) (start_of layout.sizes Text + size_in layout.sizes Text)
+
+-- A symbol's place in the text. What isn't in the text gets a number past its end.
+abbrev pub place_of : (layout : Layout) → (symbol : Symbol) → ℕ
+place_of layout symbol = minus (address_in layout symbol) (start_of layout.sizes Text)
+
+abbrev pub stubs_of : (layout : Layout) → (calls : List Symbol) → List ℕ
+stubs_of layout calls = map (place_of layout) calls
+
+-- Whether `symbol` is the function `call`.
+abbrev pub is_function_of : (call symbol : Symbol) → Bool
+is_function_of (Function a) (Function b) = eqb a b
+is_function_of _ _ = false
+
+abbrev pub is_call : (calls : List Symbol) → (symbol : Symbol) → Bool
+is_call [] _ = false
+is_call (call ∷ rest) symbol = is_function_of call symbol || is_call rest symbol
+
+abbrev pub is_branch_field : Field → Bool
+is_branch_field Branch26 = true
+is_branch_field _ = false
+
+abbrev pub is_branch26 : Relocation Symbol → Bool
+is_branch26 r = is_branch_field r.field
+
+-- A reference that isn't a `BL` or a `B` resolves to no protected place.
+abbrev pub reference_ok : (text stubs : List ℕ) → (layout : Layout) → Relocation Symbol → Bool
+reference_ok text stubs layout r =
+    is_branch26 r || not (is_protected text stubs (place_of layout r.target))
+
+-- A static's pointer, which the program's start fills in, holds no protected place.
+abbrev pub pointer_ok : (text stubs : List ℕ) → (layout : Layout) → Pointer → Bool
+pointer_ok text stubs layout p = not (is_protected text stubs (plus (place_of layout p.target) p.addend))
+
+-- A definition that isn't one of the four stubs begins at no protected place.
+abbrev pub definition_ok : (text stubs : List ℕ) → (layout : Layout) → (calls : List Symbol) → Definition → Bool
+definition_ok text stubs layout calls definition =
+    (is_call calls (symbol_of definition)
+      || not (is_protected text stubs (place_of layout (symbol_of definition))))
+    && all (reference_ok text stubs layout) (relocations_of definition.contents)
+    && all (pointer_ok text stubs layout) (pointers_of definition.contents)
+
+abbrev pub object_ok : (text stubs : List ℕ) → (layout : Layout) → (calls : List Symbol) → Object → Bool
+object_ok text stubs layout calls object = all (definition_ok text stubs layout calls) object.definitions
+
+pub record IsChecked (objects : List Object) (layout : Layout) (file : Bytes) (calls : List Symbol) : Type 0 where
+  pub guarded : IsGuarded (text_of layout file) (stubs_of layout calls)
+  pub objects_are : all (object_ok (text_of layout file) (stubs_of layout calls) layout calls) objects ≡ true

@@ -1,0 +1,132 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! A declared C function may only be called directly: the check of that.
+
+ghost {
+  from Rattle.codegen.specs.Internal.OnlyCalled use
+    NoneDeclared, pointers_of, pointers_of_declaration, pointers_of_function
+};
+ghost { from RattleLemmas.Results use IfOk };
+ghost { from Rattle.codegen.specs.Internal.Index use Every };
+ghost { from RattleTables.Table use gather };
+ghost { from std.Bool use true };
+ghost { from RattleLanguage.Options use any };
+ghost { from native.Bool use eqb };
+
+use crate::{Named, Unit, pointed};
+use base::ItemId;
+use mir::{AllStatements, Declaration, PackedFunction, Rvalue, Statement};
+
+/// The first of `declared` that the units take a pointer to, if any: a `fn` pointer, a generic call, an
+/// impl's method, a static's value, or a C pointer. The end theorem only needs the first four
+/// (`points_only_to_mir`). A C pointer is refused as a limit of the build, not of the theorem.
+#[never_panics]
+pub fn check_only_called(units: &[Unit], declared: &[ItemId]) -> Result<(), ItemId>
+    ensures { IfOk result (λ _. NoneDeclared declared.now (gather pointers_of units.now)) }
+{
+    for unit in units {
+        check_unit(unit, declared)?;
+    }
+    check_c_pointers(units, declared)?;
+    Ok(())
+}
+
+#[never_panics]
+fn check_unit(unit: &Unit, declared: &[ItemId]) -> Result<(), ItemId>
+    ensures { IfOk result (λ _. NoneDeclared declared.now (pointers_of unit.now)) }
+{
+    check_functions(unit.functions(), declared)?;
+    check_declarations(unit, declared)?;
+    Ok(())
+}
+
+#[never_panics]
+fn check_functions(
+    functions: &[Named<PackedFunction>],
+    declared: &[ItemId],
+) -> Result<(), ItemId>
+    ensures { IfOk result (λ _. NoneDeclared declared.now (gather pointers_of_function functions.now)) }
+{
+    for function in functions {
+        check_function(function, declared)?;
+    }
+    Ok(())
+}
+
+#[never_panics]
+fn check_function(function: &Named<PackedFunction>, declared: &[ItemId]) -> Result<(), ItemId>
+    ensures { IfOk result (λ _. NoneDeclared declared.now (pointers_of_function function.now)) }
+{
+    let mut ids = Vec::new();
+    ids.push(function.id());
+    pointed::add_body(function.item().get().body, &mut ids);
+    check_ids(&ids, declared)
+}
+
+#[never_panics]
+fn check_declarations(unit: &Unit, declared: &[ItemId]) -> Result<(), ItemId>
+    ensures {
+        IfOk result (λ _.
+          NoneDeclared declared.now
+            (gather (λ it. pointers_of_declaration it.item) unit.now.declarations))
+    }
+{
+    for named in unit.declarations() {
+        check_declaration(named.item().get(), declared)?;
+    }
+    Ok(())
+}
+
+#[never_panics]
+fn check_declaration(declaration: Declaration<'_>, declared: &[ItemId]) -> Result<(), ItemId>
+    ensures { IfOk result (λ _. NoneDeclared declared.now (pointers_of_declaration declaration)) }
+{
+    let mut ids = Vec::new();
+    match declaration {
+        Declaration::Impl(it) => pointed::add_methods(it.methods, &mut ids),
+        Declaration::Static(it) => pointed::add_constant(&it.initial, &mut ids),
+        _ => {}
+    }
+    check_ids(&ids, declared)
+}
+
+#[never_panics]
+fn check_ids(ids: &[ItemId], declared: &[ItemId]) -> Result<(), ItemId>
+    ensures { IfOk result (λ _. NoneDeclared declared.now ids.now) }
+{
+    for &id in ids {
+        if is_declared(id, declared) {
+            return Err(id);
+        }
+    }
+    Ok(())
+}
+
+#[never_panics]
+fn is_declared(id: ItemId, declared: &[ItemId]) -> bool
+    ensures { result ≡ any (λ other. eqb other id) declared.now }
+{
+    for &other in declared {
+        if other.to_bits() == id.to_bits() {
+            return true;
+        }
+    }
+    false
+}
+
+#[never_panics]
+fn check_c_pointers(units: &[Unit], declared: &[ItemId]) -> Result<(), ItemId> {
+    for unit in units {
+        for function in unit.functions() {
+            for statement in AllStatements::new(function.item().get().body) {
+                if let Statement::Assign(_, Rvalue::CFunctionPointer(id)) = statement
+                    && is_declared(id, declared)
+                {
+                    return Err(id);
+                }
+            }
+        }
+    }
+    Ok(())
+}

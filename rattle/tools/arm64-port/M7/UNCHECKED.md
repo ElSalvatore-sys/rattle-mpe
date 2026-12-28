@@ -518,9 +518,16 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
     thread and such a call of the same thread, earlier or later, the run has a full barrier.
 
   The words as linked have these barriers (`ThreadBarriers`, and `spawn_barred` in `MacFollows.antt`). What isn't shown
-  is that each run goes through them: no theorem and no check of the image shows that no direct branch, indirect branch
-  or return leads in between. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has` for the
-  guard's schedules, and the theorem doesn't use it to get `has`.
+  is that each run goes through them. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has`
+  for the guard's schedules, and the theorem doesn't use it to get `has`.
+- **The writer checks the linked image, but the theorem about threads doesn't use the answer yet.** `macho_image`
+  reads every word of the text, every definition, reference and static's pointer, and `write_guarded` is proved to answer yes only
+  where `IsChecked` holds (`macho/image/specs/Guarded.antt`): no direct branch, far form, reference or definition of a
+  function of the program enters a protected place (a stub of `pthread_create`, `mmap`, `munmap` or the mapping call,
+  or a `BL` to one with `DMB ISH` before it) but by the barred call, and each barred call that maps or unmaps memory
+  has `DMB ISH` after it. It says nothing of where `BR`, `BLR` and `RET` go. A verified build prints the answer as
+  "calls that order memory: checked" (or why not) after the covered line; an unverified build says nothing of it.
+  A program that names a foreign function isn't written by `macho_image`, so nothing is checked of it.
 - A thread is followed to the step before its first call of libSystem that has no stand-in. The others go on. A failed
   call doesn't end that: the routine's two calls that read `errno`, `__error` and `OSAtomicAdd32`, have stand-ins
   (`silent_gave`), so a run goes on past it. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
@@ -609,3 +616,20 @@ the statics and of the table space passes for the MIR that the passes made, and 
 command line hands the writer these objects and the stubs of libSystem is trusted, as for a plain build. The theorem says
 that a run of the source which explains what was seen exists, not which run. It is accepted from nothing on our Mac (`82d1a0668`); no
 lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
+
+## Declared C functions of integers and bools (`mac_declared_program_follows`, 28 December)
+
+A verified program may declare C functions of at most 8 integers or `bool`s with one result (none of them `usize`,
+`isize`, `u128` or `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
+(`mac_objects`' `IsDeclaredBuilt`), the image step's check that each name has a stub (`image_declared`) and
+`OfBuild.are_built` give the theorem what it takes of the build. Limits:
+
+- The program has one thread.
+- Assumed of each C function: what its contract says, that it computes a value of its arguments (`IsTrueOf`), and that
+  two names at one address answer alike (`AreApart`). A contract that is false voids the theorem.
+- Not covered: callbacks, C that reads or writes the program's memory, `errno`, other signatures, a C function's
+  address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
+- No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
+  `getgid`) takes both as given.
+- That the command line hands the builder the program's units and declarations, and the image step its names, is
+  trusted, as for other builds.
