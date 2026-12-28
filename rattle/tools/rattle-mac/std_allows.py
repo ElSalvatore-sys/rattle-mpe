@@ -32,6 +32,7 @@ import lay_std
 from std_items import blocks, normal, stripped
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+LAYERS = ("sys.rt", os.path.join("sys", "linux.rt"))  # the Mac's layer as it is laid, and Linux's
 ENTRY = re.compile(r'\("([^"]+)",\s*(?:calls_named \[([^\]]*)\]|[A-Za-z_]+)')
 
 # What a call of Linux's is on macOS. A name that isn't here is the same on both.
@@ -128,8 +129,10 @@ def graph(found, src):
             system = f.file.startswith((os.path.join("os", "macos"), os.path.join("os", "linux"), "sys"))
             if path and path[-1] in ("macos", "linux", "sys", "raw", "intrinsics") and not system:
                 direct.add(name)
+                if path[-1] == "sys":  # the layer's own function may make calls under another name
+                    calls.update(g.key for g in by_name.get(name, ()) if g.file in LAYERS)
                 continue
-            if system and (path[-1:] == ["raw"] or f.name == name):
+            if system and (path[-1:] in (["raw"], ["macos"]) or f.name == name):
                 direct.add(name)
                 continue
             for g in by_name.get(name, ()):
