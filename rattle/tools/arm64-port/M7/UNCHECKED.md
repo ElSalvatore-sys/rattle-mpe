@@ -426,6 +426,11 @@ once for every verified program with such a record. It takes the verdict (`verif
 bytes (`are_bytes`) and that it ends below 2^46 - 2^32 - 4096 (`is_small`). The kernel that it uses answers a `write` and
 an `mmap` with a success (`ProcessKernel.antt`: `write_is_answered`, `mmap_is_answered`). Those are answers of single
 calls, not a run of a built program's words.
+The real program that was built and covered, on 28 December by the compiler of c60146111: one thread that pushes 262144
+numbers into a `Vec` (2 MiB, so the runtime calls `mmap`), writes a line to file 1 with `io::write` and another with
+`println!`, and ends with 42. Built plain, with `-O3` and with `--dev` it wrote the same lines and ended the same, and
+each build said "covered: yes", the `--dev` one with `mac_quick_program_follows`. That run is not a proof of anything
+in AnTT.
 
 ## Programs outside the start's theorem
 
