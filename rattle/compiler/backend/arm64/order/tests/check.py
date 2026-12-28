@@ -8,6 +8,7 @@ import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
+FILLED = "FilledByCall"
 STARTING = "Starting"
 BYSHAPE = "ByShape"
 GRANTING = "Granting"
@@ -194,6 +195,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "→ (g.by_system (d.store t j a) ≡ g.by_system (d.store t j a)) ⊎ (Walled t j ×", "from_a_write"),
     ("what was loaded is another store's value", PASSING, "source = row 0 0 0 2 0 0 0 0;", "source = row 0 0 0 0 0 0 0 0;", "is_a_run"),
     ("the store is said not to need what was loaded", PASSING, "Wants (suc zero) zero (suc zero) = Unit", "Wants (suc zero) zero (suc zero) = ⊥", "follows"),
+    ("a filled buffer is read without the flag having been found", FILLED, "not waits ||", "true ||", "no_races"),
+    ("a buffer that a call fills is said to be one byte longer", FILLED, "accesses_of (answers c_getentropy) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_getentropy) s ≡ some (writes 64 2)", "the_call"),
     # The accesses of the ARM64 model.
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),

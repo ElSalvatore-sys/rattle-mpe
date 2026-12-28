@@ -84,9 +84,17 @@ whether the call succeeds or fails (the row asks nothing of the bytes then), and
 thread: a thread that reads or writes a byte of the buffer meanwhile is in a race. The trace has the call and what the
 buffer then holds. A null pointer to `getentropy` is no buffer, as the row has it. `clock_gettime`'s buffer is its row's 16 bytes,
 whatever the pointer. A `getentropy` of more than 256 bytes, or a `clock_gettime` of a clock above 16, doesn't pass the
-row's test, and nothing is said of it. `CallExample.antt` runs them. That another thread's read of a filled buffer is a
-race is not yet shown by an example of two threads; the wrong variants show that the word's store is a write
-(`order/tests/check.py`).
+row's test, and nothing is said of it. `CallExample.antt` runs them. `order/lemmas/FilledByCall.antt` has two threads,
+one that fills a byte by `getentropy` and one that loads it: no run in turns has a race where the load comes after a flag
+that the first thread releases, and one has where it doesn't. It shows the premises of the theorem of the order (no race,
+the barriers) for that code, not an ARM64 run of it, and its flag stands for a lock or a join.
+
+**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto`, `pwrite`, `nanosleep` and `pread`.**
+A call's word has at most one access, and only one that writes. `recvfrom` as `std` passes it fills the buffer and the
+address and reads and writes the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct
+and may fill another; `pwrite` reads its buffer. `pread` has the premise `called "pread" = false` in both theorems (see
+`is_covered` in `Behaves.antt`). Nothing is said of a thread that calls one of them by name. The theorem about programs
+without threads covers the first four as before.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: today `getentropy` alone. (An empty Rust slice and `NULL` are followed.) Its row lends no such buffer, so it finds
