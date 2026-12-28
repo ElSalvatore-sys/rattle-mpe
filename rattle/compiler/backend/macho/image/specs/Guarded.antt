@@ -3,7 +3,8 @@
 -- What `guard`'s check of a text says. The text is the bytes of the linked text section, and a place is an offset in it.
 -- `stubs` are the places of the stubs of `mmap`, `munmap`, the mapping call and `pthread_create`, in this order.
 --
--- A protected place is a word of one of the four stubs, or a barred call: `BL` to one of them with `DMB ISH` before it.
+-- A protected place is a word of one of the four stubs, a barred call (`BL` to one of them with `DMB ISH` before it), or
+-- the `DMB ISH` before a barred call of `pthread_create`.
 -- At EVERY aligned word of the text, code, data and padding alike:
 --
 -- 1. a direct branch (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`) goes to no protected place, but a barred
@@ -11,7 +12,11 @@
 -- 2. a barred call of one of the first three has `DMB ISH` after it too (`after_ok`);
 -- 3. no protected place follows a `BL` or a `BLR`, and no entry of a table of branches is one (`next_ok`);
 -- 4. the far forms of a jump and a call go to no protected place, and the far call returns to none (`far_ok`);
--- 5. each stub is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`).
+-- 5. each stub is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`);
+-- 6. the word before the `DMB ISH` of a call of `pthread_create` is `ADR X2, .+84` (`create_ok`). In the runtime's spawn
+--    routine `begin` is 84 bytes on: both are words of one definition, so the word says where `begin` is.
+--
+-- And of the whole text: at most one word is a barred call of `pthread_create` (`one_create`).
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
@@ -106,8 +111,25 @@ is_barred text stubs at =
     leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB
       && is_stub_start stubs (plus at (distance_of (word_of text at) 67108864))
 
+-- A barred `BL` to `pthread_create`'s stub.
+abbrev pub is_create_call : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_create_call text stubs at =
+    is_barred text stubs at && eqb (plus at (distance_of (word_of text at) 67108864)) (get_or stubs 3 0)
+
+-- The `DMB ISH` before one.
+abbrev pub is_before_create : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_before_create text stubs at = is_create_call text stubs (plus at 4)
+
 abbrev pub is_protected : (text stubs : List ℕ) → (at : ℕ) → Bool
-is_protected text stubs at = in_stubs stubs at || is_barred text stubs at
+is_protected text stubs at = in_stubs stubs at || is_barred text stubs at || is_before_create text stubs at
+
+-- `ADR X2, .+84`.
+abbrev pub ADR_BEGIN : ℕ
+ADR_BEGIN = 0x100002A2
+
+abbrev pub create_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+create_ok text stubs at =
+    not (is_before_create text stubs at) || (leb 4 at && eqb (word_of text (at - 4)) ADR_BEGIN)
 
 -- ## What each word is asked
 
@@ -170,11 +192,14 @@ stub_ok text stub =
 abbrev pub word_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 word_ok text stubs at =
     branch_ok text stubs at && after_ok text stubs at && next_ok text stubs at && far_ok text stubs at
+      && create_ok text stubs at
 
 -- What `check` says where it says yes.
 pub record IsGuarded (text stubs : List ℕ) : Type 0 where
   pub stubs_are : (index : ℕ) → index < 4 → stub_ok text (get_or stubs index 0) ≡ true
   pub words_are : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → word_ok text stubs at ≡ true
+  pub one_create : (a b : ℕ) → a % 4 ≡ 0 → a + 4 ≤ length text → is_create_call text stubs a ≡ true
+      → b % 4 ≡ 0 → b + 4 ≤ length text → is_create_call text stubs b ≡ true → a ≡ b
 
 -- ## The linked program
 --
