@@ -5,21 +5,27 @@
 -- compiler's doing (`Follows.antt`), of the program that `build/mac/followed` wrote and the image check passed
 -- (`OwnText.antt` has it of the text).
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or, length
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, some
+from RattleLanguage.Options use is_some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from RattleLists.Cases use by_test
 from RattleLemmas.Lists use flat_map
 from Rattle.arm64_darwin.specs.Lemmas.MainPlace use main_default
 from Rattle.runtime_theory.specs.Lemmas.Start use Space
 from RattleBehavior.Behavior use Source
+from RattleDenotation.Program use no_foreign_code
+from RattleTables.Table use IsIn
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.x64_linking.specs.Lemmas.Functions use CalleesLand
+from Rattle.x64_linking.specs.Objects use DefinesCode
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use any
-from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Syntax use Function, FunctionId
 from RattleOwnership.References use RefValue
 from RattleThreads.Machine use code_bytes as code_in
 from Rattle.arm64_darwin.specs.Called use Called
@@ -38,7 +44,7 @@ from Rattle.arm64_loading.specs.Image use Image
 from Rattle.arm64_loading.specs.Started use CanStart
 from Rattle.assembler.specs.Follows use Lands, OwnLands
 from Rattle.base.specs.Text use Bytes, Text
-from Rattle.link.specs.Internal.Sections use end_of, locals_end, size_in, start_of
+from Rattle.link.specs.Internal.Sections use end_of, locals_end, section_of, size_in, start_of
 from Rattle.link.specs.Lemmas.Sections use end_of-last
 from Rattle.link.specs.Link use definitions_of, is_from_linux
 from Rattle.link.types use Text as TextSection
@@ -59,6 +65,15 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use symbol_st
 from Rattle.runtime_theory.specs.Mapped use Mapped
 from Rattle.x64_linking.specs.Lemmas.Tables use image_in, symbols_in
 from Rattle.x64_linking.specs.Objects use Choices, HoldsCode
+
+-- Where in a list a definition that is in it stands.
+index_of : (it other : Definition) (list : List Definition) → IsIn it list
+    → (i : ℕ) × (i < length list) × (get_or list i other ≡ it)
+index_of _ _ [] never = absurd never
+index_of _ _ (_ ∷ _) (inl same) = (zero, omega only [], sym same)
+index_of it other (_ ∷ more) (inr there) =
+    let (i, few, at) = index_of it other more there in
+    (suc i, omega only (few), at)
 
 mod _ {objects written : List Object} {rest : List (RefValue Text)} {file : Bytes} {process : Process}
     (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
@@ -380,6 +395,55 @@ mod _ {objects written : List Object} {rest : List (RefValue Text)} {file : Byte
           own_lands checked.guarded fits (image_in choices there space) text_at base_aligned base_low
             code_is_text byte_is is_text end_open tail_open (linked_of there) data_is thunks runtime
 
+      -- ### What a pointer's callee may be
+
+      -- What has code among the objects begins at no protected place.
+      defined_lands : (id : FunctionId) → DefinesCode (definitions_of objects) (Symbol.Function id)
+          → Lands (image_in choices there space) ((linked_of there).address (Symbol.Function id))
+      defined_lands id defines =
+          let it = defines.is_defined.it in
+          let (i, few, at) = index_of it main_default (definitions_of objects) defines.is_defined.is_listed in
+          let listed = get_or (definitions_of objects) i main_default in
+          let contents : listed.contents ≡ defines.is_defined.it.contents =
+            ap (λ (one : Definition). one.contents) at in
+          let symbol : symbol_of listed ≡ Symbol.Function id =
+            ap symbol_of at ∙ defines.is_defined.has_symbol in
+          let is_code : section_of listed.contents ≡ TextSection =
+            ap section_of (contents ∙ defines.is_defined.has_contents) in
+          let size : size_of listed.contents ≡ length defines.code.bytes =
+            ap size_of (contents ∙ defines.is_defined.has_contents) in
+          let long : 0 < size_of listed.contents = omega only (size, defines.has_bytes) in
+          let plain : is_recipe (symbol_of listed) ≡ false = ap is_recipe symbol in
+          let clear = MacProtected.code_unshut {objects = objects} linked_file loaded written_is main_default other
+                checked i few is_code long plain in
+          let moved : base + address_in linked_file.layout (symbol_of listed)
+              ≡ (linked_of there).address (Symbol.Function id) =
+            ap (λ (one : Symbol). base + address_in linked_file.layout one) symbol
+              ∙ sym (there_address (Symbol.Function id) refl) in
+          shut ((linked_of there).address (Symbol.Function id))
+            ∙ subst (λ (a : ℕ). any (λ (p : ℕ). eqb a p) places ≡ false) moved clear
+
+      pub mac_callees :
+          -- What the compiler's objects hold, without the stubs: the code of each function with a body, and of each with
+          -- C code.
+          ((id : FunctionId) → is_some (source.program.functions id) ≡ true
+              → DefinesCode (definitions_of objects) (Symbol.Function id))
+          → ((id : FunctionId) → (source.program.foreign id ≡ no_foreign_code id)
+              ⊎ DefinesCode (definitions_of objects) (Symbol.Function id))
+          → CalleesLand source choices there space
+      mac_callees has_body has_c id =
+          by_body (source.program.functions id) refl
+        where
+          by_body : (answer : Option Function) → source.program.functions id ≡ answer
+              → ((source.program.functions id ≡ none) × (source.program.foreign id ≡ no_foreign_code id))
+                ⊎ Lands (image_in choices there space) ((linked_of there).address (Symbol.Function id))
+          by_body (some _) is = inr (defined_lands id (has_body id (ap is_some is)))
+          by_body none is =
+              elim (has_c id) [
+                | inl without ↦ inl (is, without)
+                | inr defines ↦ inr (defined_lands id defines)
+              ]
+
 pub mac_own_lands :
     {objects written : List Object} → {rest : List (RefValue Text)} → {file : Bytes} → {process : Process}
     → (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
@@ -410,3 +474,36 @@ mac_own_lands {objects = objects} written_is linked_file loaded checked kept can
     address_of may_call called _ place space shut =
     mac_lands {objects = objects} written_is linked_file loaded checked kept can arguments variables most has_tables source choices
       address_of may_call called place space shut
+
+-- **A pointer's callee**: a function that has a body or C code is at no protected place (`CalleesLand`). The two
+-- premises about the objects are of the compiler's output, without the stubs of libSystem's functions.
+pub mac_callees_land :
+    {objects written : List Object} → {rest : List (RefValue Text)} → {file : Bytes} → {process : Process}
+    → (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+    → (linked_file : IsLinked written (table_names (runtime_names ++ rest)) file)
+    → (loaded : IsLoaded (file_of file) process)
+    → (checked : IsChecked written linked_file.layout file
+          (checked_calls (map (λ (name : RefValue Text). name.now) (runtime_names ++ rest))))
+    → (kept : List ℕ)
+    → (can : CanStart written) → (arguments variables : List (List ℕ)) → (most : ℕ)
+    → (has_tables : can.tables ≡ 2 ^ 28) → (source : Source) → (choices : Choices)
+    → (address_of : Name → ℕ) → (may_call : Name → (sp : ℕ) → Bool) → (called : List Called)
+    → let image : Image written = record (is_in_process linked_file loaded).image { guarded_places = kept } in
+      (place : MacLayouts.Place can image arguments variables most)
+    → let there = MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+            may_call called place in
+      (space : Space)
+    → (shut : (address : ℕ)
+          → (image_in choices there space).protected address
+            ≡ any (λ (at : ℕ). eqb address at)
+                (MacProtected.places {objects = objects} linked_file loaded written_is
+                    main_default (record { now = [] })))
+    → (has_body : (id : FunctionId) → is_some (source.program.functions id) ≡ true
+          → DefinesCode (definitions_of objects) (Symbol.Function id))
+    → (has_c : (id : FunctionId) → (source.program.foreign id ≡ no_foreign_code id)
+          ⊎ DefinesCode (definitions_of objects) (Symbol.Function id))
+    → CalleesLand source choices there space
+mac_callees_land {objects = objects} written_is linked_file loaded checked kept can arguments variables most
+    has_tables source choices address_of may_call called place space shut has_body has_c =
+    mac_callees {objects = objects} written_is linked_file loaded checked kept can arguments variables most has_tables
+      source choices address_of may_call called place space shut has_body has_c
