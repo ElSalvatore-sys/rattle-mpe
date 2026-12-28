@@ -11,15 +11,28 @@ import sys
 
 work = Path(sys.argv[1])
 
+# The compiler gives one reason for all of them: too large, or an instruction without words. What is said of each
+# here is the construct in its source that arm64/performs/README.md lists as refused, where there is one; no run has
+# shown which instruction it is.
 EXPECTED = {
-    "wide": {"negative32", "signed_division", "signed_product"},
-    "vectors": {"main"},
-    "scalar-test": {"equal", "less", "main"},
+    "wide": {
+        "negative32",        # signed `/` and `%` of i32: `idiv`
+        "signed_division",   # signed `/` and `%` of i64: `idiv`
+        "signed_product",    # `overflowing_mul` of i64: a multiplication of the other forms
+    },
+    "vectors": {"main"},     # not determined
+    "scalar-test": {
+        "equal",             # `==` of two f64 as a bool: not determined
+        "less",              # `<` of two f64 as a bool: not determined
+        "main",              # not determined
+    },
     "table": set(), "calls": set(), "memory": set(), "constant": set(), "compare": set(), "narrow": set(),
-    "words": {"negative"},
-    "counts": {"ones", "small"},
+    "words": {"negative"},   # `>> 3` of i32: not determined
+    "counts": {
+        "ones",              # `count_ones` of u64: not determined
+        "small",             # `count_ones` of u32: not determined
+    },
 }
-
 
 def require(ok, message):
     if not ok:
@@ -42,7 +55,8 @@ def functions(test):
 objects = {test: functions(test) for test in EXPECTED}
 for test, expected in EXPECTED.items():
     notes = (work / f"{test}-quick.notes").read_text()
-    left = set(re.findall(r"^note: `app::(\w+)` is left to the baseline generator", notes, re.M))
+    left = {name.removeprefix("app::")
+            for name in re.findall(r"^note: `([^`]+)` is left to the baseline generator", notes, re.M)}
     require(left == expected, f"{test}: left to the baseline generator: {sorted(left)}, expected {sorted(expected)}")
 
 

@@ -38,6 +38,17 @@ For a whole Mac program on one thread the way is there for the baseline's build 
 (`mac_program_follows`, `mac_optimized_program_follows`). What is missing is such a theorem for Quick's own build of a
 program (`--dev`; its objects have `mac_quick`'s), and for threads in O3's and Quick's code M7.4's open items.
 
+## The atomic words and thread starts of a program that Quick builds
+
+`M5-quick/compare-std.py --atomic` checks that each atomic function of `atomic.rt` has the word of its operation, which lemmas of
+`compiler/backend/arm64` are about for one thread (named there). Until 28 December 2026 `--prove-atomics` also matched an
+object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-events`. Those are the words of the older encoder,
+which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
+
+- the slices of a thread's start and of a callback that `M7-arm-events` read (`try_start`, `_spawn` of `threads.c`, the thunk), and
+  its events for one built program; the compiler still writes such words
+- the run of the words of `M7-rmw-sync`'s relay as a native test
+
 ## Passes on MIR. These come first, as they change every program
 
 | Crate | What isn't known |
