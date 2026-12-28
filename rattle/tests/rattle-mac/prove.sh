@@ -138,6 +138,12 @@ END
     done
     a=$(run "$d/app-O3") b=$(run "$d/app--baseline")
     [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
+    # Each build has a theorem about its program's run, and the line names the one that takes it.
+    yes='macOS calls covered by the theorem: yes (mac_optimized_program_follows); macho_image'
+    grep -qF "$yes" "$d/-O3.log"
+    check o3/covered $? "$(grep -o 'covered by the theorem: .*' "$d/-O3.log")"
+    grep -qF 'macOS calls covered by the theorem: yes (mac_program_follows); macho_image' "$d/--baseline.log"
+    check o3/covered-plain $? "$(grep -o 'covered by the theorem: .*' "$d/--baseline.log")"
     grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
     check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
     # The passes over MIR changed the program: the optimizer rewrote functions, and pruning left fewer of them.
@@ -159,6 +165,7 @@ END
       case $tries in
         1 | 2)
           [ $st = 0 ] && grep -q 'the verdict holds' "$log" && [ "$(run "$d/app-failed-$tries")" = "$b" ] &&
+            grep -qF "$yes" "$log" &&
             grep -q 'a try failed, so atomic operations stay atomic' "$log"
           check o3/failed-$tries $? "the driver with $tries failed tries ($log)"
           ;;
@@ -172,6 +179,35 @@ END
     check o3/failed-2-passes $? "$(grep -o 'passes: .*' "$d/failed-2.log")"
     grep -qF -- '`--no-fallback` allows no other' "$d/failed-no-fallback.log"
     check o3/failed-says $? "the refusal names --no-fallback ($d/failed-no-fallback.log)"
+    # A program that starts a thread isn't covered: the theorem is of one thread.
+    cat > "$d/threads.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() {
+    let other = std::thread::spawn(|| 40u32);
+    let n = other.join().unwrap_or(0);
+    std::process::exit(n as i32 + 2);
+}
+END
+    "$driver" -O3 --notes --rattle "$RATTLE_BIN" --work "$d/work-threads" ${RATTLE_PROVE_ARGS:-} --output "$d/app-threads" \
+      app="$d/threads.rt",std > "$d/threads.log" 2>&1
+    st=$?
+    [ $st = 0 ] && [ "$(run "$d/app-threads")" = 42 ] && grep -q 'covered by the theorem: no: ' "$d/threads.log" &&
+      ! grep -q 'covered by the theorem: yes' "$d/threads.log"
+    check o3/covered-threads $? "$(grep -o 'covered by the theorem: .*' "$d/threads.log") ($d/threads.log)"
+    # An executable that macho_image didn't write isn't covered. rattle-prove links no object of the caller's, so the
+    # compiler that it is given adds an empty one to the verdict's words.
+    echo 'int rattle_test_unused;' | cc -c -x c - -o "$d/empty.o"
+    printf '#!/bin/sh\nif [ "$1" = verdict ]; then exec "%s" "$@" --native-object "%s"; fi\nexec "%s" "$@"\n' \
+      "$RATTLE_BIN" "$d/empty.o" "$RATTLE_BIN" > "$d/rattle-with-object"
+    chmod +x "$d/rattle-with-object"
+    "$driver" -O3 --notes --rattle "$d/rattle-with-object" --key-rattle "$(shasum -a 256 "$RATTLE_BIN" | cut -c 1-64)" \
+      --work "$d/work-linked" ${RATTLE_PROVE_ARGS:-} --output "$d/app-linked" \
+      app="$d/app.rt",core > "$d/linked.log" 2>&1
+    st=$?
+    [ $st = 0 ] && [ "$(run "$d/app-linked")" = "$b" ] &&
+      grep -q 'covered by the theorem: no: link_macho_executable wrote the executable' "$d/linked.log"
+    check o3/covered-linked $? "$(grep -o 'covered by the theorem: .*' "$d/linked.log") ($d/linked.log)"
     ;;
   std)
     d=$work/std

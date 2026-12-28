@@ -1244,8 +1244,9 @@ for name, row in [*its["controls"].items(), *its["wrong"].items()]:
                     named |= set(re.findall(r"\b\w+(?:_follows?|_implements)(?:_at_main)?\b", quoted))
         ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
 import recheck
-listed = {n for all in recheck.THEOREMS.values() for n in all}
-rows = {row.rsplit(".", 1)[-1] for row in recheck.rows_of("")}
+quick = recheck.theorems("quick")[0]  # a theorem about a build with the passes is in its list
+listed = {n.rsplit(".", 1)[-1] for of in (recheck.THEOREMS, quick) for all in of.values() for n in all}
+rows = {row.rsplit(".", 1)[-1] for of in ("", "quick") for row in recheck.rows_of(of)}
 print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in rows))"""
         env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
         said = subprocess.run([sys.executable, "-B", "-c", ask], input=" ".join(named), env=env, check=True,
