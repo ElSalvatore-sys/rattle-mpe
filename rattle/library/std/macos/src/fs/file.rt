@@ -14,7 +14,6 @@ mod shared;
 use core::marker::Owns;
 use crate::fmt::{self, Debug, Formatter};
 use crate::fs::AsPath;
-use crate::fs::attributes::FileTypeExt;
 use crate::fs::file::other_calls::{SEEK_CUR, SEEK_END, SEEK_SET, to_count, to_position, to_unit};
 use crate::fs::logged::Logged;
 use crate::fs::path::Terminated;
@@ -24,6 +23,7 @@ use crate::intrinsics;
 use crate::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
 use crate::os::macos;
 use crate::string::String;
+use crate::sys;
 use crate::vec::Vec;
 
 /// macOS's numbers, as `<fcntl.h>` has them. `AT_FDCWD` is -2.
@@ -211,20 +211,6 @@ impl Logged for File {
     }
 }
 
-/// Whether none of the buffers that one call uses has room.
-#[partial]
-#[never_panics]
-fn has_no_room(buffers: &[IoSliceMut<'_>]) -> bool {
-    let mut index = 0;
-    while index < buffers.len() && index < 1024 {
-        if !buffers[index].is_empty() {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
 impl Read for File {
     ghost read_gives = { λ _ old _ result _. specs.streams.AtMost old result };
     ghost read_to_end_gives = { specs.streams.AppendsRest };
@@ -234,17 +220,9 @@ impl Read for File {
     #[never_panics]
     #[unconfined]
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        // From roscopeco's port. Linux needs no such check: there a `read` of 0 bytes takes nothing from a socket,
-        // where macOS's throws a waiting datagram away, and a `File` can be made of a socket. Other files are
-        // still read, which gives their errors. `metadata` would ask for the `File`'s right to its status, which
-        // reading needn't come with, so `fstat` is called here. It is asked only for an empty buffer, and only of
-        // self's own descriptor.
-        if buffer.is_empty() {
-            let mut status = [0; STATUS_BYTES];
-            io::described(io::decode(macos::fstat(self.descriptor(), &mut status)))?;
-            if Metadata::of(&status).file_type().is_socket() {
-                return Ok(0);
-            }
+        // From roscopeco's port: see `sys::skips_read_into_no_room`.
+        if sys::skips_read_into_no_room(self.descriptor(), buffer)? {
+            return Ok(0);
         }
         io::described(io::read(self.descriptor(), buffer))
     }
@@ -276,13 +254,8 @@ impl Read for File {
     #[never_panics]
     #[unconfined]
     fn read_vectored(&mut self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
-        // As in `read`.
-        if has_no_room(buffers) {
-            let mut status = [0; STATUS_BYTES];
-            io::described(io::decode(macos::fstat(self.descriptor(), &mut status)))?;
-            if Metadata::of(&status).file_type().is_socket() {
-                return Ok(0);
-            }
+        if sys::skips_readv_into_no_room(self.descriptor(), buffers)? {
+            return Ok(0);
         }
         io::described(io::read_vectored(self.descriptor(), buffers))
     }
