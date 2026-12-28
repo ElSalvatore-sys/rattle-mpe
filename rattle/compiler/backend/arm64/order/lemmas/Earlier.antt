@@ -7,13 +7,14 @@ from Arm64.State use Registers
 from std.Option use Option, some
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
-    Accesses, Before, Descends, Fences, Graph, In, IsFormed, Loads, Ob, Stores, after_fence, before_fence, depended, directly, fence,
-    initial, pthread_create_starts, then_ob, through
+    Accesses, Before, Descends, Fences, Graph, In, InOneCall, IsFormed, Pair, Loads, Ob, Stores, after_fence, before_fence, depended, directly, fence,
+    initial, in_the_call, plain_store, pthread_create_starts, swap_load, swap_store, swaps, then_ob, through
 from Rattle.arm64_order.specs.Lemmas.Crossing use AcrossCalls, Decides, HasCrossingDependencies, decides_later
 from Rattle.arm64_order.specs.Lemmas.Landed use Reaches
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Kept, Run, does_here, gave, in_all, in_the_step, state_is
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Kept, Run, does_here, gave, in_all, in_the_step, is_first_of_three, is_third_of_three, load_kind, may_store, state_is,
+    store_kind, table_and_page
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
-from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, at_slot, both_true, code, covered, does_load, not_both
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, at_slot, loads, quiet, remakes, stores, updates, both_true, code, covered, does_load, not_both
 from native.Decide use dec_lt
 from std.Bool use Bool, false, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -49,6 +50,49 @@ some_between is low (suc high) =
               subst (λ k. is k ≡ false) same says
         ])
 
+-- The update of the table and what comes after it in its call: the first stores too, and what the two stores are.
+pub shaped : (d e : Does) → does_load d ≡ true → (too : Bool) → may_store d too
+    → (table_and_page d e ≡ true) ⊎ ((is_first_of_three d ≡ true) × (is_third_of_three e ≡ true))
+    → (too ≡ true) × (load_kind d ≡ swap_load) × (store_kind d ≡ swap_store) × (store_kind e ≡ plain_store)
+shaped quiet _ it _ _ _ = absurd (not_both it refl)
+shaped (stores _ _ _) _ it _ _ _ = absurd (not_both it refl)
+shaped (loads _ _ _) e _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.0 refl
+    ])
+shaped (updates _ _) e _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.0 refl
+    ])
+shaped (remakes a b) quiet _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.1 refl
+    ])
+shaped (remakes a b) (loads _ _ _) _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.1 refl
+    ])
+shaped (remakes a b) (updates _ _) _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.1 refl
+    ])
+shaped (remakes a b) (remakes _ _) _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.1 refl
+    ])
+shaped (remakes a b) (stores true _ _) _ _ _ which =
+    absurd (elim which [
+      | inl it ↦ not_both it refl
+      | inr it ↦ not_both it.1 refl
+    ])
+shaped (remakes _ _) (stores false _ _) _ too may _ = (may, refl, refl, refl)
+
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
     {spawns : Registers → Option ℕ} (has : HasUnfenced (arm64 word_at) start parts g r first spawns) where
@@ -77,6 +121,85 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
         let from = after_fence fences (it.3 ∙ sym in_y, subst⁻¹ (λ k. k < g.slot y) it.4 after) is_y in
         then_ob to from
 
+    -- A store of thread `u` of the run is one of its step at the store's slot.
+    pub made_by : (u w : ℕ) → Stores g w → (g.kind w ≡ initial → ⊥) → g.thread w ≡ suc u
+        → r.ran u (g.slot w) × (r.stores_too u (g.slot w) ≡ true)
+          × (in_all parts.limit (does_here (arm64 word_at) start parts g r u (g.slot w)) (g.location w) ≡ true)
+          × (r.store u (g.slot w) (g.location w) ≡ w)
+    made_by u w writes made mine =
+        let it = has.belongs w writes made in
+        let t = it.0 in
+        let n = it.1 in
+        let writer = has.stores_it t n (g.location w) it.2 it.3 it.4 in
+        let at_w : (g.thread w ≡ suc t) × (g.slot w ≡ n) =
+          (subst (λ x. g.thread x ≡ suc t) it.5 writer.2.0, subst (λ x. g.slot x ≡ n) it.5 writer.2.1) in
+        let is_u : t ≡ u = omega only (at_w.0, mine) in
+        let there : r.ran t (g.slot w) × (r.stores_too t (g.slot w) ≡ true)
+            × (in_all parts.limit (does_here (arm64 word_at) start parts g r t (g.slot w)) (g.location w) ≡ true)
+            × (r.store t (g.slot w) (g.location w) ≡ w) =
+          subst⁻¹ (λ m. r.ran t m × (r.stores_too t m ≡ true)
+              × (in_all parts.limit (does_here (arm64 word_at) start parts g r t m) (g.location w) ≡ true)
+              × (r.store t m (g.location w) ≡ w)) at_w.1 (it.2, it.3, it.4, it.5) in
+        subst (λ k. r.ran k (g.slot w) × (r.stores_too k (g.slot w) ≡ true)
+            × (in_all parts.limit (does_here (arm64 word_at) start parts g r k (g.slot w)) (g.location w) ≡ true)
+            × (r.store k (g.slot w) (g.location w) ≡ w)) is_u there
+
+    -- The update of the table in a call is before the call's later stores: its own store first, then the kernel's order.
+    pub in_call_ob : (u i n loaded load w : ℕ) → r.ran u i → r.ran u n
+        → (arm64 word_at).calls (r.before u i) ≡ true → (arm64 word_at).calls (r.before u n) ≡ true
+        → does_load (does_here (arm64 word_at) start parts g r u i) ≡ true
+        → in_all parts.limit (does_here (arm64 word_at) start parts g r u i) loaded ≡ true
+        → r.load u i loaded ≡ load
+        → Stores g w → (g.kind w ≡ initial → ⊥) → g.thread w ≡ suc u → g.slot w ≡ n
+        → ((n ≡ suc i) × (table_and_page (does_here (arm64 word_at) start parts g r u i)
+              (does_here (arm64 word_at) start parts g r u n) ≡ true))
+          ⊎ ((n ≡ suc (suc i)) × (is_first_of_three (does_here (arm64 word_at) start parts g r u i) ≡ true)
+              × (is_third_of_three (does_here (arm64 word_at) start parts g r u n) ≡ true))
+        → Ob g load w
+    in_call_ob u i n loaded load w ran_i ran_n call_i call_n does_it has_byte is_load writes made mine at_n which =
+        let two = made_by u w writes made mine in
+        let ran_w = subst (r.ran u) at_n two.0 in
+        let too_w : r.stores_too u n ≡ true = subst (λ m. r.stores_too u m ≡ true) at_n two.1 in
+        let byte_w : in_all parts.limit (does_here (arm64 word_at) start parts g r u n) (g.location w) ≡ true =
+          subst (λ m. in_all parts.limit (does_here (arm64 word_at) start parts g r u m) (g.location w) ≡ true) at_n two.2 in
+        let is_w : r.store u n (g.location w) ≡ w = subst (λ m. r.store u m (g.location w) ≡ w) at_n two.3 in
+        let kind_w : g.kind w ≡ store_kind (does_here (arm64 word_at) start parts g r u n) =
+          subst (λ x. g.kind x ≡ store_kind (does_here (arm64 word_at) start parts g r u n)) is_w
+            (has.stores_it u n (g.location w) ran_n too_w byte_w).1 in
+        let by_w : g.by_system w ≡ true =
+          subst (λ x. g.by_system x ≡ true) is_w (has.stores_by u n (g.location w) ran_n too_w byte_w ∙ call_n) in
+        let shapes = shaped (does_here (arm64 word_at) start parts g r u i) (does_here (arm64 word_at) start parts g r u n)
+            does_it (r.stores_too u i) (has.which_store u i ran_i)
+            (elim which [
+              | inl it ↦ inl it.1
+              | inr it ↦ inr (it.1, it.2)
+            ]) in
+        let too_i : r.stores_too u i ≡ true = shapes.0 in
+        let load_it = has.loads_it u i loaded ran_i does_it has_byte in
+        let own_it = has.stores_it u i loaded ran_i too_i has_byte in
+        let own = r.store u i loaded in
+        let is_swap : g.kind load ≡ swap_load = subst (λ x. g.kind x ≡ swap_load) is_load (load_it.1 ∙ shapes.1) in
+        let own_swap : g.kind own ≡ swap_store = own_it.1 ∙ shapes.2 in
+        let own_thread : g.thread own ≡ suc u = own_it.2.0 in
+        let own_slot : g.slot own ≡ i = own_it.2.1 in
+        let load_in : Loads g load = subst (Loads g) is_load load_it.0 in
+        let load_thread : g.thread load ≡ suc u = subst (λ x. g.thread x ≡ suc u) is_load load_it.2.0 in
+        let load_slot : g.slot load ≡ i = subst (λ x. g.slot x ≡ i) is_load load_it.2.1 in
+        let load_place : g.location load ≡ loaded = subst (λ x. g.location x ≡ loaded) is_load load_it.2.2 in
+        let pair : Pair g load own =
+          (load_in.0, own_it.0.0, is_swap, own_swap, load_thread ∙ sym own_thread, load_slot ∙ sym own_slot,
+            load_place ∙ sym own_it.2.2) in
+        let by_own = has.stores_by u i loaded ran_i too_i has_byte ∙ call_i in
+        let slots : ((g.slot w ≡ suc (g.slot own))
+              × (((g.kind own ≡ swap_store) × (g.kind w ≡ plain_store)) ⊎ ((g.kind own ≡ plain_store) × (g.kind w ≡ swap_store))))
+            ⊎ ((g.slot w ≡ suc (suc (g.slot own))) × (g.kind own ≡ swap_store) × (g.kind w ≡ plain_store)) =
+          elim which [
+            | inl it ↦ inl (at_n ∙ it.0 ∙ ap suc (sym own_slot), inl (own_swap, kind_w ∙ shapes.3))
+            | inr it ↦ inr (at_n ∙ it.0 ∙ ap (λ k. suc (suc k)) (sym own_slot), own_swap, kind_w ∙ shapes.3)
+          ] in
+        let one : InOneCall g own w = (own_it.0, writes, by_own, by_w, own_thread ∙ sym mine, slots) in
+        then_ob (swaps pair) (in_the_call one)
+
     -- At or after step `n` of thread `u` of the run: in that thread, or in one that comes from a start it made from there on.
     abbrev pub Since : (u n event : ℕ) → Type 0
     Since u n w = Reaches g.started_by g.started_at bad is_bad (suc u) n (g.thread w) (g.slot w)
@@ -89,15 +212,15 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           → r.load u (parts.number u from) loaded ≡ load
           → ((c : ℕ) → c < n → r.ran u c) → Clean u n
           → Stores g w → (g.kind w ≡ initial → ⊥) → Since u n w
-          → ((arm64 word_at).calls (r.before u (parts.number u from)) ≡ true → Ob g load w)
+          → ((arm64 word_at).calls (r.before u (parts.number u from)) ≡ true → g.thread w ≡ suc u → n ≤ g.slot w → Ob g load w)
           → Ob g load w
-      ordered u from n loaded load w decides does_read is_load ran clean stores made since kernel =
+      ordered u from n loaded load w decides does_read is_load ran clean writes made since kernel =
           elim since [
             | inr comes ↦
                 let from_load : Descends g.started_by g.started_at (g.thread load) (g.slot load) (g.thread w) =
                   subst⁻¹ (λ a. Descends g.started_by g.started_at a (g.slot load) (g.thread w)) event.1
                     (descends_earlier comes (subst⁻¹ (λ a. a ≤ n) event.2 (omega only low))) in
-                pthread_create_starts event.0.0 from_load stores.0
+                pthread_create_starts event.0.0 from_load writes.0
             | inl same ↦
                 elim (some_between (λ c. (arm64 word_at).calls (r.before u c)) i n) [
                   | inl found ↦ called found.0 found.1 found.2 found.3 same
@@ -143,11 +266,11 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           called c over under is_call same = go ((arm64 word_at).calls (r.before u i)) refl
             where
               go : (mine : Bool) → (arm64 word_at).calls (r.before u i) ≡ mine → Ob g load w
-              go true says = kernel says
+              go true says = kernel says same.0 same.1
               go false says =
                   elim (barred u i c loaded (ran c under) over is_call (λ m less. clean m (omega only (less, under))) has_byte) [
                     | inl (m, after, until, is_dmb) ↦
-                        over_fence u m load w (ran m (omega only (until, under))) is_dmb (inl event.0) (inr stores) event.1 same.0
+                        over_fence u m load w (ran m (omega only (until, under))) is_dmb (inl event.0) (inr writes) event.1 same.0
                           (subst⁻¹ (λ a. a < m) event.2 after) (omega only (until, under, same.1))
                     | inr in_call ↦
                         absurd (elim in_call [
@@ -159,16 +282,8 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           uncalled : ((c : ℕ) → i < c → c < n → (arm64 word_at).calls (r.before u c) ≡ false)
               → (g.thread w ≡ suc u) × n ≤ g.slot w → Ob g load w
           uncalled none same =
-              let it = has.belongs w stores made in
-              let t = it.0 in
-              let s = it.1 in
-              let writer = has.stores_it t s (g.location w) it.2 it.3 it.4 in
-              let at_w : (g.thread w ≡ suc t) × (g.slot w ≡ s) =
-                (subst (λ x. g.thread x ≡ suc t) it.5 writer.2.0, subst (λ x. g.slot x ≡ s) it.5 writer.2.1) in
-              let is_u : t ≡ u = omega only (at_w.0, same.0) in
-              stored s (subst (λ k. r.ran k s) is_u it.2) (subst (λ k. r.stores_too k s ≡ true) is_u it.3)
-                (subst (λ k. in_all parts.limit (does_here (arm64 word_at) start parts g r k s) (g.location w) ≡ true) is_u it.4)
-                (subst (λ k. r.store k s (g.location w) ≡ w) is_u it.5) (at_w.1) same
+              let it = made_by u w writes made same.0 in
+              stored (g.slot w) it.0 it.1 it.2 it.3 refl same
             where
               stored : (s : ℕ) → r.ran u s → r.stores_too u s ≡ true
                   → in_all parts.limit (does_here (arm64 word_at) start parts g r u s) (g.location w) ≡ true
@@ -206,4 +321,4 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
                     no_call = none;
                   }) in
                   let before : Before g load w = (event.1 ∙ sym same.0, omega only (event.2, low, same.1)) in
-                  depended event.0 stores before dependency
+                  depended event.0 writes before dependency
