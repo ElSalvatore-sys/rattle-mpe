@@ -1004,6 +1004,12 @@ WRONG_SYSTEM = [
      [("(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      none))))))))))))))",
        "(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
+    ("a `DMB ISH` alone at a protected place counts as a place to stand", "ImageChecked",
+     [("(eqb (W a) DMB && calls (decode (W (a + 4))))", "eqb (W a) DMB")], "ImageChecked"),
+    ("the quiet functions answered at libSystem's own addresses", "CallPlaces",
+     [("with_stops (gave_at (at_stubs quiet) a)", "with_stops (gave_at quiet a)")], "CallPlaces"),
+    ("the other called stubs left without a stand-in", "CallPlaces",
+     [("with_stops none stop = cond stop (some 256) none", "with_stops none stop = none")], "CallPlaces"),
 ]
 
 
