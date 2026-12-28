@@ -12,7 +12,7 @@ use cli::{disk, steps};
 use codegen::NoBackend;
 use foreign::Role;
 use mac_objects::CFunction;
-use mir::{IntTy, Ty};
+use mir::{IntTy, List, Term, Ty};
 use pool::Pool;
 use prover::{ConditionalVerdict, Import};
 use runtime::macos_arm64::stubs;
@@ -56,12 +56,10 @@ pub fn write_program(arguments: &Arguments<'_>, verdict: &ConditionalVerdict, id
     let imports = verdict.imports();
     let mut parameters: Vec<Vec<Ty>> = Vec::with_capacity(imports.len());
     for import in imports {
-        let mut list = import.function().item().get().parameters;
-        let mut types = Vec::new();
-        while let Some(it) = list.next() {
-            types.push(it);
-        }
-        parameters.push(types);
+        let Some(words) = words_of(import) else {
+            return Err(String::from("error: internal: an import's signature changed"));
+        };
+        parameters.push(words);
     }
     let mut declared = Vec::with_capacity(imports.len());
     let mut symbols = Vec::with_capacity(imports.len());
@@ -150,30 +148,73 @@ fn check_import(import: &Import) -> Result<(), String> {
              one of the same name isn't covered yet"
         ));
     }
-    if !has_covered_signature(import) {
+    if words_of(import).is_none() {
         return Err(format!(
-            "error: the declared C function `{name}` has a signature that isn't covered yet: it takes at most 8 \
-             integers or `bool`s and returns one or nothing, none of them `u128` or `i128`"
+            "error: the declared C function `{name}` has a signature that isn't covered yet: it takes integers, \
+             `bool`s and `&[u8]`s, at most 8 words of C's in all (a slice is two: its address, then its length), \
+             and returns an integer, a `bool` or nothing, none of them `u128` or `i128`"
         ));
     }
     Ok(())
 }
 
-/// Whether the adapter that Rattle calls it by can be made. `mac_objects::declared_adapter` gives none for
-/// the others, so a mistake here stops the build and says less.
+/// The words that C gets, as the adapter's writer takes them: one for an integer or a `bool`, and two for a `&[u8]`,
+/// its address and then its length. `None` for a signature that isn't covered. `mac_objects::declared_adapter` gives
+/// no adapter for the other types, so a mistake here stops the build and says less.
 #[never_panics]
-fn has_covered_signature(import: &Import) -> bool {
+fn words_of(import: &Import) -> Option<Vec<Ty>> {
     let header = import.function().item().get();
-    let mut parameters = header.parameters;
-    if parameters.len() > 8 {
-        return false;
+    if !matches!(header.result, Ty::Unit) && !is_covered(header.result) {
+        return None;
     }
+    let terms = header.generics.terms;
+    let mut parameters = header.parameters;
+    let mut words = Vec::new();
     while let Some(it) = parameters.next() {
-        if !is_covered(it) {
-            return false;
+        if words.len() >= 8 {
+            return None;
+        }
+        if is_covered(it) {
+            words.push(it);
+        } else if is_byte_slice(&terms, it) && words.len() < 7 {
+            words.push(Ty::Usize);
+            words.push(Ty::Usize);
+        } else {
+            return None;
         }
     }
-    matches!(header.result, Ty::Unit) || is_covered(header.result)
+    Some(words)
+}
+
+/// Whether the type is `&[u8]`: core's shared slice, of `u8`. A `&mut [u8]` is another type, and is refused.
+#[never_panics]
+fn is_byte_slice(terms: &List<'_, Term<'_>>, ty: Ty) -> bool {
+    let Ty::Term(index) = ty else {
+        return false;
+    };
+    let Some(Term::Named(id, mut arguments)) = term_at(terms, index) else {
+        return false;
+    };
+    if id != ItemId::root("core").child("slice").child("RefSlice") {
+        return false;
+    }
+    let Some(element) = arguments.next() else {
+        return false;
+    };
+    matches!(term_at(terms, element), Some(Term::Type(Ty::Int(IntTy::U8))))
+}
+
+#[never_panics]
+fn term_at<'a>(terms: &List<'a, Term<'a>>, index: u32) -> Option<Term<'a>> {
+    let mut rest = terms.clone();
+    let mut at: u32 = 0;
+    while let Some(term) = rest.next() {
+        if at == index {
+            return Some(term);
+        }
+        at = at.saturating_add(1);
+    }
+    None
 }
 
 #[never_panics]
