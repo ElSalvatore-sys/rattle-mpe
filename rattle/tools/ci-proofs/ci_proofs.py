@@ -680,6 +680,7 @@ class Result:
     def command(self, name, code, seconds, usage):
         peak = usage.ru_maxrss // (1024 if sys.platform == "linux" else 1 << 20)
         with self.lock: self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
+        return peak
 
 
 def inputs_of(lines):
@@ -798,8 +799,33 @@ class Kept:
         with self.result.lock: self.result.has["kept"][name] = it
 
 
+# What rattle and AnTT say where memory ran out: Rust's own words for a refused allocation, and AnTT's two (antt-cli).
+NO_MEMORY = r"memory allocation of \d+ bytes failed|antt: out of (room|memory)"
+
+
+class OutOfMemory(Exception):
+    """A step that memory ran out for. It isn't a refusal, which a wrong variant would count as a pass of the check."""
+
+
+def out_of_memory(code, said):
+    """Signal 9 is how Linux ends the largest process when the machine has no more."""
+    return code == -9 or code != 0 and bool(re.search(NO_MEMORY, said))
+
+
+def threads_of(words): return int(words[words.index("--threads") + 1]) if "--threads" in words else 1
+
+
+def with_one_thread(words):
+    at = words.index("--threads") + 1
+    return [*words[:at], "1", *words[at + 1:]]
+
+
 def measured(result, note=lambda crate, step, code: None, kept=None):
-    """prove.py's `run`, which also notes the time and the peak memory. `kept` is for steps that a later run may take."""
+    """prove.py's `run`, which also notes and prints the time and the peak memory. `kept` is for steps that a later run may take.
+
+    A step that memory ran out for is run once more with one thread, from nothing, as a theorem takes more memory with each. The number of
+    threads is in no step's key (rattle-store's IGNORED), as the sources and the kernel's check are the same with any. If it runs out again,
+    or had one thread, that is a fault of the job: OutOfMemory, never an answer that a script could read as a refusal."""
     def run(words, cwd):
         start = time.time()
         name = f"{words[words.index('--crate-name') + 1]} {words[1]}"
@@ -811,10 +837,27 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
             return 0, ""
         if kept:
             with result.lock: result.has["anew"][name] = kept.why(name, before)
-        code, text, usage = one_step.run(words, cwd)
+        def once(words, start):
+            code, text, usage = one_step.run(words, cwd)
+            peak = result.command(name, code, time.time() - start, usage)
+            threads = f", with {threads_of(words)} threads" if "--threads" in words else ""
+            print(f"  {name}: peak memory {peak} MB, {time.time() - start:.0f} s{threads}", flush=True)
+            return code, text
         step, crate = words[1], words[words.index("--crate-name") + 1]
+        code, text = once(words, start)
+        if out_of_memory(code, text) and threads_of(words) > 1:
+            print(f"::warning::{name}: out of memory with {threads_of(words)} threads (exit status {code}). It runs once more, with 1 thread.", flush=True)
+            if "--output" in words:
+                at = os.path.join(cwd, words[words.index("--output") + 1])
+                for path in (at, at + ".cache"):
+                    if os.path.isdir(path): shutil.rmtree(path)
+                    elif os.path.lexists(path): os.remove(path)
+            words = with_one_thread(words)
+            code, text = once(words, time.time())
+        if out_of_memory(code, text):
+            note(crate, step, code)
+            raise OutOfMemory(f"{name}: out of memory with {threads_of(words)} thread(s), exit status {code}. That is no verdict on the sources.\n{text[-3000:]}")
         if kept and one_step.accepted(code): kept.keep(name, words, cwd, before, text)
-        result.command(name, code, time.time() - start, usage)
         note(crate, step, code)
         if code < 0: text += f"\nended by signal {-code}, which may mean too little memory"
         return code, text
@@ -838,9 +881,16 @@ class Lines(io.TextIOBase):
     def flush(self): self.to.flush()
 
 
+# Threads of a large crate's theorem, on a machine with 4 cores and 16 GB; a large crate that isn't here gets 1. These are the ones that
+# took over 10 minutes. Peak memory with 1 thread in run 52133686750, in MB: proof_terms 8757, simplify 8178, resolve 6626,
+# statements 5452, elaborate 4915, types 4064, typeck 3944, descriptions 3045. Each step prints its peak, so set these by the next runs.
+# A step that memory runs out for is run again with 1 (measured).
+THEOREM_THREADS = {"proof_terms": 3, "simplify": 3, "resolve": 3, "statements": 4, "elaborate": 4, "types": 4, "typeck": 4, "descriptions": 4}
+
+
 def is_big(prove, crate):
-    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one,
-    except for ARM64: there the largest took 2.2 GB with one, of 16."""
+    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get the number in
+    THEOREM_THREADS, or 1, except for ARM64: there the largest took 2.2 GB with one, of 16."""
     if not getattr(prove, "UNMEASURED", False): return False
     with open(f"{REPO}/rattle/{folder_of(prove.CRATES[crate][0])}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
 
@@ -855,7 +905,7 @@ def given(Proof, prove):
         def contracts(self, crate): self.have(crate, "contracts"); return 0, ""
         def theorem(self, crate):
             threads = prove.THREADS
-            if is_big(prove, crate): prove.THREADS = "1"
+            if is_big(prove, crate): prove.THREADS = str(min(THEOREM_THREADS.get(crate, 1), int(threads)))
             try: super().theorem(crate)
             finally: prove.THREADS = threads
     return Given
@@ -881,7 +931,7 @@ def x86_all(prove, Proof, tree, crates, result):
                 code, said = own.contracts(d)
                 if code: raise prove.Surprise(f"{d} contracts was refused:\n{said[:6000]}")
             proof.theorem(crate)
-        except prove.Surprise as e:
+        except (prove.Surprise, OutOfMemory) as e:
             refused.append(crate)
             for s in ("theorem", "typing"):
                 if f"x86 {crate} {s}" not in result.has["steps"]: result.step(f"x86 {crate} {s}", "not tried")
@@ -1644,7 +1694,7 @@ def run(job, out):
         if more := [s for s in result.has["steps"] if s not in planned]: raise prove.Surprise(f"not in the plan, so `expected` lacks them: {', '.join(more)}")
         missing = [s for s in planned if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
-    except prove.Surprise as e:
+    except (prove.Surprise, OutOfMemory) as e:
         result.has["fault"] = str(e)[:20000]; result.write()
         sys.exit(f"FAILED: {job}: {e}")
     result.has["scripts"] = scripts()

@@ -600,6 +600,53 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 self.assertEqual(end.exception.code, code, said.getvalue()[:900])
                 self.assertEqual(f"is from run {its['run']}, as nothing that it rests on has changed" in said.getvalue().splitlines()[0], not code)
 
+    def test_a_step_that_memory_ran_out_for(self):
+        """It runs once more with one thread, the log says so, and a step that still has no memory is a fault and no answer: a script
+        would read a status other than 0 as the refusal that a wrong variant has to get."""
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            def rattle(body): put(at + "/rattle", "#!/bin/sh\nwhile [ \"$1\" != --threads ]; do shift; done\nn=$2\necho $n >> " + at + "/ran\n" + body); os.chmod(at + "/rattle", 0o755)
+            words = [at + "/rattle", "theorem", "--crate-name", "one", "--output", at + "/one.theorem", "--threads", "3"]
+            def go():
+                put(at + "/ran"); said, noted = io.StringIO(), []
+                with contextlib.redirect_stdout(said):
+                    result = ci_proofs.Result("x86-long-1", at)
+                    run = ci_proofs.measured(result, lambda crate, step, code: noted.append(code))
+                    try: answer = run(words, at)
+                    except ci_proofs.OutOfMemory as e: answer = e
+                return answer, text_of(at + "/ran").split(), said.getvalue(), noted, result.has["commands"]
+            killed, allocation = "kill -9 $$\n", "echo 'memory allocation of 64 bytes failed'; exit 101\n"
+            for what, dies in (("killed", killed), ("an allocation", allocation), ("AnTT", "echo 'antt: out of room: this process holds 9 MiB'; exit 3\n")):
+                with self.subTest(what):
+                    rattle(f"mkdir -p {at}/one.theorem.cache\n[ -e {at}/one.theorem.cache/half ] && exit 1\nif [ $n != 1 ]; then touch {at}/one.theorem.cache/half; {dies.strip()}; fi\n")
+                    answer, ran, said, noted, commands = go()
+                    self.assertEqual((answer[0], ran, noted), (0, ["3", "1"], [0]))  # nothing of the first try is left
+                    self.assertIn("::warning::one theorem: out of memory with 3 threads", said)
+                    self.assertRegex(said, r"one theorem: peak memory \d+ MB, \d+ s, with 3 threads\n")
+                    self.assertRegex(said, r"one theorem: peak memory \d+ MB, \d+ s, with 1 threads\n")
+                    self.assertEqual([c[1] == 0 for c in commands], [False, True])
+                with self.subTest(what + " again"):
+                    rattle(dies)
+                    answer, ran, said, noted, _ = go()
+                    self.assertIsInstance(answer, ci_proofs.OutOfMemory)
+                    self.assertIn("out of memory with 1 thread(s)", str(answer))
+                    self.assertEqual((ran, len(noted), 0 in noted), (["3", "1"], 1, False))
+            rattle("echo 'the goal does not follow'; exit 1\n")
+            answer, ran, said, noted, _ = go()
+            self.assertEqual((answer[0], ran, "out of memory" in said), (1, ["3"], False))
+
+    def test_the_threads_of_a_large_theorem(self):
+        seen = {}
+        class Proof:
+            def theorem(self, crate): seen[crate] = prove.THREADS
+        prove = types.SimpleNamespace(THREADS="4", Surprise=Exception)
+        with unittest.mock.patch.object(ci_proofs, "is_big", lambda _, c: c != "small"), unittest.mock.patch.dict(ci_proofs.THEOREM_THREADS, {"wide": 3}, clear=True):
+            for crate in ("wide", "other", "small"): ci_proofs.given(Proof, prove)().theorem(crate)
+            self.assertEqual((seen, prove.THREADS), ({"wide": "3", "other": "1", "small": "4"}, "4"))
+            prove.THREADS = "2"
+            ci_proofs.given(Proof, prove)().theorem("wide")
+            self.assertEqual(seen["wide"], "2")  # no more than the job was given
+
     def test_what_makes_a_step_run_again(self):
         """Each kind of input is changed once, and the step has to run again. The compiler is a stand-in that refuses a source with the word `wrong`."""
         with tempfile.TemporaryDirectory() as at:

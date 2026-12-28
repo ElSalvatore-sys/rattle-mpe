@@ -369,9 +369,13 @@ outputs are a few GB. How much is free without it isn't known until the next run
 
 ## What may go wrong
 
-- **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. In the `x86` part, the theorem of a crate
-  that upstream's `BUILD.bazel` calls `large`, or gives `proof_megabytes`, gets one thread, since a large theorem takes more
-  memory with each. If a step still takes too much, it is ended, and the verdict fails. `cli`'s theorem took at least 2.0 GB
+- **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. In the parts about x86-64, the theorem of a crate
+  that upstream's `BUILD.bazel` calls `large`, or gives `proof_megabytes`, gets the number in `ci_proofs.py`'s
+  `THEOREM_THREADS` (3 or 4 for those that take over 10 minutes), else one, since a large theorem takes more memory with each.
+  (Upstream's 19000 MB for `proof_terms` is one reservation for all its steps; with one thread its theorem took 8.8 GB.)
+  Each step prints its peak. A step that memory runs out for is run once more with one thread, from nothing, which the log
+  says, and if that fails too the job fails with a message that names memory. The threads are in no step's key, since the
+  sources and the kernel's check are the same with any: on `access` the outputs with 1 and 3 threads were the same bytes. `cli`'s theorem took at least 2.0 GB
   on a Mac with one thread, and its contracts 2.2 GB, sampled every ten seconds. What `rattle`'s theorem takes isn't measured yet.
 - **A theorem isn't split.** `--only` proves some of a crate's functions, but no step joins such results into the
   crate's theorem.
