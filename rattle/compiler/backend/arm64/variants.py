@@ -1001,8 +1001,22 @@ END_REFUSED = [
     ("an image accepted with a call that maps memory and has no barrier after it", "after_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
          "!memory || word(text, at.wrapping_add(4)) == word(text, at.wrapping_add(4))")]),
+    ("an image accepted with a way to the DMB before the call of pthread_create", "is_protected", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| is_barred(text, stubs, at) || is_before_create(text, stubs, at)\n", "|| is_barred(text, stubs, at)\n")]),
+    ("an image accepted with another word than the ADR before the DMB of pthread_create's call", "create_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN)", "word(text, at - 4) == word(text, at - 4))")]),
+    ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if create.is_some() {", "if create.is_some() && false {")]),
+    ("an image accepted with a branch other than BL to the start of a stub", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if is_bl(word(text, at)) && is_slot(stubs, to)", "if is_slot(stubs, to)")]),
+    ("an image accepted with a run of stubs that has another word", "slots_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if !stub_ok(text, at) {\n            return false;", "if !stub_ok(text, at) && false {\n            return false;")]),
+    ("an image accepted with the run of stubs not protected", "is_protected", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "in_run(stubs, at) || in_stubs(stubs, at)", "in_stubs(stubs, at)")]),
+    ("an image accepted with a far jump out of the text", "far_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "return !is_protected(text, stubs, to) && to < text.len() as u64;", "return !is_protected(text, stubs, to);")]),
     ("an image accepted with a definition that starts at a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, at) {", "if !guard::start_ok(text, stubs, at) && false {")]),
+        (IMAGE_WRITER, "&& !guard::start_ok(text, stubs, at) {", "&& !guard::start_ok(text, stubs, at) && false {")]),
     ("an image accepted with a reference that isn't a branch to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to) {", "if !guard::start_ok(text, stubs, to) && false {")]),
     ("an image accepted with a static's pointer to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
