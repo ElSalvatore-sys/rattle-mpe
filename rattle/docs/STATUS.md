@@ -352,8 +352,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the mapping call (`is_fenced_before` and `is_fenced_after` in the premise `HasEvents`); a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
     that, and that the thread is gone isn't said; of what is written, it says each followed thread's own calls of `write` and `read`
-    (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access, `goes_to` takes each thread that had a turn
-    on to a step that the reader names, its calls of `close` and the like on the trace, and `ends_there` says that where it
+    (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access (from its start, for a thread that has made none), `goes_to` takes each thread
+    that the process has on to a step that the reader names, its calls of `close` and the like on the trace, and `ends_there` says that where it
     stands at `_exit`, C's `exit` or `pthread_exit` the model's process can end with that status, or lose that thread. `return_ends` draws the
     end from facts about the run alone (`StopsAtReturn`), but no concrete program has been shown to meet all of the
     theorem's premises with threads. A thread

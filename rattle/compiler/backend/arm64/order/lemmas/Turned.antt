@@ -1,0 +1,675 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The argument put together, for a run that ends.** If no run in turns makes a bad step, the given run makes none. Take the first
+-- bad step (`Landed.anchor`), build the changed run (`Changed`), and that run, which Arm's rules allow and which keeps to the words,
+-- makes the same transition. `never` is the theorem about runs in turns, as far as the glue gives it of `bad`.
+--
+-- `never` speaks of turns in the order of the starts: no thread runs before a call started it (`Starts`, `Dropped`). The new thread
+-- loads what its parent stored before starting it, so turns in any order have races that no run has, and of them no premise about
+-- races could be met. A run of the words that has all that is asked for the turns (`WordsRun`) is one in which the threads take such
+-- turns (`brought`): first turns of the code with the gates (`threads_in_turns`, `Spawned`), then the same turns without the gates
+-- (`Ungated`), over pieces with one empty one more at each start (`wide_of`). `quiet_runs` asks of the words, in such turns, that they
+-- have no races and keep the barriers (`Quiet`). Of a bad step, `never` is given any such turns that did the thread's steps as far as
+-- that one, and where the thread is before and after it by what they gave it: the same place in the program, and, where the step after
+-- it ran and is at the create stub, all registers. A step that only arrives at the stub, and was never run, starts no thread. `bad`
+-- stays abstract.
+
+from Arm64.State use Registers
+from std.Option use Option, none, some
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Before, Descends, Graph, In, IsAllowed, IsFormed, Loads, Ob, Stores, initial, release_store, up_to, fence,
+    after_acquire, after_fence, after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one,
+    in_the_call, missed, overwritten, pthread_create_starts, release_acquire, same_place, seen, swaps, then_ob
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, HasWordsDependencies
+from Rattle.arm64_order.specs.Lemmas.Crossing use AcrossCalls, Decides, HasCrossingDependencies, a_size, an_address, the_way
+from Rattle.arm64_order.specs.Lemmas.Earlier use BarredAfter, BarredBefore, Clean
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Places use holds, is, takes
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, HasUnfenced, IsRun, Run, does_here, in_all, store_kind
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, both_true, does_order, quiet
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Table use PageSizes
+from Rattle.arm64_order.specs.Lemmas.Calls use macos, sizes_of, table_at, table_size, to_create
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall
+from Rattle.arm64_order.specs.Lemmas.Landed use After, anchor
+from Rattle.arm64_order.specs.Lemmas.Staged use pick
+from Rattle.arm64_order.specs.Lemmas.Choice use held_low
+from Rattle.arm64_order.specs.Lemmas.Changed use
+    changed, changed_all_started, changed_allowed, changed_asked, changed_comes, changed_events, changed_formed, changed_is_run,
+    changed_parts, changed_run, events_words, kept_ran, now_past, spawn_same, stp, table_cut
+from Rattle.arm64_order.specs.Lemmas.ByWords use graph_has_dependencies, known_by_counts
+from Rattle.arm64_order.specs.Lemmas.Drawn use drawn_weak
+from Rattle.arm64_order.specs.Lemmas.Dropped use
+    IsStarted, Starts, WithoutGates, keeps_barriers_gated, no_races_gated, without_gates
+from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
+from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start, capped, gate_of, gates, its_gate, started
+from Rattle.arm64_order.specs.Lemmas.Spawned use InTurnsToo, more_of, the_bound, threads_in_turns, wide_parts
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.OfRun use does_here, gave, state_is
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces, Races
+from Rattle.arm64_order.specs.Lemmas.Stepped use at_slot, code, covered, does_load, first_rises, same_state_loaded, state
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Code, Done, run
+use Rattle.arm64_order.specs.Lemmas.Ungated
+from Rattle.arm64_order.specs.Lemmas.Started use gets, its_reach, reaches
+from Rattle.arm64_order.specs.Lemmas.Widened use limit_is, slot_is, state_wide, wide_slot
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## `is_one` between the parts of one step alone
+--
+-- `Changed` asks that `is_one` holds only of events of one thread, slot and kind. Fewer such pairs allow more, so the graph is taken
+-- with just those.
+
+-- Fewer pairs of `is_one` allow more.
+
+mod _ (g : Graph) (keep : (y z : ℕ) → Bool) where
+  abbrev pub finer : Graph
+  finer = record g { is_one = λ y z. g.is_one y z && keep y z; }
+
+  pub finer_ob : {x y : ℕ} → Ob finer x y → Ob g x y
+  finer_ob (seen a b) = seen a b
+  finer_ob (missed a b) = missed a b
+  finer_ob (overwritten a b) = overwritten a b
+  finer_ob (in_one a b c) = in_one a b (both_true _ _ c).0
+  finer_ob (same_place a b c d e f) = same_place a b c d e f
+  finer_ob (in_the_call it) = in_the_call it
+  finer_ob (swaps a) = swaps a
+  finer_ob (before_release a b c) = before_release a b c
+  finer_ob (after_acquire a b c) = after_acquire a b c
+  finer_ob (release_acquire a b c d) = release_acquire a b c d
+  finer_ob (after_swap a by b c) = after_swap a by b c
+  finer_ob (before_fence a b c) = before_fence a b c
+  finer_ob (after_fence a b c) = after_fence a b c
+  finer_ob (before_load_fence a b c) = before_load_fence a b c
+  finer_ob (after_load_fence a b c) = after_load_fence a b c
+  finer_ob (depended a b c d) = depended a b c d
+  finer_ob (then_ob a b) = then_ob (finer_ob a) (finer_ob b)
+  finer_ob (pthread_create_starts a b c) = pthread_create_starts a b c
+
+  pub finer_allowed : IsAllowed g → IsAllowed finer
+  finer_allowed allowed = record {
+    external = λ x it. allowed.external x (finer_ob it);
+    not_later = allowed.not_later;
+    not_missed = allowed.not_missed;
+    not_reversed = allowed.not_reversed;
+    atomic = allowed.atomic;
+  }
+
+  pub finer_formed : IsFormed g → IsFormed finer
+  finer_formed formed = record {
+    initial_apart = formed.initial_apart;
+    initial_first = formed.initial_first;
+    has_source = formed.has_source;
+    are_distinct = formed.are_distinct;
+    are_paired = formed.are_paired;
+    has_load = formed.has_load;
+    stores_once = formed.stores_once;
+    starts_end = formed.starts_end;
+    one_access = λ y z low it one. formed.one_access y z low it (both_true _ _ one).0;
+  }
+
+  pub finer_placed : Placed g → Placed finer
+  finer_placed at = record {
+    place = at.place;
+    are_apart = at.are_apart;
+    keeps = λ it. at.keeps (finer_ob it);
+  }
+
+mod _ (g : Graph) where
+  abbrev pub alike : (y z : ℕ) → Bool
+  alike y z =
+      holds (ℕ_discrete (g.thread y) (g.thread z))
+      && (holds (ℕ_discrete (g.slot y) (g.slot z)) && holds (is (g.kind y) (g.kind z)))
+
+  abbrev pub narrow : Graph
+  narrow = finer g alike
+
+  held : {A : Type 0} (it : Dec A) → holds it ≡ true → A
+  unfolding holds
+  held (yes a) _ = a
+  held (no _) wrong = absurd (grind only wrong)
+
+  pub narrowed : (y z : ℕ) → narrow.is_one y z ≡ true
+      → (g.is_one y z ≡ true) × (g.thread y ≡ g.thread z) × (g.slot y ≡ g.slot z) × (g.kind y ≡ g.kind z)
+  narrowed y z it =
+      let outer = both_true (g.is_one y z) (alike y z) it in
+      let first = both_true (holds (ℕ_discrete (g.thread y) (g.thread z)))
+          (holds (ℕ_discrete (g.slot y) (g.slot z)) && holds (is (g.kind y) (g.kind z))) outer.1 in
+      let rest = both_true (holds (ℕ_discrete (g.slot y) (g.slot z))) (holds (is (g.kind y) (g.kind z))) first.1 in
+      (outer.0, held (ℕ_discrete (g.thread y) (g.thread z)) first.0, held (ℕ_discrete (g.slot y) (g.slot z)) rest.0,
+        held (is (g.kind y) (g.kind z)) rest.1)
+
+  pub narrows : (y z : ℕ) → g.is_one y z ≡ true → g.thread y ≡ g.thread z → g.slot y ≡ g.slot z → g.kind y ≡ g.kind z
+      → narrow.is_one y z ≡ true
+  narrows y z one thread slot kind =
+      rw (one, takes (ℕ_discrete (g.thread y) (g.thread z)) thread, takes (ℕ_discrete (g.slot y) (g.slot z)) slot,
+        takes (is (g.kind y) (g.kind z)) kind) refl
+
+  pub narrow_allowed : IsAllowed g → IsAllowed narrow
+  narrow_allowed = finer_allowed g alike
+
+  pub narrow_formed : IsFormed g → IsFormed narrow
+  narrow_formed = finer_formed g alike
+
+  pub narrow_placed : Placed g → Placed narrow
+  narrow_placed = finer_placed g alike
+
+-- ## A run of the words, in turns
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (first : (address : ℕ) → ℕ) (limit : ℕ) where
+  -- All that `threads_in_turns` and the theorem about turns ask of a run, but what they ask of the words.
+  pub record WordsRun : Type 1 where
+    pub its_parts : Parts
+    pub its_graph : Graph
+    pub its_run : Run (arm64 word_at) start its_parts its_graph
+    pub is_one_run : IsRun (arm64 word_at) start its_parts its_graph its_run
+    pub its_events : HasEvents (arm64 word_at) start its_parts its_graph its_run first (spawns_at word_at)
+    pub is_known : (t j : ℕ) → Dec (There (arm64 word_at) start its_parts its_graph its_run is_one_run first its_events t j)
+    pub its_words : HasWordsDependencies word_at start its_parts its_graph its_run is_one_run first its_events.unfenced
+    pub formed : IsFormed its_graph
+    pub allowed : IsAllowed its_graph
+    pub size : ℕ
+    pub is_size : its_graph.size ≡ up_to size
+    pub asked : FromRun word_at start its_parts its_graph its_run is_one_run first its_events formed size is_size
+    pub all_started : (t n : ℕ) → its_run.ran t n → ¬ (t ≡ 0)
+        → (u : ℕ) × (m : ℕ) × (its_run.ran u m) × (spawns_at word_at (its_run.before u m) ≡ some t)
+    -- The parts have the given run's limit, which is above the kernel's table, and memory is 0 from there on.
+    pub at_limit : its_parts.limit ≡ limit
+    pub is_wide : table_at macos + table_size macos ≤ its_parts.limit
+    pub is_clear : (address : ℕ) → its_parts.limit ≤ address → first address ≡ 0
+
+  -- **The pieces of the turns**: the run's, with one empty piece more where a call starts a thread, and the bound of the gates.
+  abbrev pub wide_of : (w : WordsRun) → Parts
+  wide_of w =
+      wide_parts word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words w.formed
+        w.allowed w.size w.is_size w.asked w.all_started
+
+  abbrev pub bound_of : (w : WordsRun) → ℕ
+  bound_of w =
+      the_bound word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words w.formed
+        w.allowed w.size w.is_size w.asked w.all_started
+
+  abbrev pub its_code : (w : WordsRun) → Code
+  its_code w = code (arm64 word_at) start (wide_of w)
+
+  -- What is asked of the words, run in turns in which no thread runs before a call started it (`Starts`): no race between two
+  -- threads that are started, and the barriers in a thread that is. `never_race_on_macos_with_starts` and
+  -- `keeps_barriers_on_macos_with_starts` (`darwin/lemmas/Starting.antt`) give these two, at any `parts` whose limit is above the
+  -- kernel's table and at any bound, from their premises about the process where the turns begin and about where threads begin.
+  pub record Quiet (w : WordsRun) : Type 0 where
+    pub no_races : (turns : List ℕ) → Allowed (its_code w) first turns → Starts word_at start (wide_of w) (bound_of w) first turns
+        → (race : Races (its_code w) first (run (its_code w) first turns))
+        → (race.one ≡ 0) ⊎ IsStarted word_at start (wide_of w) (bound_of w) first turns race.one
+        → (race.other ≡ 0) ⊎ IsStarted word_at start (wide_of w) (bound_of w) first turns race.other → ⊥
+    pub barriers : (turns : List ℕ) → Allowed (its_code w) first turns → Starts word_at start (wide_of w) (bound_of w) first turns
+        → (t : ℕ) → (t ≡ 0) ⊎ IsStarted word_at start (wide_of w) (bound_of w) first turns t
+        → (its_code w).can t ((run (its_code w) first turns).slot t) ((run (its_code w) first turns).gave t) ≡ true
+        → (its_code w).is_fenced t ((run (its_code w) first turns).slot t) ((run (its_code w) first turns).gave t) ≡ true
+
+  number_under : (parts : Parts) (t m s : ℕ) → s < parts.first t m → parts.number t s < m
+  number_under parts t m s low =
+      elim (dec_lt (parts.number t s) m) [
+        | yes under ↦ under
+        | no over ↦
+            let rises = first_rises parts t m (parts.number t s) (omega only (over)) in
+            let begun = parts.is_begun t s in
+            absurd (omega only (rises, begun, low))
+      ]
+
+  in_own : (parts : Parts) (t m s : ℕ) → s < parts.first t m → s < parts.first t (suc (parts.number t s))
+  in_own parts t zero s low =
+      let none = parts.is_first t in
+      absurd (omega only (low, none))
+  in_own parts t (suc m) s low =
+      elim (dec_lt s (parts.first t m)) [
+        | yes under ↦ in_own parts t m s under
+        | no over ↦
+            let is : parts.number t s ≡ m = parts.is_in t m s (omega only (over)) low in
+            subst⁻¹ (λ k. s < parts.first t (suc k)) is low
+      ]
+
+  -- Where the access at slot `s` of the run's pieces is among the wider ones.
+  abbrev pub slot_of : (w : WordsRun) → (t s : ℕ) → ℕ
+  slot_of w t s =
+      wide_slot w.its_parts
+        (gets word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+        (reaches word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+        (its_reach word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+        t s
+
+  -- It is the slot after the empty pieces of the thread's steps as far as this one.
+  pub slot_after : (w : WordsRun) (t s : ℕ) → slot_of w t s
+      ≡ s + more_of word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words w.formed
+          w.allowed w.size w.is_size w.asked w.all_started t (suc (w.its_parts.number t s))
+  slot_after w t s =
+      slot_is w.its_parts
+        (gets word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+        (reaches word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+        (its_reach word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+        t s
+
+  -- Turns of the words that do all of thread `t`'s slots before its step `m`, and bring it to where the run has it.
+  pub record Brought (w : WordsRun) (t m : ℕ) : Type 0 where
+    pub turns : List ℕ
+    pub may : Allowed (its_code w) first turns
+    pub in_order : Starts word_at start (wide_of w) (bound_of w) first turns
+    pub done : (s : ℕ) → s < w.its_parts.first t m → Done (its_code w) first (run (its_code w) first turns) t (slot_of w t s)
+    pub is_there : (k : ℕ) → k ≤ m
+        → state (arm64 word_at) start (wide_of w) t k ((run (its_code w) first turns).gave t) ≡ w.its_run.before t k
+
+  pub brought : (w : WordsRun) → Quiet w → (t m : ℕ) → ((n : ℕ) → n < m → w.its_run.ran t n) → Brought w t m
+  brought w calm t m ran =
+      record {
+        turns = without.kept;
+        may = without.may;
+        in_order = without.in_order;
+        done = λ s low.
+            subst⁻¹ (λ x. x < (run (its_code w) first without.kept).slot t) (slot_after w t s) (Ungated.kept_done word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words
+              w.formed w.allowed w.size w.is_size w.asked w.all_started no_races barriers it without t s
+              (in_own w.its_parts t m s low) (ran _ (number_under w.its_parts t m s low)));
+        is_there = λ k under.
+            state_wide w.its_parts
+              (gets word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size w.asked)
+              (reaches word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size
+                w.asked)
+              (its_reach word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.formed w.size w.is_size
+                w.asked)
+              (arm64 word_at) start t k ((run (its_code w) first without.kept).gave t)
+            ∙ sym (same_state_loaded (arm64 word_at) start w.its_parts t k
+              (gave (arm64 word_at) start w.its_parts w.its_graph w.its_run t)
+              (λ s a. (run (its_code w) first without.kept).gave t (slot_of w t s) a)
+              (λ s a low reading.
+                let rises = first_rises w.its_parts t k m under in
+                agree s a (omega only (low, rises)) reading))
+            ∙ state_is (arm64 word_at) start w.its_parts w.its_graph w.its_run w.is_one_run t k
+                (λ n less. ran n (omega only (less, under)));
+      }
+    where
+      -- The gates' words are from the limit on, where memory is 0.
+      shut : (t at : ℕ) → gates word_at start (wide_of w) (bound_of w) t ≡ some at → first at ≡ 0
+      shut t at has =
+          let is : at ≡ gate_of word_at start (wide_of w) (bound_of w) (capped word_at start (wide_of w) (bound_of w) t) =
+            its_gate word_at start (wide_of w) (bound_of w) t at has in
+          let number : ℕ = capped word_at start (wide_of w) (bound_of w) t in
+          let limit : (wide_of w).limit ≡ w.its_parts.limit = limit_is w.its_parts _ _ _ in
+          let whole : at ≡ w.its_parts.limit + 4 * number + 1 = omega only (is, limit) in
+          w.is_clear at (omega only (whole))
+
+      no_races : NoRaces (started word_at start (wide_of w) (bound_of w)) first
+      no_races = no_races_gated word_at start (wide_of w) (bound_of w) first shut calm.no_races
+
+      barriers : KeepsBarriers (started word_at start (wide_of w) (bound_of w)) first
+      barriers = keeps_barriers_gated word_at start (wide_of w) (bound_of w) first shut calm.barriers
+
+      it : InTurnsToo word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words
+          w.formed w.allowed w.size w.is_size w.asked w.all_started no_races barriers
+      it =
+          threads_in_turns word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words
+            w.formed w.allowed w.size w.is_size w.asked w.all_started no_races barriers
+
+      without : WithoutGates word_at start (wide_of w) (bound_of w) first it.turns
+      without = without_gates word_at start (wide_of w) (bound_of w) first shut it.turns it.may
+
+      -- What the turns gave a slot is what the run gave it.
+      agree : (s a : ℕ) → s < w.its_parts.first t m
+          → (code (arm64 word_at) start w.its_parts).reads t s (gave (arm64 word_at) start w.its_parts w.its_graph w.its_run t) a ≡ true
+          → gave (arm64 word_at) start w.its_parts w.its_graph w.its_run t s a
+            ≡ (run (its_code w) first without.kept).gave t (slot_of w t s) a
+      agree s a low reading =
+          let n = w.its_parts.number t s in
+          let under : n < m = number_under w.its_parts t m s low in
+          let here = in_own w.its_parts t m s low in
+          let got =
+            Ungated.kept_gets word_at start w.its_parts w.its_graph w.its_run w.is_one_run first w.its_events w.is_known w.its_words
+              w.formed w.allowed w.size w.is_size w.asked w.all_started no_races barriers it without t s a here (ran n under) reading in
+          let at : does_here (arm64 word_at) start w.its_parts w.its_graph w.its_run t n
+              ≡ (arm64 word_at).does (at_slot (arm64 word_at) start w.its_parts t s
+                  (gave (arm64 word_at) start w.its_parts w.its_graph w.its_run t)) =
+            ap (arm64 word_at).does
+              (sym (state_is (arm64 word_at) start w.its_parts w.its_graph w.its_run w.is_one_run t n
+                (λ k less. ran k (omega only (less, under))))) in
+          let loads_it =
+            subst⁻¹ (λ d. (does_load d && covered (arm64 word_at) start w.its_parts t s d a) ≡ true) at reading in
+          ap (λ c. cond c (w.its_graph.value (w.its_graph.source (w.its_run.load t n a))) 0) loads_it ∙ sym got
+          ∙ sym (ap (λ x. (run (its_code w) first without.kept).gave t x a) (slot_after w t s))
+
+-- ## The assembly
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    (has : HasUnfenced (arm64 word_at) start parts g r first (spawns_at word_at))
+    (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) (number : ℕ) (is_finite : g.size ≡ up_to number)
+    (no_start : g.started_at 0 ≡ 0)
+    (words : HasWordsDependencies word_at start parts g r is_run first has)
+    (deps : HasCrossingDependencies word_at start parts g r is_run first has)
+    (real : PageSizes word_at) where
+  abbrev pub thin : Graph
+  thin = narrow g
+
+  abbrev pub thin_run : Run (arm64 word_at) start parts thin
+  thin_run = record {
+    ran = r.ran;
+    before = r.before;
+    load = r.load;
+    store = r.store;
+    piece_of = r.piece_of;
+    stores_too = r.stores_too;
+  }
+
+  pub thin_is_run : IsRun (arm64 word_at) start parts thin thin_run
+  thin_is_run = record {
+    begins = is_run.begins;
+    goes_on = is_run.goes_on;
+    from_the_start = is_run.from_the_start;
+    is_known = is_run.is_known;
+    has_all = is_run.has_all;
+    has_once = is_run.has_once;
+    not_empty = is_run.not_empty;
+    orders_alone = is_run.orders_alone;
+  }
+
+  pub thin_has : HasUnfenced (arm64 word_at) start parts thin thin_run first (spawns_at word_at)
+  thin_has = record {
+    loads_it = has.loads_it;
+    stores_it = has.stores_it;
+    loads_by = has.loads_by;
+    stores_by = has.stores_by;
+    which_store = has.which_store;
+    leaves_it = has.leaves_it;
+    belongs = has.belongs;
+    starts_with = has.starts_with;
+    loads_belong = has.loads_belong;
+    starts_it = has.starts_it;
+    started_from = has.started_from;
+    one_load = λ t n a b ran loading in_a in_b same.
+        let x = has.loads_it t n a ran loading in_a in
+        let y = has.loads_it t n b ran loading in_b in
+        narrows g (r.load t n a) (r.load t n b) (has.one_load t n a b ran loading in_a in_b same)
+          (x.2.0 ∙ sym y.2.0) (x.2.1 ∙ sym y.2.1) (x.1 ∙ sym y.1);
+    one_store = λ t n a b ran too in_a in_b same.
+        let x = has.stores_it t n a ran too in_a in
+        let y = has.stores_it t n b ran too in_b in
+        narrows g (r.store t n a) (r.store t n b) (has.one_store t n a b ran too in_a in_b same)
+          (x.2.0 ∙ sym y.2.0) (x.2.1 ∙ sym y.2.1) (x.1 ∙ sym y.1);
+    fences_it = has.fences_it;
+    fenced_by = has.fenced_by;
+    always_stores = has.always_stores;
+  }
+
+  pub thin_one_step : (y z : ℕ) → In z thin.size → thin.is_one y z ≡ true
+      → (thin.thread y ≡ thin.thread z) × (thin.slot y ≡ thin.slot z) × (thin.kind y ≡ thin.kind z)
+  thin_one_step y z _ one =
+      let it = narrowed g y z one in
+      (it.1, it.2, it.3)
+
+  -- A release store is a step's STLR, which is one piece.
+  pub thin_release_one : (y z : ℕ) → In y thin.size → In z thin.size → thin.kind y ≡ release_store
+      → thin.kind z ≡ release_store → thin.thread y ≡ thin.thread z → thin.slot y ≡ thin.slot z → thin.is_one y z ≡ true
+  thin_release_one y z y_in z_in of_y of_z thread slot =
+      let stores_y : Stores g y = (y_in, inr (inr (inl of_y))) in
+      let stores_z : Stores g z = (z_in, inr (inr (inl of_z))) in
+      let one = has.belongs y stores_y (λ is_first. grind only (is_first, of_y)) in
+      let other = has.belongs z stores_z (λ is_first. grind only (is_first, of_z)) in
+      let t = one.0 in
+      let n = one.1 in
+      let a = g.location y in
+      let b = g.location z in
+      let at_y : r.store t n a ≡ y = one.5 in
+      let at_z : r.store other.0 other.1 b ≡ z = other.5 in
+      let x = has.stores_it t n a one.2 one.3 one.4 in
+      let w = has.stores_it other.0 other.1 b other.2 other.3 other.4 in
+      let same_t : other.0 ≡ t =
+        omega only (ap g.thread at_y, x.2.0, ap g.thread at_z, w.2.0, thread) in
+      let same_n : other.1 ≡ n =
+        omega only (ap g.slot at_y, x.2.1, ap g.slot at_z, w.2.1, slot) in
+      let ran_b : r.ran t n = one.2 in
+      let too : r.stores_too t n ≡ true = one.3 in
+      let in_b : in_all parts.limit (does_here (arm64 word_at) start parts g r t n) b ≡ true =
+        subst (λ j. in_all parts.limit (does_here (arm64 word_at) start parts g r t j) b ≡ true) same_n
+          (subst (λ u. in_all parts.limit (does_here (arm64 word_at) start parts g r u other.1) b ≡ true) same_t other.4) in
+      let at_z' : r.store t n b ≡ z =
+        subst (λ j. r.store t j b ≡ z) same_n (subst (λ u. r.store u other.1 b ≡ z) same_t at_z) in
+      let release : store_kind (does_here (arm64 word_at) start parts g r t n) ≡ release_store =
+        sym x.1 ∙ ap g.kind at_y ∙ of_y in
+      let alone = is_run.orders_alone t n ran_b (ordering (does_here (arm64 word_at) start parts g r t n) release) in
+      let pa = is_run.has_all t n a ran_b one.4 in
+      let pb = is_run.has_all t n b ran_b in_b in
+      let same : r.piece_of t n a ≡ r.piece_of t n b = omega only (alone, pa.0, pa.1, pb.0, pb.1) in
+      let both = thin_has.one_store t n a b ran_b too one.4 in_b same in
+      subst (λ v. thin.is_one y v ≡ true) at_z' (subst (λ v. thin.is_one v (r.store t n b) ≡ true) at_y both)
+    where
+      ordering : (e : Does) → store_kind e ≡ release_store → does_order e ≡ true
+      ordering (Does.stores true _ _) _ = refl
+      ordering (Does.stores false _ _) wrong = grind only wrong
+      ordering quiet wrong = grind only wrong
+      ordering (Does.loads _ _ _) wrong = grind only wrong
+      ordering (Does.updates _ _) wrong = grind only wrong
+      ordering (Does.remakes _ _) wrong = grind only wrong
+
+  pub thin_words : HasWordsDependencies word_at start parts thin thin_run thin_is_run first thin_has
+  thin_words load store it = words load store (record {
+    thread = it.thread;
+    from = it.from;
+    to = it.to;
+    loaded = it.loaded;
+    stored = it.stored;
+    is_there = it.is_there;
+    does_store = it.does_store;
+    is_plain = it.is_plain;
+    does_read = it.does_read;
+    does_cover = it.does_cover;
+    is_load = it.is_load;
+    is_store = it.is_store;
+    needs = it.needs;
+    no_call = it.no_call;
+  })
+
+  thin_decides : {t i n : ℕ} → Decides word_at start parts thin thin_run thin_is_run first thin_has t i n
+      → Decides word_at start parts g r is_run first has t i n
+  thin_decides (the_way it) = the_way it
+  thin_decides (an_address bytes it feels) = an_address bytes it feels
+  thin_decides (a_size bytes it feels) = a_size bytes it feels
+
+  pub thin_deps : HasCrossingDependencies word_at start parts thin thin_run thin_is_run first thin_has
+  thin_deps load store it = deps load store (record {
+    thread = it.thread;
+    from = it.from;
+    to = it.to;
+    loaded = it.loaded;
+    stored = it.stored;
+    pivot = it.pivot;
+    is_there = it.is_there;
+    does_store = it.does_store;
+    does_read = it.does_read;
+    does_cover = it.does_cover;
+    is_load = it.is_load;
+    is_store = it.is_store;
+    not_after = it.not_after;
+    decides = thin_decides it.decides;
+    no_call = it.no_call;
+  })
+
+  pick_zero : {P : Type 0} (d : Dec P) (x : ℕ) → x ≡ 0 → pick d x 0 ≡ 0
+  unfolding pick
+  pick_zero (yes _) _ is = is
+  pick_zero (no _) _ _ = refl
+
+  -- **What the glue may say is `bad`.** It holds only of a transition that an instruction makes: never of a call's own step, nor of
+  -- the step from a call to the barrier behind it (`bad_after_barrier` can't be met there). Nothing is lost by that: a call returns
+  -- to x30, and an arrival at a call with an x30 that isn't the barrier behind the call is itself bad, and earlier. It holds of every
+  -- arrival at a call's stub but by its `BL` with `DMB ISH` before and after, and of an arrival at the create stub whose X2 is a
+  -- protected place: X2 has to land, like any jump's target (`Lands`, branch m7-no-jump). For a thread's first step has no arrival,
+  -- and a start routine that is a call's stub would make that step a call. So every call's stub must be a protected place. No other
+  -- first step can be a call: the first thread's is at the program's entry, which the glue shows is no stub, and no word but
+  -- `pthread_create` starts a thread.
+  mod _ (bad : (thread step : ℕ) → Type 0) (is_bad : (u m : ℕ) → Dec (bad u m))
+      (barred_before : BarredBefore word_at start parts g r is_run first has bad is_bad)
+      (barred_after : BarredAfter word_at start parts g r is_run first has bad is_bad)
+      (bad_after_barrier : (t c m : ℕ) → r.ran t m → bad (suc t) m
+          → Clean word_at start parts g r is_run first has bad is_bad t m → c ≤ m
+          → (arm64 word_at).calls (r.before t c) ≡ true
+          → (f : ℕ) × (c < f) × (f < m) × ((arm64 word_at).orders (r.before t f) ≡ some fence))
+      (bad_ran : (t m : ℕ) → bad (suc t) m → r.ran t m)
+      (bad_real : (u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t))
+      (barrier_at : (place : ℕ) → ℕ)
+      (is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place))
+      (to_call : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → r.ran t n → (After g formed at number is_finite bad is_bad (suc t) n → ⊥)
+          → (r.before t n).pc ≡ place → (m : ℕ) × (n ≡ suc m) × ((r.before t m).pc ≡ barrier_at place + 4))
+      (to_link : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → r.ran t n → (After g formed at number is_finite bad is_bad (suc t) n → ⊥)
+          → (r.before t n).pc ≡ barrier_at place + 4 → (m : ℕ) × (n ≡ suc m) × ((r.before t m).pc ≡ barrier_at place))
+      (fenced : (t n : ℕ) → r.ran t n → (After g formed at number is_finite bad is_bad (suc t) n → ⊥)
+          → (arm64 word_at).is_fenced (r.before t n) ≡ true)
+      -- A call that is granted asks for what the thread of its number begins with, and each thread of the run but the first was
+      -- started by one. Without the second no run of the words in turns is the given one: the theorem about turns asks that no
+      -- thread runs before its start.
+      (start_asked : (t n k : ℕ) → r.ran t n → spawns_at word_at (r.before t n) ≡ some k
+          → asks_to_start (r.before t n) (start k) ≡ true)
+      (all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0)
+          → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t))
+      -- Facts of the start: the limit is above the kernel's table, and memory is 0 from there on. A glue whose run has other first
+      -- values there clears them first.
+      (is_wide : table_at macos + table_size macos ≤ parts.limit)
+      (is_clear : (address : ℕ) → parts.limit ≤ address → first address ≡ 0)
+      -- Any run of the words, taken in turns that are in the order of the starts, has no races and keeps the barriers.
+      (quiet_runs : (w : WordsRun word_at start first parts.limit) → Quiet word_at start first parts.limit w)
+      -- And no such turns of them make the transition of a bad step of `r`. The pieces of the turns are the wider ones.
+      (never : (w : WordsRun word_at start first parts.limit) (turns : List ℕ)
+          → Allowed (its_code word_at start first parts.limit w) first turns
+          → Starts word_at start (wide_of word_at start first parts.limit w) (bound_of word_at start first parts.limit w) first turns
+          → (t m : ℕ)
+          -- The thread got there in the run of the words, also over steps that no turn is of.
+          → ((n : ℕ) → n < suc m → w.its_run.ran t n)
+          → ((s : ℕ) → s < w.its_parts.first t (suc m)
+              → Done (its_code word_at start first parts.limit w) first (run (its_code word_at start first parts.limit w) first turns) t
+                  (slot_of word_at start first parts.limit w t s))
+        -- Every state up to the step's end is the run's own.
+        → ((k : ℕ) → k ≤ suc m
+            → state (arm64 word_at) start (wide_of word_at start first parts.limit w) t k
+                ((run (its_code word_at start first parts.limit w) first turns).gave t) ≡ w.its_run.before t k)
+          → (state (arm64 word_at) start (wide_of word_at start first parts.limit w) t m
+              ((run (its_code word_at start first parts.limit w) first turns).gave t)).pc ≡ (r.before t m).pc
+          → (state (arm64 word_at) start (wide_of word_at start first parts.limit w) t (suc m)
+              ((run (its_code word_at start first parts.limit w) first turns).gave t)).pc ≡ (r.before t (suc m)).pc
+          → (r.ran t (suc m) → word_at (r.before t (suc m)).pc ≡ to_create
+              → (r.before t m).pc ≡ barrier_at (r.before t (suc m)).pc + 4
+              → state (arm64 word_at) start (wide_of word_at start first parts.limit w) t (suc m)
+                  ((run (its_code word_at start first parts.limit w) first turns).gave t) ≡ r.before t (suc m))
+          → bad (suc t) m → ⊥) where
+    pub none_is_bad : (u m : ℕ) → bad u m → ⊥
+    none_is_bad u m wrong =
+        let a = anchor thin (narrow_formed g formed) (narrow_placed g at) number is_finite bad is_bad u m wrong in
+        let real_thread = bad_real a.thread a.step a.is_outermost.it in
+        let t = real_thread.0 in
+        let mine : suc t ≡ a.thread = sym real_thread.1 in
+        let at_bad : bad (suc t) a.step = subst⁻¹ (λ x. bad x a.step) mine a.is_outermost.it in
+        let ran_bad : r.ran t a.step = bad_ran t a.step at_bad in
+        let kept : a.step < stp word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+              (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+              thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words (suc t) =
+          held_low word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start t a.step
+            (inl (inl (sym mine, omega))) in
+        let w : WordsRun word_at start first parts.limit = record {
+          its_parts = changed_parts word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words;
+          its_graph = changed word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words;
+          its_run = changed_run word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words;
+          is_one_run = changed_is_run word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words;
+          its_events = changed_events word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+            (λ s. refl) barrier_at is_form to_call to_link fenced;
+          is_known = known_by_counts word_at start (changed_parts word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words) (changed word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words) (changed_run word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words) (changed_is_run word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words) first
+            (changed_events word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+              (λ s. refl) barrier_at is_form to_call to_link fenced)
+            (λ u. stp word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words (suc u))
+            (λ u n it. it.1)
+            (λ u n low. (kept_ran word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words u n low, low));
+          its_words = events_words word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+            (λ s. refl) barrier_at is_form to_call to_link fenced;
+          formed = changed_formed word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words;
+          allowed = changed_allowed word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+            (table_cut word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words real);
+          size = number + number;
+          is_size = refl;
+          asked = record {
+            asked_for = changed_asked word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+              (λ s. refl) barrier_at is_form to_call to_link fenced start_asked;
+            barrier_at = barrier_at;
+            is_form = is_form;
+            to_call = λ place is. changed_comes word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+              (λ s. refl) barrier_at is_form to_call to_link fenced
+              place (barrier_at place + 4) (to_call place is);
+            to_link = λ place is. changed_comes word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+              (λ s. refl) barrier_at is_form to_call to_link fenced
+              (barrier_at place + 4) (barrier_at place) (to_link place is);
+          };
+          all_started = changed_all_started word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+            (λ s. refl) barrier_at is_form to_call to_link fenced all_started;
+          at_limit = refl;
+          is_wide = is_wide;
+          is_clear = is_clear;
+        } in
+        let all_kept : (n : ℕ) → n < suc a.step → w.its_run.ran t n =
+          λ n low. w.is_one_run.from_the_start t a.step n (ran_bad, kept) (omega only (low)) in
+        let came = brought word_at start first parts.limit w (quiet_runs w) t (suc a.step) all_kept in
+        let at_step = came.is_there a.step omega in
+        let at_next = came.is_there (suc a.step) omega in
+        never w came.turns came.may came.in_order t a.step all_kept came.done
+          came.is_there
+          (ap (λ s. s.pc) at_step ∙ now_past word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words t a.step mine
+            omega)
+          (ap (λ s. s.pc) at_next ∙ now_past word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words t (suc a.step)
+            mine omega)
+          (λ ran place by_call.
+            at_next ∙ spawn_same word_at start parts thin thin_run thin_is_run first thin_has (narrow_formed g formed)
+            (narrow_allowed g allowed) (narrow_placed g at) number is_finite bad is_bad a no_start thin_one_step
+            thin_release_one thin_deps barred_before barred_after bad_after_barrier bad_ran bad_real thin_words
+              (λ s. refl) barrier_at is_form to_call to_link fenced t (suc a.step) ran (omega only (kept)) place
+              (a.step, refl, by_call))
+          at_bad

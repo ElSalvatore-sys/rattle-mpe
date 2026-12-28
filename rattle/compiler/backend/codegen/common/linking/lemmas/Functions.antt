@@ -5,7 +5,7 @@
 
 from Prim use cc
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
-from Rattle.assembler.specs.Follows use Chip, Follows, HasCode
+from Rattle.assembler.specs.Follows use Chip, Follows, HasCode, OwnLands, OwnWordsLand, own_lands_bare, own_words_bare
 from Rattle.assembler.specs.Lemmas.Running use processor_of, symbol_is_low
 from Rattle.assembler.specs.Machine use load
 from Rattle.o3_interface.specs.Compiled use X86
@@ -16,13 +16,16 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
 from Rattle.runtime_theory.specs.Lemmas.Memory.Space use image_has_code
 from Rattle.runtime_theory.specs.Lemmas.Start use Space
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use build_for
+from Rattle.runtime_theory.specs.Mapped use ProtectsNothing
 from Rattle.x64_linking.specs.Foreign use HoldsForeign, SuitsImage
 from Rattle.x64_linking.specs.Lemmas.Loads use is_item, is_loaded, label_is_at
 from Rattle.x64_linking.specs.Lemmas.Optimized.Ways use direct_code_implements
 from Rattle.x64_linking.specs.Lemmas.Statics use has_descriptor
 from Rattle.x64_linking.specs.Lemmas.Tables use LaysOut, image_in, linking_for, setting_at, symbols_in
 from Rattle.x64_linking.specs.Lemmas.Words use HasLinkedTables, HasSharedWords, filled_word
-from Rattle.x64_linking.specs.Machine use Machine, chip_in, may_use_avx512, on_machine
+from Rattle.x64_linking.specs.Machine use Beside, Machine, chip_in, may_use_avx512, on_beside, on_machine
+from Rattle.assembler.specs.Assembler use Meets
+from Rattle.x64_refinement.specs.Internal.Statement use FunctionCode
 from Rattle.x64_linking.specs.Objects use Choices, HoldsCode, HoldsFunction
 from Rattle.x64_refinement.specs.Host use HasSteps
 from Rattle.x64_refinement.specs.Internal.Planned use context_in
@@ -56,7 +59,7 @@ from RattleTables.Table use descriptor, function_item, or_zero, uncallable
 from RattleThreads.Build use Region
 from native.List use length
 from std.Bool use true
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, bind, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -92,14 +95,47 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
     pub has_runtime :
         (chip : Chip) (follows : Follows chip) (region : Region)
         (has_code : HasCode (image_in choices mapped space) (linked_of mapped))
+        (lands : OwnLands (image_in choices mapped space) (linked_of mapped))
         → let linking = linking_for source choices mapped space growth in
           let setting = setting_at source choices mapped space region in
           HasLinkedTables linking (linked_of mapped) setting
-          → HasTableRuntime (linked_of mapped) chip follows linking setting has_code
+          → HasTableRuntime (linked_of mapped) chip follows linking setting has_code lands
+
+-- What the proofs about an image ask of what it protects: every jump of our own code lands where it may, also those
+-- among the words of each function, such as a jump table's.
+abbrev pub LandsAndAlone : Behavior.Source → Choices → Mapped → Space → Type 1
+LandsAndAlone source choices mapped space =
+    OwnLands (image_in choices mapped space) (linked_of mapped)
+    × ((id : FunctionId) (it : HoldsFunction source.program choices (items mapped) id)
+        → OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+          (length it.body.code.bytes))
+
+pub none_protected_lands : (choices : Choices) (mapped : Mapped) (space : Space)
+    → ProtectsNothing mapped
+    → OwnLands (image_in choices mapped space) (linked_of mapped)
+none_protected_lands _ _ _ unguarded = own_lands_bare _ _ unguarded
+
+pub none_protected_alone : (source : Behavior.Source) (choices : Choices) (mapped : Mapped)
+    (space : Space) (unguarded : ProtectsNothing mapped) (id : FunctionId)
+    (it : HoldsFunction source.program choices (items mapped) id)
+    → OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+      (length it.body.code.bytes)
+none_protected_alone _ choices mapped space unguarded id it =
+    own_words_bare (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+      (length it.body.code.bytes) unguarded
+
+pub nothing_protected : (source : Behavior.Source) (choices : Choices) (mapped : Mapped)
+    (space : Space)
+    → ProtectsNothing mapped
+    → LandsAndAlone source choices mapped space
+nothing_protected source choices mapped space unguarded =
+    (none_protected_lands choices mapped space unguarded,
+      none_protected_alone source choices mapped space unguarded)
 
 mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : Space)
     (growth : Growth) (serves : ServesTables source choices mapped space growth)
-    (holds : HoldsCode source.program choices (items mapped)) (fits : LaysOut source) where
+    (holds : HoldsCode source.program choices (items mapped)) (fits : LaysOut source)
+    (lands : OwnLands (image_in choices mapped space) (linked_of mapped)) where
   abbrev pub linking : Linking
   linking = linking_for source choices mapped space growth
 
@@ -108,6 +144,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
   unfolding bind
   is_linked region = record {
     has_code = image_has_code mapped space (symbols_in choices mapped);
+    lands = lands;
     entry = λ _. refl;
     static_address = λ _. refl;
     thread_local_offset = λ id item environment layout exists has_environment has_layout.
@@ -175,16 +212,16 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
       setting = setting_at source choices mapped space region;
       is_linked = is_linked region;
       has_copy_routine =
-          holds.copy_routine.2 (linked_of mapped) _ (is_loaded mapped holds.copy_routine.1);
+          holds.copy_routine.2 (linked_of mapped) _ (is_loaded mapped holds.copy_routine.1 refl);
       has_fill_routine =
-          holds.fill_routine.2 (linked_of mapped) _ (is_loaded mapped holds.fill_routine.1);
+          holds.fill_routine.2 (linked_of mapped) _ (is_loaded mapped holds.fill_routine.1 refl);
       has_compare_routine =
-          holds.compare_routine.2 (linked_of mapped) _ (is_loaded mapped holds.compare_routine.1);
+          holds.compare_routine.2 (linked_of mapped) _ (is_loaded mapped holds.compare_routine.1 refl);
       has_remainder_routine =
           holds.remainder_routine.2 (linked_of mapped) _
-            (is_loaded mapped holds.remainder_routine.1);
+            (is_loaded mapped holds.remainder_routine.1 refl);
       has_table_runtime =
-          serves.has_runtime (chip_in machine) follows region (is_linked region).has_code
+          serves.has_runtime (chip_in machine) follows region (is_linked region).has_code (is_linked region).lands
             (has_tables region);
     }
 
@@ -194,11 +231,14 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
         on_machine machine follows it.linking it.setting it.is_linked it.has_copy_routine
           it.has_fill_routine it.has_compare_routine it.has_remainder_routine it.has_table_runtime
 
+    abbrev beside_at : Follows (chip_in machine) → Region → Beside (linked_of mapped)
+    beside_at follows region =
+        let it = host_at follows region in
+        on_beside machine follows it.linking it.setting it.is_linked it.has_copy_routine
+          it.has_fill_routine it.has_compare_routine it.has_remainder_routine it.has_table_runtime
+
     mod _ (follows : Follows (chip_in machine)) (region : Region) (id : FunctionId)
         (it : HoldsFunction source.program choices (items mapped) id) where
-      abbrev x86 : X86 (linked_of mapped)
-      x86 = x86_at follows region
-
       has_symbols : HasOwnSymbols (host_at follows region) id it.plan.f
       has_symbols =
           let defined = λ (steps : HasSteps (host_at follows region) id). it.has_tables (
@@ -242,7 +282,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
             has_code = elim thunk.code [
               | inr startup ↦
                   let loaded =
-                    startup.meets (linked_of mapped) _ (is_loaded mapped startup.it.is_defined) in
+                    startup.meets (linked_of mapped) _ (is_loaded mapped startup.it.is_defined refl) in
                   record {
                     offset = loaded.offset;
                     has_label = loaded.has_label;
@@ -268,7 +308,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
                         loaded.meets);
                   }
               | inl (inl own) ↦
-                  let loaded = own.1 (linked_of mapped) _ (is_loaded mapped own.0.is_defined) in
+                  let loaded = own.1 (linked_of mapped) _ (is_loaded mapped own.0.is_defined refl) in
                   record {
                     offset = loaded.offset;
                     has_label = loaded.has_label;
@@ -287,33 +327,45 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
           }
 
       implements :
-          ImplementsOwn
+          OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+            (length it.body.code.bytes)
+          → ImplementsOwn
             (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
             (setting_at source choices mapped space region)
             id
-      implements = elim it.runs [
-        | inl meets ↦ compiled_implements (host_at follows region) id it.plan (record {
-          planned = is_planned;
-          has_code = meets (linked_of mapped) _ (is_loaded mapped it.body.is_defined);
-          thunk = has_thunk;
-        })
-        | inr (has_shapes, when_linked) ↦
-            direct_code_implements (host_at follows region) id it.plan is_planned has_shapes
-              has_thunk
-              (when_linked.runs (linked_of mapped) x86 refl refl refl it.has_needs
-                (λ _. has_symbols) (is_loaded mapped it.body.is_defined))
-      ]
+      implements lands = elim it.runs [
+          | inl meets ↦ by_baseline meets
+          | inr (has_shapes, when_linked) ↦
+              direct_code_implements (host_at follows region) id it.plan is_planned has_shapes
+                has_thunk
+                (when_linked.runs (linked_of mapped) (x86_at follows region) refl refl refl
+                  it.has_needs (λ _. has_symbols) (is_loaded mapped it.body.is_defined refl) lands)
+        ]
+        where
+          by_baseline : Meets it.body.code (FunctionCode it.plan id)
+              → ImplementsOwn
+                  (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
+                  (setting_at source choices mapped space region)
+                  id
+          by_baseline meets = compiled_implements (host_at follows region) id it.plan (record {
+            planned = is_planned;
+            has_code = meets (linked_of mapped) _ (is_loaded mapped it.body.is_defined refl);
+            thunk = has_thunk;
+          })
 
     pub all_implement :
         HoldsForeign (may_use_avx512 machine) source.program.foreign (items mapped)
         → SuitsImage (may_use_avx512 machine) (linked_of mapped) (image_in choices mapped space)
+        → ((id : FunctionId) (it : HoldsFunction source.program choices (items mapped) id)
+            → OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+              (length it.body.code.bytes))
         → Follows (chip_in machine)
         → (region : Region) (id : FunctionId)
         → Implements
             (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
             (setting_at source choices mapped space region)
             id
-    all_implement foreign in_image follows region =
+    all_implement foreign in_image words follows region =
         with_instances (host_at follows region) λ id. by_cases id (source.program.functions id) refl
       where
         by_cases : (id : FunctionId) (found : Option Function)
@@ -327,7 +379,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
               absent_implements _ (setting_at source choices mapped space region) id is_absent
                 faults
           | inr (it, own) ↦
-              own.runs (linked_of mapped) (x86_at follows region) refl in_image is_absent refl
+              own.runs (linked_of mapped) (beside_at follows region) refl in_image is_absent refl
                 (λ has_thunk.
                   cc only (ap is_some (sym is_absent) ∙ holds.thunks_have_code id has_thunk))
                 (elim (inspect (choices.tables.needs (function_item id))) [
@@ -335,11 +387,12 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
                   | inr (needs, found) ↦
                       absurd (cc only (is_absent, (holds.needs_fit id needs found).1))
                 ])
-                (is_loaded mapped it.is_defined)
-                (record { each = λ _ other. is_loaded mapped other.is_defined })
+                (is_loaded mapped it.is_defined refl)
+                (record { each = λ _ other. is_loaded mapped other.is_defined refl })
         ]
         by_cases id (some _) exists =
-            implements follows region id (holds.function id (ap is_some exists))
+            let it = holds.function id (ap is_some exists) in
+            implements follows region id it (words id it)
 
     pub has_descriptors :
         HasDescriptors

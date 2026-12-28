@@ -1,0 +1,2111 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run that never ends and meets the premises of `Forever.endless_none_is_bad`**: that of `WitnessThreads`, where the new thread
+-- loads the word for ever.
+--
+--     0      str    x19, [x20]
+--     4      dmb    ish
+--     8      bl     pthread_create  to 65536; the new thread's routine is 100, its argument 4096
+--     12     dmb    ish
+--     65536  the create stub, two steps
+--
+--     100    ldr    x1, [x0]        the new thread
+--     104    b      100
+--
+-- The turns are `ByTurns`', which makes runs that end: here the run of the first `M` turns, for every `M`. Each thing asked of the
+-- endless graph is asked of finitely many events, and so is found in one of those. Two things of the endless graph are not theirs:
+-- it has no end, and an event of no thread (a first value, or a number that is no event's) has its number as its slot. With slot 0
+-- for all of those, as `ByTurns` has it, infinitely many would be before each of them, and `FinitelyBefore` would not hold.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    Begun, Descends, Graph, In, endless, fence, load_fence, up_to, initial, plain_load, acquire_load, swap_load, IsAllowed, IsFormed, Loads, Stores, Accesses, Apart, Before, Misses, Ob, Overwrites, Pair, ReadsFrom
+from Arm64.Execute use wrap
+from Rattle.arm64_order.specs.Lemmas.Blocks use block_start, place, place_is, starts_rise
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Conf, Role, Turns, conf, turn_step, run, is_run, events, parts, graph, formed, in_turn, role, role_of, turn_of, turn_role,
+    kind_of, thread_of, slot_of, location_of, value_of, by_of, step_turn, turn_of_step, turn_ran, run_state, of_turn, one_turn,
+    turns_rise, spare, first_at, load_of, store_at, fence_of
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_pages, macos, sizes_of, table_at, table_size, to_create, to_map, to_tell, op_of
+from Rattle.arm64_order.specs.Lemmas.Concrete use turns_of, walk
+from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts
+from Rattle.arm64_order.specs.Lemmas.Fenced use IsBarredCall, IsCompiled, Begins
+from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start, opens
+from Rattle.arm64_order.specs.Lemmas.InTurn use IsInTurn, allowed_in_turn
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Paired use could
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, HasUnfenced, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, is_casal, is_known, is_memory_call, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Stages use FinitelyBefore, Leads, LeadsOn, one_lead, more_leads
+from Rattle.arm64_order.specs.Lemmas.Forever use endless_none_is_bad
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, both_true, code, each_true, finds, first_rises, knows_it, puts, state, state_first, state_next, touches, within
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Code, Done, History, run as run_in_turns
+from Rattle.arm64_order.specs.Lemmas.Turned use Quiet, WordsRun, bound_of, its_code, wide_of
+from Rattle.arm64_order.specs.Lemmas.Witness use either, idle, never_runs, no_spawn
+from Rattle.arm64_order.specs.Lemmas.WitnessThreads use
+    Wrong, asked, is_wrong, limit, main_registers, memory, protected, who
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 0) 0xF9000293 (cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0x94003FFE (cond (eqb pc 12) 0xD5033BBF
+      (cond (eqb pc 65536) to_create (cond (eqb pc (65536 + 2 ^ 64)) to_tell (cond (eqb pc 100) 0xF9400001
+        (cond (eqb pc 104) 0x17FFFFFF 0)))))))
+
+-- The run of the first `M` turns: its states are those of the run of any number of turns.
+abbrev pub c : (turn : ℕ) → Conf word_at who 0 main_registers idle memory limit
+c i = conf word_at who 0 main_registers idle memory limit i
+
+abbrev pub At : (M i : ℕ) → Registers
+At M i = (conf word_at who M main_registers idle memory limit i).regs (who i)
+
+-- A state of the run of `M` turns, as one of the run of none.
+abbrev pub recast : {M : ℕ} → Conf word_at who M main_registers idle memory limit
+    → Conf word_at who 0 main_registers idle memory limit
+recast x = record {
+  regs = x.regs; born = x.born; parent = x.parent; started = x.started; count = x.count; turn_at = x.turn_at; mem = x.mem;
+  last = x.last;
+}
+
+pub step_same : (M i : ℕ) (x : Conf word_at who M main_registers idle memory limit)
+    → recast (turn_step word_at who M main_registers idle memory limit i x)
+      ≡ turn_step word_at who 0 main_registers idle memory limit i (recast x)
+step_same _ _ _ = refl
+
+pub conf_same : (M i : ℕ) → recast (conf word_at who M main_registers idle memory limit i) ≡ c i
+conf_same M zero = refl
+conf_same M (suc i) =
+    step_same M i (conf word_at who M main_registers idle memory limit i)
+    ∙ ap (turn_step word_at who 0 main_registers idle memory limit i) (conf_same M i)
+
+-- ## The new thread's loop
+
+-- Where it stands before its step `n`.
+abbrev pub pc_at : (n : ℕ) → ℕ
+pc_at zero = 100
+pc_at (suc n) = cond (eqb (pc_at n) 100) 104 100
+
+pub two_places : (n : ℕ) → (pc_at n ≡ 100) ⊎ (pc_at n ≡ 104)
+two_places zero = inl refl
+two_places (suc n) = elim (two_places n) [
+  | inl it ↦ inr (ap (λ p. cond (eqb p 100) 104 100) it)
+  | inr it ↦ inl (ap (λ p. cond (eqb p 100) 104 100) it)
+]
+
+abbrev pub Loops : (n : ℕ) → Registers → Type 0
+Loops n s = (s.pc ≡ pc_at n) × (s.x 0 ≡ 4096)
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub load_goes : (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ 100 → s.x 0 ≡ 4096
+      → (((arm64 word_at).next s bytes).pc ≡ 104) × (((arm64 word_at).next s bytes).x 0 ≡ 4096)
+  load_goes s bytes at x0 = (rw at refl, rw (at, x0) refl)
+
+  pub load_does : (s : Registers) → s.pc ≡ 100 → s.x 0 ≡ 4096 → (arm64 word_at).does s ≡ Does.loads false 4096 8
+  load_does s at x0 = rw (at, x0) refl
+
+  pub back_goes : (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ 104 → s.x 0 ≡ 4096
+      → (((arm64 word_at).next s bytes).pc ≡ 100) × (((arm64 word_at).next s bytes).x 0 ≡ 4096)
+  back_goes s bytes at x0 = (rw at refl, rw (at, x0) refl)
+
+  pub back_does : (s : Registers) → s.pc ≡ 104 → (arm64 word_at).does s ≡ Does.quiet
+  back_does s at = rw at refl
+
+pub loops_on : (n : ℕ) (s : Registers) (bytes : ℕ → ℕ) → Loops n s → Loops (suc n) ((arm64 word_at).next s bytes)
+loops_on n s bytes it = elim (two_places n) [
+  | inl here ↦
+      let next_ = load_goes s bytes (it.0 ∙ here) it.1 in
+      (next_.0 ∙ sym (ap (λ p. cond (eqb p 100) 104 100) here), next_.1)
+  | inr here ↦
+      let next_ = back_goes s bytes (it.0 ∙ here) it.1 in
+      (next_.0 ∙ sym (ap (λ p. cond (eqb p 100) 104 100) here), next_.1)
+]
+
+-- ## The turns
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub checked : walk word_at who 6 main_registers idle memory limit asked 6 0
+      (conf word_at who 6 main_registers idle memory limit 0) ≡ true
+  checked = refl
+
+pub first_turns : Turns word_at who 6 main_registers idle memory limit
+first_turns = turns_of word_at who 6 main_registers idle memory limit asked checked
+
+pub same_at : (M i : ℕ) → At M i ≡ At 0 i
+same_at M i = ap (λ x. x.regs (who i)) (conf_same M i)
+
+pub low_turn : (i : ℕ) → i < 6 → who i ≡ 0
+low_turn i low = let is : ltb i 6 ≡ true = grind_qf only low in ap (λ b. cond b 0 1) is
+
+pub high_turn : (i : ℕ) → ¬ (i < 6) → who i ≡ 1
+high_turn i high = let is : ltb i 6 ≡ false = grind_qf only high in ap (λ b. cond b 0 1) is
+
+pub not_the_stub : (s : Registers) (n : ℕ) → s.pc ≡ pc_at n → (k : ℕ) → spawns_at word_at s ≡ some k → ⊥
+not_the_stub s n at k it =
+    no_spawn word_at s k (λ is. elim (two_places n) [
+      | inl here ↦
+          let w : word_at s.pc ≡ 0xF9400001 = ap word_at (at ∙ here) in
+          absurd (grind only (sym w ∙ is))
+      | inr here ↦
+          let w : word_at s.pc ≡ 0x17FFFFFF = ap word_at (at ∙ here) in
+          absurd (grind only (sym w ∙ is))
+    ]) it
+
+pub spawns_none : (s : Registers) (n : ℕ) → s.pc ≡ pc_at n → spawns_at word_at s ≡ none
+spawns_none s n at = elim (two_places n) [
+  | inl here ↦
+      let w : eqb (word_at s.pc) to_create ≡ false = ap (λ p. eqb (word_at p) to_create) (at ∙ here) ∙ refl in
+      rw w refl
+  | inr here ↦
+      let w : eqb (word_at s.pc) to_create ≡ false = ap (λ p. eqb (word_at p) to_create) (at ∙ here) ∙ refl in
+      rw w refl
+]
+
+pub who_two : (i : ℕ) → (who i ≡ 0) ⊎ (who i ≡ 1)
+who_two i = elim (dec_lt i 6) [
+  | yes under ↦ inl (low_turn i under)
+  | no high ↦ inr (high_turn i high)
+]
+
+-- No other thread takes a step.
+pub others_zero : (i t : ℕ) → ¬ (t ≡ 0) → ¬ (t ≡ 1) → (c i).count t ≡ 0
+others_zero zero _ _ _ = refl
+others_zero (suc i) t zero_ one_ =
+    let other : ¬ (t ≡ who i) = λ is. elim (who_two i) [ | inl it ↦ zero_ (is ∙ it) | inr it ↦ one_ (is ∙ it) ] in
+    let not_ : eqb t (who i) ≡ false = grind_qf only other in
+    ap (λ b. cond b (suc ((c i).count t)) ((c i).count t)) not_ ∙ others_zero i t zero_ one_
+
+-- What holds from turn 6 on.
+pub record After (i : ℕ) : Type 0 where
+  pub loops : Loops (i - 6) ((c i).regs 1)
+  pub one : (c i).count 1 ≡ i - 6
+  pub main : (c i).count 0 ≡ 6
+  pub started : (c i).started ≡ (c 6).started
+  pub born : (c i).born ≡ (c 6).born
+  pub parent : (c i).parent ≡ (c 6).parent
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub at_six : After 6
+  at_six = record {
+    loops = (refl, refl);
+    one = refl;
+    main = refl;
+    started = refl;
+    born = refl;
+    parent = refl;
+  }
+
+pub one_more : (i : ℕ) → ¬ (i < 6) → After i → After (suc i)
+one_more i high it =
+    let is : who i ≡ 1 = high_turn i high in
+    let s = (c i).regs 1 in
+    let bytes = λ (a : ℕ). cond (Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s)
+        && Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a) ((c i).mem a) 0 in
+    let further : suc i - 6 ≡ suc (i - 6) = omega only (high) in
+    let none_ : spawns_at word_at s ≡ none = spawns_none s (i - 6) it.loops.0 in
+    let regs : (c (suc i)).regs 1 ≡ (arm64 word_at).next s bytes =
+      ap (λ u. cond (eqb 1 u) ((arm64 word_at).next ((c i).regs u) (λ a.
+            cond (Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does ((c i).regs u))
+                  && Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does ((c i).regs u)) a) ((c i).mem a) 0))
+          (cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for (spawns_at word_at ((c i).regs u)) 1)
+            (Rattle.arm64_order.specs.Lemmas.ByTurns.child word_at who 0 main_registers idle memory limit ((c i).regs u) 1)
+            ((c i).regs 1))) is in
+    record {
+      loops =
+        let l = loops_on (i - 6) s bytes it.loops in
+        (ap (λ r. r.pc) regs ∙ l.0 ∙ ap pc_at (sym further), ap (λ r. r.x 0) regs ∙ l.1);
+      one =
+        ap (λ u. cond (eqb 1 u) (suc ((c i).count 1)) ((c i).count 1)) is ∙ ap suc it.one ∙ sym further;
+      main = ap (λ u. cond (eqb 0 u) (suc ((c i).count 0)) ((c i).count 0)) is ∙ it.main;
+      started =
+        ap (λ u. λ k. cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for (spawns_at word_at ((c i).regs u)) k)
+              (suc ((c i).count u)) ((c i).started k)) is
+        ∙ ap (λ o. λ k. cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for o k) (suc ((c i).count 1)) ((c i).started k)) none_
+        ∙ it.started;
+      born =
+        ap (λ u. λ k. cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for (spawns_at word_at ((c i).regs u)) k)
+              (Rattle.arm64_order.specs.Lemmas.ByTurns.child word_at who 0 main_registers idle memory limit ((c i).regs u) k)
+              ((c i).born k)) is
+        ∙ ap (λ o. λ k. cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for o k)
+              (Rattle.arm64_order.specs.Lemmas.ByTurns.child word_at who 0 main_registers idle memory limit s k) ((c i).born k)) none_
+        ∙ it.born;
+      parent =
+        ap (λ u. λ k. cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for (spawns_at word_at ((c i).regs u)) k) u
+              ((c i).parent k)) is
+        ∙ ap (λ o. λ k. cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for o k) 1 ((c i).parent k)) none_
+        ∙ it.parent;
+    }
+
+pub later : (i : ℕ) → 6 ≤ i → After i
+later zero low = absurd (omega only (low))
+later (suc i) low = elim (dec_lt i 6) [
+  | yes under ↦
+      let five : suc i ≡ 6 = omega only (low, under) in
+      subst⁻¹ After five at_six
+  | no high ↦ one_more i high (later i (omega only (high)))
+]
+
+-- ## The words
+
+abbrev pub Harmless : (word : ℕ) → Type 0
+Harmless w =
+    (is_casal (op_of w) ≡ false) × (is_memory_call w ≡ false) × (is_for_pages w ≡ false) × (¬ (w ≡ to_map))
+      × (¬ (w ≡ 0x100000006))
+
+pub harmless : (address : ℕ) → Harmless (word_at address)
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+harmless a =
+    either Harmless (eqb a 0) _ _ (small refl omega) (either Harmless (eqb a 4) _ _ (small refl omega)
+      (either Harmless (eqb a 8) _ _ (small refl omega) (either Harmless (eqb a 12) _ _ (small refl omega)
+        (either Harmless (eqb a 65536) _ _ (refl, refl, refl, (λ it. grind only it), (λ it. grind only it))
+          (either Harmless (eqb a (65536 + 2 ^ 64)) _ _ (refl, refl, refl, (λ it. grind only it), (λ it. grind only it))
+            (either Harmless (eqb a 100) _ _ (small refl omega)
+              (either Harmless (eqb a 104) _ _ (small refl omega) (small refl omega))))))))
+  where
+    small : {w : ℕ} → is_casal (op_of w) ≡ false → (w < 0x100000002) → Harmless w
+    small {w = w} casal low =
+        (casal, grind only low, grind only low, (λ it. grind only (it, low)), (λ it. grind only (it, low)))
+
+abbrev pub begins : (word : ℕ) → Bool
+begins word = eqb word 0x100000002 || eqb word 0x100000004 || eqb word 0x100000012 || eqb word 0x100000014
+
+is_begun_word : {word : ℕ} → Begins word → begins word ≡ true
+is_begun_word Begins.a_mapping = refl
+is_begun_word Begins.an_unmapping = refl
+is_begun_word Begins.a_small_mapping = refl
+is_begun_word Begins.a_small_unmapping = refl
+
+pub not_begun_here : (address : ℕ) → begins (word_at address) ≡ false
+not_begun_here a =
+    either (λ w. begins w ≡ false) (eqb a 0) _ _ refl (either (λ w. begins w ≡ false) (eqb a 4) _ _ refl
+      (either (λ w. begins w ≡ false) (eqb a 8) _ _ refl (either (λ w. begins w ≡ false) (eqb a 12) _ _ refl
+        (either (λ w. begins w ≡ false) (eqb a 65536) _ _ refl (either (λ w. begins w ≡ false) (eqb a (65536 + 2 ^ 64)) _ _ refl
+          (either (λ w. begins w ≡ false) (eqb a 100) _ _ refl
+            (either (λ w. begins w ≡ false) (eqb a 104) _ _ refl refl)))))))
+
+pub only_stub : (a : ℕ) → word_at a ≡ to_create → a ≡ 65536
+only_stub a is = go (eqb a 65536) refl
+  where
+    go : (b : Bool) → eqb a 65536 ≡ b → a ≡ 65536
+    go true at = grind_qf only at
+    go false at = absurd (other is)
+      where
+        other : ¬ (word_at a ≡ to_create)
+        other =
+            either (λ w. ¬ (w ≡ to_create)) (eqb a 0) _ _ (λ it. grind only it)
+              (either (λ w. ¬ (w ≡ to_create)) (eqb a 4) _ _ (λ it. grind only it)
+                (either (λ w. ¬ (w ≡ to_create)) (eqb a 8) _ _ (λ it. grind only it)
+                  (either (λ w. ¬ (w ≡ to_create)) (eqb a 12) _ _ (λ it. grind only it)
+                    (subst⁻¹ (λ b. ¬ (cond b to_create (cond (eqb a (65536 + 2 ^ 64)) to_tell
+                          (cond (eqb a 100) 0xF9400001 (cond (eqb a 104) 0x17FFFFFF 0))) ≡ to_create)) at
+                      (either (λ w. ¬ (w ≡ to_create)) (eqb a (65536 + 2 ^ 64)) _ _ (λ it. grind only it)
+                        (either (λ w. ¬ (w ≡ to_create)) (eqb a 100) _ _ (λ it. grind only it)
+                          (either (λ w. ¬ (w ≡ to_create)) (eqb a 104) _ _ (λ it. grind only it)
+                            (λ it. grind only it))))))))
+
+-- ## The turns of every number
+
+-- How long the block of one turn is (`ByTurns.block`).
+abbrev pub bl : ℕ
+bl = suc (limit + limit)
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub fourth : (c 6).started 1 ≡ 4
+  fourth = refl
+
+known_loop : (s : Registers) (n : ℕ) → s.pc ≡ pc_at n → is_known (op_of (word_at s.pc)) ≡ true
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+known_loop s n at = elim (two_places n) [
+  | inl here ↦ ap (λ p. is_known (op_of (word_at p))) (at ∙ here) ∙ refl
+  | inr here ↦ ap (λ p. is_known (op_of (word_at p))) (at ∙ here) ∙ refl
+]
+
+orders_nothing : (s : Registers) (n : ℕ) → Loops n s → Rattle.arm64_order.specs.Lemmas.Stepped.does_order ((arm64 word_at).does s) ≡ false
+orders_nothing s n it = elim (two_places n) [
+  | inl here ↦ ap Rattle.arm64_order.specs.Lemmas.Stepped.does_order (load_does s (it.0 ∙ here) it.1) ∙ refl
+  | inr here ↦ ap Rattle.arm64_order.specs.Lemmas.Stepped.does_order (back_does s (it.0 ∙ here)) ∙ refl
+]
+
+-- From turn 6 on the thread is the new one, and it loops.
+pub at_later : (i : ℕ) → ¬ (i < 6) → Loops (i - 6) (At 0 i)
+at_later i high =
+    subst⁻¹ (λ u. Loops (i - 6) ((c i).regs u)) (high_turn i high) (later i (omega only (high))).loops
+
+mod _ (M : ℕ) where
+  abbrev pub TurnsOf : Type 0
+  TurnsOf = Turns word_at who M main_registers idle memory limit
+
+  started_same : (i t : ℕ) → (conf word_at who M main_registers idle memory limit i).started t ≡ (c i).started t
+  started_same i t = ap (λ x. x.started t) (conf_same M i)
+
+  count_same : (i t : ℕ) → (conf word_at who M main_registers idle memory limit i).count t ≡ (c i).count t
+  count_same i t = ap (λ x. x.count t) (conf_same M i)
+
+  first_started : (i t : ℕ) → (conf word_at who 6 main_registers idle memory limit i).started t ≡ (c i).started t
+  first_started i t = ap (λ x. x.started t) (conf_same 6 i)
+
+  first_count : (i t : ℕ) → (conf word_at who 6 main_registers idle memory limit i).count t ≡ (c i).count t
+  first_count i t = ap (λ x. x.count t) (conf_same 6 i)
+
+  pub turns_at : TurnsOf
+  turns_at = record {
+    known = λ i _. elim (dec_lt i 6) [
+      | yes under ↦
+          let it = first_turns.known i under in
+          subst⁻¹ (λ s. is_known (op_of (word_at s.pc)) ≡ true) (same_at M i ∙ sym (same_at 6 i)) it
+      | no high ↦
+          subst⁻¹ (λ s. is_known (op_of (word_at s.pc)) ≡ true) (same_at M i)
+            (known_loop (At 0 i) (i - 6) (at_later i high).0)
+    ];
+    ordered_has = λ i _ orders. elim (dec_lt i 6) [
+      | yes under ↦
+          let same : At M i ≡ At 6 i = same_at M i ∙ sym (same_at 6 i) in
+          let there = first_turns.ordered_has i under
+              (subst (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.does_order ((arm64 word_at).does s) ≡ true) same orders) in
+          subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s)
+              (Rattle.arm64_order.specs.Lemmas.ByTurns.address_of ((arm64 word_at).does s)) ≡ true) same there
+      | no high ↦
+          let no_ = orders_nothing (At 0 i) (i - 6) (at_later i high) in
+          let it = subst (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.does_order ((arm64 word_at).does s) ≡ true)
+              (same_at M i) orders in
+          absurd (grind only (it, no_))
+    ];
+    begun = λ i _ other gone. elim (dec_lt i 6) [
+      | yes under ↦
+          first_turns.begun i under other
+            (first_started i (who i) ∙ sym (started_same i (who i)) ∙ gone)
+      | no high ↦
+          let is : (c i).started (who i) ≡ 4 =
+            ap (λ u. (c i).started u) (high_turn i high)
+            ∙ ap (λ f. f 1) (later i (omega only (high))).started ∙ fourth in
+          absurd (grind only (sym is ∙ sym (started_same i (who i)) ∙ gone))
+    ];
+    fresh = λ i k _ found. elim (dec_lt i 6) [
+      | yes under ↦
+          let same : At 6 i ≡ At M i = same_at 6 i ∙ sym (same_at M i) in
+          let it = first_turns.fresh i k under (ap (spawns_at word_at) same ∙ found) in
+          (started_same i k ∙ sym (first_started i k) ∙ it.0, count_same i k ∙ sym (first_count i k) ∙ it.1)
+      | no high ↦
+          absurd (not_the_stub (At 0 i) (i - 6) (at_later i high).0 k (sym (ap (spawns_at word_at) (same_at M i)) ∙ found))
+    ];
+  }
+
+  abbrev pub run_of : Run (arm64 word_at)
+      (Rattle.arm64_order.specs.Lemmas.ByTurns.threads_start word_at who M main_registers idle memory limit turns_at)
+      (parts word_at who M main_registers idle memory limit turns_at) (graph word_at who M main_registers idle memory limit)
+  run_of = run word_at who M main_registers idle memory limit turns_at
+
+  pub is_run_of : IsRun (arm64 word_at)
+      (Rattle.arm64_order.specs.Lemmas.ByTurns.threads_start word_at who M main_registers idle memory limit turns_at)
+      (parts word_at who M main_registers idle memory limit turns_at) (graph word_at who M main_registers idle memory limit)
+      run_of
+  is_run_of = is_run word_at who M main_registers idle memory limit turns_at
+
+  compiled_of : IsCompiled {word_at = word_at} run_of is_run_of
+  compiled_of = record {
+    calls = λ t n _ is. absurd (grind only (is_begun_word is, not_begun_here (run_of.before t n).pc));
+    mappings = λ t n _ is. absurd ((harmless (run_of.before t n).pc).3 is);
+    are_words = λ pc _. inr (inr (inr (inl (harmless pc).1)));
+  }
+
+  pub events_of : HasEvents (arm64 word_at)
+      (Rattle.arm64_order.specs.Lemmas.ByTurns.threads_start word_at who M main_registers idle memory limit turns_at)
+      (parts word_at who M main_registers idle memory limit turns_at) (graph word_at who M main_registers idle memory limit)
+      run_of memory (spawns_at word_at)
+  unfolding run_of is_run_of
+  events_of = events word_at who M main_registers idle memory limit turns_at compiled_of
+
+-- ## The endless graph
+
+abbrev pub g0 : Graph
+g0 = graph word_at who 0 main_registers idle memory limit
+
+abbrev pub g6 : Graph
+g6 = graph word_at who 6 main_registers idle memory limit
+
+abbrev pub slot_endless : (event : ℕ) → ℕ
+slot_endless x = cond (eqb (g0.thread x) 0) x (g0.slot x)
+
+abbrev pub forever : Graph
+forever = record g0 {
+  size = endless;
+  slot = slot_endless;
+  started_by = g6.started_by;
+  started_at = g6.started_at;
+}
+
+-- The graph of `M` turns: `forever`, cut off.
+abbrev pub cut : (M : ℕ) → Graph
+cut M = record forever { size = up_to (block_start bl (suc M)); slot = g0.slot; }
+
+-- ### The graph of `M` turns is that
+
+abbrev pub role_in : (M event : ℕ) → Role
+role_in M x = role word_at who M main_registers idle memory limit x
+
+abbrev pub role_from : (s : Registers) (offset : ℕ) → Role
+role_from s o =
+    cond (ltb o limit)
+      (cond (Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s)
+          && Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) o) (load_of o) spare)
+      (cond (ltb o (limit + limit))
+        (cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s)
+            && Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) (o - limit))
+          (store_at (o - limit)) spare)
+        (Rattle.arm64_order.specs.Lemmas.ByTurns.fence_role (Rattle.arm64_order.specs.Lemmas.OnArm64.barrier_of (word_at s.pc))))
+
+turn_role_same : (M j o : ℕ) → turn_role word_at who M main_registers idle memory limit j o
+    ≡ turn_role word_at who 0 main_registers idle memory limit j o
+turn_role_same M j o = ap (λ s. role_from s o) (same_at M j)
+
+role_of_same : (M k o : ℕ) → role_of word_at who M main_registers idle memory limit k o
+    ≡ role_of word_at who 0 main_registers idle memory limit k o
+role_of_same _ zero _ = refl
+role_of_same M (suc j) o = turn_role_same M j o
+
+role_same : (M x : ℕ) → role_in M x ≡ role_in 0 x
+role_same M x = role_of_same M (place bl x).0 (place bl x).1
+
+kind_in : (M j : ℕ) (r : Role) → kind_of word_at who M main_registers idle memory limit j r
+    ≡ kind_of word_at who 0 main_registers idle memory limit j r
+kind_in _ _ spare = refl
+kind_in _ _ (first_at _) = refl
+kind_in M j (load_of _) = ap (λ s. Rattle.arm64_order.specs.Lemmas.OfRun.load_kind ((arm64 word_at).does s)) (same_at M j)
+kind_in M j (store_at _) = ap (λ s. Rattle.arm64_order.specs.Lemmas.OfRun.store_kind ((arm64 word_at).does s)) (same_at M j)
+kind_in _ _ (fence_of _) = refl
+
+thread_in : (M j : ℕ) (r : Role) → thread_of word_at who M main_registers idle memory limit j r
+    ≡ thread_of word_at who 0 main_registers idle memory limit j r
+thread_in _ _ spare = refl
+thread_in _ _ (first_at _) = refl
+thread_in _ _ (load_of _) = refl
+thread_in _ _ (store_at _) = refl
+thread_in _ _ (fence_of _) = refl
+
+slot_in : (M j : ℕ) (r : Role) → slot_of word_at who M main_registers idle memory limit j r
+    ≡ slot_of word_at who 0 main_registers idle memory limit j r
+slot_in _ _ spare = refl
+slot_in _ _ (first_at _) = refl
+slot_in M j (load_of _) = ap (λ x. x.count (who j)) (conf_same M j)
+slot_in M j (store_at _) = ap (λ x. x.count (who j)) (conf_same M j)
+slot_in M j (fence_of _) = ap (λ x. x.count (who j)) (conf_same M j)
+
+location_in : (M x : ℕ) (r : Role) → location_of word_at who M main_registers idle memory limit x r
+    ≡ location_of word_at who 0 main_registers idle memory limit x r
+location_in _ _ spare = refl
+location_in _ _ (first_at _) = refl
+location_in _ _ (load_of _) = refl
+location_in _ _ (store_at _) = refl
+location_in _ _ (fence_of _) = refl
+
+value_in : (M x j : ℕ) (r : Role) → value_of word_at who M main_registers idle memory limit x j r
+    ≡ value_of word_at who 0 main_registers idle memory limit x j r
+value_in _ _ _ spare = refl
+value_in _ _ _ (first_at _) = refl
+value_in _ _ _ (load_of _) = refl
+value_in M _ j (store_at a) =
+    ap (λ y. Rattle.arm64_order.specs.Lemmas.ByTurns.left_by word_at who 0 main_registers idle memory limit
+        (y.regs (who j)) y.mem a) (conf_same M j)
+value_in _ _ _ (fence_of _) = refl
+
+by_in : (M j : ℕ) (r : Role) → by_of word_at who M main_registers idle memory limit j r
+    ≡ by_of word_at who 0 main_registers idle memory limit j r
+by_in _ _ spare = refl
+by_in _ _ (first_at _) = refl
+by_in M j (load_of _) = ap (λ s. (arm64 word_at).calls s) (same_at M j)
+by_in M j (store_at _) = ap (λ s. (arm64 word_at).calls s) (same_at M j)
+by_in _ _ (fence_of _) = refl
+
+pub graph_is : (M : ℕ) → 6 ≤ M → graph word_at who M main_registers idle memory limit ≡ cut M
+graph_is M low =
+    let g = graph word_at who M main_registers idle memory limit in
+    let kind_ : g.kind ≡ g0.kind =
+      fun_ext (λ x. kind_in M (turn_of word_at who M main_registers idle memory limit x) (role_in M x)
+        ∙ ap (kind_of word_at who 0 main_registers idle memory limit
+                (turn_of word_at who 0 main_registers idle memory limit x)) (role_same M x)) in
+    let thread_ : g.thread ≡ g0.thread =
+      fun_ext (λ x. thread_in M (turn_of word_at who M main_registers idle memory limit x) (role_in M x)
+        ∙ ap (thread_of word_at who 0 main_registers idle memory limit
+                (turn_of word_at who 0 main_registers idle memory limit x)) (role_same M x)) in
+    let slot_ : g.slot ≡ g0.slot =
+      fun_ext (λ x. slot_in M (turn_of word_at who M main_registers idle memory limit x) (role_in M x)
+        ∙ ap (slot_of word_at who 0 main_registers idle memory limit
+                (turn_of word_at who 0 main_registers idle memory limit x)) (role_same M x)) in
+    let location_ : g.location ≡ g0.location =
+      fun_ext (λ x. location_in M x (role_in M x)
+        ∙ ap (location_of word_at who 0 main_registers idle memory limit x) (role_same M x)) in
+    let source_ : g.source ≡ g0.source =
+      fun_ext (λ x.
+        ap (λ y. y.last (location_of word_at who M main_registers idle memory limit x (role_in M x)))
+          (conf_same M (turn_of word_at who M main_registers idle memory limit x))
+        ∙ ap (λ a. (c (turn_of word_at who 0 main_registers idle memory limit x)).last a) (λ i. location_ i x)) in
+    let value_ : g.value ≡ g0.value =
+      fun_ext (λ x. value_in M x (turn_of word_at who M main_registers idle memory limit x) (role_in M x)
+        ∙ ap (value_of word_at who 0 main_registers idle memory limit x
+                (turn_of word_at who 0 main_registers idle memory limit x)) (role_same M x)) in
+    let is_one_ : g.is_one ≡ g0.is_one =
+      fun_ext (λ y. fun_ext (λ z.
+        let same : (eqb (place bl y).0 (place bl z).0
+                && Rattle.arm64_order.specs.Lemmas.ByTurns.same_sort (role_in M y) (role_in M z))
+              ≡ (eqb (place bl y).0 (place bl z).0
+                && Rattle.arm64_order.specs.Lemmas.ByTurns.same_sort (role_in 0 y) (role_in 0 z)) =
+          λ i. eqb (place bl y).0 (place bl z).0
+            && Rattle.arm64_order.specs.Lemmas.ByTurns.same_sort (role_same M y i) (role_same M z i) in
+        same)) in
+    let by_ : g.by_system ≡ g0.by_system =
+      fun_ext (λ x. by_in M (turn_of word_at who M main_registers idle memory limit x) (role_in M x)
+        ∙ ap (by_of word_at who 0 main_registers idle memory limit
+                (turn_of word_at who 0 main_registers idle memory limit x)) (role_same M x)) in
+    let parent_ : (conf word_at who M main_registers idle memory limit M).parent
+          ≡ (conf word_at who 6 main_registers idle memory limit 6).parent =
+      ap (λ x. x.parent) (conf_same M M) ∙ (later M low).parent ∙ sym (ap (λ x. x.parent) (conf_same 6 6)) in
+    let begun_ : (conf word_at who M main_registers idle memory limit M).started
+          ≡ (conf word_at who 6 main_registers idle memory limit 6).started =
+      ap (λ x. x.started) (conf_same M M) ∙ (later M low).started ∙ sym (ap (λ x. x.started) (conf_same 6 6)) in
+    let started_by_ : g.started_by ≡ g6.started_by =
+      ap (λ (p : ℕ → ℕ). λ (u : ℕ). elim u [ | zero ↦ 0 | suc k ↦ suc (p k) ]) parent_ in
+    let started_at_ : g.started_at ≡ g6.started_at =
+      ap (λ (p : ℕ → ℕ). λ (u : ℕ). elim u [ | zero ↦ 0 | suc k ↦ p k ]) begun_ in
+    λ i. record {
+      size = up_to (block_start bl (suc M)); kind = kind_ i; thread = thread_ i; slot = slot_ i; location = location_ i;
+      source = source_ i; version = λ x. x; value = value_ i; depends = λ _ _. true; is_one = is_one_ i; by_system = by_ i;
+      started_by = started_by_ i; started_at = started_at_ i;
+    }
+
+-- ### The numbers
+
+pub grows : (n : ℕ) → n ≤ block_start bl n
+grows zero = omega
+grows (suc n) =
+    let room : 0 < bl = omega in
+    let further = starts_rise bl n (suc n) omega in
+    omega only (grows n, further, room)
+
+pub under : (x M : ℕ) → x ≤ M → x < block_start bl (suc M)
+under x M low = omega only (low, grows (suc M))
+
+pub slot_other : (x : ℕ) → ¬ (g0.thread x ≡ 0) → slot_endless x ≡ g0.slot x
+slot_other x other =
+    let not_ : eqb (g0.thread x) 0 ≡ false = grind_qf only other in
+    ap (λ b. cond b x (g0.slot x)) not_
+
+pub slot_none : (x : ℕ) → g0.thread x ≡ 0 → slot_endless x ≡ x
+slot_none x is = ap (λ th. cond (eqb th 0) x (g0.slot x)) is
+
+pub formed_cut : (M : ℕ) → 6 ≤ M → IsFormed (cut M)
+formed_cut M low =
+    subst (λ g. IsFormed g) (graph_is M low) (formed word_at who M main_registers idle memory limit (turns_at M))
+
+pub turns_cut : (M : ℕ) → 6 ≤ M → IsInTurn (cut M)
+turns_cut M low =
+    subst (λ g. IsInTurn g) (graph_is M low) (in_turn word_at who M main_registers idle memory limit (turns_at M))
+
+stores_to : (M x : ℕ) → x ≤ M → Stores forever x → Stores (cut M) x
+stores_to M x low it = (under x M low, it.1)
+
+stores_from : (M x : ℕ) → Stores (cut M) x → Stores forever x
+stores_from _ _ it = (tt, it.1)
+
+loads_to : (M x : ℕ) → x ≤ M → Loads forever x → Loads (cut M) x
+loads_to M x low it = (under x M low, it.1)
+
+loads_from : (M x : ℕ) → Loads (cut M) x → Loads forever x
+loads_from _ _ it = (tt, it.1)
+
+accesses_to : (M x : ℕ) → x ≤ M → Accesses forever x → Accesses (cut M) x
+accesses_to M x low it = elim it [ | inl l ↦ inl (loads_to M x low l) | inr s ↦ inr (stores_to M x low s) ]
+
+accesses_from : (M x : ℕ) → Accesses (cut M) x → Accesses forever x
+accesses_from M x it = elim it [ | inl l ↦ inl (loads_from M x l) | inr s ↦ inr (stores_from M x s) ]
+
+reads_to : (M w r : ℕ) → w ≤ M → r ≤ M → ReadsFrom forever w r → ReadsFrom (cut M) w r
+reads_to M w r low low' it = (stores_to M w low it.0, loads_to M r low' it.1, it.2, it.3)
+
+reads_from : (M w r : ℕ) → ReadsFrom (cut M) w r → ReadsFrom forever w r
+reads_from M w r it = (stores_from M w it.0, loads_from M r it.1, it.2, it.3)
+
+over_to : (M v w : ℕ) → v ≤ M → w ≤ M → Overwrites forever v w → Overwrites (cut M) v w
+over_to M v w low low' it = (stores_to M v low it.0, stores_to M w low' it.1, it.2, it.3)
+
+-- A load's thread is one.
+loads_are_threads : (M r : ℕ) → (low : 6 ≤ M) → r ≤ M → Loads forever r → ¬ (g0.thread r ≡ 0)
+loads_are_threads M r low small loads none_ =
+    let is = ((formed_cut M low).initial_apart r (under r M small)).1 none_ in
+    elim loads.1 [
+      | inl it ↦ absurd (grind only (sym is ∙ it))
+      | inr more ↦ elim more [
+          | inl it ↦ absurd (grind only (sym is ∙ it))
+          | inr it ↦ absurd (grind only (sym is ∙ it))
+        ]
+    ]
+
+not_initial_thread : (M x : ℕ) → (low : 6 ≤ M) → x ≤ M → ¬ (g0.kind x ≡ initial) → ¬ (g0.thread x ≡ 0)
+not_initial_thread M x low small other none_ = other (((formed_cut M low).initial_apart x (under x M small)).1 none_)
+
+pair_from : (M r w : ℕ) → (low : 6 ≤ M) → r ≤ M → Pair (cut M) r w → Pair forever r w
+pair_from M r w low small it =
+    let nz : ¬ (g0.thread r ≡ 0) =
+      not_initial_thread M r low small (λ is. absurd (grind only (sym is ∙ it.2))) in
+    let nz' : ¬ (g0.thread w ≡ 0) = λ is. nz (it.4 ∙ is) in
+    (tt, tt, it.2, it.3, it.4, slot_other r nz ∙ it.5 ∙ sym (slot_other w nz'), it.6)
+
+pair_to : (M r w : ℕ) → (low : 6 ≤ M) → r ≤ M → w ≤ M → Pair forever r w → Pair (cut M) r w
+pair_to M r w low small small' it =
+    let nz : ¬ (g0.thread r ≡ 0) =
+      not_initial_thread M r low small (λ is. absurd (grind only (sym is ∙ it.2))) in
+    let nz' : ¬ (g0.thread w ≡ 0) = λ is. nz (it.4 ∙ is) in
+    (under r M small, under w M small', it.2, it.3, it.4, sym (slot_other r nz) ∙ it.5 ∙ slot_other w nz', it.6)
+
+pub is_formed : IsFormed forever
+is_formed = record {
+  initial_apart = λ x _. (formed_cut (x + 8) omega).initial_apart x (under x (x + 8) omega);
+  initial_first = λ x y stores_ init over.
+      let M = x + y + 8 in
+      (formed_cut M omega).initial_first x y (stores_to M x omega stores_) init (over_to M y x omega omega over);
+  has_source = λ r loads.
+      let M = r + 8 in
+      reads_from M _ r ((formed_cut M omega).has_source r (loads_to M r omega loads));
+  are_distinct = λ v w sv sw loc ver.
+      let M = v + w + 8 in
+      (formed_cut M omega).are_distinct v w (stores_to M v omega sv) (stores_to M w omega sw) loc ver;
+  are_paired = λ r w loads stores_ thread_ slot_ loc.
+      let M = r + w + 8 in
+      let nz : ¬ (g0.thread r ≡ 0) = loads_are_threads M r omega omega loads in
+      let nz' : ¬ (g0.thread w ≡ 0) = λ is. nz (thread_ ∙ is) in
+      let same : g0.slot r ≡ g0.slot w = sym (slot_other r nz) ∙ slot_ ∙ slot_other w nz' in
+      pair_from M r w omega omega
+        ((formed_cut M omega).are_paired r w (loads_to M r omega loads) (stores_to M w omega stores_) thread_ same loc);
+  has_load = λ w _ is.
+      let M = w + 8 in
+      let found = (formed_cut M omega).has_load w (under w M omega) is in
+      let it = found.1 in
+      let nz : ¬ (g0.thread w ≡ 0) = not_initial_thread M w omega omega (λ init. absurd (grind only (sym init ∙ is))) in
+      let nz' : ¬ (g0.thread found.0 ≡ 0) = λ none_. nz (sym it.4 ∙ none_) in
+      (found.0, (tt, tt, it.2, it.3, it.4, slot_other found.0 nz' ∙ it.5 ∙ sym (slot_other w nz), it.6));
+  stores_once = λ v w sv sw other thread_ slot_ loc.
+      let M = v + w + 8 in
+      let nz : ¬ (g0.thread v ≡ 0) = not_initial_thread M v omega omega other in
+      let nz' : ¬ (g0.thread w ≡ 0) = λ is. nz (thread_ ∙ is) in
+      let same : g0.slot v ≡ g0.slot w = sym (slot_other v nz) ∙ slot_ ∙ slot_other w nz' in
+      (formed_cut M omega).stores_once v w (stores_to M v omega sv) (stores_to M w omega sw) other thread_ same loc;
+  one_access = λ y z _ accesses_ one.
+      let M = y + z + 8 in
+      accesses_from M z ((formed_cut M omega).one_access y z (under z M omega) (accesses_to M y omega accesses_) one);
+  starts_end = λ u. (formed_cut 8 omega).starts_end u;
+}
+
+-- No thread was started by what has no thread.
+from_none : (slot own : ℕ) → Descends g6.started_by g6.started_at 0 slot own → ⊥
+from_none slot zero (Descends.directly _ under_) = absurd (omega only (under_))
+from_none slot (suc k) (Descends.directly is _) = absurd (grind only is)
+from_none slot zero (Descends.through started _) = absurd (omega only (started))
+from_none slot (suc k) (Descends.through _ rest) = from_none slot _ rest
+
+pub born_after : (x own : ℕ) → Descends g6.started_by g6.started_at (g0.thread x) (slot_endless x) (g0.thread own) → x < own
+born_after x own desc =
+    let M = x + own + 8 in
+    elim (ℕ_discrete (g0.thread x) 0) [
+      | yes none_ ↦
+          absurd (from_none (slot_endless x) (g0.thread own)
+            (subst (λ th. Descends g6.started_by g6.started_at th (slot_endless x) (g0.thread own)) none_ desc))
+      | no other ↦
+          (turns_cut M omega).born_later x own (under x M omega)
+            (subst (λ s. Descends g6.started_by g6.started_at (g0.thread x) s (g0.thread own)) (slot_other x other) desc)
+            (under own M omega)
+    ]
+
+pub is_in_turn : IsInTurn forever
+is_in_turn = record {
+  steps_rise = λ x y it.
+      let M = x + y + 8 in
+      elim (ℕ_discrete (g0.thread x) 0) [
+        | yes none_ ↦
+            let none' : g0.thread y ≡ 0 = sym it.0 ∙ none_ in
+            omega only (it.1, slot_none x none_, slot_none y none')
+        | no other ↦
+            let other' : ¬ (g0.thread y ≡ 0) = λ is. other (it.0 ∙ is) in
+            let less : g0.slot x < g0.slot y = omega only (it.1, slot_other x other, slot_other y other') in
+            (turns_cut M omega).steps_rise x y (it.0, less)
+      ];
+  loads_first = λ r w loads stores_ thread_ slot_.
+      let M = r + w + 8 in
+      let nz : ¬ (g0.thread r ≡ 0) = loads_are_threads M r omega omega loads in
+      let nz' : ¬ (g0.thread w ≡ 0) = λ is. nz (thread_ ∙ is) in
+      let same : g0.slot r ≡ g0.slot w = sym (slot_other r nz) ∙ slot_ ∙ slot_other w nz' in
+      (turns_cut M omega).loads_first r w (loads_to M r omega loads) (stores_to M w omega stores_) thread_ same;
+  reads_earlier = λ w r it.
+      let M = w + r + 8 in
+      (turns_cut M omega).reads_earlier w r (reads_to M w r omega omega it);
+  reads_latest = λ r w it.
+      let M = r + w + g0.source r + 8 in
+      (turns_cut M omega).reads_latest r w
+        (reads_to M (g0.source r) r omega omega it.0, over_to M (g0.source r) w omega omega it.1);
+  versions_rise = λ v w it.
+      let M = v + w + 8 in
+      (turns_cut M omega).versions_rise v w (over_to M v w omega omega it);
+  one_together = λ x y z low apart loc _ one.
+      let M = x + y + z + 8 in
+      (turns_cut M omega).one_together x y z low apart loc (under z M omega) one;
+  pair_rises = λ r w it.
+      let M = r + w + 8 in
+      (turns_cut M omega).pair_rises r w (pair_to M r w omega omega omega it);
+  none_between = λ r v w pair_ first second stores_ loc.
+      let M = r + v + w + 8 in
+      (turns_cut M omega).none_between r v w (pair_to M r w omega omega omega pair_) first second (stores_to M v omega stores_) loc;
+  born_later = λ x own _ desc _. born_after x own desc;
+}
+
+pub is_allowed : IsAllowed forever
+is_allowed = allowed_in_turn forever is_in_turn
+
+-- ### Only finitely much was before anything
+
+abbrev pub turn_block : (event : ℕ) → ℕ
+turn_block x = (place bl x).0
+
+own_block : (y : ℕ) → (block_start bl (turn_block y) ≤ y) × (y < block_start bl (suc (turn_block y)))
+own_block y =
+    let room : 0 < bl = omega in
+    let split = place_is bl room y in
+    let next_ : block_start bl (suc (turn_block y)) ≡ block_start bl (turn_block y) + bl = refl in
+    (omega only (split.0), omega only (split.0, split.1, next_))
+
+starts_below : (k l : ℕ) → k ≤ l → block_start bl k ≤ block_start bl l
+starts_below k l low = elim (ℕ_discrete k l) [
+  | yes same ↦ omega only (ap (block_start bl) same)
+  | no other ↦ omega only (starts_rise bl k l (omega only (low, other)))
+]
+
+-- What has a thread is in a turn of it, and has its step as its slot.
+record Turned_in (M x : ℕ) : Type 0 where
+  turn : ℕ
+  is_block : turn_block x ≡ suc turn
+  thread_is : g0.thread x ≡ suc (who turn)
+  slot_is : g0.slot x ≡ (conf word_at who M main_registers idle memory limit turn).count (who turn)
+
+in_a_turn : (M x : ℕ) → 6 ≤ M → ¬ (g0.thread x ≡ 0) → Turned_in M x
+in_a_turn M x low other =
+    elim (of_turn word_at who M main_registers idle memory limit x) [
+      | inl first_ ↦
+          let none_ : g0.thread x ≡ 0 = ap (λ g. g.thread x) (sym (graph_is M low)) ∙ first_.no_thread in
+          absurd (other none_)
+      | inr it ↦
+          let number : x ≡ block_start bl (suc it.turn) + it.offset = it.number in
+          let at_ : place bl x ≡ (suc it.turn, it.offset) =
+            ap (place bl) number ∙ Rattle.arm64_order.specs.Lemmas.Blocks.place_at bl (suc it.turn) it.offset it.low in
+          record {
+            turn = it.turn;
+            is_block = ap (λ p. p.0) at_;
+            thread_is = ap (λ g. g.thread x) (sym (graph_is M low)) ∙ it.thread_is;
+            slot_is = ap (λ g. g.slot x) (sym (graph_is M low)) ∙ it.slot_is;
+          }
+    ]
+
+leads_one : (x y : ℕ) → Leads forever x y → x < block_start bl (suc (turn_block y))
+leads_one x y it =
+    let M = x + y + 8 in
+    let above = (own_block y).1 in
+    elim it.1 [
+      | inl same ↦ elim (ℕ_discrete (g0.thread x) 0) [
+          | yes none_ ↦
+              let none' : g0.thread y ≡ 0 = sym same.0 ∙ none_ in
+              omega only (same.1, slot_none x none_, slot_none y none', above)
+          | no other ↦
+              let other' : ¬ (g0.thread y ≡ 0) = λ is. other (same.0 ∙ is) in
+              let one = in_a_turn M x omega other in
+              let two = in_a_turn M y omega other' in
+              let threads : who one.turn ≡ who two.turn =
+                omega only (sym one.thread_is ∙ same.0 ∙ two.thread_is) in
+              let steps : (conf word_at who M main_registers idle memory limit one.turn).count (who one.turn)
+                    ≤ (conf word_at who M main_registers idle memory limit two.turn).count (who two.turn) =
+                omega only (same.1, slot_other x other, slot_other y other', one.slot_is, two.slot_is) in
+              let turns_ : one.turn ≤ two.turn =
+                elim (ℕ_discrete ((conf word_at who M main_registers idle memory limit one.turn).count (who one.turn))
+                    ((conf word_at who M main_registers idle memory limit two.turn).count (who two.turn))) [
+                  | yes equal ↦
+                      omega only (one_turn word_at who M main_registers idle memory limit one.turn two.turn threads equal)
+                  | no differ ↦
+                      let strictly : (conf word_at who M main_registers idle memory limit one.turn).count (who one.turn)
+                            < (conf word_at who M main_registers idle memory limit two.turn).count (who two.turn) =
+                        omega only (steps, differ) in
+                      omega only (turns_rise word_at who M main_registers idle memory limit one.turn two.turn threads strictly)
+                ] in
+              let own = (own_block x).1 in
+              let blocks_ : turn_block x ≤ turn_block y = omega only (turns_, one.is_block, two.is_block) in
+              let further = starts_below (suc (turn_block x)) (suc (turn_block y)) (omega only (blocks_)) in
+              omega only (own, further)
+        ]
+      | inr more ↦ elim more [
+          | inl from ↦
+              let less = is_in_turn.reads_earlier x y from in
+              omega only (less, above)
+          | inr desc ↦
+              let less = born_after x y desc in
+              omega only (less, above)
+        ]
+    ]
+
+leads_on : (x y : ℕ) → LeadsOn forever x y → x < block_start bl (suc (turn_block y))
+leads_on x y (one_lead it) = leads_one x y it
+leads_on x y (more_leads {z = z} it rest) =
+    let first = leads_one x z it in
+    let second = leads_on z y rest in
+    let at_z = (own_block z).0 in
+    let blocks_ : turn_block z ≤ turn_block y =
+      elim (dec_lt (turn_block y) (turn_block z)) [
+        | yes over ↦
+            let further = starts_below (suc (turn_block y)) (turn_block z) (omega only (over)) in
+            absurd (omega only (further, at_z, second))
+        | no not ↦ omega only (not)
+      ] in
+    let further = starts_below (suc (turn_block z)) (suc (turn_block y)) (omega only (blocks_)) in
+    omega only (first, further)
+
+pub finitely : FinitelyBefore forever
+finitely y = (block_start bl (suc (turn_block y)), λ x chain. leads_on x y chain)
+
+-- ## The endless run
+
+abbrev pub Ran : (thread step : ℕ) → Type 0
+Ran t n = ((t ≡ 0) × (n < 6)) ⊎ (t ≡ 1)
+
+-- The turn in which a thread takes a step.
+abbrev pub turn_for : (thread step : ℕ) → ℕ
+turn_for t n = cond (eqb t 0) n (6 + n)
+
+abbrev pub the_start : (thread : ℕ) → Registers
+the_start = (c 6).born
+
+abbrev pub before : (thread step : ℕ) → Registers
+before zero n = (c n).regs 0
+before (suc zero) n = (c (6 + n)).regs 1
+before (suc (suc u)) _ = the_start (suc (suc u))
+
+abbrev pub does_in : (thread step : ℕ) → Does
+does_in t n = (arm64 word_at).does (before t n)
+
+-- ### Its pieces: one for each step that loads or stores
+
+abbrev pub ev : (step : ℕ) → Bool
+ev zero = true
+ev (suc n) = not (ev n)
+
+abbrev pub first0 : (step : ℕ) → ℕ
+first0 zero = 0
+first0 (suc zero) = 1
+first0 (suc (suc zero)) = 1
+first0 (suc (suc (suc zero))) = 1
+first0 (suc (suc (suc (suc zero)))) = 1
+first0 (suc (suc (suc (suc (suc zero))))) = 2
+first0 (suc (suc (suc (suc (suc (suc m)))))) = suc (suc m)
+
+abbrev pub first1 : (step : ℕ) → ℕ
+first1 zero = 0
+first1 (suc n) = first1 n + cond (ev n) 1 0
+
+abbrev pub first_of : (thread step : ℕ) → ℕ
+first_of zero n = first0 n
+first_of (suc zero) n = first1 n
+first_of (suc (suc _)) n = n
+
+abbrev pub number0 : (slot : ℕ) → ℕ
+number0 zero = 0
+number0 (suc zero) = 4
+number0 (suc (suc m)) = suc (suc (suc (suc (suc (suc m)))))
+
+abbrev pub number_of : (thread slot : ℕ) → ℕ
+number_of zero j = number0 j
+number_of (suc zero) j = j + j
+number_of (suc (suc _)) j = j
+
+abbrev pub short : (even : Bool) → ℕ
+short even = cond even 0 1
+
+halves : (n : ℕ) → first1 n + first1 n ≡ n + short (ev n)
+halves zero = refl
+halves (suc n) = go (ev n) refl (halves n)
+  where
+    go : (b : Bool) → ev n ≡ b → first1 n + first1 n ≡ n + short (ev n) → first1 (suc n) + first1 (suc n) ≡ suc n + short (ev (suc n))
+    go true is before_ =
+        let f : first1 (suc n) ≡ first1 n + 1 = ap (λ b. first1 n + cond b 1 0) is in
+        let e : short (ev (suc n)) ≡ 1 = ap (λ b. short (not b)) is in
+        let old : short (ev n) ≡ 0 = ap short is in
+        omega only (f, e, old, before_)
+    go false is before_ =
+        let f : first1 (suc n) ≡ first1 n + 0 = ap (λ b. first1 n + cond b 1 0) is in
+        let e : short (ev (suc n)) ≡ 0 = ap (λ b. short (not b)) is in
+        let old : short (ev n) ≡ 1 = ap short is in
+        omega only (f, e, old, before_)
+
+not_not : (b : Bool) → not (not b) ≡ b
+not_not true = refl
+not_not false = refl
+
+even_twice : (j : ℕ) → ev (j + j) ≡ true
+even_twice zero = refl
+even_twice (suc j) =
+    let is : suc j + suc j ≡ suc (suc (j + j)) = omega only tt in
+    ap ev is ∙ not_not (ev (j + j)) ∙ even_twice j
+
+first_twice : (j : ℕ) → first1 (j + j) ≡ j
+first_twice j =
+    let e : short (ev (j + j)) ≡ 0 = ap short (even_twice j) in
+    omega only (halves (j + j), e)
+
+pub first_of_number : (t j : ℕ) → first_of t (number_of t j) ≡ j
+first_of_number zero zero = refl
+first_of_number zero (suc zero) = refl
+first_of_number zero (suc (suc _)) = refl
+first_of_number (suc zero) j = first_twice j
+first_of_number (suc (suc _)) _ = refl
+
+pub number_rises : (t j later_ : ℕ) → j ≤ later_ → number_of t j ≤ number_of t later_
+number_rises zero zero _ _ = omega
+number_rises zero (suc zero) zero low = absurd (omega only (low))
+number_rises zero (suc zero) (suc zero) _ = omega
+number_rises zero (suc zero) (suc (suc m)) _ = omega
+number_rises zero (suc (suc a)) zero low = absurd (omega only (low))
+number_rises zero (suc (suc a)) (suc zero) low = absurd (omega only (low))
+number_rises zero (suc (suc a)) (suc (suc b)) low = omega only (low)
+number_rises (suc zero) j l low = omega only (low)
+number_rises (suc (suc _)) j l low = low
+
+pub first_step_up : (t n : ℕ) → first_of t n ≤ first_of t (suc n)
+first_step_up zero zero = omega
+first_step_up zero (suc zero) = omega
+first_step_up zero (suc (suc zero)) = omega
+first_step_up zero (suc (suc (suc zero))) = omega
+first_step_up zero (suc (suc (suc (suc zero)))) = omega
+first_step_up zero (suc (suc (suc (suc (suc zero))))) = omega
+first_step_up zero (suc (suc (suc (suc (suc (suc m)))))) = omega
+first_step_up (suc zero) n = omega
+first_step_up (suc (suc _)) n = omega
+
+pub in_step : (t n j : ℕ) → first_of t n ≤ j → j < first_of t (suc n) → number_of t j ≡ n
+in_step zero zero j low high =
+    let is : j ≡ 0 = omega only (low, high) in ap number0 is
+in_step zero (suc zero) j low high = absurd (omega only (low, high))
+in_step zero (suc (suc zero)) j low high = absurd (omega only (low, high))
+in_step zero (suc (suc (suc zero))) j low high = absurd (omega only (low, high))
+in_step zero (suc (suc (suc (suc zero)))) j low high =
+    let is : j ≡ 1 = omega only (low, high) in ap number0 is
+in_step zero (suc (suc (suc (suc (suc zero))))) j low high = absurd (omega only (low, high))
+in_step zero (suc (suc (suc (suc (suc (suc m)))))) j low high =
+    let is : j ≡ suc (suc m) = omega only (low, high) in ap number0 is
+in_step (suc zero) n j low high = go (ev n) refl
+  where
+    go : (b : Bool) → ev n ≡ b → j + j ≡ n
+    go true is =
+        let f : first1 (suc n) ≡ first1 n + 1 = ap (λ b. first1 n + cond b 1 0) is in
+        let e : short (ev n) ≡ 0 = ap short is in
+        let same : j ≡ first1 n = omega only (low, high, f) in
+        omega only (same, halves n, e)
+    go false is =
+        let f : first1 (suc n) ≡ first1 n + 0 = ap (λ b. first1 n + cond b 1 0) is in
+        absurd (omega only (low, high, f))
+in_step (suc (suc _)) n j low high = omega only (low, high)
+
+pub starts_at_none : (t : ℕ) → first_of t 0 ≡ 0
+starts_at_none zero = refl
+starts_at_none (suc zero) = refl
+starts_at_none (suc (suc _)) = refl
+
+abbrev pub the_parts : Parts
+the_parts = record {
+  first = first_of;
+  number = number_of;
+  offset = λ _ _. 0;
+  size = λ _ _. 8;
+  limit = limit;
+  is_first = λ t. starts_at_none t;
+  numbers_rise = λ t j l low. number_rises t j l low;
+  rises = λ t n. first_step_up t n;
+  is_begun = λ t j. omega only (first_of_number t j);
+  is_in = λ t n j low high. in_step t n j low high;
+  apart = λ t j l less same.
+      let is : j ≡ l = sym (first_of_number t j) ∙ ap (first_of t) same ∙ first_of_number t l in
+      absurd (omega only (less, is));
+}
+
+abbrev pub the_run : Run (arm64 word_at) the_start the_parts forever
+the_run = record {
+  ran = Ran;
+  before = before;
+  load = λ t n a. block_start bl (suc (turn_for t n)) + a;
+  store = λ t n a. block_start bl (suc (turn_for t n)) + (limit + a);
+  piece_of = λ t n _. first_of t n;
+  stores_too = λ t n. Rattle.arm64_order.specs.Lemmas.ByTurns.is_store (does_in t n);
+}
+
+-- ### Where each thread is
+
+abbrev pub main_place : (step : ℕ) → ℕ
+main_place zero = 0
+main_place (suc zero) = 4
+main_place (suc (suc zero)) = 8
+main_place (suc (suc (suc zero))) = 65536
+main_place (suc (suc (suc (suc zero)))) = 65536 + 2 ^ 64
+main_place (suc (suc (suc (suc (suc zero))))) = 12
+main_place (suc (suc (suc (suc (suc (suc _)))))) = 16
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub main_at : (n : ℕ) → n < 7 → (before 0 n).pc ≡ main_place n
+  main_at zero _ = refl
+  main_at (suc zero) _ = refl
+  main_at (suc (suc zero)) _ = refl
+  main_at (suc (suc (suc zero))) _ = refl
+  main_at (suc (suc (suc (suc zero)))) _ = refl
+  main_at (suc (suc (suc (suc (suc zero))))) _ = refl
+  main_at (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+  main_at (suc (suc (suc (suc (suc (suc (suc n))))))) low = absurd (omega only (low))
+
+  pub routine_kept : (before 0 3).x 2 ≡ 100
+  routine_kept = refl
+
+  pub starts_one : spawns_at word_at (before 0 3) ≡ some 1
+  starts_one = refl
+
+  pub asks : asks_to_start (before 0 3) (the_start 1) ≡ true
+  asks = refl
+
+  pub begins_main : before 0 0 ≡ the_start 0
+  begins_main = refl
+
+  pub begins_new : before 1 0 ≡ the_start 1
+  begins_new = refl
+
+  pub main_stores : (does_in 0 0 ≡ Does.stores false 4096 8) × (does_in 0 4 ≡ Does.stores false 8192 8)
+  main_stores = (refl, refl)
+
+  pub main_quiet : (does_in 0 1 ≡ Does.quiet) × (does_in 0 2 ≡ Does.quiet) × (does_in 0 3 ≡ Does.quiet)
+      × (does_in 0 5 ≡ Does.quiet)
+  main_quiet = (refl, refl, refl, refl)
+
+pub new_loops : (n : ℕ) → Loops n (before 1 n)
+new_loops n =
+    let it = (later (6 + n) omega).loops in
+    let is : 6 + n - 6 ≡ n = omega only tt in
+    subst (λ m. Loops m (before 1 n)) is it
+
+place_of_even : (n : ℕ) → pc_at n ≡ cond (ev n) 100 104
+place_of_even zero = refl
+place_of_even (suc n) = go (ev n) refl (place_of_even n)
+  where
+    go : (b : Bool) → ev n ≡ b → pc_at n ≡ cond (ev n) 100 104 → pc_at (suc n) ≡ cond (ev (suc n)) 100 104
+    go true is old =
+        let here : pc_at n ≡ 100 = old ∙ ap (λ b. cond b 100 104) is in
+        ap (λ p. cond (eqb p 100) 104 100) here ∙ sym (ap (λ b. cond (not b) 100 104) is)
+    go false is old =
+        let here : pc_at n ≡ 104 = old ∙ ap (λ b. cond b 100 104) is in
+        ap (λ p. cond (eqb p 100) 104 100) here ∙ sym (ap (λ b. cond (not b) 100 104) is)
+
+-- What a step does: nothing, with no piece, or one access of eight bytes, with one.
+abbrev pub Access : (t n : ℕ) → (address : ℕ) → Type 0
+Access t n a = ((does_in t n ≡ Does.loads false a 8) ⊎ (does_in t n ≡ Does.stores false a 8))
+    × (first_of t (suc n) ≡ suc (first_of t n)) × (a < 8200)
+
+abbrev pub Shape : (t n : ℕ) → Type 0
+Shape t n = ((does_in t n ≡ Does.quiet) × (first_of t (suc n) ≡ first_of t n)) ⊎ ((a : ℕ) × Access t n a)
+
+main_shape : (n : ℕ) → n < 6 → Shape 0 n
+main_shape zero _ = inr (4096, (inr main_stores.0, refl, omega))
+main_shape (suc zero) _ = inl (main_quiet.0, refl)
+main_shape (suc (suc zero)) _ = inl (main_quiet.1, refl)
+main_shape (suc (suc (suc zero))) _ = inl (main_quiet.2, refl)
+main_shape (suc (suc (suc (suc zero)))) _ = inr (8192, (inr main_stores.1, refl, omega))
+main_shape (suc (suc (suc (suc (suc zero))))) _ = inl (main_quiet.3, refl)
+main_shape (suc (suc (suc (suc (suc (suc n)))))) low = absurd (omega only (low))
+
+new_shape : (n : ℕ) → Shape 1 n
+new_shape n = go (ev n) refl
+  where
+    go : (b : Bool) → ev n ≡ b → Shape 1 n
+    go true is =
+        let here : (before 1 n).pc ≡ 100 = (new_loops n).0 ∙ place_of_even n ∙ ap (λ b. cond b 100 104) is in
+        let f : first1 (suc n) ≡ first1 n + 1 = ap (λ b. first1 n + cond b 1 0) is in
+        let up : first1 (suc n) ≡ suc (first1 n) = omega only (f) in
+        inr (4096, (inl (load_does (before 1 n) here (new_loops n).1), up, omega))
+    go false is =
+        let here : (before 1 n).pc ≡ 104 = (new_loops n).0 ∙ place_of_even n ∙ ap (λ b. cond b 100 104) is in
+        let f : first1 (suc n) ≡ first1 n + 0 = ap (λ b. first1 n + cond b 1 0) is in
+        let same : first1 (suc n) ≡ first1 n = omega only (f) in
+        inl (back_does (before 1 n) here, same)
+
+pub shape : (t n : ℕ) → Ran t n → Shape t n
+shape t n ran = elim ran [
+  | inl it ↦ subst⁻¹ (λ u. Shape u n) it.0 (main_shape n it.1)
+  | inr it ↦ subst⁻¹ (λ u. Shape u n) it (new_shape n)
+]
+
+-- ### The same step in a run that ends
+
+pub in_turn_of : (t n : ℕ) → Ran t n → (who (turn_for t n) ≡ t) × ((c (turn_for t n)).count t ≡ n)
+  × (before t n ≡ (c (turn_for t n)).regs t)
+in_turn_of t n ran = elim ran [
+  | inl it ↦
+      subst⁻¹ (λ u. (who (turn_for u n) ≡ u) × ((c (turn_for u n)).count u ≡ n) × (before u n ≡ (c (turn_for u n)).regs u))
+        it.0 (low_turn n it.1, main_count n it.1, refl)
+  | inr it ↦
+      let counted : (c (6 + n)).count 1 ≡ n = (later (6 + n) omega).one ∙ (let is : 6 + n - 6 ≡ n = omega only tt in is) in
+      let new_ : who (6 + n) ≡ 1 = high_turn (6 + n) (omega) in
+      subst⁻¹ (λ u. (who (turn_for u n) ≡ u) × ((c (turn_for u n)).count u ≡ n) × (before u n ≡ (c (turn_for u n)).regs u))
+        it (new_, counted, refl)
+]
+  where
+    main_count : (n : ℕ) → n < 6 → (c n).count 0 ≡ n
+    main_count zero _ = refl
+    main_count (suc zero) _ = refl
+    main_count (suc (suc zero)) _ = refl
+    main_count (suc (suc (suc zero))) _ = refl
+    main_count (suc (suc (suc (suc zero)))) _ = refl
+    main_count (suc (suc (suc (suc (suc zero))))) _ = refl
+    main_count (suc (suc (suc (suc (suc (suc n)))))) low = absurd (omega only (low))
+
+-- The run of `M` turns, where it has the step `(t, n)`.
+record At_M (M t n : ℕ) : Type 0 where
+  graph_ : graph word_at who M main_registers idle memory limit ≡ cut M
+  ran_ : (run_of M).ran t n
+  before_ : (run_of M).before t n ≡ before t n
+  load_ : (a : ℕ) → (run_of M).load t n a ≡ the_run.load t n a
+  store_ : (a : ℕ) → (run_of M).store t n a ≡ the_run.store t n a
+
+at_turns : (M t n : ℕ) → 6 ≤ M → Ran t n → turn_for t n < M → At_M M t n
+at_turns M t n low ran early =
+    let j = turn_for t n in
+    let here = in_turn_of t n ran in
+    let counted : (conf word_at who M main_registers idle memory limit j).count (who j) ≡ n =
+      count_same M j (who j) ∙ ap (λ u. (c j).count u) here.0 ∙ here.1 in
+    let ran_ : (run_of M).ran t n =
+      subst (λ (p : ℕ × ℕ). (run_of M).ran p.0 p.1) (λ i. (here.0 i, counted i))
+        (turn_ran word_at who M main_registers idle memory limit (turns_at M) j early) in
+    let turn_ : step_turn word_at who M main_registers idle memory limit (turns_at M) t n ≡ j =
+      subst (λ (p : ℕ × ℕ). step_turn word_at who M main_registers idle memory limit (turns_at M) p.0 p.1 ≡ j)
+        (λ i. (here.0 i, counted i))
+        (turn_of_step word_at who M main_registers idle memory limit (turns_at M) j early) in
+    let before_ : (run_of M).before t n ≡ before t n =
+      run_state word_at who M main_registers idle memory limit (turns_at M) t n ran_
+      ∙ ap (λ i. At M i) turn_
+      ∙ same_at M j ∙ sym (same_at 0 j)
+      ∙ ap (λ u. (c j).regs u) here.0
+      ∙ sym here.2 in
+    record {
+      graph_ = graph_is M low;
+      ran_ = ran_;
+      before_ = before_;
+      load_ = λ a. ap (λ i. block_start bl (suc i) + a) turn_;
+      store_ = λ a. ap (λ i. block_start bl (suc i) + (limit + a)) turn_;
+    }
+
+-- A step of the run of `M` turns is one of the endless run.
+back : (M t n : ℕ) → 6 ≤ M → (run_of M).ran t n → Ran t n × (turn_for t n < M)
+back M t n low it =
+    let counted : n < (c M).count t = subst (λ v. n < v) (count_same M M t) it in
+    elim (ℕ_discrete t 0) [
+      | yes zero_ ↦
+          let six : (c M).count t ≡ 6 = ap (λ u. (c M).count u) zero_ ∙ (later M low).main in
+          let under_ : n < 6 = omega only (counted, six) in
+          let turn_ : turn_for t n ≡ n = ap (λ u. turn_for u n) zero_ in
+          (inl (zero_, under_), omega only (under_, low, turn_))
+      | no other ↦ elim (ℕ_discrete t 1) [
+          | yes one_ ↦
+              let many : (c M).count t ≡ M - 6 = ap (λ u. (c M).count u) one_ ∙ (later M low).one in
+              let turn_ : turn_for t n ≡ 6 + n = ap (λ u. turn_for u n) one_ in
+              (inr one_, omega only (counted, many, low, turn_))
+          | no second ↦ absurd (omega only (counted, others_zero M t other second))
+        ]
+    ]
+
+the_got : (M t n : ℕ) (it : At_M M t n)
+    → Rattle.arm64_order.specs.Lemmas.OfRun.got (arm64 word_at)
+        (Rattle.arm64_order.specs.Lemmas.ByTurns.threads_start word_at who M main_registers idle memory limit (turns_at M))
+        (parts word_at who M main_registers idle memory limit (turns_at M)) (graph word_at who M main_registers idle memory limit)
+        (run_of M) t n
+      ≡ Rattle.arm64_order.specs.Lemmas.OfRun.got (arm64 word_at) the_start the_parts forever the_run t n
+the_got M t n it =
+    fun_ext (λ a. λ i.
+      cond (Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does (it.before_ i))
+          && Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does (it.before_ i)) a)
+        ((it.graph_ i).value ((it.graph_ i).source (it.load_ a i))) 0)
+
+-- ### It is a run
+
+pub begins_all : (t : ℕ) → before t 0 ≡ the_start t
+begins_all zero = begins_main
+begins_all (suc zero) = begins_new
+begins_all (suc (suc _)) = refl
+
+pub the_is_run : IsRun (arm64 word_at) the_start the_parts forever the_run
+the_is_run = record {
+  begins = λ t. begins_all t;
+  goes_on = λ t n ran. goes t n ran;
+  from_the_start = λ t n low ran under_. elim ran [
+    | inl it ↦ inl (it.0, omega only (it.1, under_))
+    | inr it ↦ inr it
+  ];
+  is_known = λ t n ran.
+      let M = turn_for t n + 8 in
+      let k = at_turns M t n omega ran (omega) in
+      subst (λ s. (arm64 word_at).knows s ≡ true) k.before_ ((is_run_of M).is_known t n k.ran_);
+  has_all = λ t n a ran has. all_bytes t n a ran has;
+  has_once = λ t n slot a ran low high _. once t n slot ran low high;
+  not_empty = λ t n slot ran low high. full t n slot ran low high;
+  orders_alone = λ t n ran orders. elim (shape t n ran) [
+    | inl quiet_ ↦
+        absurd (grind only (subst (λ d. Rattle.arm64_order.specs.Lemmas.Stepped.does_order d ≡ true) quiet_.0 orders))
+    | inr (b, access) ↦ elim access.0 [
+        | inl d ↦ absurd (grind only (subst (λ d. Rattle.arm64_order.specs.Lemmas.Stepped.does_order d ≡ true) d orders))
+        | inr d ↦ absurd (grind only (subst (λ d. Rattle.arm64_order.specs.Lemmas.Stepped.does_order d ≡ true) d orders))
+      ]
+  ];
+}
+  where
+    goes : (t n : ℕ) → Ran t n → before t (suc n)
+        ≡ (arm64 word_at).next (before t n)
+            (Rattle.arm64_order.specs.Lemmas.OfRun.got (arm64 word_at) the_start the_parts forever the_run t n)
+    goes t n ran =
+        let j = turn_for t n in
+        let here = in_turn_of t n ran in
+        let M = j + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        -- The turn of the step, in the states.
+        let after : before t (suc n) ≡ (c (suc j)).regs t = next_is t n j ran refl in
+        let found = Rattle.arm64_order.specs.Lemmas.ByTurns.found_by word_at who 0 main_registers idle memory limit
+              ((c j).regs (who j)) (c j).mem in
+        let regs : (c (suc j)).regs t ≡ (arm64 word_at).next ((c j).regs (who j)) found =
+          let mine : eqb t (who j) ≡ true = grind_qf only (here.0) in
+          ap (λ b. cond b ((arm64 word_at).next ((c j).regs (who j)) found)
+              (cond (Rattle.arm64_order.specs.Lemmas.ByTurns.is_for (spawns_at word_at ((c j).regs (who j))) t)
+                (Rattle.arm64_order.specs.Lemmas.ByTurns.child word_at who 0 main_registers idle memory limit ((c j).regs (who j)) t)
+                ((c j).regs t))) mine in
+        let stands : (c j).regs (who j) ≡ before t n = ap (λ u. (c j).regs u) here.0 ∙ sym here.2 in
+        let same : found
+              ≡ Rattle.arm64_order.specs.Lemmas.OfRun.got (arm64 word_at) the_start the_parts forever the_run t n =
+          let turn_ : step_turn word_at who M main_registers idle memory limit (turns_at M) t n ≡ j =
+            subst (λ (p : ℕ × ℕ). step_turn word_at who M main_registers idle memory limit (turns_at M) p.0 p.1 ≡ j)
+              (λ i. (here.0 i, (count_same M j (who j) ∙ ap (λ u. (c j).count u) here.0 ∙ here.1) i))
+              (turn_of_step word_at who M main_registers idle memory limit (turns_at M) j (omega)) in
+          let got_ = Rattle.arm64_order.specs.Lemmas.ByTurns.got_is word_at who M main_registers idle memory limit (turns_at M)
+                t n k.ran_ in
+          let memory_ : (conf word_at who M main_registers idle memory limit
+                  (step_turn word_at who M main_registers idle memory limit (turns_at M) t n)).mem ≡ (c j).mem =
+            ap (λ i. (conf word_at who M main_registers idle memory limit i).mem) turn_
+            ∙ ap (λ x. x.mem) (conf_same M j) in
+          let state_ : At M (step_turn word_at who M main_registers idle memory limit (turns_at M) t n) ≡ (c j).regs (who j) =
+            ap (λ i. At M i) turn_ ∙ same_at M j ∙ sym (same_at 0 j) in
+          sym (λ i. Rattle.arm64_order.specs.Lemmas.ByTurns.found_by word_at who 0 main_registers idle memory limit
+                  (state_ i) (memory_ i))
+          ∙ sym got_ ∙ the_got M t n k in
+        after ∙ regs ∙ (λ i. (arm64 word_at).next (stands i) (same i))
+      where
+        next_is : (t n j : ℕ) → Ran t n → j ≡ turn_for t n → before t (suc n) ≡ (c (suc j)).regs t
+        next_is t n j ran is = elim ran [
+          | inl it ↦
+              let turn_ : j ≡ n = is ∙ ap (λ u. turn_for u n) it.0 in
+              subst⁻¹ (λ u. before u (suc n) ≡ (c (suc j)).regs u) it.0 (ap (λ i. (c (suc i)).regs 0) (sym turn_))
+          | inr it ↦
+              let turn_ : j ≡ 6 + n = is ∙ ap (λ u. turn_for u n) it in
+              let further : 6 + suc n ≡ suc j = omega only (turn_) in
+              let here : before 1 (suc n) ≡ (c (suc j)).regs 1 = ap (λ i. (c i).regs 1) further in
+              subst⁻¹ (λ u. before u (suc n) ≡ (c (suc j)).regs u) it here
+        ]
+
+    all_bytes : (t n a : ℕ) → Ran t n
+        → Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit (does_in t n) a ≡ true
+        → (first_of t n ≤ first_of t n) × (first_of t n < first_of t (suc n))
+          × (touches limit (does_in t n) 0 8 a ≡ true)
+    all_bytes t n a ran has = elim (shape t n ran) [
+      | inl quiet_ ↦
+          absurd (grind only (subst (λ d. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit d a ≡ true) quiet_.0 has))
+      | inr (b, access) ↦
+          let up = access.1 in
+          let there : touches limit (does_in t n) 0 8 a ≡ true = elim access.0 [
+            | inl d ↦
+                let it : within limit b 8 0 8 a ≡ true =
+                  subst (λ d. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit d a ≡ true) d has in
+                subst⁻¹ (λ d. touches limit d 0 8 a ≡ true) d it
+            | inr d ↦
+                let it : within limit b 8 0 8 a ≡ true =
+                  subst (λ d. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit d a ≡ true) d has in
+                subst⁻¹ (λ d. touches limit d 0 8 a ≡ true) d it
+          ] in
+          (omega, omega only (up), there)
+    ]
+
+    once : (t n slot : ℕ) → Ran t n → first_of t n ≤ slot → slot < first_of t (suc n) → slot ≡ first_of t n
+    once t n slot ran low high = elim (shape t n ran) [
+      | inl quiet_ ↦ absurd (omega only (low, high, quiet_.1))
+      | inr (b, access) ↦ omega only (low, high, access.1)
+    ]
+
+    full : (t n slot : ℕ) → Ran t n → first_of t n ≤ slot → slot < first_of t (suc n)
+        → (a : ℕ) × (touches limit (does_in t n) 0 8 a ≡ true)
+    full t n slot ran low high = elim (shape t n ran) [
+      | inl quiet_ ↦ absurd (omega only (low, high, quiet_.1))
+      | inr (b, access) ↦
+          let small : b < limit = omega only (access.2) in
+          let it : within limit b 8 0 8 b ≡ true = grind_qf only small in
+          elim access.0 [
+            | inl d ↦ (b, subst⁻¹ (λ d. touches limit d 0 8 b ≡ true) d it)
+            | inr d ↦ (b, subst⁻¹ (λ d. touches limit d 0 8 b ≡ true) d it)
+          ]
+    ]
+
+-- ### Its events
+
+pub loads_one : (t n a : ℕ) → Ran t n → Rattle.arm64_order.specs.Lemmas.Stepped.does_load (does_in t n) ≡ true
+    → Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit (does_in t n) a ≡ true
+    → Loads forever (the_run.load t n a)
+      × (forever.kind (the_run.load t n a) ≡ Rattle.arm64_order.specs.Lemmas.OfRun.load_kind (does_in t n))
+      × ((forever.thread (the_run.load t n a) ≡ suc t) × (forever.slot (the_run.load t n a) ≡ n)
+        × (forever.location (the_run.load t n a) ≡ a))
+loads_one t n a ran load_ has =
+    let M = turn_for t n + 8 in
+    let k = at_turns M t n omega ran (omega) in
+    let h = (events_of M).unfenced.loads_it t n a k.ran_
+          (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s) ≡ true) k.before_ load_)
+          (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ has) in
+    let e = the_run.load t n a in
+    let moved : Loads (cut M) e
+          × ((cut M).kind e ≡ Rattle.arm64_order.specs.Lemmas.OfRun.load_kind (does_in t n))
+          × (((cut M).thread e ≡ suc t) × ((cut M).slot e ≡ n) × ((cut M).location e ≡ a)) =
+      subst (λ (q : Graph × ℕ × Registers).
+            Loads q.0 q.1 × (q.0.kind q.1 ≡ Rattle.arm64_order.specs.Lemmas.OfRun.load_kind ((arm64 word_at).does q.2))
+            × ((q.0.thread q.1 ≡ suc t) × (q.0.slot q.1 ≡ n) × (q.0.location q.1 ≡ a)))
+        (λ i. (k.graph_ i, k.load_ a i, k.before_ i)) h in
+    let nz : ¬ (g0.thread e ≡ 0) = λ none_. absurd (omega only (none_, moved.2.0)) in
+    (loads_from M e moved.0, moved.1, (moved.2.0, slot_other e nz ∙ moved.2.1, moved.2.2))
+
+pub stores_one : (t n a : ℕ) → Ran t n → the_run.stores_too t n ≡ true
+    → Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit (does_in t n) a ≡ true
+    → Stores forever (the_run.store t n a)
+      × (forever.kind (the_run.store t n a) ≡ Rattle.arm64_order.specs.Lemmas.OfRun.store_kind (does_in t n))
+      × ((forever.thread (the_run.store t n a) ≡ suc t) × (forever.slot (the_run.store t n a) ≡ n)
+        × (forever.location (the_run.store t n a) ≡ a))
+      × (forever.value (the_run.store t n a) ≡ (arm64 word_at).leaves (before t n)
+          (Rattle.arm64_order.specs.Lemmas.OfRun.got (arm64 word_at) the_start the_parts forever the_run t n) a)
+stores_one t n a ran store_ has =
+    let M = turn_for t n + 8 in
+    let k = at_turns M t n omega ran (omega) in
+    let h = (events_of M).unfenced.stores_it t n a k.ran_
+          (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s) ≡ true) k.before_ store_)
+          (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ has) in
+    let e = the_run.store t n a in
+    let got_ = Rattle.arm64_order.specs.Lemmas.OfRun.got (arm64 word_at) the_start the_parts forever the_run t n in
+    let moved : Stores (cut M) e
+          × ((cut M).kind e ≡ Rattle.arm64_order.specs.Lemmas.OfRun.store_kind (does_in t n))
+          × (((cut M).thread e ≡ suc t) × ((cut M).slot e ≡ n) × ((cut M).location e ≡ a))
+          × ((cut M).value e ≡ (arm64 word_at).leaves (before t n) got_ a) =
+      subst (λ (q : Graph × ℕ × Registers × (ℕ → ℕ)).
+            Stores q.0 q.1 × (q.0.kind q.1 ≡ Rattle.arm64_order.specs.Lemmas.OfRun.store_kind ((arm64 word_at).does q.2))
+            × ((q.0.thread q.1 ≡ suc t) × (q.0.slot q.1 ≡ n) × (q.0.location q.1 ≡ a))
+            × (q.0.value q.1 ≡ (arm64 word_at).leaves q.2 q.3 a))
+        (λ i. (k.graph_ i, k.store_ a i, k.before_ i, the_got M t n k i)) h in
+    let nz : ¬ (g0.thread e ≡ 0) = λ none_. absurd (omega only (none_, moved.2.0)) in
+    (stores_from M e moved.0, moved.1, (moved.2.0, slot_other e nz ∙ moved.2.1, moved.2.2), moved.3)
+
+mod _ where
+  unfolding run_of is_run_of
+
+  pub the_events : HasUnfenced (arm64 word_at) the_start the_parts forever the_run memory (spawns_at word_at)
+  the_events = record {
+    loads_it = λ t n a ran l has. loads_one t n a ran l has;
+    stores_it = λ t n a ran s has. stores_one t n a ran s has;
+    loads_by = λ t n a ran l has.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.loads_by t n a k.ran_
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s) ≡ true) k.before_ l)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ has) in
+        subst (λ (q : Graph × ℕ × Registers). q.0.by_system q.1 ≡ (arm64 word_at).calls q.2)
+          (λ i. (k.graph_ i, k.load_ a i, k.before_ i)) h;
+    stores_by = λ t n a ran s has.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.stores_by t n a k.ran_
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s) ≡ true) k.before_ s)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ has) in
+        subst (λ (q : Graph × ℕ × Registers). q.0.by_system q.1 ≡ (arm64 word_at).calls q.2)
+          (λ i. (k.graph_ i, k.store_ a i, k.before_ i)) h;
+    which_store = λ t n ran.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.which_store t n k.ran_ in
+        subst (λ (s : Registers). Rattle.arm64_order.specs.Lemmas.OfRun.may_store ((arm64 word_at).does s)
+              (Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s)))
+          k.before_ h;
+    leaves_it = λ t n a ran s l has.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.leaves_it t n a k.ran_
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s) ≡ false) k.before_ s)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s) ≡ true) k.before_ l)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ has) in
+        subst (λ (q : Registers × (ℕ → ℕ)). (arm64 word_at).leaves q.0 q.1 a ≡ q.1 a) (λ i. (k.before_ i, the_got M t n k i)) h;
+    belongs = λ x stores_ other.
+        let M = x + 8 in
+        let found = (events_of M).unfenced.belongs x
+              (subst⁻¹ (λ g. Stores g x) (graph_is M omega) (stores_to M x omega stores_))
+              (subst⁻¹ (λ (g : Graph). ¬ (g.kind x ≡ initial)) (graph_is M omega) other) in
+        let t = found.0 in
+        let n = found.1 in
+        let old = back M t n omega found.2 in
+        let k = at_turns M t n omega old.0 old.1 in
+        let at_x : (cut M).location x ≡ forever.location x = refl in
+        let loc : (graph word_at who M main_registers idle memory limit).location x ≡ forever.location x =
+          ap (λ (g : Graph). g.location x) k.graph_ ∙ at_x in
+        (t, n, old.0,
+          subst (λ (s : Registers). Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s) ≡ true)
+            k.before_ found.3,
+          subst (λ (q : Registers × ℕ). Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does q.0) q.1 ≡ true)
+            (λ i. (k.before_ i, loc i)) found.4,
+          sym (k.store_ (forever.location x)) ∙ ap (λ a. (run_of M).store t n a) (sym loc) ∙ found.5);
+    starts_with = λ x stores_ init.
+        let M = x + 8 in
+        let h = (events_of M).unfenced.starts_with x
+              (subst⁻¹ (λ g. Stores g x) (graph_is M omega) (stores_to M x omega stores_))
+              (subst⁻¹ (λ (g : Graph). g.kind x ≡ initial) (graph_is M omega) init) in
+        subst (λ (g : Graph). g.value x ≡ memory (g.location x)) (graph_is M omega) h;
+    loads_belong = λ x loads_.
+        let M = x + 8 in
+        let found = (events_of M).unfenced.loads_belong x
+              (subst⁻¹ (λ g. Loads g x) (graph_is M omega) (loads_to M x omega loads_)) in
+        let t = found.0 in
+        let n = found.1 in
+        let a = found.2 in
+        let old = back M t n omega found.3 in
+        let k = at_turns M t n omega old.0 old.1 in
+        (t, n, a, old.0,
+          subst (λ (s : Registers). Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s) ≡ true)
+            k.before_ found.4,
+          subst (λ (s : Registers). Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true)
+            k.before_ found.5,
+          sym (k.load_ a) ∙ found.6);
+    starts_it = λ t n k_ ran found.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.starts_it t n k_ k.ran_
+              (subst⁻¹ (λ (s : Registers). spawns_at word_at s ≡ some k_) k.before_ found) in
+        subst (λ (g : Graph). (g.started_by (suc k_) ≡ suc t) × (g.started_at (suc k_) ≡ suc n)) k.graph_ h;
+    started_from = λ u some_.
+        let M : ℕ = 8 in
+        let found = (events_of M).unfenced.started_from u
+              (subst⁻¹ (λ (g : Graph). 0 < g.started_at u) (graph_is M omega) some_) in
+        let t = found.0 in
+        let n = found.1 in
+        let k_ = found.2 in
+        let old = back M t n omega found.3 in
+        let k = at_turns M t n omega old.0 old.1 in
+        (t, n, k_, old.0, subst (λ (s : Registers). spawns_at word_at s ≡ some k_) k.before_ found.4, found.5);
+    one_load = λ t n a b ran l hasa hasb _.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.one_load t n a b k.ran_
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.does_load ((arm64 word_at).does s) ≡ true) k.before_ l)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ hasa)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) b ≡ true) k.before_ hasb)
+              refl in
+        subst (λ (q : Graph × ℕ × ℕ). q.0.is_one q.1 q.2 ≡ true) (λ i. (k.graph_ i, k.load_ a i, k.load_ b i)) h;
+    one_store = λ t n a b ran s hasa hasb _.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.one_store t n a b k.ran_
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s) ≡ true) k.before_ s)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) a ≡ true) k.before_ hasa)
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.Stepped.in_all limit ((arm64 word_at).does s) b ≡ true) k.before_ hasb)
+              refl in
+        subst (λ (q : Graph × ℕ × ℕ). q.0.is_one q.1 q.2 ≡ true) (λ i. (k.graph_ i, k.store_ a i, k.store_ b i)) h;
+    fences_it = λ t n kind ran orders.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let found = (events_of M).unfenced.fences_it t n kind k.ran_
+              (subst⁻¹ (λ (s : Registers). (arm64 word_at).orders s ≡ some kind) k.before_ orders) in
+        let f = found.0 in
+        let moved : ((cut M).kind f ≡ kind) × ((cut M).thread f ≡ suc t) × ((cut M).slot f ≡ n) =
+          subst (λ (g : Graph). (g.kind f ≡ kind) × (g.thread f ≡ suc t) × (g.slot f ≡ n)) k.graph_
+            (found.2, found.3, found.4) in
+        let nz : ¬ (g0.thread f ≡ 0) = λ none_. absurd (omega only (none_, moved.1)) in
+        (f, tt, moved.0, moved.1, slot_other f nz ∙ moved.2);
+    fenced_by = λ f _ is_fence.
+        let M = f + 8 in
+        let inside : In f (graph word_at who M main_registers idle memory limit).size =
+          subst⁻¹ (λ (g : Graph). In f g.size) (graph_is M omega) (under f M omega) in
+        let found = (events_of M).unfenced.fenced_by f inside
+              (subst⁻¹ (λ (g : Graph). (g.kind f ≡ fence) ⊎ (g.kind f ≡ load_fence)) (graph_is M omega) is_fence) in
+        let t = found.0 in
+        let n = found.1 in
+        let old = back M t n omega found.2 in
+        let k = at_turns M t n omega old.0 old.1 in
+        let moved : ((cut M).thread f ≡ suc t) × ((cut M).slot f ≡ n) =
+          subst (λ (g : Graph). (g.thread f ≡ suc t) × (g.slot f ≡ n)) k.graph_ (found.3, found.4) in
+        let nz : ¬ (g0.thread f ≡ 0) = λ none_. absurd (omega only (none_, moved.0)) in
+        (t, n, old.0, moved.0, slot_other f nz ∙ moved.1,
+          subst (λ (q : Graph × Registers). (arm64 word_at).orders q.1 ≡ some (q.0.kind f))
+            (λ i. (k.graph_ i, k.before_ i)) found.5);
+    always_stores = λ t n ran update never_fails.
+        let M = turn_for t n + 8 in
+        let k = at_turns M t n omega ran (omega) in
+        let h = (events_of M).unfenced.always_stores t n k.ran_
+              (subst⁻¹ (λ s. Rattle.arm64_order.specs.Lemmas.OfRun.is_update ((arm64 word_at).does s) ≡ true) k.before_ update)
+              (subst⁻¹ (λ (s : Registers). (arm64 word_at).may_fail s ≡ false) k.before_ never_fails) in
+        subst (λ (s : Registers). Rattle.arm64_order.specs.Lemmas.ByTurns.is_store ((arm64 word_at).does s) ≡ true) k.before_ h;
+  }
+
+-- ## The bad step
+
+abbrev pub bad : (thread step : ℕ) → Type 0
+bad u m = (t : ℕ) × (u ≡ suc t) × (Ran t m) × Wrong (before t m) (before t (suc m))
+
+ran_dec : (t m : ℕ) → Dec (Ran t m)
+ran_dec t m = elim (ℕ_discrete t 1) [
+  | yes one_ ↦ yes (inr one_)
+  | no second ↦ elim (ℕ_discrete t 0) [
+      | yes zero_ ↦ elim (dec_lt m 6) [
+          | yes low ↦ yes (inl (zero_, low))
+          | no high ↦ no (λ it. elim it [ | inl a ↦ high a.1 | inr b ↦ second b ])
+        ]
+      | no other ↦ no (λ it. elim it [ | inl a ↦ other a.0 | inr b ↦ second b ])
+    ]
+]
+
+pub is_bad : (u m : ℕ) → Dec (bad u m)
+is_bad zero m = no (λ it. absurd (omega only it.1))
+is_bad (suc t) m = elim (ran_dec t m) [
+  | no never_ran ↦
+      no (λ it.
+          let same : it.0 ≡ t = omega only it.1 in
+          never_ran (subst (λ u. Ran u m) same it.2))
+  | yes did ↦ elim (is_wrong (before t m) (before t (suc m))) [
+      | yes wrong ↦ yes (t, refl, did, wrong)
+      | no right ↦
+          no (λ it.
+              let same : it.0 ≡ t = omega only it.1 in
+              right (subst (λ u. Wrong (before u m) (before u (suc m))) same it.3))
+    ]
+]
+
+not_wrong : (s s' : Registers) (p p' : ℕ) → s.pc ≡ p → s'.pc ≡ p' → (p' ≡ 65536 → p ≡ 8) → (p' ≡ 8 → p ≡ 4)
+    → (p' ≡ 65536 → protected (s'.x 2) ≡ false) → Wrong s s' → ⊥
+not_wrong s s' p p' at at' from_call from_barrier routine wrong = elim wrong [
+  | inl it ↦
+      let to : p' ≡ 65536 = sym at' ∙ it.0 in
+      it.1 (at ∙ from_call to)
+  | inr more ↦ elim more [
+      | inl it ↦
+          let to : p' ≡ 8 = sym at' ∙ it.0 in
+          it.1 (at ∙ from_barrier to)
+      | inr it ↦
+          let to : p' ≡ 65536 = sym at' ∙ it.0 in
+          absurd (grind only (sym (routine to) ∙ it.1))
+    ]
+]
+
+main_step : (m : ℕ) → m < 6 → Wrong (before 0 m) (before 0 (suc m)) → ⊥
+main_step m low wrong =
+    not_wrong (before 0 m) (before 0 (suc m)) (main_place m) (main_place (suc m)) (main_at m (omega only (low)))
+      (main_at (suc m) (omega only (low))) (places m low).0 (places m low).1 (routine m low) wrong
+  where
+    places : (m : ℕ) → m < 6 → (main_place (suc m) ≡ 65536 → main_place m ≡ 8) × (main_place (suc m) ≡ 8 → main_place m ≡ 4)
+    places zero _ = ((λ is. absurd (omega only (is))), (λ is. absurd (omega only (is))))
+    places (suc zero) _ = ((λ is. absurd (omega only (is))), (λ _. refl))
+    places (suc (suc zero)) _ = ((λ _. refl), (λ is. absurd (omega only (is))))
+    places (suc (suc (suc zero))) _ = ((λ is. absurd (omega only (is))), (λ is. absurd (omega only (is))))
+    places (suc (suc (suc (suc zero)))) _ = ((λ is. absurd (omega only (is))), (λ is. absurd (omega only (is))))
+    places (suc (suc (suc (suc (suc zero))))) _ = ((λ is. absurd (omega only (is))), (λ is. absurd (omega only (is))))
+    places (suc (suc (suc (suc (suc (suc n)))))) low = absurd (omega only (low))
+
+    routine : (m : ℕ) → m < 6 → main_place (suc m) ≡ 65536 → protected ((before 0 (suc m)).x 2) ≡ false
+    routine zero _ is = absurd (omega only (is))
+    routine (suc zero) _ is = absurd (omega only (is))
+    routine (suc (suc zero)) _ _ = ap protected routine_kept
+    routine (suc (suc (suc zero))) _ is = absurd (omega only (is))
+    routine (suc (suc (suc (suc zero)))) _ is = absurd (omega only (is))
+    routine (suc (suc (suc (suc (suc zero))))) _ is = absurd (omega only (is))
+    routine (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+-- The new thread is at neither of the two places of the loop's.
+new_elsewhere : (n place : ℕ) → (before 1 n).pc ≡ place → ¬ (place ≡ 100) → ¬ (place ≡ 104) → ⊥
+new_elsewhere n place at one two = elim (two_places n) [
+  | inl here ↦ one (sym at ∙ (new_loops n).0 ∙ here)
+  | inr here ↦ two (sym at ∙ (new_loops n).0 ∙ here)
+]
+
+-- **The run makes no bad step.**
+pub no_bad : (u m : ℕ) → bad u m → ⊥
+no_bad u m (t, _, ran, wrong) = elim ran [
+  | inl it ↦ main_step m it.1 (subst (λ u. Wrong (before u m) (before u (suc m))) it.0 wrong)
+  | inr one_ ↦
+      let w : Wrong (before 1 m) (before 1 (suc m)) = subst (λ u. Wrong (before u m) (before u (suc m))) one_ wrong in
+      elim w [
+        | inl a ↦ new_elsewhere (suc m) 65536 a.0 (λ is. absurd (omega only (is))) (λ is. absurd (omega only (is)))
+        | inr more ↦ elim more [
+            | inl a ↦ new_elsewhere (suc m) 8 a.0 (λ is. absurd (omega only (is))) (λ is. absurd (omega only (is)))
+            | inr a ↦ new_elsewhere (suc m) 65536 a.0 (λ is. absurd (omega only (is))) (λ is. absurd (omega only (is)))
+          ]
+      ]
+]
+
+-- ## Where each thread begins
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub first_thread : the_start 0 ≡ main_registers
+  first_thread = refl
+
+  -- A thread that nothing starts.
+  pub rest : (t : ℕ) → eqb t 0 ≡ false → eqb t 1 ≡ false → the_start t ≡ idle t
+  rest t zero_ one_ = rw (zero_, one_) refl
+
+pub others_stop : (t : ℕ) → ¬ (t ≡ 0) → ¬ (t ≡ 1) → is_known (op_of (word_at (the_start t).pc)) ≡ false
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+others_stop t other second =
+    let zero_ : eqb t 0 ≡ false = grind_qf only other in
+    let one_ : eqb t 1 ≡ false = grind_qf only second in
+    ap (λ s. is_known (op_of (word_at s.pc))) (rest t zero_ one_) ∙ refl
+
+-- ## No races and no unfenced access, in turns in the order of the starts
+
+-- The registers of the first thread before its step `n`: it loads nothing that it goes by.
+abbrev pub before_first : (n : ℕ) → Registers
+before_first zero = main_registers
+before_first (suc n) = (arm64 word_at).next (before_first n) (λ _. 0)
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  -- The place of each.
+  pub first_places : ((before_first 0).pc ≡ 0) × ((before_first 1).pc ≡ 4) × ((before_first 2).pc ≡ 8)
+      × ((before_first 3).pc ≡ 65536) × ((before_first 4).pc ≡ 65536 + 2 ^ 64) × ((before_first 5).pc ≡ 12)
+  first_places = (refl, refl, refl, refl, refl, refl)
+
+  pub first_goes : (n : ℕ) → n < 6 → (bytes : ℕ → ℕ)
+      → (arm64 word_at).next (before_first n) bytes ≡ before_first (suc n)
+  first_goes zero _ _ = refl
+  first_goes (suc zero) _ _ = refl
+  first_goes (suc (suc zero)) _ _ = refl
+  first_goes (suc (suc (suc zero))) _ _ = refl
+  first_goes (suc (suc (suc (suc zero)))) _ _ = refl
+  first_goes (suc (suc (suc (suc (suc zero))))) _ _ = refl
+  first_goes (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+  -- It ends after its sixth step.
+  pub first_ends : (arm64 word_at).knows (before_first 6) ≡ false
+  first_ends = refl
+
+  -- It stores at its step 0 and its step 4 alone.
+  quiet_steps : ((arm64 word_at).does (before_first 1) ≡ Does.quiet) × ((arm64 word_at).does (before_first 2) ≡ Does.quiet)
+      × ((arm64 word_at).does (before_first 3) ≡ Does.quiet) × ((arm64 word_at).does (before_first 5) ≡ Does.quiet)
+  quiet_steps = (refl, refl, refl, refl)
+
+  no_put : (d : Does) → d ≡ Does.quiet → (cov : Bool) (new old v : ℕ) → puts d cov new old ≡ some v → ⊥
+  no_put d is cov new old v it =
+      let none_ : none ≡ some v = subst (λ d. puts d cov new old ≡ some v) is it in
+      absurd (none-ne-some _ none_)
+
+  pub does_first : (n : ℕ) → n < 6 → (d : Does) → d ≡ (arm64 word_at).does (before_first n) → (cov : Bool) (new old v : ℕ)
+      → puts d cov new old ≡ some v → (n ≡ 0) ⊎ (n ≡ 4)
+  does_first zero _ _ _ _ _ _ _ _ = inl refl
+  does_first (suc zero) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.0) cov new old v it)
+  does_first (suc (suc zero)) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.1) cov new old v it)
+  does_first (suc (suc (suc zero))) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.2) cov new old v it)
+  does_first (suc (suc (suc (suc zero)))) _ _ _ _ _ _ _ _ = inr refl
+  does_first (suc (suc (suc (suc (suc zero))))) _ d is cov new old v it = absurd (no_put d (is ∙ quiet_steps.3) cov new old v it)
+  does_first (suc (suc (suc (suc (suc (suc n)))))) low _ _ _ _ _ _ _ = absurd (omega only (low))
+
+  pub first_stores : ((arm64 word_at).does (before_first 0) ≡ Does.stores false 4096 8)
+      × ((arm64 word_at).does (before_first 4) ≡ Does.stores false 8192 8)
+  first_stores = (refl, refl)
+
+  -- The new thread's one step: a load, after which it stands at no instruction.
+  pub new_at : Loops 0 (the_start 1)
+  new_at = (refl, refl)
+
+within_access : (lim address size offset part a : ℕ) → within lim address size offset part a ≡ true
+    → (address ≤ a) × (a < address + size)
+within_access lim address size offset part a it = (grind_qf only it, grind_qf only it)
+
+mod _ (P : Parts) where
+  abbrev pub cd : Code
+  cd = code (arm64 word_at) the_start P
+
+  -- A thread that can go on knows each step up to that of its slot.
+  knows_to : (u j : ℕ) (h : History) → cd.can u j h ≡ true → (n : ℕ) → n < suc (P.number u j)
+      → (arm64 word_at).knows (state (arm64 word_at) the_start P u n h) ≡ true
+  knows_to u j h can n low =
+      let all_ = (both_true _ _ can).0 in
+      let here = each_true (suc (P.number u j))
+          (λ n. knows_it (arm64 word_at) the_start P u n (state (arm64 word_at) the_start P u n h)) all_ n low in
+      (both_true _ _ here).0
+
+  first_state : (n : ℕ) → n < 7 → (h : History) → state (arm64 word_at) the_start P 0 n h ≡ before_first n
+  first_state zero _ h = state_first (arm64 word_at) the_start P 0 h ∙ first_thread
+  first_state (suc n) low h =
+      let here = finds (arm64 word_at) the_start P 0 n (state (arm64 word_at) the_start P 0 n h) h in
+      state_next (arm64 word_at) the_start P 0 n h
+      ∙ ap (λ s. (arm64 word_at).next s (finds (arm64 word_at) the_start P 0 n s h)) (first_state n (omega only (low)) h)
+      ∙ first_goes n (omega only (low)) (finds (arm64 word_at) the_start P 0 n (before_first n) h)
+
+  first_under : (j : ℕ) (h : History) → cd.can 0 j h ≡ true → P.number 0 j < 6
+  first_under j h can = elim (dec_lt (P.number 0 j) 6) [
+    | yes low ↦ low
+    | no high ↦
+        let known = knows_to 0 j h can 6 (omega only (high)) in
+        let is : (arm64 word_at).knows (before_first 6) ≡ true =
+          subst (λ s. (arm64 word_at).knows s ≡ true) (first_state 6 (omega) h) known in
+        absurd (grind only (is, first_ends))
+  ]
+
+  -- The new thread is in its loop at each of its steps.
+  new_state : (n : ℕ) (h : History) → Loops n (state (arm64 word_at) the_start P 1 n h)
+  new_state zero h =
+      subst⁻¹ (λ s. Loops 0 s) (state_first (arm64 word_at) the_start P 1 h) new_at
+  new_state (suc n) h =
+      subst⁻¹ (λ s. Loops (suc n) s) (state_next (arm64 word_at) the_start P 1 n h)
+        (loops_on n (state (arm64 word_at) the_start P 1 n h)
+          (finds (arm64 word_at) the_start P 1 n (state (arm64 word_at) the_start P 1 n h) h) (new_state n h))
+
+  -- So it loads the word, or does nothing.
+  new_does : (j : ℕ) (h : History)
+      → ((arm64 word_at).does (state (arm64 word_at) the_start P 1 (P.number 1 j) h) ≡ Does.loads false 4096 8)
+        ⊎ ((arm64 word_at).does (state (arm64 word_at) the_start P 1 (P.number 1 j) h) ≡ Does.quiet)
+  new_does j h =
+      let s = state (arm64 word_at) the_start P 1 (P.number 1 j) h in
+      let it = new_state (P.number 1 j) h in
+      elim (two_places (P.number 1 j)) [
+        | inl here ↦ inl (load_does s (it.0 ∙ here) it.1)
+        | inr here ↦ inr (back_does s (it.0 ∙ here))
+      ]
+
+  -- Only the two ever can go on.
+  two_alone : (u j : ℕ) (h : History) → cd.can u j h ≡ true → (u ≡ 0) ⊎ (u ≡ 1)
+  two_alone u j h can = elim (ℕ_discrete u 0) [
+    | yes is ↦ inl is
+    | no other ↦
+        elim (ℕ_discrete u 1) [
+          | yes is ↦ inr is
+          | no second ↦
+              let known = knows_to u j h can 0 (omega) in
+              let at_start : (arm64 word_at).knows (the_start u) ≡ true =
+                subst (λ s. (arm64 word_at).knows s ≡ true) (state_first (arm64 word_at) the_start P u h) known in
+              let is : is_known (op_of (word_at (the_start u).pc)) ≡ true = at_start in
+              absurd (grind only (is, others_stop u other second))
+        ]
+  ]
+
+  -- What the first thread's slot does.
+  first_does : (j : ℕ) (h : History) → cd.can 0 j h ≡ true
+      → state (arm64 word_at) the_start P 0 (P.number 0 j) h ≡ before_first (P.number 0 j)
+  first_does j h can =
+      let low = first_under j h can in
+      first_state (P.number 0 j) (omega only (low)) h
+
+  put_covers : (d : Does) (address : ℕ) → d ≡ Does.stores false address 8 → (cov : Bool) (new old v : ℕ)
+      → puts d cov new old ≡ some v → cov ≡ true
+  put_covers d address is true _ _ _ _ = refl
+  put_covers d address is false new old v it =
+      let none_ : none ≡ some v = subst (λ d. puts d false new old ≡ some v) is it in
+      absurd (none-ne-some _ none_)
+
+  no_load_puts : (d : Does) → (d ≡ Does.loads false 4096 8) ⊎ (d ≡ Does.quiet) → (cov : Bool) (new old v : ℕ)
+      → puts d cov new old ≡ some v → ⊥
+  no_load_puts d is cov new old v it = elim is [
+    | inl load ↦
+        let none_ : none ≡ some v = subst (λ d. puts d cov new old ≡ some v) load it in
+        absurd (none-ne-some _ none_)
+    | inr nothing ↦ no_put d nothing cov new old v it
+  ]
+
+  -- **The new thread writes nothing.**
+  new_writes : (j : ℕ) (now : History) (a v : ℕ) → cd.writes 1 j now a ≡ some v → ⊥
+  new_writes j now a v it = no_load_puts _ (new_does j now) _ _ _ v it
+
+  -- **Where the first writes**: the word at its step 0, or the number at its step 4.
+  first_writes : (j : ℕ) (now : History) (a v : ℕ) → P.number 0 j < 6 → cd.writes 0 j now a ≡ some v
+      → ((P.number 0 j ≡ 0) × (a < 4104)) ⊎ (8192 ≤ a)
+  first_writes j now a v low it =
+      let n = P.number 0 j in
+      let stands : state (arm64 word_at) the_start P 0 n now ≡ before_first n = first_state n (omega only (low)) now in
+      let is : (arm64 word_at).does (state (arm64 word_at) the_start P 0 n now) ≡ (arm64 word_at).does (before_first n) =
+        ap (arm64 word_at).does stands in
+      elim (does_first n low _ is _ _ _ v it) [
+        | inl zero_ ↦
+            let stores_ : (arm64 word_at).does (state (arm64 word_at) the_start P 0 n now) ≡ Does.stores false 4096 8 =
+              is ∙ ap (λ n. (arm64 word_at).does (before_first n)) zero_ ∙ first_stores.0 in
+            let covered_ = put_covers _ 4096 stores_ _ _ _ v it in
+            let there : touches P.limit (Does.stores false 4096 8) (P.offset 0 j) (P.size 0 j) a ≡ true =
+              subst (λ d. touches P.limit d (P.offset 0 j) (P.size 0 j) a ≡ true) stores_ covered_ in
+            inl (zero_, (within_access P.limit 4096 8 (P.offset 0 j) (P.size 0 j) a there).1)
+        | inr four ↦
+            let stores_ : (arm64 word_at).does (state (arm64 word_at) the_start P 0 n now) ≡ Does.stores false 8192 8 =
+              is ∙ ap (λ n. (arm64 word_at).does (before_first n)) four ∙ first_stores.1 in
+            let covered_ = put_covers _ 8192 stores_ _ _ _ v it in
+            let there : touches P.limit (Does.stores false 8192 8) (P.offset 0 j) (P.size 0 j) a ≡ true =
+              subst (λ d. touches P.limit d (P.offset 0 j) (P.size 0 j) a ≡ true) stores_ covered_ in
+            inr (within_access P.limit 8192 8 (P.offset 0 j) (P.size 0 j) a there).0
+      ]
+
+  -- **Where the new thread reads**: the word.
+  new_reads : (j : ℕ) (now : History) (a : ℕ) → cd.reads 1 j now a ≡ true → (4096 ≤ a) × (a < 4104)
+  new_reads j now a it =
+      let covered_ = (both_true _ _ it).1 in
+      let d = (arm64 word_at).does (state (arm64 word_at) the_start P 1 (P.number 1 j) now) in
+      elim (new_does j now) [
+        | inl is ↦
+            let there : touches P.limit (Does.loads false 4096 8) (P.offset 1 j) (P.size 1 j) a ≡ true =
+              subst (λ d. touches P.limit d (P.offset 1 j) (P.size 1 j) a ≡ true) is covered_ in
+            within_access P.limit 4096 8 (P.offset 1 j) (P.size 1 j) a there
+        | inr is ↦
+            let there : touches P.limit Does.quiet (P.offset 1 j) (P.size 1 j) a ≡ true =
+              subst (λ d. touches P.limit d (P.offset 1 j) (P.size 1 j) a ≡ true) is covered_ in
+            absurd (grind only there)
+      ]
+
+  -- The call is the first thread's step 3.
+  at_the_stub : (n : ℕ) → n < 6 → (before_first n).pc ≡ 65536 → n ≡ 3
+  at_the_stub zero _ is = let at = first_places.0 in absurd (omega only (is, at))
+  at_the_stub (suc zero) _ is = let at = first_places.1 in absurd (omega only (is, at))
+  at_the_stub (suc (suc zero)) _ is = let at = first_places.2 in absurd (omega only (is, at))
+  at_the_stub (suc (suc (suc zero))) _ _ = refl
+  at_the_stub (suc (suc (suc (suc zero)))) _ is = let at = first_places.4 in absurd (omega only (is, at))
+  at_the_stub (suc (suc (suc (suc (suc zero))))) _ is = let at = first_places.5 in absurd (omega only (is, at))
+  at_the_stub (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+  -- A turn that opens a gate is at the stub.
+  opened : (bound : ℕ) (u j g : ℕ) (now : History) → opens word_at the_start P bound u j now ≡ some g
+      → word_at (state (arm64 word_at) the_start P u (P.number u j) now).pc ≡ to_create
+  opened bound u j g now it = by (eqb j (P.first u (P.number u j))) refl
+    where
+      here : Registers
+      here = state (arm64 word_at) the_start P u (P.number u j) now
+
+      call : (b : Bool) → eqb (word_at here.pc) to_create ≡ b → eqb j (P.first u (P.number u j)) ≡ true
+          → word_at here.pc ≡ to_create
+      call true is _ = grind_qf only is
+      call false is first_ =
+          let closed : opens word_at the_start P bound u j now ≡ none = rw (first_, is) refl in
+          absurd (none-ne-some _ (sym closed ∙ it))
+
+      by : (first_ : Bool) → eqb j (P.first u (P.number u j)) ≡ first_ → word_at here.pc ≡ to_create
+      by true is = call (eqb (word_at here.pc) to_create) refl is
+      by false is =
+          let closed : opens word_at the_start P bound u j now ≡ none = rw is refl in
+          absurd (none-ne-some _ (sym closed ∙ it))
+
+  -- **A started thread comes after the store**: the first thread is past its step 0.
+  past_store : (bound : ℕ) (turns_ : List ℕ) → Allowed cd memory turns_ → IsStarted word_at the_start P bound memory turns_ 1
+      → (j : ℕ) → cd.can 0 j ((run_in_turns cd memory turns_).gave 0) ≡ true → P.number 0 j ≡ 0
+      → (run_in_turns cd memory turns_).slot 0 ≡ j → ⊥
+  past_store bound turns_ allowed_ (u, i, g, done, opens_, gate) j can first_step here =
+      let now = (run_in_turns cd memory turns_).gave u in
+      let could_ : cd.can u i now ≡ true = could cd memory turns_ allowed_ u i done in
+      let word = opened bound u i g now opens_ in
+      let at : (state (arm64 word_at) the_start P u (P.number u i) now).pc ≡ 65536 = only_stub _ word in
+      elim (two_alone u i now could_) [
+        | inl first_ ↦
+            let low = first_under i ((run_in_turns cd memory turns_).gave 0)
+                  (subst (λ u. cd.can u i ((run_in_turns cd memory turns_).gave u) ≡ true) first_ could_) in
+            let stands : state (arm64 word_at) the_start P 0 (P.number 0 i) now ≡ before_first (P.number 0 i) =
+              first_state (P.number 0 i) (omega only (low)) now in
+            let at_first_ : (before_first (P.number 0 i)).pc ≡ 65536 =
+              sym (ap (λ s. s.pc) stands) ∙ subst (λ u. (state (arm64 word_at) the_start P u (P.number u i) now).pc ≡ 65536) first_ at in
+            let third : P.number 0 i ≡ 3 = at_the_stub (P.number 0 i) low at_first_ in
+            let begun : P.first 0 3 ≤ i = subst (λ n. P.first 0 n ≤ i) third (P.is_begun 0 i) in
+            let under : j < P.first 0 1 =
+              let both = (both_true _ _ can).1 in
+              let is : ltb j (P.first 0 (suc (P.number 0 j))) ≡ true = both in
+              subst (λ n. j < P.first 0 (suc n)) first_step (grind_qf only is) in
+            let rises = first_rises P 0 1 3 (omega) in
+            let done_ : i < (run_in_turns cd memory turns_).slot 0 =
+              subst (λ u. i < (run_in_turns cd memory turns_).slot u) first_ done in
+            absurd (omega only (begun, under, rises, done_, here))
+        | inr second ↦
+            let it = new_state (P.number 1 i) now in
+            let at_new : pc_at (P.number 1 i) ≡ 65536 =
+              sym it.0 ∙ subst (λ u. (state (arm64 word_at) the_start P u (P.number u i) now).pc ≡ 65536) second at in
+            elim (two_places (P.number 1 i)) [
+              | inl here ↦ absurd (omega only (at_new, here))
+              | inr here ↦ absurd (omega only (at_new, here))
+            ]
+      ]
+
+-- **What is asked of the words, run in turns in the order of the starts**: no race, whatever pieces the steps are cut in.
+pub quiet : (w : WordsRun word_at the_start memory limit) → Quiet word_at the_start memory limit w
+quiet w = record {
+  no_races = λ turns_ allowed_ _ race one_started other_started.
+      let P = wide_of word_at the_start memory limit w in
+      let now = run_in_turns (cd P) memory turns_ in
+      let bound = bound_of word_at the_start memory limit w in
+      elim (two_alone P race.one (now.slot race.one) (now.gave race.one) race.one_can) [
+        | inr writer_new ↦
+            let can = subst (λ u. (cd P).can u (now.slot u) (now.gave u) ≡ true) writer_new race.one_can in
+            let writes_ = subst (λ u. next_writes (cd P) memory u now race.address ≡ some race.value) writer_new race.writes in
+            new_writes P (now.slot 1) _ race.address race.value writes_
+        | inl writer_first ↦
+            elim (two_alone P race.other (now.slot race.other) (now.gave race.other) race.other_can) [
+              | inl same ↦ race.differ (writer_first ∙ sym same)
+              | inr reader_new ↦
+                  let can0 = subst (λ u. (cd P).can u (now.slot u) (now.gave u) ≡ true) writer_first race.one_can in
+                  let can1 = subst (λ u. (cd P).can u (now.slot u) (now.gave u) ≡ true) reader_new race.other_can in
+                  let writes_ = subst (λ u. next_writes (cd P) memory u now race.address ≡ some race.value) writer_first race.writes in
+                  let touches_ = subst (λ u. NextTouches (cd P) memory u now race.address) reader_new race.touches in
+                  let low = first_under P (now.slot 0) (now.gave 0) can0 in
+                  let read_ : (4096 ≤ race.address) × (race.address < 4104) =
+                    elim touches_ [
+                      | inl reads_ ↦ new_reads P (now.slot 1) (now.gave 1) race.address reads_
+                      | inr (v, writes1) ↦ absurd (new_writes P (now.slot 1) _ race.address v writes1)
+                    ] in
+                  elim (first_writes P (now.slot 0) _ race.address race.value low writes_) [
+                    | inl at_store ↦
+                        let started : IsStarted word_at the_start P bound memory turns_ 1 =
+                          elim (subst (λ u. (u ≡ 0) ⊎ IsStarted word_at the_start P bound memory turns_ u) reader_new other_started) [
+                            | inl first_ ↦ absurd (omega only (first_))
+                            | inr it ↦ it
+                          ] in
+                        past_store P bound turns_ allowed_ started (now.slot 0) can0 at_store.0 refl
+                    | inr number_ ↦ absurd (omega only (number_, read_.1))
+                  ]
+            ]
+      ];
+  barriers = λ turns_ _ _ t _ _.
+      let P = wide_of word_at the_start memory limit w in
+      let now = run_in_turns (cd P) memory turns_ in
+      let s = state (arm64 word_at) the_start P t (P.number t (now.slot t)) (now.gave t) in
+      let not_casal : is_casal (op_of (word_at s.pc)) ≡ false = (harmless s.pc).0 in
+      ap (λ b. not b || eqb (word_at (wrap (s.pc + 4))) 0xD50339BF) not_casal;
+}
+
+-- ## The other premises
+
+-- The call at 8, over the barrier at 4.
+the_call : IsBarredCall word_at 4
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+the_call = record { has_barrier = refl; is_word = omega; offset = 16382; is_call = refl; }
+
+-- A step at the stub is the first thread's third, and one at the `BL` its second.
+where_is : (t n place : ℕ) → Ran t n → (before t n).pc ≡ place → ¬ (place ≡ 100) → ¬ (place ≡ 104)
+    → (t ≡ 0) × (n < 6) × (main_place n ≡ place)
+where_is t n place ran at one two = elim ran [
+  | inl it ↦
+      let pc : (before 0 n).pc ≡ place = subst (λ u. (before u n).pc ≡ place) it.0 at in
+      (it.0, it.1, sym (main_at n (omega only (it.1))) ∙ pc)
+  | inr one_ ↦
+      absurd (new_elsewhere n place (subst (λ u. (before u n).pc ≡ place) one_ at) one two)
+]
+
+third : (n : ℕ) → n < 6 → main_place n ≡ 65536 → n ≡ 3
+third zero _ is = absurd (omega only (is))
+third (suc zero) _ is = absurd (omega only (is))
+third (suc (suc zero)) _ is = absurd (omega only (is))
+third (suc (suc (suc zero))) _ _ = refl
+third (suc (suc (suc (suc zero)))) _ is = absurd (omega only (is))
+third (suc (suc (suc (suc (suc zero))))) _ is = absurd (omega only (is))
+third (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+second : (n : ℕ) → n < 6 → main_place n ≡ 8 → n ≡ 2
+second zero _ is = absurd (omega only (is))
+second (suc zero) _ is = absurd (omega only (is))
+second (suc (suc zero)) _ _ = refl
+second (suc (suc (suc zero))) _ is = absurd (omega only (is))
+second (suc (suc (suc (suc zero)))) _ is = absurd (omega only (is))
+second (suc (suc (suc (suc (suc zero))))) _ is = absurd (omega only (is))
+second (suc (suc (suc (suc (suc (suc n)))))) low _ = absurd (omega only (low))
+
+pub to_call : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → Ran t n → (before t n).pc ≡ place
+    → (m : ℕ) × (n ≡ suc m) × ((before t m).pc ≡ 4 + 4)
+to_call place is t n ran at =
+    let stub : (before t n).pc ≡ 65536 = at ∙ only_stub place is in
+    let it = where_is t n 65536 ran stub (λ is. absurd (omega only (is))) (λ is. absurd (omega only (is))) in
+    let n_ : n ≡ 3 = third n it.1 it.2 in
+    (2, n_, subst⁻¹ (λ u. (before u 2).pc ≡ 4 + 4) it.0 (main_at 2 (omega)))
+
+pub to_link : (place : ℕ) → word_at place ≡ to_create → (t n : ℕ) → Ran t n → (before t n).pc ≡ 4 + 4
+    → (m : ℕ) × (n ≡ suc m) × ((before t m).pc ≡ 4)
+to_link _ _ t n ran at =
+    let call : (before t n).pc ≡ 8 = at in
+    let it = where_is t n 8 ran call (λ is. absurd (omega only (is))) (λ is. absurd (omega only (is))) in
+    let n_ : n ≡ 2 = second n it.1 it.2 in
+    (1, n_, subst⁻¹ (λ u. (before u 1).pc ≡ 4) it.0 (main_at 1 (omega)))
+
+-- The one call starts thread 1 with the routine and argument that it begins with.
+the_number_is : (s : Registers) (k : ℕ) → spawns_at word_at s ≡ some 1 → spawns_at word_at s ≡ some k → k ≡ 1
+the_number_is s k one it = sym (some-injective _ _ (sym one ∙ it))
+
+pub start_asked : (t n k : ℕ) → Ran t n → spawns_at word_at (before t n) ≡ some k
+    → asks_to_start (before t n) (the_start k) ≡ true
+start_asked t n k ran it = elim (ℕ_discrete (before t n).pc 65536) [
+  | no other ↦ absurd (no_spawn word_at (before t n) k (λ is. other (only_stub _ is)) it)
+  | yes stub ↦
+      let at = where_is t n 65536 ran stub (λ is. absurd (omega only (is))) (λ is. absurd (omega only (is))) in
+      let n_ : n ≡ 3 = third n at.1 at.2 in
+      let same : before t n ≡ before 0 3 = λ i. before (at.0 i) (n_ i) in
+      let thread : k ≡ 1 = the_number_is (before 0 3) k starts_one (subst (λ s. spawns_at word_at s ≡ some k) same it) in
+      subst⁻¹ (λ (q : Registers × ℕ). asks_to_start q.0 (the_start q.1) ≡ true) (λ i. (same i, thread i)) asks
+]
+
+-- Only the second thread runs beside the first, and the first started it at its step 3.
+pub all_started : (t n : ℕ) → Ran t n → ¬ (t ≡ 0)
+    → (u : ℕ) × (m : ℕ) × (Ran u m) × (spawns_at word_at (before u m) ≡ some t)
+all_started t n ran other = elim ran [
+  | inl it ↦ absurd (other it.0)
+  | inr one_ ↦
+      (0, 3, inl (refl, (let low : 3 < 6 = omega in low)),
+        subst⁻¹ (λ t. spawns_at word_at (before 0 3) ≡ some t) one_ starts_one)
+]
+
+-- **All premises of `endless_none_is_bad`, met by a run that never ends.** Its conclusion says nothing here (`no_bad`).
+pub applied : (u m : ℕ) → bad u m → ⊥
+applied u m wrong =
+    endless_none_is_bad word_at the_start the_parts forever the_run the_is_run memory the_events is_formed is_allowed refl
+      finitely refl (λ _ _ _. refl) (λ _ _ _. refl) (λ a paged. absurd (grind only (paged, (harmless a).2))) bad is_bad
+      (λ t n call a ran low is _ _. absurd (grind only (is, (harmless (before t call).pc).1)))
+      (λ t call n a ran low is _ _. absurd (grind only (is, (harmless (before t call).pc).1)))
+      (λ t c m _ it _ _ _. absurd (no_bad _ _ it))
+      (λ t m it.
+          let same : it.0 ≡ t = omega only it.1 in
+          subst (λ u. Ran u m) same it.2)
+      (λ u m it. (it.0, it.1))
+      (λ _. 4)
+      (λ place is. the_call)
+      (λ place is t n ran _ at. to_call place is t n ran at)
+      (λ place is t n ran _ at. to_link place is t n ran at)
+      (λ t n _ _.
+          let not_casal : is_casal (op_of (word_at (before t n).pc)) ≡ false = (harmless (before t n).pc).0 in
+          ap (λ b. not b || eqb (word_at (wrap ((before t n).pc + 4))) 0xD50339BF) not_casal)
+      start_asked all_started omega (λ _ _. refl) quiet
+      (λ _ _ _ _ t m _ _ _ _ _ _ wrong. no_bad (suc t) m wrong) u m wrong
+
+-- And it goes on for ever: the new thread has every step, and loads the word at each even one.
+pub goes_on_for_ever : (n : ℕ) → the_run.ran 1 n
+goes_on_for_ever _ = inr refl
+
+pub loads_again : (n : ℕ) → ev n ≡ true → does_in 1 n ≡ Does.loads false 4096 8
+loads_again n is =
+    load_does (before 1 n) ((new_loops n).0 ∙ place_of_even n ∙ ap (λ b. cond b 100 104) is) (new_loops n).1
+
+-- And the step that `bad` would forbid is one that the run takes: it goes from the `BL` to the stub.
+pub goes_in : ((before 0 2).pc ≡ 8) × ((before 0 3).pc ≡ 65536) × Ran 0 3
+goes_in = (main_at 2 (omega), main_at 3 (omega), inl (refl, (let low : 3 < 6 = omega in low)))

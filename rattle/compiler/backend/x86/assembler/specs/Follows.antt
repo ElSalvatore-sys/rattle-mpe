@@ -3,23 +3,57 @@
 
 -- What it means for a processor to do as `Machine.antt` says.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Instructions use
-    Address, Equal, Imm, Instruction, JumpIf, Locked, LockedOp, Mov, Register, Relative, Ret, Width,
-    Xmm
+    Address, CallIndirect, Equal, Imm, Instruction, JumpIf, JumpIndirect, Locked, LockedOp, Mov, Register,
+    Relative, Ret, Rsp, Width, Xmm, Jump, Rax
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
 from Rattle.assembler.specs.Machine use
     CanExecute, Core, Flags, MayGive, access_of, byte_count, destination, effective, execute,
-    unknown_flags
+    load, unknown_flags
 from Rattle.assembler.specs.Targets use IsShared
-from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, updates, writes
+from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee
+from RattleFunction.Processor use Access, Cpu, Image, Rights, Routine, atomic, plain, reads, updates, writes
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleIntegers.Integer use pos
 from native.Bool use ltb
 from std.Bool use Bool, cond, false, true
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
+
+-- ## Where a transfer may go
+--
+-- ARM64 has places that no transfer through a register may reach (`arm64/over`). Here there are none. These names are
+-- for the code that both share, and mean what `CanExecute` means.
+
+abbrev pub Lands : Image → (address : ℕ) → Type 0
+Lands _ _ = Unit
+
+-- That an image protects no place, where code counts on it. ARM64 asks it of the optimizer's code. Here it is nothing.
+abbrev pub Bare : Image → Type 0
+Bare _ = Unit
+
+pub bare_of : (image : Image) → ((address : ℕ) → image.protected address ≡ false) → Bare image
+bare_of _ _ = tt
+
+abbrev pub CanGo : Image → Instruction → (next : ℕ) → Core → Type 0
+CanGo _ i next s = CanExecute i next s
+
+pub can_call_indirect : (image : Image) (r : Register) (next : ℕ) (s : Core)
+    → CanExecute (CallIndirect r) next s → Lands image (s.register r) → CanGo image (CallIndirect r) next s
+can_call_indirect _ _ _ _ can _ = can
+
+pub can_jump_indirect : (image : Image) (r : Register) (next : ℕ) (s : Core)
+    → CanExecute (JumpIndirect r) next s → Lands image (s.register r) → CanGo image (JumpIndirect r) next s
+can_jump_indirect _ _ _ _ can _ = can
+
+pub can_return_to : (image : Image) (next : ℕ) (s : Core)
+    → CanExecute Ret next s → Lands image (load 8 (s.register Rsp) s.bytes) → CanGo image Ret next s
+can_return_to _ _ _ can _ = can
 
 -- The bytes pass the test, and don't wrap around.
 pub record AllPass (allows : (address : ℕ) → Bool) (part : Range) : Type 0 where
@@ -59,6 +93,77 @@ HasCode image linked =
     (address n : ℕ)
     → linked.text address ≡ some n
     → (image.bytes address ≡ some n) × (in_range image.code address ≡ true)
+
+-- Nor of where code in the image sends the processor later.
+abbrev pub LandsAt : Image → Instruction → (next : ℕ) → Type 0
+LandsAt _ _ _ = Unit
+
+-- Of the code of the linked program: elsewhere, the text may be data that looks like an instruction.
+abbrev pub CodeLands : Image → Linked → Type 0
+CodeLands image linked =
+    (i : Instruction) (at : Placement) (from to : ℕ)
+    → at.image ≡ linked → HasCode image at.image → Is i at from to → LandsAt image i to
+
+pub code_lands_anywhere : (image : Image) → {linked : Linked} → CodeLands image linked
+code_lands_anywhere _ _ _ _ _ _ _ _ = tt
+
+-- What of the linker's and the compiler's doing this is about: no place that they send a transfer through a register to
+-- is protected.
+pub record OwnLands (image : Image) (linked : Linked) : Type 0 where
+  pub code : CodeLands image linked
+  pub thunks : (id : FunctionId) → Lands image (linked.address (Symbol.Thunk id))
+  pub runtime : (symbol : Runtime) → Lands image (linked.address (Symbol.Runtime symbol))
+  -- Where each way into a function of the program starts.
+  pub entries : (callee : Callee) (result : Concrete) (way address : ℕ)
+      → image.entry (Routine.function callee result way) ≡ some address → Lands image address
+  -- A jump table is `B`s behind a `BR`: where each of them stands. (`Rax` is not the register that the stubs jump by.)
+  pub table : (at : Placement) (from to end distance : ℕ)
+      → at.image ≡ linked → HasCode image at.image
+      → Is (JumpIndirect Rax) at from to → Is (Relative Jump distance) at to end → Lands image to
+  pub slot : (at : Placement) (from to end distance other : ℕ)
+      → at.image ≡ linked → HasCode image at.image
+      → Is (Relative Jump distance) at from to → Is (Relative Jump other) at to end → Lands image to
+
+pub code_lands_bare : (image : Image) → ((address : ℕ) → image.protected address ≡ false)
+    → {linked : Linked} → CodeLands image linked
+code_lands_bare image _ = code_lands_anywhere image
+
+pub own_lands_anywhere : (image : Image) (linked : Linked) → OwnLands image linked
+own_lands_anywhere image _ = record {
+  code = code_lands_anywhere image;
+  thunks = λ _. tt;
+  runtime = λ _. tt;
+  entries = λ _ _ _ _ _. tt;
+  table = λ _ _ _ _ _ _ _ _ _. tt;
+  slot = λ _ _ _ _ _ _ _ _ _ _. tt;
+}
+
+-- The image has these four bytes of code, low byte first.
+abbrev pub HasInsn : Image → (address word : ℕ) → Type 0
+HasInsn image address word = (i : ℕ) → i < 4 → image.bytes (address + i) ≡ some (word / 256 ^ i % 256)
+
+-- Each aligned word of a piece of code, but a `BL`, may be gone to through a register, as a jump table goes to its
+-- blocks. (Stubs and the runtime's routines are no part of a function's code.)
+abbrev pub OwnWordsLand : Image → (start size : ℕ) → Type 0
+OwnWordsLand image start size =
+    (at word : ℕ) → start ≤ at → at + 4 ≤ start + size → at % 4 ≡ 0 → word < 2 ^ 32 → HasInsn image at word
+    → ¬ (word / 2 ^ 26 ≡ 37) → Lands image at
+
+pub own_words_part : (image : Image) (start size inner length : ℕ)
+    → start ≤ inner → inner + length ≤ start + size
+    → OwnWordsLand image start size → OwnWordsLand image inner length
+own_words_part _ _ _ _ _ above below words =
+    λ at word low high aligned small has other.
+      words at word (omega only (above, low)) (omega only (below, high)) aligned small has other
+
+pub own_words_bare : (image : Image) (start size : ℕ)
+    → ((address : ℕ) → image.protected address ≡ false) → OwnWordsLand image start size
+own_words_bare _ _ _ _ = λ _ _ _ _ _ _ _ _. tt
+
+-- An image in which nothing is protected owes none of this.
+pub own_lands_bare : (image : Image) (linked : Linked)
+    → ((address : ℕ) → image.protected address ≡ false) → OwnLands image linked
+own_lands_bare image linked _ = own_lands_anywhere image linked
 
 -- A processor without its ABI.
 pub record Chip : Type 1 where

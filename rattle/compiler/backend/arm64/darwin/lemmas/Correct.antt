@@ -6,10 +6,13 @@
 -- This puts together the start code of `Opened.antt`, what the original proves of a compiled program and
 -- its theorem about threads. After `Theorem/Core.antt` in `runtime/theory/lemmas`, which is for Linux.
 
+from Rattle.assembler.specs.Follows use own_lands_bare
+from Rattle.runtime_theory.specs.Mapped use is_guarded
+from Rattle.runtime_theory.specs.Mapped use ProtectsNothing
 from Rattle.arm64_darwin.specs.Lemmas.Moving use not_run_unmoved
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Called use AreApart, Called, calling, room_for, suiting
+from Rattle.arm64_darwin.specs.Called use NoneBarred, AreApart, Called, IsReady, calling, room_for, suiting
 from Rattle.arm64_darwin.specs.Chip use
     Quiet, add_symbol, darwin_chip, detach_symbol, error_symbol, loose_chip, mapping_symbol,
     self_symbol, task_symbol
@@ -32,7 +35,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Kept use
     own_build as kept_build
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps
 from Rattle.arm64_darwin.specs.Lemmas.Linked use
-    image_is_low, import_is_bound, library_is_past, linked_at, linked_image, linked_ram,
+    image_is_low, import_is_bound, library_is_past, linked_at, linked_image, linked_ram, linked_unguarded,
     no_byte_outside, stack_is_above, stack_is_large, starts_at_start
 from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList
 from Rattle.arm64_darwin.specs.Lemmas.Noting use HasGiven
@@ -95,6 +98,8 @@ from Rattle.runtime_theory.specs.Sizes use locals_size
 from Rattle.x64_linking.specs.Fills use HoldsFills, holes_of
 from Rattle.x64_linking.specs.Foreign use HoldsForeign
 from Rattle.x64_linking.specs.Lemmas.Compiled use is_compiled
+from Rattle.x64_linking.specs.Lemmas.Functions use nothing_protected
+from Rattle.arm64_darwin.specs.Lemmas.ImageLands use MacLands
 from Rattle.x64_linking.specs.Lemmas.Serving use growth_for, serves_tables
 from Rattle.x64_linking.specs.Lemmas.Tables use image_in, lays_out, symbols_in
 from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
@@ -173,7 +178,7 @@ pub record Suits (source : Behavior.Source) (objects : List Object) (called : Li
   -- functions, each by the address that `dyld` filled in.
   pub foreign : (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
       → HoldsForeign
-          (suiting address_of may_call called)
+          (suiting false address_of may_call called)
           source.program.foreign
           (definitions_of objects)
   pub functions : List Function
@@ -463,19 +468,28 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
         Placed.no_stack_is_space suits.can the_image its_inputs noted floor 0 omega fits suits.has_tables
           copies
 
-    -- The addresses of the C functions are in the image.
-    pub has_addresses : (space : Space)
+    pub unguarded : ProtectsNothing there
+    unguarded address =
+        let none_there : (file_image.guarded_stubs, file_image.guarded_places) ≡ ([], []) =
+          rw ((linked_unguarded linked loaded small).0, (linked_unguarded linked loaded small).1) refl in
+        ap (λ (lists : List Symbol × List ℕ).
+              is_guarded (λ symbol. there.program.base + there.program.offset symbol) lists.0 lists.1 address)
+          none_there
+
+    are_ready : (space : Space)
         → IsSpace there space
-        → (suiting process.address_of may_call called).NeedsImage
-            (linked_of there)
-            (image_in suits.choices there space)
-    has_addresses space _ it inside =
+        → (it : Called)
+        → Table.IsIn it called
+        → IsReady process.address_of called (image_in suits.choices there space)
+            ((linked_of there).address (Marker LocalsEnd)) it
+    are_ready space _ it inside =
         let (k, is_slot, few, has_room, has_name) = has_names.calls it inside in
         let imported : IsImported there it.slot (process.address_of it.name) = record {
           is_small = omega only (is_slot, few);
           is_constant = λ i small. grind_qf only (small, is_slot, few);
           has_address = has_import k it.slot it.name is_slot (has_room, has_name);
           is_address = omega only (loaded.has_library it.name);
+          lands = λ _ _. unguarded _;
         } in
         let symbols = symbols_in suits.choices there in
         let past = library_is_past linked loaded small it.name in
@@ -493,6 +507,24 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           differs = are_apart.differs it inside;
         }
 
+    -- The addresses of the C functions are in the image.
+    pub has_addresses : (space : Space)
+        → IsSpace there space
+        → (suiting false process.address_of may_call called).NeedsImage
+            (linked_of there)
+            (image_in suits.choices there space)
+            × MacLands source suits.choices there space process.address_of
+              (λ symbol. there.program.base + there.program.offset symbol)
+    unfolding NoneBarred
+    has_addresses space is_space =
+        ((are_ready space is_space, unguarded),
+          record {
+            lands_and_alone = nothing_protected source suits.choices there space unguarded;
+            library_lands = λ _ _ _ _ _ _ _ _ _. unguarded _;
+            alike = λ _. refl;
+            start_returns = λ _ _ _ _. unguarded _;
+          })
+
     abbrev pub compiled : IsCompiled source the_chip there [] (holes_of (definitions_of objects))
     compiled =
         is_compiled source suits.choices there suits.fits suits.code suits.statics [] suits.fills
@@ -500,8 +532,9 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             growth_for source suits.choices there space is_space (lays_out suits.fits) suits.code refl)
           (λ space is_space.
             serves_tables source suits.choices there space is_space (lays_out suits.fits) suits.code refl)
-          (suiting process.address_of may_call called) (suits.foreign process.address_of may_call)
-          has_addresses
+          unguarded
+          (suiting false process.address_of may_call called) (suits.foreign process.address_of may_call)
+          (λ space is_space. (has_addresses space is_space).0)
           (carried (λ _. true) quiet arm64_follows)
 
     abbrev pub at_first : Processor
@@ -705,6 +738,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
               has_import (6 + k) (48 + 8 * k) (get_or thread_names k []) (omega only)
                 (has_names.threads used k few);
           is_address = omega only (loaded.has_library (get_or thread_names k []));
+          lands = λ _ _. unguarded _;
         }
 
         imports : Place → HasImports there process.address_of quiet suits.uses
@@ -714,6 +748,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             is_constant = λ i few. grind_qf only (few, place);
             has_address = has_import 2 16 (symbol_for_call reads_file) refl (has_names.reads used);
             is_address = omega only (loaded.has_library (symbol_for_call reads_file));
+            lands = λ _ _. unguarded _;
           };
           empties = λ used. record {
             is_small = omega only;
@@ -721,6 +756,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             has_address =
                 has_import 18 144 (symbol_for_call reads_nothing) refl (has_names.empties used);
             is_address = omega only (loaded.has_library (symbol_for_call reads_nothing));
+            lands = λ _ _. unguarded _;
           };
           writes = λ used. record {
             is_small = omega only;
@@ -728,18 +764,21 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             has_address =
                 has_import 3 24 (symbol_for_call writes_file) refl (has_names.writes used);
             is_address = omega only (loaded.has_library (symbol_for_call writes_file));
+            lands = λ _ _. unguarded _;
           };
           finds_error = λ used. record {
             is_small = omega only;
             is_constant = λ i few. grind_qf only (few, place);
             has_address = has_import 4 32 error_symbol refl (has_names.finds_error used);
             is_address = omega only (loaded.has_library error_symbol);
+            lands = λ _ _. unguarded _;
           };
           adds = λ used. record {
             is_small = omega only;
             is_constant = λ i few. grind_qf only (few, place);
             has_address = has_import 5 40 add_symbol refl (has_names.adds used);
             is_address = omega only (loaded.has_library add_symbol);
+            lands = λ _ _. unguarded _;
           };
           leaves = λ used. record {
             is_small = omega only;
@@ -748,6 +787,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                 has_import 0 0 (symbol_for_call exits) refl
                   (omega only has_names.are_enough, has_names.has_exit);
             is_address = omega only (loaded.has_library (symbol_for_call exits));
+            lands = λ _ _. unguarded _;
           };
           threads = λ used.
               let at = thread_import place used in
@@ -772,7 +812,10 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
         stubs : (place : Place) → Stubs (kept_build Good (layouts.build place))
         stubs place =
             has_stubs quiet source there (space place) (is_space place) compiled (own_macos place)
-              process.address_of may_call (darwin_at place) suits.uses (threads_at place)
+              process.address_of may_call
+              (own_lands_bare (Hosted.image quiet source there (space place) (is_space place) compiled)
+                (linked_of there) unguarded)
+              (darwin_at place) suits.uses (threads_at place)
               suits.routines (imports place) suits.overflow suits.panic suits.functions suits.has_all
               suits.asks suits.keeps
 
@@ -984,7 +1027,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                         suits.is_named main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small
                         suits.has_tables noted image begins_there readable writable reads_code sp
                         leave (stack_is_known.3, stack_is_known.4, stack_is_known.5)
-                        (λ never. absurd (is_low never)) (omega only suits.size_fits)
+                        (unguarded _) (λ never. absurd (is_low never)) (omega only suits.size_fits)
                         (λ never. absurd (is_low never)) now returned worked)
                       λ last ended. elim ended [
                         | inl (gives, _) ↦ stops last gives.0
@@ -1016,7 +1059,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                   (Opened.begins suits.can the_image suits.start suits.is_listed suits.is_named
                     main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small suits.has_tables noted
                     image begins_there readable writable reads_code reads_table changes_settings
-                    has_list leave ignore has_leave has_ignore process.arguments process.environment
+                    has_list leave ignore (unguarded _) has_leave has_ignore process.arguments process.environment
                     list strings has_given
                     (same_words process.arguments process.environment list strings) changes_bounds
                     (record { registers = process.registers; bytes = process.bytes })
@@ -1279,9 +1322,9 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                   (λ readable writable last at keeps.
                     Opened.ends_at_exit suits.can the_image suits.start suits.is_listed
                       suits.is_named main_symbol suits.size (cond suits.uses.threads 4128 4112) suits.is_start refl are_small
-                      suits.has_tables noted image begins_there readable writable leave last at
+                      suits.has_tables noted image begins_there readable writable leave last (unguarded _) at
                       keeps)
-                  known now returned.has_ram
+                  (unguarded _) known now returned.has_ram
                   λ readable writable can_read can_write.
                     then_runs
                       (λ last ended. elim ended [
@@ -1321,7 +1364,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
                         suits.has_tables noted image begins_there readable writable
                         (λ i few. can_read (front + i) (ap is_some (begins_there i few).0)) sp leave
                         (stack_is_known.3, stack_is_known.4, stack_is_known.5)
-                        (λ _. omega only place) (omega only suits.size_fits)
+                        (unguarded _) (λ _. omega only place) (omega only suits.size_fits)
                         (λ _ i few.
                           can_write (top - 8 + i) (grind_qf only (few, place.0, stack_is_known.4)))
                         now returned worked) in

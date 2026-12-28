@@ -334,6 +334,22 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
     ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
     ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
+    ("the gate of a started thread isn't counted when the turns are taken without it", "Ungated", "skip_of (suc _) = 1", "skip_of (suc _) = 0", "is_after"),
+    ("the kernel's sizes are asked of every word, not of page words alone", "Turned", "(real : PageSizes word_at) where\n", "(real_all : (address : ℕ) → sizes_of (word_at address) ≡ macos) where\n  real : PageSizes word_at\n  real = λ a _. real_all a\n\n", "applied"),
+    ("the example with two threads doesn't have that the second was started", "WitnessThreads", "→ IsStarted word_at the_start P bound memory turns_ 1\n", "→ ℕ\n", "past_store"),
+    ("the call of the example with two threads has no barrier in front", "WitnessThreads", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
+    ("the call of the endless example has no barrier in front", "WitnessEndless", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
+    ("the events of no thread have slot 0 in the endless example", "WitnessEndless", "cond (eqb (g0.thread x) 0) x (g0.slot x)\n", "g0.slot x\n", "slot_none"),
+    ("the munmap of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 32) 0xD5033BBF", "cond (eqb pc 32) 0xD503201F", "munmap_is_called"),
+    ("the CASAL of the example has no DMB ISHLD behind", "WitnessUnmap", "cond (eqb pc 24) 0xD50339BF", "cond (eqb pc 24) 0xD503201F", "fenced_here"),
+    ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
+    ("an ordinary stub is entered by a B", "WitnessReturn", "branch = 0x94000002", "branch = 0x14000002", "by_bl_is_good"),
+    # What the image's check gives (`IsImageChecked`), made weaker.
+    ("a direct branch may go into a protected place", "NeverRun", "→ is_indirect i ≡ false → protected (next_pc i s) ≡ true → comes", "→ is_indirect i ≡ true → protected (next_pc i s) ≡ true → comes", "arrives_well"),
+    ("a mapping call returns to a CASAL without its barrier", "NeverRun", "× ((is_fenced_at word_at (at + 12) ≡ true) × (at % 4 ≡ 0))", "× ((at % 4 ≡ 0) × (at % 4 ≡ 0))", "arrived"),
+    ("a thread starts at a CASAL without its barrier", "NeverPast", "pub entry_fenced : is_fenced_at word_at entry ≡ true", "pub entry_fenced : entry ≡ entry", "starts_open"),
+    ("something comes to a protected place that isn't a barred call, without the create's barrier", "NeverRun", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands word_at place", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true\n      → (is_for_call (word_at place) ≡ true) ⊎ ((op_of (word_at place) ≡ none) ⊎ ((n : ℕ) × (decode (word_at place) ≡ some (richer (Richer.call n)))))", "checked"),
+    ("a BR may stand at a protected place", "NeverRun", "    ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n))))\n", "    ⊎ (((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n)))) ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (br n))))\n", "br_open"),
 ]
 
 

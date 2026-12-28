@@ -4,11 +4,13 @@
 -- What the processor does at each line's address.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.assembler.specs.Follows use Lands
+from Rattle.ids.types use Label
 from Rattle.o3_bytes.specs.Lines use
     Line, Referent, address_of, branch_to, byte_of, call_to, item, jump_to, pool, pool_byte,
     pool_header
 from Rattle.o3_bytes.specs.Processor use
-    Accesses, Host, MayRun, Registers, Shows, Step, outside, permissions
+    Accesses, Host, MayRun, Owing, Registers, Shows, Step, outside, permissions
 from Rattle.x64.specs.Exec use exec, named, push, rax, spanned
 from Rattle.x64.specs.Flags use holds
 from Rattle.x64.specs.State use Core, State
@@ -59,6 +61,11 @@ mod _ (by_stub : Bool) (target : ℕ) where
   branching condition next core = holds condition core.flags >>= λ taken.
       some (at (cond taken target next) (arrived (by_stub && taken) target core))
 
+-- A call leaves the address after it, where the callee's return goes.
+abbrev pub Returns : Image → Inst → (next : ℕ) → Type 0
+Returns image (Inst.CallTo _) next = Lands image next
+Returns _ _ _ = Unit
+
 mod _ (host : Host) (image : Image) where
   pub data Comes (rights : Rights) (Then : Cpu Registers → Type 0) : Cpu Registers → Type 0 where
     has_come : {cpu : Cpu Registers} → Then cpu → Comes rights Then cpu
@@ -103,10 +110,19 @@ mod _ (host : Host) (image : Image) where
             → Quietly Then later.registers)
         → Quietly Then now
 
+  -- As `From`, of an instruction that may send the processor where a register says.
+  abbrev pub FromAsking : (address : ℕ) → Inst → (effect : Core → Option State) → Type 0
+  FromAsking address it effect =
+      (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers) (after : State)
+      → IsWellFormed core
+      → IsShown (at address core) cpu
+      → effect (under (plain readable writable) core) ≡ some after
+      → Owing image it after (Runs (plain readable writable) (IsShown after) cpu)
+
   -- What an instruction does with the rights of ordinary code. Those don't let a processor make an atomic access.
   abbrev pub Executes : (address : ℕ) → Inst → (next : ℕ) → Type 0
   Executes _ (Inst.Sync _ _ _ _) _ = Unit
-  Executes address it next = From address λ core. exec it next (before it core)
+  Executes address it next = FromAsking address it λ core. exec it next (before it core)
 
   -- They stand for this state with any bytes, since other threads may have written after the access.
   abbrev pub IsDone : State → Registers → Type 0
@@ -153,7 +169,8 @@ mod _ (host : Host) (image : Image) where
   -- `address i` is where line `i` begins.
   mod _ (address label : ℕ → ℕ) (place : Referent → ℕ) where
     abbrev pub ItemBehaves : (here next : ℕ) → Item → Type 0
-    ItemBehaves here next (Item.Inst it) = Executes here it next × Syncs here it next
+    ItemBehaves here next (Item.Inst it) =
+        Executes here it next × (Syncs here it next × Returns image it next)
     ItemBehaves here next (Item.Here it) = (label it.id ≡ here) × (next ≡ here)
     ItemBehaves here _ (Item.Jmp to) = From here λ core. some (at (label to.id) core)
     ItemBehaves here next (Item.Jcc condition to) = From here λ core.
@@ -170,10 +187,12 @@ mod _ (host : Host) (image : Image) where
     abbrev pub LineBehaves : (here next : ℕ) → Line → Type 0
     LineBehaves here next (item it) = ItemBehaves here next it
     LineBehaves here next (call_to it) =
-        (by_stub : Bool) × From here (calling by_stub (place it) next)
-    LineBehaves here _ (jump_to it) = (by_stub : Bool) × From here (jumping by_stub (place it))
+        (by_stub : Bool) × (From here (calling by_stub (place it) next) × Lands image next)
+    -- A far jump goes through a register.
+    LineBehaves here _ (jump_to it) =
+        (by_stub : Bool) × (Lands image (place it) → From here (jumping by_stub (place it)))
     LineBehaves here next (branch_to condition it) =
-        (by_stub : Bool) × From here (branching by_stub (place it) condition next)
+        (by_stub : Bool) × (Lands image (place it) → From here (branching by_stub (place it) condition next))
     LineBehaves here next (address_of register it) =
         From here λ core. some (at next (set_gpr core register.n (place it)))
 
@@ -183,6 +202,11 @@ mod _ (host : Host) (image : Image) where
           → LineBehaves (address i) (address (suc i)) line
       pub are_low : (i : ℕ) → (address i < 2 ^ 47) × (label i < 2 ^ 47)
       pub are_near : (first second : ℕ) → label first < label second + 2 ^ 31
+      -- A table's row names a place that may be gone to through a register.
+      pub are_targets : (i h : ℕ) (table to : Label)
+          → get_elem? lines i ≡ some (item (Item.Entry table to))
+          → get_elem? lines h ≡ some (item (Item.Here to))
+          → Lands image (label to.id)
       pub places_are_low : (it : Referent) → place it < 2 ^ 47
       pub has_pool : (i : ℕ)
           → i < 8 * length constants

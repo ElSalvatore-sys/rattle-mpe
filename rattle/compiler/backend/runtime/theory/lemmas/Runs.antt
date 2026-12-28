@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
 from Rattle.assembler.specs.Assembler use
     Binds, Fragment, Is, Label, LoadsFar, Nothing, Placement, RefersTo, RefersToLabel,
     RefersToSymbol, WithLabel, from_far, from_near, label_address, ◌▹◌
-from Rattle.assembler.specs.Follows use AllPass, Allows, HasCode
+from Rattle.assembler.specs.Follows use AllPass, Allows, HasCode, CanGo, CodeLands, Lands, can_jump_indirect, can_return_to
 from Rattle.assembler.specs.Lemmas.Running use loads_target, starts_low
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
 from Rattle.assembler.specs.Machine use
@@ -15,8 +15,8 @@ from Rattle.assembler.specs.Machine use
     is_known, load, negate, set_bytes, set_flags, set_register, source_access, source_word, test,
     wrap
 from Rattle.assembler.types use
-    Add, Alu, Bits64, Cmov, Cmp, Div, Imm, Jump, JumpIf, Lea, Load, LoadAddress, Mem, Mov, MovAbs,
-    Rax, Rdx, Reg, Relative, ShiftImm, Shl, Shr, SignExtend, Store, Sub, ZeroExtend,
+    Add, Alu, Bits64, Cmov, Cmp, Div, Imm, Jump, JumpIf, JumpIndirect, Lea, Load, LoadAddress, Mem, Mov, MovAbs,
+    Rax, Rdx, Reg, Relative, Ret, Rsp, ShiftImm, Shl, Shr, SignExtend, Store, Sub, ZeroExtend,
     instruction-Address as Address, instruction-Condition as Condition,
     instruction-Instruction as Instruction, instruction-Register as Register,
     instruction-RelativeOp as RelativeOp, instruction-Source as Source,
@@ -35,11 +35,39 @@ pub data Runs (image : Image) (readable writable : ℕ → Bool) (Then : (pc : �
   goes_on : {at : Placement} {i : Instruction} {from to : ℕ} {s : Core}
       → HasCode image at.image
       → Is i at from to
-      → CanExecute i to s
+      → CanGo image i to s
       → Allows (plain readable writable) (access_of i s)
       → ((result : ℕ)
           → Runs image readable writable Then (destination i to s) (execute i to result s))
       → Runs image readable writable Then from s
+
+-- A return, which also says that it doesn't go to a protected place.
+pub goes_back : {image : Image} {readable writable : ℕ → Bool} {Then : (pc : ℕ) → Core → Type 0}
+    {at : Placement} {from to : ℕ} {s : Core}
+    → HasCode image at.image
+    → Is Ret at from to
+    → IsUserAddress (load 8 (s.register Rsp) s.bytes)
+    → Lands image (load 8 (s.register Rsp) s.bytes)
+    → Allows (plain readable writable) (access_of Ret s)
+    → ((result : ℕ)
+        → Runs image readable writable Then (destination Ret to s) (execute Ret to result s))
+    → Runs image readable writable Then from s
+goes_back {image} {to = to} {s = s} has_code code is_low lands allowed rest =
+    goes_on has_code code (can_return_to image to s is_low lands) allowed rest
+
+-- And a jump through a register, the same way: where the state can't be read off the premise, as on x86-64.
+pub goes_jump : (r : Register) → {image : Image} {readable writable : ℕ → Bool} {Then : (pc : ℕ) → Core → Type 0}
+    {at : Placement} {from to : ℕ} {s : Core}
+    → HasCode image at.image
+    → Is (JumpIndirect r) at from to
+    → IsUserAddress (s.register r)
+    → Lands image (s.register r)
+    → Allows (plain readable writable) (access_of (JumpIndirect r) s)
+    → ((result : ℕ)
+        → Runs image readable writable Then (destination (JumpIndirect r) to s) (execute (JumpIndirect r) to result s))
+    → Runs image readable writable Then from s
+goes_jump r {image} {to = to} {s = s} has_code code is_low lands allowed rest =
+    goes_on has_code code (can_jump_indirect image r to s is_low lands) allowed rest
 
 mod _ (readable writable : ℕ → Bool)
     (may_read : (address : ℕ) → writable address ≡ true → readable address ≡ true) where
@@ -84,6 +112,7 @@ pub record Site : Type 0 where
   pub image : Image
   pub at : Placement
   pub has_code : HasCode image at.image
+  pub code_lands : CodeLands image at.image
 
 -- What that code may touch, and where it has to get to.
 pub record Task : Type 1 where
@@ -177,7 +206,9 @@ goes_by : (task : Task) {op : RelativeOp} {distance from to : ℕ} {s : Core}
     → RunsFrom task (destination (Relative op distance) to s) s
     → RunsFrom task from s
 goes_by task {s} acts can next =
-    goes_on task.site.has_code acts.code (acts.can s can) (rw (acts.touches_nothing s) tt)
+    let lands = task.site.code_lands _ task.site.at _ _ refl task.site.has_code acts.code in
+    goes_on task.site.has_code acts.code (acts.can task.site.image s can lands)
+      (rw (acts.touches_nothing s) tt)
       λ result. rw (acts.goes s, acts.changes_nothing result s) next
 
 pub jumps_to : (task : Task) {target from to : ℕ} {s : Core}
@@ -204,7 +235,7 @@ mod _ {task : Task} {Rest : Fragment} {s : Core} where
   }
 
   straight : {i : Instruction}
-      → ((to : ℕ) → CanExecute i to s × (destination i to s ≡ to))
+      → ((to : ℕ) → CanGo task.site.image i to s × (destination i to s ≡ to))
       → Allows (plain task.readable task.writable) (access_of i s)
       → ((to result : ℕ) → Performs task Rest (execute i to result s))
       → Performs task (Is i ▹ Rest) s

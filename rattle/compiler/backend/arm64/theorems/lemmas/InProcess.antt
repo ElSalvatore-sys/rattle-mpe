@@ -14,7 +14,7 @@ from Rattle.arm64_order.specs.Lemmas.Dropped use Starts
 from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
-    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently, to_close, closes as closing_op,
+    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, to_stop, stop_has_no_op, silently, to_close, closes as closing_op,
     mapping, asks_pages, tells_start, zeroes_pages, to_map, to_map_start, to_map_zeros,
     asked, is_misplaced, sized, start_written, wide_mask, kept_byte, moved_back, moved_count, moved_error, to_read, to_write, to_report,
     answers, to_call, is_answered, call_base, call_numbered, call_op, call_is_for, number_small, same_call, answered_is, back_from, result_for_call
@@ -382,7 +382,7 @@ updated_by (some (updates _ _)) _ _ _ = refl
 
 may_be : {image : Image} {i : Instr} {s : Registers} {bytes : ℕ → ℕ} (rights : Rights)
     → IsNext image s i → arm64_chip.MayRun image rights (record { registers = s; bytes = bytes }) → MayAccess rights i s
-may_be {s = s} rights next (j, _, (its, _, may)) = subst (λ j. MayAccess rights j s) (same_instr next its) may
+may_be {s = s} rights next (j, _, (its, _, may), _) = subst (λ j. MayAccess rights j s) (same_instr next its) may
 
 touches_place : (access : Processor.Access) (address : ℕ)
     → lets_read (atomic access) address || lets_write (atomic access) address ≡ in_range (place_of access) address
@@ -534,6 +534,28 @@ pub record ReachesOthers (more : More) (abi : Abi (wider more)) (host : Host (pr
   pub only_returns : OnlyReturns service
   pub is_there : Asks service asker
   pub keeps_callers : KeepsCallers s asker
+
+-- ### A function that shows nothing
+--
+-- The word of one stands where the program calls it, and the thread of the process comes on to the function itself. **There** it can
+-- take the step that the words take: nothing of the image is there, the kernel serves nothing there, and where the processor lets the
+-- thread go on at all, its rights are plain and it may step to what `returned_silently` says, with no byte changed.
+pub record QuietAt (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s : Registers) (gave : ℕ) : Type 0 where
+  pub outside : host.image.bytes s.pc ≡ none
+  pub no_service : host.kernel.service_at s ≡ none
+  pub steps : (rights : Rights) (bytes : ℕ → ℕ) → more.MayRun host.image rights (record { registers = s; bytes = bytes })
+      → IsPlain rights
+        × more.Step host.image rights (record { registers = s; bytes = bytes })
+            (record { registers = returned_silently gave s; bytes = bytes })
+
+pub record ReachesQuiet (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (now : Process (processor_of (wider more) abi))
+    (t : ThreadId) (s : Registers) (gave : ℕ) : Type 0 where
+  pub next : Process (processor_of (wider more) abi)
+  pub asker : Registers
+  pub moved : HasMoved host now t (ready asker) next
+  pub there : QuietAt more abi host asker gave
+  -- What the function leaves a thread that comes to it is what it would have left the thread at the word.
+  pub same : returned_silently gave asker ≡ returned_silently gave s
 
 -- ### A start
 --
@@ -733,6 +755,7 @@ CallsReach more abi host word_at Asks AsksMapping origin =
       × (word_at s.pc ≡ to_write → ReachesTransfer more abi host Asks now t s (writes_of s))
       × (word_at s.pc ≡ to_read → ReachesTransfer more abi host Asks now t s (reads_of s))
       × (word_at s.pc ≡ to_report → ReachesTransfer more abi host AsksMapping now t s (reports_of s))
+      × (is_silent (word_at s.pc) ≡ true → ReachesQuiet more abi host now t s (word_at s.pc - silent_base))
       × ((c : NamedCall) → word_at s.pc ≡ to_call c → ReachesTransfer more abi host AsksMapping now t s (called_of c s))
 
 -- `AsksMapping` is what's asked of the mapping call and of the report, and `Asks` of the others: the function that the mapping call is made in has answers of
@@ -974,15 +997,6 @@ pub record HasPageCalls (more : More) (abi : Abi (wider more)) (host : Host (pro
   -- The mapping call's three steps (`to_map`).
   pub mapping_calls : (a : ℕ) → word_at a ≡ to_map
       → (word_at (a + 2 ^ 64) ≡ to_map_zeros) × (word_at (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_start)
-  -- **At a function that shows nothing**, the thread of the process can take the step that the words take: nothing of the image is there, the
-  -- kernel serves nothing there, and where the processor lets the thread go on at all, its rights are plain and it may step to what
-  -- `returned_silently` says, with no byte changed. `Calls` alone says so.
-  pub silent : (s : Registers) → is_silent (word_at s.pc) ≡ true
-      → (host.image.bytes s.pc ≡ none) × (host.kernel.service_at s ≡ none)
-        × ((rights : Rights) (bytes : ℕ → ℕ) → more.MayRun host.image rights (record { registers = s; bytes = bytes })
-          → IsPlain rights
-            × more.Step host.image rights (record { registers = s; bytes = bytes })
-                (record { registers = returned_silently (word_at s.pc - silent_base) s; bytes = bytes }))
 
 -- ## What the turns have asked of the system
 --
@@ -1323,9 +1337,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
       go : (word : ℕ) → is_for_call word ≡ false → decode word ≡ some i → op_of word ≡ some (chip i)
       go word isnt is =
+          let unstopped = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
+              || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || eqb word to_write || eqb word to_read
+              || eqb word to_report || is_answered word || is_silent word) (eqb word to_stop) isnt in
           let silently = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
               || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || eqb word to_write || eqb word to_read
-              || eqb word to_report || is_answered word) (is_silent word) isnt in
+              || eqb word to_report || is_answered word) (is_silent word) unstopped.0 in
           let at_answered = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
               || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || eqb word to_write || eqb word to_read
               || eqb word to_report) (is_answered word) silently.0 in
@@ -1343,6 +1360,17 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   does_is : (s : Registers) (i : Instr) → Here s i → (arm64 word_at).does s ≡ in_kind (chip i) (access_of i s)
   does_is s i here = ap (λ op. does op s) (op_is s i here)
+
+  -- A thread takes no step at `to_stop`: the word has no operation.
+  not_stopped : (s : Registers) → (arm64 word_at).knows s ≡ true → eqb (word_at s.pc) to_stop ≡ false
+  unfolding Rattle.arm64_order.specs.Lemmas.OnArm64.arm64
+  not_stopped s known = by (eqb (word_at s.pc) to_stop) refl
+    where
+      by : (b : Bool) → eqb (word_at s.pc) to_stop ≡ b → eqb (word_at s.pc) to_stop ≡ false
+      by false is = is
+      by true is =
+          let same : word_at s.pc ≡ to_stop = grind_qf only is in
+          absurd (false≢true (sym (ap (λ (w : ℕ). is_known (op_of w)) same ∙ ap is_known stop_has_no_op) ∙ known))
 
   -- The word that comes next is one that the model has, or stands for a call or for the second step of one.
   has_instr : (s : Registers) → (arm64 word_at).knows s ≡ true
@@ -1368,12 +1396,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       go _ _ _ _ false _ false _ false _ false _ false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inl (grind_qf only is)))))))
       go _ _ _ _ false _ false _ false _ false _ false _ false _ true is _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inl (inr (inr (inr (inl (grind_qf only is))))))))))))
       go _ _ _ _ false _ false _ false _ false _ false _ false _ false _ true is _ _ _ = inr (inr (inr (inr (inr (inr (inr (inl (inr (inr (inr (inr (grind_qf only is))))))))))))
-      go no_write no_read no_report no_answered false isnt false isn't false no_create false no_tell false no_close false no_map false no_zeros false no_start (some i) is _ =
+      go no_write no_read no_report no_answered false isnt false isn't false no_create false no_tell false no_close false no_map false no_zeros false no_start (some i) is known =
           let (no_other, not_silent) = neither_returns (word_at s.pc) isn't in
-          inl (i, (rw (isnt, no_other, no_create, no_tell, no_close, no_map, no_zeros, no_start, no_write, no_read, no_report, no_answered, not_silent) refl, is))
-      go no_write no_read no_report no_answered false isnt false isn't false no_create false no_tell false no_close false no_map false no_zeros false no_start none is it =
+          inl (i, (rw (isnt, no_other, no_create, no_tell, no_close, no_map, no_zeros, no_start, no_write, no_read, no_report, no_answered, not_silent, not_stopped s known) refl, is))
+      go no_write no_read no_report no_answered false isnt false isn't false no_create false no_tell false no_close false no_map false no_zeros false no_start none is known =
           let (no_other, not_silent) = neither_returns (word_at s.pc) isn't in
-          absurd (never (rw (isnt, no_other, no_create, no_tell, no_close, no_map, no_zeros, no_start, no_write, no_read, no_report, no_answered, not_silent, is) at it))
+          absurd (never (rw (isnt, no_other, no_create, no_tell, no_close, no_map, no_zeros, no_start, no_write, no_read, no_report, no_answered, not_silent, is) at known))
         where
           never : false ≡ true → ⊥
           never wrong = grind only wrong
@@ -1419,21 +1447,21 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     is_next {s} {log} {i} is_at here =
         let (labels, steps) = from_origin in
         let it = (races labels now steps landed.goes_on).reach t s log is_at in
-        let (j, leaves, (next, follows, may)) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
+        let (j, leaves, (next, follows, may), goes) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
         let same : j ≡ i = elim (is_image s.pc next.word next.has_word) [
           | inl word_is ↦ grind only (next.means, here.1, word_is)
           | inr is_call ↦ absurd (is_no_call s.pc here.0 is_call)
         ] in
         let mine : IsNext host.image s i = subst (IsNext host.image s) same next in
         (mine, is_low (access_of i s) it.rights
-          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine (j, leaves, (next, follows, may))))
+          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine (j, leaves, (next, follows, may), goes)))
 
     -- That it can go on says of a CASAL that its barrier is the next word.
     word_is_fenced : {s : Registers} {log : Log} {i : Instr} → now.tasks t ≡ executing s log → Here s i → is_fenced_at word_at s.pc ≡ true
     word_is_fenced {s} {log} {i} is_at here =
         let (labels, steps) = from_origin in
         let it = (races labels now steps landed.goes_on).reach t s log is_at in
-        let (j, _, (next, follows, _)) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
+        let (j, _, (next, follows, _), _) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
         let word_is : word_at s.pc ≡ next.word = elim (is_image s.pc next.word next.has_word) [
           | inl is ↦ is
           | inr is_call ↦ absurd (is_no_call s.pc here.0 is_call)
@@ -1518,11 +1546,13 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   mod _ (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now) (t : ThreadId) where
     -- A function that shows nothing: the thread takes the step that the words take.
-    silently_goes : {s : Registers} → now.tasks t ≡ ready s → is_silent (word_at s.pc) ≡ true
-        → (next : The) × Moved now t (ready (returned_silently (word_at s.pc - silent_base) s)) next
-    silently_goes {s} is_at is =
-        let after = returned_silently (word_at s.pc - silent_base) s in
-        let (outside, no_service, steps) = calls.silent s is in
+    silently_goes : {s : Registers} {gave : ℕ} → now.tasks t ≡ ready s → QuietAt more abi host s gave
+        → (next : The) × Moved now t (ready (returned_silently gave s)) next
+    silently_goes {s} {gave} is_at at_it =
+        let after = returned_silently gave s in
+        let outside = at_it.outside in
+        let no_service = at_it.no_service in
+        let steps = at_it.steps in
         let (mid, begins_it) = begin host now landed t s is_at no_service in
         let (next, acted) =
           retire_and_land host mid begins_it.is_landed t begins_it.here (loads (λ _. none))
@@ -1546,9 +1576,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       where
         no_word : (rights : Rights) (bytes : ℕ → ℕ)
             → arm64_chip.MayRun host.image rights (record { registers = s; bytes = bytes }) → ⊥
-        no_word rights bytes (_, _, (next, _, _)) =
+        no_word rights bytes (_, _, (next, _, _), _) =
             absurd (none-ne-some _
-              (sym (calls.silent s is).0 ∙ ap host.image.bytes (the (s.pc ≡ s.pc + 0) omega) ∙ next.has_word.byte 0 omega))
+              (sym at_it.outside ∙ ap host.image.bytes (the (s.pc ≡ s.pc + 0) omega) ∙ next.has_word.byte 0 omega))
 
         permits : (rights : Rights) → IsPlain rights → Permits rights (loads (λ _. none))
         permits (plain _ _) _ = ((λ _ wrong. absurd (false≢true wrong)), (λ _ wrong. absurd (false≢true wrong)))
@@ -1714,7 +1744,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let (labels, steps) = goes_twice host from_origin begins_it.goes in
       let it = (races labels next steps begins_it.is_landed.goes_on).reach t s [] begins_it.here in
       elim it.is_alone.may_run [
-        | inl (_, _, (is_there, _, _)) ↦
+        | inl (_, _, (is_there, _, _), _) ↦
             none-ne-some _ (sym (calls.not_in_image s.pc second) ∙ ap host.image.bytes (the (s.pc ≡ s.pc + 0) omega) ∙ is_there.has_word.byte 0 omega)
         | inr outside ↦ calls.isn't_run it.rights _ outside second
       ]
@@ -2438,7 +2468,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           asks_in by_report is_call there (answers_fit.8 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
               (seen_by now.memory t, there.is_found) there.reached.keeps_callers there.passes)
       by_kind (by_call c) is_call =
-          let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).9 c is_call in
+          let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).10 c is_call in
           asks_in (by_call c) is_call there (answers_fit.9 c is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
               (seen_by now.memory t, there.is_found) there.reached.keeps_callers there.passes)
 
@@ -2674,9 +2704,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 (subst (λ task. Moved there.next t (ready task) last)
                   (sym (state_next (arm64 word_at) start parts t n h ∙ other_goes_on s (found_by t n h) asks)) (by_moved back)))
           | inr shows_nothing ↦
-              let (next, moved) = silently_goes now from_origin landed t is_at shows_nothing in
-              (next, subst (λ task. Moved now t (ready task) next)
-                (sym (state_next (arm64 word_at) start parts t n h ∙ silent_goes_on s (found_by t n h) shows_nothing)) moved)
+              let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).9 shows_nothing in
+              let (next, back) =
+                silently_goes there.next (goes_twice host from_origin there.moved.goes) there.moved.is_landed t there.moved.here
+                  there.there in
+              (next, moved_twice (by_moved there.moved)
+                (subst (λ task. Moved there.next t (ready task) next)
+                  (there.same ∙ sym (state_next (arm64 word_at) start parts t n h ∙ silent_goes_on s (found_by t n h) shows_nothing))
+                  back))
         ]
 
     knows_fits : (n : ℕ) → Knows n → fits_step parts t n ((arm64 word_at).does (at t n h)) ≡ true
@@ -2708,7 +2743,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       -- No byte is stored, but the pages go back all the same.
       | inr (inl is_call) ↦
           said_nothing (give_back now from_origin landed bytes tabled t (at t n h) (at t (suc n) h) is_call is_at answers_fit
-              (state_next (arm64 word_at) start parts t n h ∙ goes_by (at t n h) (found_by t n h) to_spoil is_call)).came
+            (state_next (arm64 word_at) start parts t n h ∙ goes_by (at t n h) (found_by t n h) to_spoil is_call)).came
             (says_nothing word_at t (at t n h) memory to_spoil is_call refl)
       | inr (inr (inl is_call)) ↦ said_nothing (takes_none by_mmap is_call)
           (says_nothing word_at t (at t n h) memory (first_word by_mmap) is_call refl)
@@ -2763,8 +2798,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           record {
             adds = asked.adds ++ [];
             came = came_ready tabled (walked_of (moved_twice asked.moved
-              (subst (λ task. Moved asked.next t (ready task) last)
-                (sym (state_next (arm64 word_at) start parts t n h ∙ goes_by s (found_by t n h) (move_word kind) is_call ∙ moves_on kind s (found_by t n h)))
+            (subst (λ task. Moved asked.next t (ready task) last)
+              (sym (state_next (arm64 word_at) start parts t n h ∙ goes_by s (found_by t n h) (move_word kind) is_call ∙ moves_on kind s (found_by t n h)))
                 (subst (λ registers. Moved asked.next t (ready registers) last) asked.same_back (by_moved back)))));
             agrees = λ low same. joined_nothing asked.adds ∙ asked.agrees memory low same ∙ says_move word_at t s memory kind is_call;
           }
