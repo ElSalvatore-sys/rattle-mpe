@@ -9,7 +9,7 @@ from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Moving use not_run_unmoved
-from Rattle.arm64_darwin.specs.Lemmas.Replying use HasMoveRows, may_read, may_write, others_bounded,
+from Rattle.arm64_darwin.specs.Lemmas.Replying use HasMoveRows, may_read, may_report, may_write, others_bounded,
 from Rattle.arm64_darwin.specs.Lemmas.Answers use closes_may_answer, mapping_may_answer, may_answer, others_may_answer
 from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, IsFollowed, a_map, a_read, a_read_of_nothing, a_wait, a_write, a_yield, an_unmap,
     never_closes, never_starts, wakes_a_thread, wakes_every_thread
@@ -61,6 +61,10 @@ from RattleLanguage.Bytes use Range, range
 from RattleFunction.Processor use Rights, atomic, plain
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Permits, loads
+from Rattle.arm64_darwin.specs.Reporting use report_service, report_symbol, reported
+from Rattle.arm64_darwin.specs.ByName use Answered, long_answer
+from Rattle.arm64_darwin.specs.Lemmas.Replying use told_is_reported
+from RattleThreads.Kernel use Transfer
 from RattleLanguage.Options use is_some, only_if
 from RattleThreads.Kernel use Kernel, Service, closes, finds_transfer, maps, starts_thread, waits, wakes
 from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
@@ -186,20 +190,38 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
   waiting_is_asked _ _ it = inr (inr (inr it))
 
   -- A thread is in the mapping call, where it asks the kernel. `map_pages` makes that call for a large block.
-  abbrev pub AtMap : Service → Registers → Type 0
-  AtMap service s =
+  abbrev pub AtMapping : Service → Registers → Type 0
+  AtMapping service s =
       (s.pc ≡ quiet.asks_map)
         × (MachVmMap.asks (argument s 0) (argument s own_task) (argument s 2) (argument s 3) (argument s 4) (argument s 5) ≡ true)
         × (may_call mapping_symbol s.sp ≡ true) × (service ≡ maps (argument s 2))
 
+  -- A thread is at the function that the report of a panic calls, with descriptor 2.
+  abbrev pub AtReport : Service → Registers → Type 0
+  AtReport service s = (s.pc ≡ address_of report_symbol) × (report_service (argument s) ≡ some service)
+
+  -- **The calls that `CallsReach` asks apart from `AtStart`'s**: the mapping call and the report.
+  abbrev pub AtMap : Service → Registers → Type 0
+  AtMap service s = AtMapping service s ⊎ AtReport service s
+
+  -- An answer to the report: the function's own has the form of `write`'s, and the result is as the trace tells it
+  -- (`IsReporting`).
+  abbrev pub HasReportForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  HasReportForm before result after =
+      (service : Service) × AtReport service before
+        × ((own : ℤ) × Returns service before own after × Answered long_answer own (after.x 0) × (result ≡ reported own))
+
   -- Any answer to a call that has the form.
-  abbrev pub HasStartForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
-  HasStartForm before result after =
+  abbrev pub HasCallForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  HasCallForm before result after =
       HasForm address_of image before result after
         ⊎ (((before.pc ≡ address_of create_symbol) × Created quiet before result after)
           ⊎ (((service : Service) × AtClose service before × Returns service before result after)
             ⊎ (((before.pc ≡ quiet.asks_map) × Mapped quiet before result after)
               ⊎ ((service : Service) × AtUlock service before × Returns service before result after))))
+
+  abbrev pub HasStartForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  HasStartForm before result after = HasCallForm before result after ⊎ HasReportForm before result after
 
   -- Any new thread that begins as it was asked to.
   abbrev pub BeginsThere : (parent child : Registers) → Type 0
@@ -241,7 +263,18 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
   mod _ (among : (a b : Call) → address_of (symbol_of a) ≡ address_of (symbol_of b) → a ≡ b)
       (threads_among : (a b : ThreadCall) → address_of (thread_symbol a) ≡ address_of (thread_symbol b) → a ≡ b)
       (no_call : (one : ThreadCall) (call : Call) → ¬ (address_of (thread_symbol one) ≡ address_of (symbol_of call)))
+      -- The report's function is apart from them all.
+      (report_apart : ((call : Call) → ¬ (address_of report_symbol ≡ address_of (symbol_of call)))
+        × ((one : ThreadCall) → ¬ (address_of (thread_symbol one) ≡ address_of report_symbol)))
       where
+    comes_back_not_report : {symbol : Name} → ComesBack symbol → ¬ (address_of symbol ≡ address_of report_symbol)
+    comes_back_not_report from_wait same = report_apart.1 sleeps_there same
+    comes_back_not_report from_wake same = report_apart.1 wakes_there same
+    comes_back_not_report from_close same = report_apart.1 closes_pages same
+    comes_back_not_report from_yield same = report_apart.0 gives_way (sym same)
+    comes_back_not_report from_unmap same = report_apart.0 unmaps_pages (sym same)
+    comes_back_not_report from_map same = report_apart.0 maps_pages (sym same)
+
     create_apart : (call : Call) → ¬ (address_of create_symbol ≡ address_of (symbol_of call))
     create_apart call = no_call creates call
 
@@ -298,27 +331,29 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         serves = it.serves;
         resumes = λ before after call service result is_at asks answer. elim answer [
           | inl own ↦ it.resumes before after call service result is_at asks own
-          | inr (inl (its, (other, _, is_there, its_ask), _, returns_it)) ↦
+          | inr (inl (inl (its, (other, _, is_there, its_ask), _, returns_it))) ↦
               let same : call ≡ other = among call other (sym is_at ∙ is_there) in
               subst (λ service. Returns service before result after)
                 (some-injective _ _ (sym its_ask ∙ sym (ap (λ call. service_for image call (argument before)) same) ∙ asks)) returns_it
-          | inr (inr (inl (at, _))) ↦ absurd (create_apart call (sym at ∙ is_at))
-          | inr (inr (inr (inl (_, (at, _, _), _)))) ↦ absurd (no_call closes_pages call (sym at ∙ is_at))
-          | inr (inr (inr (inr (inl (at, _))))) ↦
+          | inr (inl (inr (inl (at, _)))) ↦ absurd (create_apart call (sym at ∙ is_at))
+          | inr (inl (inr (inr (inl (_, (at, _, _), _))))) ↦ absurd (no_call closes_pages call (sym at ∙ is_at))
+          | inr (inl (inr (inr (inr (inl (at, _)))))) ↦
               let asks_at : quiet.asks_map ≡ address_of mapping_place = ap (λ (quiet : Quiet). quiet.asks_map) it.is_quiet in
               absurd (no_call maps_aligned call (sym asks_at ∙ sym at ∙ is_at))
-          | inr (inr (inr (inr (inr (_, is_there, _))))) ↦ elim is_there [
+          | inr (inl (inr (inr (inr (inr (_, is_there, _)))))) ↦ elim is_there [
               | inl (at, _, _, _) ↦ absurd (no_call sleeps_there call (sym at ∙ is_at))
               | inr (at, _, _) ↦ absurd (no_call wakes_there call (sym at ∙ is_at))
             ]
+          | inr (inr (_, (at, _), _)) ↦ absurd (report_apart.0 call (sym at ∙ is_at))
         ];
         keeps_stack = λ before after result answer. elim answer [
           | inl own ↦ it.keeps_stack before after result own
-          | inr (inl (_, _, _, returns_it)) ↦ returns_it.keeps_stack
-          | inr (inr (inl (_, created))) ↦ created.keeps_stack
-          | inr (inr (inr (inl (_, _, returns_it)))) ↦ returns_it.keeps_stack
-          | inr (inr (inr (inr (inl (_, mapped))))) ↦ mapped.keeps_stack
-          | inr (inr (inr (inr (inr (_, _, returns_it))))) ↦ returns_it.keeps_stack
+          | inr (inl (inl (_, _, _, returns_it))) ↦ returns_it.keeps_stack
+          | inr (inl (inr (inl (_, created)))) ↦ created.keeps_stack
+          | inr (inl (inr (inr (inl (_, _, returns_it))))) ↦ returns_it.keeps_stack
+          | inr (inl (inr (inr (inr (inl (_, mapped)))))) ↦ mapped.keeps_stack
+          | inr (inl (inr (inr (inr (inr (_, _, returns_it)))))) ↦ returns_it.keeps_stack
+          | inr (inr (_, _, (_, returns_it, _, _))) ↦ returns_it.keeps_stack
         ];
         new_stack_has_room = λ parent child forks. elim forks [
           | inl own ↦ it.new_stack_has_room parent child own
@@ -338,25 +373,27 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         serves_create = it.serves_create;
         is_created = λ before after result at room serves answer. elim answer [
           | inl own ↦ it.is_created before after result at room serves own
-          | inr (inl (_, (call, _, is_there, _), _, _)) ↦ absurd (create_apart call (sym at ∙ is_there))
-          | inr (inr (inl (_, created))) ↦ created
-          | inr (inr (inr (inl (_, (is_there, _, _), _)))) ↦ absurd (cc only (threads_among creates closes_pages (sym at ∙ is_there)))
-          | inr (inr (inr (inr (inl (is_there, _))))) ↦ absurd (cc only (threads_among creates maps_aligned (sym at ∙ is_there ∙ asks_at)))
-          | inr (inr (inr (inr (inr (_, is_there, _))))) ↦ elim is_there [
+          | inr (inl (inl (_, (call, _, is_there, _), _, _))) ↦ absurd (create_apart call (sym at ∙ is_there))
+          | inr (inl (inr (inl (_, created)))) ↦ created
+          | inr (inl (inr (inr (inl (_, (is_there, _, _), _))))) ↦ absurd (cc only (threads_among creates closes_pages (sym at ∙ is_there)))
+          | inr (inl (inr (inr (inr (inl (is_there, _)))))) ↦ absurd (cc only (threads_among creates maps_aligned (sym at ∙ is_there ∙ asks_at)))
+          | inr (inl (inr (inr (inr (inr (_, is_there, _)))))) ↦ elim is_there [
               | inl (there, _, _, _) ↦ absurd (cc only (threads_among creates sleeps_there (sym at ∙ there)))
               | inr (there, _, _) ↦ absurd (cc only (threads_among creates wakes_there (sym at ∙ there)))
             ]
+          | inr (inr (_, (is_there, _), _)) ↦ absurd (report_apart.1 creates (sym at ∙ is_there))
         ];
         serves_mapping = it.serves_mapping;
         is_mapped = λ before after result at room serves answer. elim answer [
           | inl own ↦ it.is_mapped before after result at room serves own
-          | inr (inl (_, (call, _, is_there, _), _, _)) ↦
+          | inr (inl (inl (_, (call, _, is_there, _), _, _))) ↦
               absurd (no_call maps_aligned call (sym asks_at ∙ sym at ∙ is_there))
-          | inr (inr (inl (is_there, _))) ↦ absurd (cc only (threads_among creates maps_aligned (sym is_there ∙ at ∙ asks_at)))
-          | inr (inr (inr (inl (_, (is_there, _, _), _)))) ↦
+          | inr (inl (inr (inl (is_there, _)))) ↦ absurd (cc only (threads_among creates maps_aligned (sym is_there ∙ at ∙ asks_at)))
+          | inr (inl (inr (inr (inl (_, (is_there, _, _), _))))) ↦
               absurd (cc only (threads_among closes_pages maps_aligned (sym is_there ∙ at ∙ asks_at)))
-          | inr (inr (inr (inr (inl (_, mapped))))) ↦ mapped
-          | inr (inr (inr (inr (inr (_, is_there, _))))) ↦ elim is_there [
+          | inr (inl (inr (inr (inr (inl (_, mapped)))))) ↦ mapped
+          | inr (inr (_, (is_there, _), _)) ↦ absurd (report_apart.1 maps_aligned (sym asks_at ∙ sym at ∙ is_there))
+          | inr (inl (inr (inr (inr (inr (_, is_there, _)))))) ↦ elim is_there [
               | inl (there, _, _, _) ↦ absurd (cc only (threads_among maps_aligned sleeps_there (sym asks_at ∙ sym at ∙ there)))
               | inr (there, _, _) ↦ absurd (cc only (threads_among maps_aligned wakes_there (sym asks_at ∙ sym at ∙ there)))
             ]
@@ -368,18 +405,19 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         serves_unmap = it.serves_unmap;
         returns = λ before after service result {symbol} comes not_transfer at room serves answer. elim answer [
           | inl own ↦ it.returns before after service result comes not_transfer at room serves own
-          | inr (inl (its, (other, followed, is_there, its_ask), _, returns_it)) ↦
+          | inr (inr (_, (is_there, _), _)) ↦ absurd (comes_back_not_report comes (sym at ∙ is_there))
+          | inr (inl (inl (its, (other, followed, is_there, its_ask), _, returns_it))) ↦
               let same : symbol ≡ symbol_of other = comes_back_as comes other (sym at ∙ is_there) in
               let its_room : may_call (symbol_of other) before.sp ≡ true = subst (λ name. may_call name before.sp ≡ true) same room in
               let served : kernel.service_at before ≡ some its = darwin.serves before other its is_there its_room
                 (same_asks other_image image other followed (argument before) ∙ its_ask) in
               subst⁻¹ (λ service. Returns service before result after) (some-injective _ _ (sym serves ∙ served)) returns_it
-          | inr (inr (inl (is_there, _))) ↦ absurd (comes_back_elsewhere comes (sym at ∙ is_there))
-          | inr (inr (inr (inr (inl (is_there, _))))) ↦ absurd (comes_back_not_mapping comes (sym at ∙ is_there ∙ asks_at))
-          | inr (inr (inr (inr (inr (its, is_there, returns_it))))) ↦
+          | inr (inl (inr (inl (is_there, _)))) ↦ absurd (comes_back_elsewhere comes (sym at ∙ is_there))
+          | inr (inl (inr (inr (inr (inl (is_there, _)))))) ↦ absurd (comes_back_not_mapping comes (sym at ∙ is_there ∙ asks_at))
+          | inr (inl (inr (inr (inr (inr (its, is_there, returns_it)))))) ↦
               let served : kernel.service_at before ≡ some its = ulock_served it before its is_there in
               subst⁻¹ (λ service. Returns service before result after) (some-injective _ _ (sym serves ∙ served)) returns_it
-          | inr (inr (inr (inl (its, (is_there, its_ask, is_closing), returns_it)))) ↦
+          | inr (inl (inr (inr (inl (its, (is_there, its_ask, is_closing), returns_it))))) ↦
               let same : symbol ≡ close_symbol = closes_back comes (sym at ∙ is_there) in
               let its_room : may_call close_symbol before.sp ≡ true = subst (λ name. may_call name before.sp ≡ true) same room in
               let served : kernel.service_at before ≡ some (closes (range (argument before 0) (argument before 1))) =
@@ -389,11 +427,12 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         ];
         keeps_stack = λ before after result answer. elim answer [
           | inl own ↦ darwin.keeps_stack before after result own
-          | inr (inl (_, _, _, returns_it)) ↦ returns_it.keeps_stack
-          | inr (inr (inl (_, created))) ↦ created.keeps_stack
-          | inr (inr (inr (inl (_, _, returns_it)))) ↦ returns_it.keeps_stack
-          | inr (inr (inr (inr (inl (_, mapped))))) ↦ mapped.keeps_stack
-          | inr (inr (inr (inr (inr (_, _, returns_it))))) ↦ returns_it.keeps_stack
+          | inr (inl (inl (_, _, _, returns_it))) ↦ returns_it.keeps_stack
+          | inr (inl (inr (inl (_, created)))) ↦ created.keeps_stack
+          | inr (inl (inr (inr (inl (_, _, returns_it))))) ↦ returns_it.keeps_stack
+          | inr (inl (inr (inr (inr (inl (_, mapped)))))) ↦ mapped.keeps_stack
+          | inr (inl (inr (inr (inr (inr (_, _, returns_it)))))) ↦ returns_it.keeps_stack
+          | inr (inr (_, _, (_, returns_it, _, _))) ↦ returns_it.keeps_stack
         ];
         new_stack_has_room = λ parent child forks. elim forks [
           | inl own ↦ it.new_stack_has_room parent child own
@@ -409,6 +448,11 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
           asks_at = ap (λ (quiet : Quiet). quiet.asks_map) darwin.is_quiet
 
 -- ## What the looser kernel does at the mapping call
+
+-- The report's service is no mapping.
+reports_no_map : (asked : Bool) {find : (ℕ → ℕ) → Option Transfer} {size : ℕ} → only_if asked (finds_transfer find) ≡ some (maps size) → ⊥
+reports_no_map false is = none-ne-some _ is
+reports_no_map true is = cc only is
 
 mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
     (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call) where
@@ -444,14 +488,17 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       → MayTellStart (silent_steps quiet) abi
           (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) s asker word
   starting_tells s asker is_there same passes word may_be placed =
-      let (at, asked, _, _) = is_there in
+      let (at, asked, _, _) : AtMapping address_of may_call own.image quiet (maps (size_asked (sized s))) asker = elim is_there [
+        | inl mapping ↦ mapping
+        | inr (_, reports) ↦ absurd (reports_no_map (eqb (argument asker 0 % 2 ^ 32) 2) reports)
+      ] in
       let is_word : word < 2 ^ 64 = elim may_be [
         | inl none_ ↦ subst⁻¹ (◌< (2 ^ 64)) none_ omega
         | inr good ↦ omega only good.is_low
       ] in
       record {
         writer = mapped_writer quiet (next_in_call word s);
-        resumes = inr (inr (inr (inr (inl (at, mapping_is_answered quiet s asker same passes asked word may_be placed)))));
+        resumes = inr (inl (inr (inr (inr (inl (at, mapping_is_answered quiet s asker same passes asked word may_be placed))))));
         writes = writes_start_holds quiet abi
             (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
             (next_in_call word s) apart_here outside_map is_word (unserved_map (next_in_call word s));
@@ -530,15 +577,15 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       λ turns allowed in_order t n can low. (
         λ is_call asker asks is_there same.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) refl is_there in
-          inr (inl (_, its, tt, may_answer _ _ asker same)),
+          inr (inl (inl (_, its, tt, may_answer _ _ asker same))),
         λ is_call asker asks is_there same word may_be.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) refl is_there in
-          inr (inl (_, its, tt, mapping_may_answer _ _ asker same word may_be)),
+          inr (inl (inl (_, its, tt, mapping_may_answer _ _ asker same word may_be))),
         λ is_other asker service asks kind is_there same. elim is_there [
-          | inl its ↦ inr (inl (service, its, others_bounded service kind, others_may_answer service kind _ asker same))
+          | inl its ↦ inr (inl (inl (service, its, others_bounded service kind, others_may_answer service kind _ asker same)))
           | inr (inl (is, _)) ↦ absurd (never_only address_of may_call own.image quiet service kind is)
           | inr (inr (inl (_, _, is))) ↦ absurd (never_closing address_of may_call own.image quiet service kind _ is)
-          | inr (inr (inr its)) ↦ inr (inr (inr (inr (inr (service, its, others_may_answer service kind _ asker same)))))
+          | inr (inr (inr its)) ↦ inr (inl (inr (inr (inr (inr (service, its, others_may_answer service kind _ asker same))))))
         ],
         λ is_create asker asks is_there keeps passes. elim is_there [
           | inl other ↦ absurd (never_starts address_of own.image asker other)
@@ -554,14 +601,14 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                     let child = as_asked s (start (answer s 71)) in
                     let its = TwoSteps.begins quiet s asker keeps passes child refl refl ready.is_aligned in
                     inr (at, record { begins = its; has_room = ready.has_room; may_call_there = ready.may_call_there });
-                resumes = λ result is. inr (inr (inl (at, is_created quiet s asker keeps passes result is)));
+                resumes = λ result is. inr (inl (inr (inl (at, is_created quiet s asker keeps passes result is))));
                 writes = writes_id_holds quiet abi host s writes_apart outside (unserved s);
               }
         ],
         λ is_close asker asks is_there same. elim is_there [
           | inl other ↦ absurd (never_closes address_of own.image asker other)
           | inr (inl (is, _)) ↦ absurd (cc only is)
-          | inr (inr (inl its)) ↦ inr (inr (inr (inl (_, its, closes_may_answer _ _ asker same))))
+          | inr (inr (inl its)) ↦ inr (inl (inr (inr (inl (_, its, closes_may_answer _ _ asker same)))))
           | inr (inr (inr its)) ↦
               absurd (false≢true (ulock_sleeps address_of may_call own.image quiet _ asker its))
         ],
@@ -570,13 +617,20 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         λ is_write asker find asks is_there same passes.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) refl is_there in
           may_write (silent_steps quiet) abi host _ asker same find
-            (λ bounded returns. inr (inl (finds_transfer find, its, bounded, returns)))
+            (λ bounded returns. inr (inl (inl (finds_transfer find, its, bounded, returns))))
             (rows.0 _ is_write),
         λ is_read asker find asks is_there same passes.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) refl is_there in
           may_read (silent_steps quiet) abi host _ asker same find
-            (λ bounded returns. inr (inl (finds_transfer find, its, bounded, returns)))
-            (rows.1 _ is_read))
+            (λ bounded returns. inr (inl (inl (finds_transfer find, its, bounded, returns))))
+            (rows.1 _ is_read),
+        λ is_report asker find asks is_there same passes. elim is_there [
+          | inl (_, _, _, is) ↦ absurd (cc only is)
+          | inr reports ↦
+              may_report (silent_steps quiet) abi host _ asker same find
+                (λ returns answered. inr (inr (finds_transfer find, reports, (_, returns, answered, told_is_reported _))))
+                (rows.2 _ is_report)
+        ])
 
     mod _
         (as_origin : IsBegun (silent_steps quiet) abi host word_at is_image none_outside asks calls start parts is_wide origin source
@@ -685,6 +739,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         ram = λ a. acted.ram a ∙ begins_it.ram a;
         gone = λ a it. acted.gone a (begins_it.gone a it);
         out = λ a it. acted.out a (begins_it.out a it);
+        heard = acted.quiet ∙ begins_it.quiet;
       })
     where
       no_word : (rights : Rights) (bytes : ℕ → ℕ)
@@ -714,7 +769,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       asker = asker;
       moved = goes_there.1;
       asks_it = threads.serves_mapping asker refl has_room asks_it;
-      is_there = (refl, asks_it, has_room, refl);
+      is_there = inl (refl, asks_it, has_room, refl);
       keeps_callers = record {
         link = refl; stack = refl; kept = λ _ _ _. refl; doubles = λ _ _ _. refl; to_come = λ _. refl;
       };

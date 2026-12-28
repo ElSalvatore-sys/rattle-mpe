@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A process maps nothing at or above 2^47**, where user space ends on ARM64 macOS. The kernel grants no pages there, and the main stack that it
+-- may claim ends where the host says. So an address that is loaded or mapped is below it, wherever it was so at the start.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌*◌
+from RattleFunction.Processor use Processor
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleThreads.Kernel use whole_pages
+from RattleThreads.Machine use
+    Host, KernelStep, Process, ProcessStep, UserStep, by_kernel, by_user, flushes, flushes_early, stack_above,
+    begins, acts, retires, enters, resumes, leaves, grants_pages, removes_pages, moves_pages, starts_discard, starts_closing, grants_stack
+from RattleThreads.Runs use ProcessSteps, stays, then_steps
+from std.Bool use Bool, false, false≢true, true, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) (room_is_low : end_of host.stack_room ≤ 2 ^ 47) where
+  abbrev pub IsMappedLow : Process processor → Type 0
+  IsMappedLow now = (address : ℕ) → now.mapped address ≡ true → address < 2 ^ 47
+
+  or_either : (one other : Bool) {P : Type 0} → one || other ≡ true → (one ≡ true → P) → (other ≡ true → P) → P
+  or_either true _ _ first _ = first refl
+  or_either false other is _ second = second is
+
+  and_second : (one other : Bool) → one && other ≡ true → other ≡ true
+  and_second true _ is = is
+  and_second false _ wrong = absurd (false≢true wrong)
+
+  user_low : {now : Process processor} {id : _} {task : _} {label : _} {after : Process processor} → UserStep host now id task label after
+      → IsMappedLow now → IsMappedLow after
+  user_low (begins _) low = low
+  user_low (acts _ _ _) low = low
+  user_low (retires _ _ _ _) low = low
+  user_low (enters _) low = low
+  user_low (resumes _) low = low
+  user_low leaves low = low
+
+  kernel_low : {now : Process processor} {id : _} {registers : _} {service : _} {phase next : _} {after : Process processor}
+      → KernelStep host now id registers service phase next after → IsMappedLow now → IsMappedLow after
+  kernel_low {now = now} (grants_pages {size = size} start _ _ below _) low = λ a mapped.
+      or_either (in_range (whole_pages (range start size)) a) (now.mapped a) mapped
+        (λ here.
+          let under : a < end_of (whole_pages (range start size)) = grind_qf only (here) in
+          omega only (under, below))
+        (low a)
+  kernel_low {now = now} (removes_pages {part = part} _ _) low = λ a mapped.
+      low a (and_second _ (now.mapped a) mapped)
+  kernel_low {now = now} (moves_pages {part = part} {size = size} start _ _ below _) low = λ a mapped.
+      or_either (in_range (whole_pages (range start size)) a) _ mapped
+        (λ here.
+          let under : a < end_of (whole_pages (range start size)) = grind_qf only (here) in
+          omega only (under, below))
+        (λ old. low a (and_second _ (now.mapped a) old))
+  kernel_low {now = now} (starts_discard _) low = λ a mapped. low a (and_second _ (now.mapped a) mapped)
+  kernel_low {now = now} (starts_closing _) low = λ a mapped. low a (and_second _ (now.mapped a) mapped)
+  kernel_low (grants_stack {probe = probe} _ _) _ = λ a mapped.
+      let start = (probe / 4096 + 1) * 4096 in
+      let both : (start ≤ a) × (a < start + (end_of host.stack_room - start)) = grind_qf only (mapped) in
+      omega only (both.0, both.1, room_is_low)
+  kernel_low _ low = low
+
+  step_low : {now : Process processor} {id : _} {label : _} {after : Process processor} → ProcessStep host now id label after
+      → IsMappedLow now → IsMappedLow after
+  step_low (by_user _ step) low = user_low step low
+  step_low (by_kernel _ step) low = kernel_low step low
+  step_low (flushes _ _ _) low = low
+  step_low (flushes_early _ _ _ _ _ _) low = low
+
+  pub mapped_stays_low : {now after : Process processor} {labels : _} → ProcessSteps host now labels after → IsMappedLow now → IsMappedLow after
+  mapped_stays_low stays low = low
+  mapped_stays_low (then_steps _ _ step rest) low = mapped_stays_low rest (step_low step low)
+
+  -- **What is loaded or mapped is below 2^47**, at each state that the process comes to.
+  pub held_low : {first now : Process processor} {labels : _} → ProcessSteps host first labels now
+      → ((address : ℕ) → host.is_loaded address ≡ true → address < 2 ^ 47) → IsMappedLow first
+      → (address : ℕ) → host.is_loaded address || now.mapped address ≡ true → address < 2 ^ 47
+  held_low {now = now} steps loaded mapped a held =
+      or_either (host.is_loaded a) (now.mapped a) held (loaded a) (mapped_stays_low steps mapped a)

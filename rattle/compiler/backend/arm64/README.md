@@ -170,10 +170,13 @@ modules of the other crates in `THEOREMS` are checked. Of the crates that only p
 | `folded`: `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | `Crates`, about the program's crates. That the pass folds only what it may is proved | **Yes, for the whole program** |
 | `inlined`: `Hosts`, `Theorem`. `recurred`: `Theorem`. `one_thread`: `Chain`. `pruned`: `Crates`, `Hollowed`, `Theorem`, `Vacated`, `Hollowing`, `Vacating`. `rewrite_theory`: `Declaring`, `Joining`. All join a pass to a process of x86's Linux | For a Mac's `-O3` build, `rewrite_theory`'s `Joined` and `Passed` and `optimizing_mir`, which `mac_objects`' theorem uses | No. Quick's own build of a program doesn't run these passes |
 
-So each function that Quick compiles has a proof down to its words. Three crates then make a program of them: `specializing`, which also
-picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are
-about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
-the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
+So each function that Quick compiles has a proof down to its words. `specializing` and, below it, `specialized` make a
+program of them, and `build/mac/quick` gives a Mac's dev build its objects; `quick/prove.py` checks all three. Left out of
+`specialized` are `Lemmas/Items/Running`, `Lemmas/Items/Theorem`, `Lemmas/Linking`, `Lemmas/Theorem` and `Driver`, and of
+`specializing` `Lemmas/Executable` and `Internal/Executable`, with the modules of its code and proofs that `NOT_CHECKED` in
+`prove.py` names: each joins the specialized program to an x86-64 executable. What is said of a dev build is in
+`build/mac/quick/specs/Program.antt`, and ends at the objects. No theorem about a program's run takes such a build, and
+`backend` isn't checked for ARM64.
 
 The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
 compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them

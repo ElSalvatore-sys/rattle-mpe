@@ -22,7 +22,7 @@ MEANT = {"darwin": {"MAP": "MAP_PRIVATE | MAP_ANON | MAP_NORESERVE", "LARGE": No
          "linux": {"MAP": "MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE", "LARGE": "MADV_HUGEPAGE", "GIVE_BACK": "MADV_DONTNEED"}}
 NUMBERS = "antt's numbers for memory are those of this system's sys/mman.h"
 MEMORY = "antt's own tests of its memory pass on this Mac"
-# `GuardedAlone` of darwin/lemmas/System.antt. The script reads the names from the specs.
+# `GuardedAlone` of darwin/specs/Spoken.antt. The script reads the names from the specs.
 GUARDED = "compiler/backend/arm64/darwin/tests/guarded_alone.py"
 ALONE = "none of the guarded functions shares its address with another that the proofs ask about, on this Mac"
 # One at a time: each heap reserves many GB of addresses, and side by side they went past our `ulimit -v` of 900 GB.
