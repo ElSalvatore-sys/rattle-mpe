@@ -16,6 +16,8 @@ ghost { use std.Bool as boolean };
 ghost { use Rattle.macho_image.specs.Guarded as spec };
 
 const DMB: u32 = 0xD503_3BBF;
+/// `DMB ISHLD`.
+const DMB_LOADS: u32 = 0xD503_39BF;
 /// `ADR X2, .+84`: the spawn routine's address of `begin`.
 const ADR_BEGIN: u32 = 0x1000_02A2;
 /// From the `DMB ISH` before the call of `pthread_create` to `begin`: the `ADR` is 4 bytes before the one and 84 before
@@ -179,7 +181,7 @@ fn is_protected(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     in_run(stubs, at) || in_stubs(stubs, at) || is_barred(text, stubs, at) || is_before_create(text, stubs, at)
 }
 
-/// A direct branch enters a protected place only as a barred `BL` to the start of one of the four stubs, as a `BL` to
+/// A direct branch stays in the text. It enters a protected place only as a barred `BL` to the start of one of the four stubs, as a `BL` to
 /// the start of another stub of the run, and as a stub's own `B` over its literal.
 fn branch_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     ensures { result ≡ spec.branch_ok text.now stubs.now at }
@@ -187,6 +189,9 @@ fn branch_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
     let Some(to) = target(word(text, at), at) else {
         return true;
     };
+    if to >= text.len() as u64 {
+        return false;
+    }
     if !is_protected(text, stubs, to) {
         return true;
     }
@@ -219,6 +224,27 @@ fn create_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
 {
     !is_before_create(text, stubs, at)
         || (at >= 4 && word(text, at - 4) == ADR_BEGIN && !is_protected(text, stubs, at.wrapping_add(TO_BEGIN)))
+}
+
+/// A `CASAL` at `at` has `DMB ISHLD` after it.
+fn is_fenced(text: &[u8], at: u64) -> bool
+    ensures { result ≡ spec.is_fenced text.now at }
+{
+    word(text, at) & 0x3FE0_FC00 != 0x08E0_FC00 || word(text, at.wrapping_add(4)) == DMB_LOADS
+}
+
+/// What runs behind a call that maps or unmaps memory and its `DMB ISH`, and what a new thread runs first at `begin`,
+/// is no `CASAL` without its barrier.
+fn answered_ok(text: &[u8], stubs: &[u64; 6], at: u64) -> bool
+    ensures { result ≡ spec.answered_ok text.now stubs.now at }
+{
+    if is_barred(text, stubs, at) {
+        let to = at.wrapping_add(distance(word(text, at), WIDE));
+        if (stubs[0] == to || stubs[1] == to || stubs[2] == to) && !is_fenced(text, at.wrapping_add(8)) {
+            return false;
+        }
+    }
+    !is_before_create(text, stubs, at) || is_fenced(text, at.wrapping_add(TO_BEGIN))
 }
 
 /// Nothing returns into a protected place, and no entry of a table of branches is one.
@@ -349,7 +375,8 @@ pub fn check(text: &[u8], stubs: &[u64; 6]) -> Result<(), Refused>
             && after_ok(text, stubs, at)
             && next_ok(text, stubs, at)
             && far_ok(text, stubs, at)
-            && create_ok(text, stubs, at))
+            && create_ok(text, stubs, at)
+            && answered_ok(text, stubs, at))
         {
             return Err(Refused::At(at));
         }

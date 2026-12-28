@@ -1007,6 +1007,12 @@ END_REFUSED = [
         (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN &&", "word(text, at - 4) == word(text, at - 4) &&")]),
     ("an image accepted with a begin that is a protected place", "create_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, " && !is_protected(text, stubs, at.wrapping_add(TO_BEGIN)))", ")")]),
+    ("an image accepted with a CASAL without its barrier behind a call that maps memory", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, " && !is_fenced(text, at.wrapping_add(8))", " && !is_fenced(text, at.wrapping_add(8)) && false")]),
+    ("an image accepted with a CASAL without its barrier at begin", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| is_fenced(text, at.wrapping_add(TO_BEGIN))", "|| is_fenced(text, at.wrapping_add(TO_BEGIN)) || true")]),
+    ("an image accepted with a direct branch out of the text", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if to >= text.len() as u64 {\n        return false;", "if to >= text.len() as u64 && false {\n        return false;")]),
     ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "if create.is_some() {", "if create.is_some() && false {")]),
     ("an image accepted with a branch other than BL to the start of a stub", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
