@@ -5,6 +5,7 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Follows use Lands
 from Rattle.assembler.specs.Lemmas.Running use IsValidWorld, World, symbol_is_low
 from Rattle.assembler.specs.Loaded use IsUserAddress
 from Rattle.assembler.specs.Machine use load
@@ -24,7 +25,9 @@ from Rattle.x64_refinement.specs.Lemmas.Values use word_bytes-load
 from Rattle.x64_refinement.specs.Linking use Linking, signature_in, symbol_of
 from RattleDenotation.Intrinsics use as_c_callee, as_callee
 from RattleFunction.Agreement use has_byte
-from RattleFunction.Processor use Routine, Setting, function, in_cache
+from RattleFunction.Processor use
+    Routine, Setting, function, in_cache, map_pages, overflow, panic, remap_pages, spawn, system_call,
+    unmap_pages, wait, wake
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use any, bind
@@ -41,7 +44,7 @@ from native.List use length
 from std.Bool use cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
+from std.Option use some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## What MIR calls through
@@ -228,12 +231,49 @@ mod _ (this : Activation) (now : MirState) (bytes : Bytes) (row : Names.Callee)
   abbrev pub Enters : Routine → Type 0
   Enters = EntersBy row.action
 
+  -- A routine's symbol is one that the linker or the compiler sends a jump through a register to.
+  pub symbol_lands : (routine : Routine) (symbol : Symbol)
+      → symbol_of this.scene.host.linking routine ≡ some symbol
+      → Lands (setting this).image (this.scene.linked.address symbol)
+  symbol_lands (function callee result way) symbol has_symbol =
+      this.scene.host.is_linked.lands.entries callee result way _ (
+        this.scene.host.is_linked.entry (function callee result way)
+          ∙ ap (λ found. bind found λ it. some (this.scene.linked.address it)) has_symbol)
+  symbol_lands overflow _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands panic _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands map_pages _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands unmap_pages _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands remap_pages _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands spawn _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands wait _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands wake _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+  symbol_lands (system_call _) _ has_symbol =
+      subst (λ (own : Symbol). Lands (setting this).image (this.scene.linked.address own))
+        (some-injective _ _ has_symbol) (this.scene.host.is_linked.lands.runtime _)
+
   pub enters_symbol : (routine : Routine) (symbol : Symbol)
       → symbol_of this.scene.host.linking routine ≡ some symbol
       → row.action ≡ to_symbol symbol
       → Enters routine
   enters_symbol routine _ has_symbol is_action =
-      subst⁻¹ (λ action. EntersBy action routine) is_action (refl, tt,
+      subst⁻¹ (λ action. EntersBy action routine) is_action (refl,
+          symbol_lands routine _ has_symbol,
           this.scene.host.is_linked.entry routine
             ∙ ap (λ found. bind found λ it. some (this.scene.linked.address it)) has_symbol)
 
@@ -251,7 +291,8 @@ mod _ (this : Activation) (now : MirState) (bytes : Bytes) (row : Names.Callee)
       let routine = function (record { id = id; generic_args = [] }) result 0 in
       let is_code = (this.scene.host.is_linked.c_pointers origin id).0 is_public in
       subst⁻¹ (λ action. EntersBy action routine) is_action (refl,
-          rw (has_word, is_code) (refl, symbol_is_low this.scene.linked (Symbol.Function id)),
+          rw (has_word, is_code) (refl, symbol_is_low this.scene.linked (Symbol.Function id),
+            symbol_lands routine (Symbol.Function id) refl),
           rw (has_word, is_code) (this.scene.host.is_linked.entry routine))
 
   -- The code that it gets to reports an overflow.
@@ -273,12 +314,14 @@ mod _ (this : Activation) (now : MirState) (bytes : Bytes) (row : Names.Callee)
   enters_descriptor origin callee result sees agrees is_action has_word is_public =
       let known = this.scene.host.has_table_runtime.data_agree in
       let goes_to : (symbol : Symbol)
+          → Lands (setting this).image (this.scene.linked.address symbol)
           → LeadsTo this now bytes origin (this.scene.linked.address symbol)
           → IsReadyFor this.frame row words to_descriptor (may_read this.scene now) bytes
             × (destination this.frame row words to_descriptor bytes
                 ≡ this.scene.linked.address symbol) =
-        λ symbol leads. rw has_word ((refl, leads.has_no_spill, leads.is_low, leads.is_readable,
-            rw leads.has_code (symbol_is_low this.scene.linked symbol)),
+        λ symbol lands leads. rw has_word ((refl, leads.has_no_spill, leads.is_low, leads.is_readable,
+            rw leads.has_code (symbol_is_low this.scene.linked symbol),
+            rw leads.has_code lands),
           leads.has_code) in
       let enters : (choice : ℕ) (id : FunctionId)
           → code_for this.scene.host.linking.executable callee choice ≡ some id
@@ -287,7 +330,8 @@ mod _ (this : Activation) (now : MirState) (bytes : Bytes) (row : Names.Callee)
           → Enters (function callee result (suc choice)) =
         λ choice id is_chosen exists leads.
           let routine = function callee result (suc choice) in
-          let (is_ready, gets_there) = goes_to (Symbol.Thunk id) leads in
+          let (is_ready, gets_there) =
+            goes_to (Symbol.Thunk id) (this.scene.host.is_linked.lands.thunks id) leads in
           subst⁻¹ (λ action. EntersBy action routine) is_action (refl, is_ready,
               this.scene.host.is_linked.entry routine
                 ∙ rw (is_chosen, exists) refl
@@ -305,7 +349,8 @@ mod _ (this : Activation) (now : MirState) (bytes : Bytes) (row : Names.Callee)
             let is_filled = (sees.are_tables.tables origin uncallable it.0).2.1 in
             inr (
               rw is_action (
-                goes_to (Symbol.Runtime Runtime.Overflow) (
+                goes_to (Symbol.Runtime Runtime.Overflow)
+                  (this.scene.host.is_linked.lands.runtime Runtime.Overflow) (
                   code_of_table this now bytes sees agrees origin _ _ it.0
                     (is_filled ∙ ap some known.has_overflow))))
         | inr is_constant ↦

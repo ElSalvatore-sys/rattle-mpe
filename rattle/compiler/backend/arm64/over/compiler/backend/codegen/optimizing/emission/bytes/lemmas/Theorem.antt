@@ -14,16 +14,17 @@ from Rattle.arm64_performs.specs.Symbols use entry_word, near_address
 from Rattle.arm64_performs.specs.Words use Origin, origin, words
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words, no_words, then
 from Rattle.assembler.specs.Encoding use code_bytes, is_near_jump
-from Rattle.assembler.specs.Follows use Lands as Landing
+from Rattle.assembler.specs.Follows use HasInsn, Lands as Landing, OwnWordsLand
 from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Lands, Linked
+from Rattle.ids.types use Label
 from Rattle.image_theory.specs.Lemmas.Spots use found, found_below
 from Rattle.machine.types use Reg
 from Rattle.o3_bytes.specs.Behaves use
     Behaves, Executes, From, HasConstant, LineBehaves, Returns, Syncs, before, leaves
 from Rattle.o3_bytes.specs.Lemmas.Linking use
-    base, bytes, is_near as symbol_is_near, is_written, keeps_after, keeps_all, lies_filled, piece_is_inside,
-    same_length
+    base, bytes, is_near as symbol_is_near, is_written, keeps_after, keeps_all, keeps_start, lies_filled,
+    piece_is_inside, same_length
 from Rattle.o3_bytes.specs.Lemmas.Naming use address_of_acts, branch_to_acts, call_to_acts, jump_to_acts, lands_at
 from Rattle.o3_bytes.specs.Lemmas.Near use near_acts, near_fits, near_stays
 from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump, from_leaving, from_words, quiet
@@ -251,7 +252,6 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
         ends_at = omega only ends;
         is_low = omega only (text_is_low, inside);
         flags = none_lost;
-        unprotected = x86.bare;
       }
 
   carries : (at to : ℕ) → Carries (record { is_read = it.flags }) at to → Carries host (entry + at) (entry + to)
@@ -473,7 +473,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
           let own = jump_to (symbol target) in
           let (known, lies, ends) = is_written it i own is_there in
           let is_next : line_address it entry (suc i) ≡ line_address it entry i + 20 = omega only (ends, it.starts) in
-          (false, jump_to_acts host image _ starts_aligned (omega only (next_is_low, is_next)) x86.bare _ _
+          (false, λ may_go. jump_to_acts host image _ starts_aligned (omega only (next_is_low, is_next)) _ _ may_go
             (waiting_words own target is_there refl ends lies
               (and_word omega (and_word omega (and_word omega (and_word omega
                 (and_word (omega only) no_words))))))
@@ -481,7 +481,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       by_line (branch_to c (symbol target)) is_there =
           let own = branch_to c (symbol target) in
           let (reads, lies, ends) = is_written it i own is_there in
-          (false, branch_to_acts host image _ starts_aligned (omega only (next_is_low, ends, it.starts)) x86.bare c _ _ _
+          (false, λ may_go. branch_to_acts host image _ starts_aligned (omega only (next_is_low, ends, it.starts)) c _ _ _ may_go
             (waiting_words own target is_there refl ends lies
               (and_word (omega only (opposite-lt c)) (and_word omega (and_word omega (and_word omega (and_word omega
                 (and_word (omega only) no_words)))))))
@@ -529,6 +529,52 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
     | inr (is_empty, _) ↦ omega only (ap length is_empty, it.pool_fits, text_is_low)
   ]
 
+-- Four bytes are the word that they spell.
+has_bytes : (image : Image) (address : ℕ) (b : ℕ → ℕ)
+    → ((k : ℕ) → k < 4 → b k < 256)
+    → ((k : ℕ) → k < 4 → image.bytes (address + k) ≡ some (b k))
+    → HasInsn image address (b 0 + 256 * b 1 + 65536 * b 2 + 16777216 * b 3)
+has_bytes _ _ b small found zero few =
+    found 0 few ∙ ap some (omega only (small 0 omega) : b 0 ≡ (b 0 + 256 * b 1 + 65536 * b 2 + 16777216 * b 3) / 1 % 256)
+has_bytes _ _ b small found (suc zero) few =
+    found 1 few ∙ ap some (omega only (small 0 omega, small 1 omega)
+      : b 1 ≡ (b 0 + 256 * b 1 + 65536 * b 2 + 16777216 * b 3) / 256 % 256)
+has_bytes _ _ b small found (suc (suc zero)) few =
+    found 2 few ∙ ap some (omega only (small 0 omega, small 1 omega, small 2 omega)
+      : b 2 ≡ (b 0 + 256 * b 1 + 65536 * b 2 + 16777216 * b 3) / 65536 % 256)
+has_bytes _ _ b small found (suc (suc (suc zero))) few =
+    found 3 few ∙ ap some (omega only (small 0 omega, small 1 omega, small 2 omega, small 3 omega)
+      : b 3 ≡ (b 0 + 256 * b 1 + 65536 * b 2 + 16777216 * b 3) / 16777216 % 256)
+has_bytes _ _ _ _ _ (suc (suc (suc (suc _)))) few = absurd (omega only few)
+
+-- A table's row names a place that may be gone to: a word of this code that isn't a `BL`.
+targets_land : {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (linked : Linked) (x86 : X86 linked) (entry : ℕ) (is_loaded : IsLoaded linked entry code)
+    → OwnWordsLand x86.setting.image entry (length code.bytes)
+    → (i h : ℕ) (table to : Label)
+    → get_elem? lines i ≡ some (item (Item.Entry table to))
+    → get_elem? lines h ≡ some (item (Item.Here to))
+    → Landing x86.setting.image (label_address it entry to.id)
+targets_land {lines} {constants} {code} it linked x86 entry is_loaded words i h table to row here =
+    let (aligned, inside, small, not_call) = it.are_aimed i table to row in
+    let at = it.piece.label to.id in
+    let (is_label, _) = is_written it h (item (Item.Here to)) here in
+    let is_start : at ≡ it.piece.offset h = is_label in
+    let h_below = found_below lines h _ here in
+    let b : ℕ → ℕ = λ k. get_or code.bytes (at + k) 0 in
+    let word = b 0 + 256 * b 1 + 65536 * b 2 + 16777216 * b 3 in
+    let has_byte : (k : ℕ) → k < 4
+          → x86.setting.image.bytes (entry + at + k) ≡ some (b k) = λ k few.
+      let same = keeps_start it linked x86 entry is_loaded h (at + k) (omega only h_below)
+            (omega only (is_start, few)) in
+      let here_is : entry + (at + k) ≡ entry + at + k = omega only in
+      rw here_is (has_constant it linked x86 entry is_loaded (at + k) (b k) (omega only (inside, few)) same).0 in
+    let has_word = has_bytes x86.setting.image (entry + at) b small has_byte in
+    let lands = words (entry + at) word (omega only) (omega only inside) (omega only (is_loaded.is_aligned, aligned))
+          (omega only (small 0 omega, small 1 omega, small 2 omega, small 3 omega)) has_word
+          (λ is_call. not_call (omega only (is_call, small 0 omega, small 1 omega, small 2 omega, small 3 omega))) in
+    subst (Landing x86.setting.image) (omega only it.starts : entry + at ≡ label_address it entry to.id) lands
+
 places_are_low : (linked : Linked) (base : ℕ)
     → base < 2 ^ 47
     → (referent : Referent) → place_in linked base referent < 2 ^ 47
@@ -539,18 +585,20 @@ pub relocated_behaves :
     {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
     (linked : Linked) (x86 : X86 linked) (entry : ℕ)
     → IsLoaded linked entry code
+    → OwnWordsLand x86.setting.image entry (length code.bytes)
     → Behaves (host_with x86 (reads_of it entry)) x86.setting.image
         (line_address it entry)
         (label_address it entry)
         (place_in linked (pool_address it entry))
         lines constants
-relocated_behaves it linked x86 entry is_loaded =
+relocated_behaves it linked x86 entry is_loaded words =
     let is_low = text_is_low it linked x86 entry is_loaded in
     record {
       each = line_does it linked x86 entry is_loaded;
       are_low = λ i. (omega only (line_is_inside it linked x86 entry is_loaded i, is_low),
           omega only (it.is_assembled.labels i, piece_is_inside it, is_low));
       are_near = λ first second. omega only (it.is_assembled.labels first, piece_is_inside it, it.is_small, it.starts);
+      are_targets = targets_land it linked x86 entry is_loaded words;
       places_are_low = places_are_low linked (pool_address it entry) (omega only (is_low, it.pool_fits));
       has_pool = pool_is_there it linked x86 entry is_loaded;
       pool_is_low = pool_ends_low it linked x86 entry is_loaded;

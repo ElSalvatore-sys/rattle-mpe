@@ -5,7 +5,7 @@
 
 from Prim use cc
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
-from Rattle.assembler.specs.Follows use Bare, Chip, Follows, HasCode, OwnLands, bare_of, own_lands_bare
+from Rattle.assembler.specs.Follows use Chip, Follows, HasCode, OwnLands, OwnWordsLand, own_lands_bare, own_words_bare
 from Rattle.assembler.specs.Lemmas.Running use processor_of, symbol_is_low
 from Rattle.assembler.specs.Machine use load
 from Rattle.o3_interface.specs.Compiled use X86
@@ -101,14 +101,14 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
           HasLinkedTables linking (linked_of mapped) setting
           → HasTableRuntime (linked_of mapped) chip follows linking setting has_code lands
 
--- Where the image protects no place: what `lands` and `alone` below ask for.
--- What the proofs about an image ask of what it protects: every jump of our own code lands where it may, and each
--- function is the baseline's or nothing is protected.
+-- What the proofs about an image ask of what it protects: every jump of our own code lands where it may, also those
+-- among the words of each function, such as a jump table's.
 abbrev pub LandsAndAlone : Behavior.Source → Choices → Mapped → Space → Type 1
 LandsAndAlone source choices mapped space =
     OwnLands (image_in choices mapped space) (linked_of mapped)
     × ((id : FunctionId) (it : HoldsFunction source.program choices (items mapped) id)
-        → Meets it.body.code (FunctionCode it.plan id) ⊎ Bare (image_in choices mapped space))
+        → OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+          (length it.body.code.bytes))
 
 pub none_protected_lands : (choices : Choices) (mapped : Mapped) (space : Space)
     → ProtectsNothing mapped
@@ -118,9 +118,9 @@ none_protected_lands _ _ _ unguarded = own_lands_bare _ _ unguarded
 pub none_protected_alone : (source : Behavior.Source) (choices : Choices) (mapped : Mapped)
     (space : Space) (unguarded : ProtectsNothing mapped) (id : FunctionId)
     (it : HoldsFunction source.program choices (items mapped) id)
-    → Meets it.body.code (FunctionCode it.plan id) ⊎ Bare (image_in choices mapped space)
-none_protected_alone _ choices mapped space unguarded _ _ =
-    inr (bare_of (image_in choices mapped space) unguarded)
+    → OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+      (length it.body.code.bytes)
+none_protected_alone _ choices mapped space unguarded _ _ = own_words_bare _ _ _ unguarded
 
 pub nothing_protected : (source : Behavior.Source) (choices : Choices) (mapped : Mapped)
     (space : Space)
@@ -223,14 +223,11 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
             (has_tables region);
     }
 
-    -- An optimizer's theorem is of a processor where no place is protected.
-    abbrev x86_at : Follows (chip_in machine) → Region → Bare (image_in choices mapped space)
-        → X86 (linked_of mapped)
-    x86_at follows region bare =
+    abbrev x86_at : Follows (chip_in machine) → Region → X86 (linked_of mapped)
+    x86_at follows region =
         let it = host_at follows region in
         on_machine machine follows it.linking it.setting it.is_linked it.has_copy_routine
           it.has_fill_routine it.has_compare_routine it.has_remainder_routine it.has_table_runtime
-          bare
 
     abbrev beside_at : Follows (chip_in machine) → Region → Beside (linked_of mapped)
     beside_at follows region =
@@ -328,12 +325,20 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
           }
 
       implements :
-          Meets it.body.code (FunctionCode it.plan id) ⊎ Bare (image_in choices mapped space)
+          OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+            (length it.body.code.bytes)
           → ImplementsOwn
             (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
             (setting_at source choices mapped space region)
             id
-      implements = elim_alone
+      implements lands = elim it.runs [
+          | inl meets ↦ by_baseline meets
+          | inr (has_shapes, when_linked) ↦
+              direct_code_implements (host_at follows region) id it.plan is_planned has_shapes
+                has_thunk
+                (when_linked.runs (linked_of mapped) (x86_at follows region) refl refl refl
+                  it.has_needs (λ _. has_symbols) (is_loaded mapped it.body.is_defined) lands)
+        ]
         where
           by_baseline : Meets it.body.code (FunctionCode it.plan id)
               → ImplementsOwn
@@ -346,34 +351,19 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
             thunk = has_thunk;
           })
 
-          elim_alone : Meets it.body.code (FunctionCode it.plan id)
-                ⊎ Bare (image_in choices mapped space)
-              → ImplementsOwn
-                  (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
-                  (setting_at source choices mapped space region)
-                  id
-          elim_alone (inl meets) = by_baseline meets
-          elim_alone (inr bare) = elim it.runs [
-            | inl meets ↦ by_baseline meets
-            | inr (has_shapes, when_linked) ↦
-                direct_code_implements (host_at follows region) id it.plan is_planned has_shapes
-                  has_thunk
-                  (when_linked.runs (linked_of mapped) (x86_at follows region bare) refl refl refl
-                    it.has_needs (λ _. has_symbols) (is_loaded mapped it.body.is_defined))
-          ]
-
     pub all_implement :
         HoldsForeign (may_use_avx512 machine) source.program.foreign (items mapped)
         → SuitsImage (may_use_avx512 machine) (linked_of mapped) (image_in choices mapped space)
         → ((id : FunctionId) (it : HoldsFunction source.program choices (items mapped) id)
-            → Meets it.body.code (FunctionCode it.plan id) ⊎ Bare (image_in choices mapped space))
+            → OwnWordsLand (image_in choices mapped space) ((linked_of mapped).address (Symbols.Function id))
+              (length it.body.code.bytes))
         → Follows (chip_in machine)
         → (region : Region) (id : FunctionId)
         → Implements
             (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
             (setting_at source choices mapped space region)
             id
-    all_implement foreign in_image alone follows region =
+    all_implement foreign in_image words follows region =
         with_instances (host_at follows region) λ id. by_cases id (source.program.functions id) refl
       where
         by_cases : (id : FunctionId) (found : Option Function)
@@ -400,7 +390,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
         ]
         by_cases id (some _) exists =
             let it = holds.function id (ap is_some exists) in
-            implements follows region id it (alone id it)
+            implements follows region id it (words id it)
 
     pub has_descriptors :
         HasDescriptors
