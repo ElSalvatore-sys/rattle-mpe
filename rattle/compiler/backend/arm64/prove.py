@@ -1504,6 +1504,13 @@ WRONG_MACOS = [
         ("((n : ℕ) → n < count → r.ran t n)", "((n : ℕ) → n ≤ count → r.ran t n)")], "Sourced"),
     ("a thread is told one step more than is counted", "darwin/lemmas/Sourced.antt", [
         ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (suc count))")], "Sourced"),
+    ("the process ends with another status than it was given", "darwin/lemmas/Sourced.antt", [
+        ("× (seen.status ≡ exited code)", "× (seen.status ≡ exited (suc code))")], "Sourced"),
+    ("a thread's last call past its last access is left off the trace", "darwin/lemmas/Sourced.antt", [
+        ("origin.trace ++ run_says word_at the_graph the_run t i (count t))",
+         "origin.trace ++ run_says word_at the_graph the_run t i (count t - 1))")], "Sourced"),
+    ("a step with an access is counted one too many", "darwin/lemmas/Sourced.antt", [
+        ("× (m < (thread_heard t i named).0)", "× (suc m < (thread_heard t i named).0)")], "Sourced"),
     ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
         ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
     ("a write wrote all of its buffer", "darwin/lemmas/RunSaid.antt", [
