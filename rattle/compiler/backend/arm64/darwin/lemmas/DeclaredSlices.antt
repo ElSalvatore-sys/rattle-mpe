@@ -1,0 +1,404 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A `&[u8]` argument of a declared C function: what the value is, the two words that a caller puts it in, and MIR's
+-- loads of its bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Declared use
+    SliceIsLaid, byte_slice, byte_slice_ty, is_given, numbers_in, read_at, reading, run_at, slice_value
+from Rattle.arm64_darwin.specs.Chip use AllRead
+from Rattle.assembler.specs.Lemmas.Running use From, Goal, Runner, World, has_faulted, use_memory
+from Rattle.assembler.specs.Machine use Core
+from Rattle.x64_refinement.specs.Convention use
+    Holds, direct_passing, in_two_words, passing_by_size, type_of, word_bytes
+from RattleDenotation.Operations use Call, Op, on_memory
+from RattleFunction.Agreement use Encodes, IsPublic, has_byte
+from RattleFunction.Operations use
+    HasFaulted, IsShared, is_readable, resumed, touched_after
+from RattleFunction.Proofs.Blocks use any_at, load_is_possible
+from RattleFunction.Proofs.Moves use loaded_from, mapped_done, may_follow_shared, public_is_shared
+from RattleInstances.Thread use Computation
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Byte, Bytes, byte_number, in_range, range, to_list
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Options use any, traverse
+from RattleLanguage.Proofs.Bytes use same_type_iff
+from RattleLanguage.Proofs.Value use eq_of_eqb_IntTy
+from RattleLanguage.Syntax use IntTy, u64
+from RattleLanguage.Types use Declarations, same_type
+from RattleLanguage.Value use
+    Pointer, Provenance, Value, Values, aggregate, byte, fits, int, next_value, no_provenance, no_values, uninit
+from RattleMachine.History use Access
+from RattleMachine.Thread use Caller, Thread, at_node
+from RattleMachine.World use access_at
+from RattleMemory.Memory use Block, Memory, load_bytes
+from RattleTrees.Node use fault, op, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, node, root
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+option_cases : {A : Type 0} (found : Option A) → (found ≡ none) ⊎ ((a : A) × (found ≡ some a))
+option_cases none = inl refl
+option_cases (some a) = inr (a, refl)
+
+-- ## The value
+
+pub slice_shape : (value : Value) → is_given byte_slice value ≡ true
+    → (start : Pointer) × (count : ℤ)
+      × (value ≡ aggregate byte_slice_ty 0 (next_value (Value.ptr start) (next_value (int u64 count) no_values)))
+      × (fits u64 count ≡ true)
+slice_shape (aggregate ty variant (next_value (Value.ptr start) (next_value (int width count) no_values)))
+    passes =
+    let is_ty : same_type ty byte_slice_ty ≡ true = grind_qf only passes in
+    let is_first : variant ≡ 0 = grind_qf only passes in
+    let is_wide : width ≡ u64 = eq_of_eqb_IntTy width u64 (grind_qf only passes) in
+    let does_fit : fits width count ≡ true = grind_qf only passes in
+    (start, count,
+      (λ i. aggregate ((same_type_iff ty byte_slice_ty).0 is_ty i) (is_first i)
+        (next_value (Value.ptr start) (next_value (int (is_wide i) count) no_values))),
+      subst (λ (it : IntTy). fits it count ≡ true) is_wide does_fit)
+slice_shape Value.unit never = absurd (cc only never)
+slice_shape (Value.bool _) never = absurd (cc only never)
+slice_shape (int _ _) never = absurd (cc only never)
+slice_shape (Value.float _ _) never = absurd (cc only never)
+slice_shape (Value.maybe_nan _ _) never = absurd (cc only never)
+slice_shape (Value.ptr _) never = absurd (cc only never)
+slice_shape (Value.any_bytes _ _) never = absurd (cc only never)
+slice_shape (aggregate _ _ no_values) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value Value.unit _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.bool _) _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (int _ _) _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.float _ _) _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.maybe_nan _ _) _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.any_bytes _ _) _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.aggregate _ _ _) _)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) no_values)) never = absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value Value.unit _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.bool _) _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.float _ _) _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.maybe_nan _ _) _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.ptr _) _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.any_bytes _ _) _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.aggregate _ _ _) _))) never =
+    absurd (cc only never)
+slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (int _ _) (next_value _ _)))) never =
+    absurd (cc only never)
+
+-- ## Its two words
+
+pub slice_passed : (declarations : Declarations) → SliceIsLaid declarations
+    → direct_passing declarations byte_slice_ty ≡ in_two_words
+slice_passed declarations laid =
+    ap (λ (found : Option Layout). passing_by_size (elim found [ some l ↦ l.size | none ↦ 0 ]))
+      laid.is_layout
+    ∙ ap passing_by_size laid.size
+
+same_word : (a b : ℕ) → a < 18446744073709551616 → b < 18446744073709551616
+    → a % 256 ≡ b % 256
+    → a / 256 % 256 ≡ b / 256 % 256
+    → a / 65536 % 256 ≡ b / 65536 % 256
+    → a / 16777216 % 256 ≡ b / 16777216 % 256
+    → a / 4294967296 % 256 ≡ b / 4294967296 % 256
+    → a / 1099511627776 % 256 ≡ b / 1099511627776 % 256
+    → a / 281474976710656 % 256 ≡ b / 281474976710656 % 256
+    → a / 72057594037927936 % 256 ≡ b / 72057594037927936 % 256
+    → a ≡ b
+same_word a b a_small b_small h0 h1 h2 h3 h4 h5 h6 h7 =
+    let e7 : a / 72057594037927936 ≡ b / 72057594037927936 = omega only (h7, a_small, b_small) in
+    let e6 : a / 281474976710656 ≡ b / 281474976710656 = omega only (h6, e7) in
+    let e5 : a / 1099511627776 ≡ b / 1099511627776 = omega only (h5, e6) in
+    let e4 : a / 4294967296 ≡ b / 4294967296 = omega only (h4, e5) in
+    let e3 : a / 16777216 ≡ b / 16777216 = omega only (h3, e4) in
+    let e2 : a / 65536 ≡ b / 65536 = omega only (h2, e3) in
+    let e1 : a / 256 ≡ b / 256 = omega only (h1, e2) in
+    omega only (h0, e1)
+
+-- The bytes of a slice's two words are those of the address and of the length.
+pub slice_words : (declarations : Declarations) → SliceIsLaid declarations
+    → (Describes : Provenance → Type 0) (memory : Memory) (start : Pointer) (count low high : ℕ)
+    → count < 18446744073709551616
+    → low < 18446744073709551616
+    → high < 18446744073709551616
+    → Holds declarations (Encodes Describes memory) (slice_value start count)
+        (word_bytes (low + 18446744073709551616 * high))
+    → (low ≡ start.address % 18446744073709551616) × (high ≡ count)
+      × IsPublic Describes memory start.provenance
+slice_words declarations laid Describes memory start count low high count_small low_small high_small held =
+    let word = low + 18446744073709551616 * high in
+    let same_layout : held.layout ≡ laid.layout =
+      some-injective _ _ (sym held.has_layout ∙ laid.is_layout) in
+    let encodes : laid.layout.encode held.nans (slice_value start count) ≡ some held.bytes =
+      subst (λ (l : Layout). l.encode held.nans (slice_value start count) ≡ some held.bytes) same_layout
+        held.encodes in
+    let is_wide : held.layout.size ≡ 16 = ap (λ (l : Layout). l.size) same_layout ∙ laid.size in
+    let words = laid.words held.nans start count held.bytes count_small encodes in
+    let first = λ (i : ℕ) (few : i < 8).
+      subst (λ (b : Byte). Encodes Describes memory b (word_bytes word i)) (words i few).0
+        (held.each i (omega only (few, is_wide))) in
+    let second = λ (i : ℕ) (few : i < 8).
+      subst (λ (b : Byte). Encodes Describes memory b (word_bytes word (8 + i))) (words i few).1
+        (held.each (8 + i) (omega only (few, is_wide))) in
+    let a = start.address % 18446744073709551616 in
+    let a_small : a < 18446744073709551616 = omega in
+    let is_low : low ≡ a =
+      same_word low a low_small a_small
+        (omega only ((first 0 (omega only)).0, high_small))
+        (omega only ((first 1 (omega only)).0, high_small))
+        (omega only ((first 2 (omega only)).0, high_small))
+        (omega only ((first 3 (omega only)).0, high_small))
+        (omega only ((first 4 (omega only)).0, high_small))
+        (omega only ((first 5 (omega only)).0, high_small))
+        (omega only ((first 6 (omega only)).0, high_small))
+        (omega only ((first 7 (omega only)).0, high_small)) in
+    let is_high : high ≡ count =
+      same_word high count high_small count_small
+        (omega only ((second 0 (omega only)).0, low_small))
+        (omega only ((second 1 (omega only)).0, low_small))
+        (omega only ((second 2 (omega only)).0, low_small))
+        (omega only ((second 3 (omega only)).0, low_small))
+        (omega only ((second 4 (omega only)).0, low_small))
+        (omega only ((second 5 (omega only)).0, low_small))
+        (omega only ((second 6 (omega only)).0, low_small))
+        (omega only ((second 7 (omega only)).0, low_small)) in
+    (is_low, is_high, (first 0 (omega only)).1)
+
+-- ## The loads
+
+run_same : (first second : ℕ → ℕ) (place count : ℕ)
+    → ((a : ℕ) → in_range (range place count) a ≡ true → first a ≡ second a)
+    → run_at first place count ≡ run_at second place count
+run_same _ _ _ zero _ = refl
+run_same first second place (suc count) same =
+    let head = same place (grind_qf) in
+    let tail = run_same first second (suc place) count
+        λ a inside. same a (grind_qf only inside) in
+    λ i. head i ∷ tail i
+
+-- The place and the length of each range, the place as a register has it.
+abbrev pub places : List (Pointer × ℕ) → List (ℕ × ℕ)
+places [] = []
+places ((start, count) ∷ rest) = (start.address % 18446744073709551616, count) ∷ places rest
+
+abbrev pub AllShared : Memory → List (Pointer × ℕ) → Type 0
+AllShared _ [] = Unit
+AllShared memory ((start, _) ∷ rest) = IsShared memory start × AllShared memory rest
+
+-- Two memories that agree wherever `has` holds give the same bytes of ranges that lie there.
+pub read_same : (first second : ℕ → ℕ) (has : ℕ → Bool) (ranges : List (ℕ × ℕ))
+    → AllRead has ranges
+    → ((a : ℕ) → has a ≡ true → first a ≡ second a)
+    → read_at first ranges ≡ read_at second ranges
+read_same _ _ _ [] _ _ = refl
+read_same first second has ((place, count) ∷ rest) all same =
+    let here = run_same first second place count λ a inside. same a (all.1 a inside) in
+    let others = read_same first second has rest all.2 same in
+    λ i. here i ++ others i
+
+encodes_number : (Describes : Provenance → Type 0) (memory : Memory) (b : Byte) (actual n : ℕ)
+    → Encodes Describes memory b actual → byte_number b ≡ some n → actual ≡ n
+encodes_number _ _ uninit _ _ _ never = absurd (none-ne-some _ never)
+encodes_number _ _ (byte m _) _ n holds read = holds.0 ∙ some-injective m n read
+
+numbers_are : (count : ℕ) (got : Bytes) (memory : ℕ → ℕ) (place : ℕ)
+    → ((i : ℕ) → i < count → (n : ℕ) → byte_number (got i) ≡ some n → memory (place + i) ≡ n)
+    → (more : List ℕ) → traverse byte_number (to_list count got) ≡ some more
+    → more ≡ run_at memory place count
+numbers_are zero _ _ _ _ more read = sym (some-injective [] more read)
+numbers_are (suc count) got memory place each more read =
+    elim (option_cases (byte_number (got 0))) [
+      | inl lacks ↦
+          absurd (none-ne-some more
+            (sym (ap (λ (found : Option ℕ).
+                    bind found λ b. bind (traverse byte_number (to_list count λ i. got (suc i)))
+                      λ others. some (b ∷ others))
+                  lacks)
+              ∙ read))
+      | inr (n, found) ↦
+          elim (option_cases (traverse byte_number (to_list count λ i. got (suc i)))) [
+            | inl lacks ↦
+                absurd (none-ne-some more
+                  (sym (ap (λ (it : Option ℕ).
+                            bind it λ b. bind (traverse byte_number (to_list count λ i. got (suc i)))
+                              λ others. some (b ∷ others))
+                          found
+                        ∙ ap (λ (it : Option (List ℕ)). bind it λ others. some (n ∷ others)) lacks)
+                    ∙ read))
+            | inr (others, rest) ↦
+                let is : n ∷ others ≡ more =
+                  some-injective _ _
+                    (sym (ap (λ (it : Option ℕ).
+                              bind it λ b. bind (traverse byte_number (to_list count λ i. got (suc i)))
+                                λ more. some (b ∷ more))
+                            found
+                          ∙ ap (λ (it : Option (List ℕ)). bind it λ more. some (n ∷ more)) rest)
+                      ∙ read) in
+                let head : memory place ≡ n =
+                  ap memory (omega) ∙ each 0 (omega only) n found in
+                let tail : others ≡ run_at memory (suc place) count =
+                  numbers_are count (λ i. got (suc i)) memory (suc place)
+                    (λ i inside m is_read.
+                      ap memory (omega) ∙ each (suc i) (omega only inside) m is_read)
+                    others rest in
+                sym is ∙ λ i. sym head i ∷ tail i
+          ]
+    ]
+
+keeps_in : {A : Type 0} (test : A → Bool) (first : A) (rest : List A)
+    → any test rest ≡ true → any test (first ∷ rest) ≡ true
+keeps_in test first rest holds = grind_qf only holds
+
+keeps_after : (test : Access → Bool) (new : Option Access) (touched : List Access)
+    → any test touched ≡ true → any test (touched_after new touched) ≡ true
+keeps_after _ none _ holds = holds
+keeps_after test (some new) touched holds = keeps_in test new touched holds
+
+mod _ {linked : Linked} {runner : Runner linked} {goal : Goal runner} (w : World runner)
+    (callers : List Caller) (answering : List ℕ → Tree (Op ⊕ Call) Value) {pc : ℕ} {s : Core}
+    (bytes : ℕ → ℕ) (Describes : Provenance → Type 0)
+    (in_sync : (block : ℕ) (part : Block) (address : ℕ)
+        → get_elem? w.memory block ≡ some part → has_byte address part ≡ true
+        → Encodes Describes w.memory (part.contents address) (bytes address))
+    (is_mapped : (address : ℕ) → any (has_byte address) w.memory ≡ true
+        → address < 140737488355328) where
+  abbrev pub reading_at : List Access → List (Pointer × ℕ) → List ℕ → World runner
+  reading_at touched ranges read = record w {
+    thread = at_node (root (reading ranges read answering)) callers;
+    touched = touched;
+  }
+
+  -- What holds after the loads.
+  abbrev pub Then : List Access → List (Pointer × ℕ) → List ℕ → Type 0
+  Then touched ranges read =
+      (after : List Access)
+      → ((test : Access → Bool) → any test touched ≡ true → any test after ≡ true)
+      → AllRead (is_readable runner.setting w.memory after) (places ranges)
+      → AllRead (λ (a : ℕ). any (has_byte a) w.memory) (places ranges)
+      → From goal (reading_at after [] (read ++ read_at bytes (places ranges))) pc s
+
+  pub do_loads : (ranges : List (Pointer × ℕ)) (read : List ℕ) (touched : List Access)
+      → AllShared w.memory ranges
+      → Then touched ranges read
+      → From goal (reading_at touched ranges read) pc s
+  do_loads [] read touched _ rest =
+      subst (λ (it : List ℕ). From goal (reading_at touched [] it) pc s) (append-nil read)
+        (rest touched (λ _ holds. holds) tt tt)
+  do_loads ((start, count) ∷ others) read touched shared rest =
+      let next : Bytes → Computation = λ got. elim (numbers_in got count) [
+        | none ↦ node fault
+        | some more ↦ reading others (read ++ more) answering
+      ] in
+      use_memory (load start count 1) next callers
+        (ap (λ it. at_node it callers) (root-node (op (inl (on_memory (load start count 1))) next)))
+        tt (may_follow_shared runner.setting w.memory start shared.0)
+        (λ _. load_is_possible w.memory start count 1)
+        λ _ answer memory gives.
+          let (loaded, is_loaded, same) =
+            mapped_done (load_bytes w.memory start count 1) (λ own. (own, w.memory))
+              (answer, memory) gives in
+          let after = touched_after (access_at start count false false) touched in
+          let place = start.address % 18446744073709551616 in
+          let byte_at = λ (i : ℕ) (inside : i < count).
+              loaded_from w.memory start count 1 loaded shared.0 is_loaded i inside in
+          -- A range with a byte in it is mapped, so its address is what the register has.
+          let is_at : (i : ℕ) → i < count → place ≡ start.address = λ i inside.
+              let (id, block, _, found, has, _) = byte_at i inside in
+              let small = is_mapped (start.address + i) (any_at (has_byte (start.address + i))
+                  w.memory id block found has) in
+              omega only (small) in
+          subst
+            (λ (pair : Bytes × Memory).
+              From goal
+                (record (reading_at touched ((start, count) ∷ others) read) {
+                  thread = resumed (next pair.0) callers;
+                  memory = pair.1;
+                  touched = after;
+                })
+                pc s)
+            same
+            (elim (option_cases (numbers_in loaded count)) [
+              | inl lacks ↦
+                  has_faulted
+                    (subst⁻¹ (λ (it : Option (List ℕ)). HasFaulted (resumed (elim it [
+                        | none ↦ node fault
+                        | some more ↦ reading others (read ++ more) answering
+                      ]) callers))
+                      lacks
+                      (subst⁻¹ (λ it. HasFaulted (at_node it callers)) (root-node fault) tt))
+              | inr (more, found) ↦
+                  let are : more ≡ run_at bytes place count =
+                    numbers_are count loaded bytes place
+                      (λ i inside n is_read.
+                        let (id, block, _, is_block, has, contents) = byte_at i inside in
+                        ap (λ (a : ℕ). bytes (a + i)) (is_at i inside)
+                        ∙ encodes_number Describes w.memory (loaded i) (bytes (start.address + i)) n
+                            (subst
+                              (λ (b : Byte).
+                                Encodes Describes w.memory b (bytes (start.address + i)))
+                              contents (in_sync id block (start.address + i) is_block has))
+                            is_read)
+                      more found in
+                  subst⁻¹
+                    (λ (it : Option (List ℕ)). From goal
+                      (record (reading_at touched ((start, count) ∷ others) read) {
+                        thread = resumed (elim it [
+                          | none ↦ node fault
+                          | some more ↦ reading others (read ++ more) answering
+                        ]) callers;
+                        touched = after;
+                      })
+                      pc s)
+                    found
+                    (do_loads others (read ++ more) after shared.1 λ last keeps readable has.
+                      let is_readable_here : (a : ℕ) → in_range (range place count) a ≡ true
+                          → (is_readable runner.setting w.memory last a ≡ true)
+                            × (any (has_byte a) w.memory ≡ true) = λ a inside.
+                          let i = a - place in
+                          let few : i < count = grind_qf only inside in
+                          let (id, block, has_id, is_block, has_it, _) = byte_at i few in
+                          let same_byte : start.address + i ≡ a =
+                            (let at_place = is_at i few in grind_qf only (at_place, inside)) in
+                          let has_a : any (has_byte a) w.memory ≡ true =
+                            any_at (has_byte a) w.memory id block is_block
+                              (subst (λ (at : ℕ). has_byte at block ≡ true) same_byte has_it) in
+                          let access = record {
+                            location = record { block = id; addresses = range start.address count };
+                            writes = false;
+                            is_atomic = false;
+                          } in
+                          let is_access : access_at start count false false ≡ some access =
+                            ap (λ found. bind found λ id. some (record {
+                                location = record { block = id; addresses = range start.address count };
+                                writes = false;
+                                is_atomic = false;
+                              }))
+                              has_id in
+                          let test = λ (it : Access). in_range it.location.addresses a in
+                          let in_it : test access ≡ true =
+                            (let at_place = is_at i few in grind_qf only (at_place, inside)) in
+                          let here : any test after ≡ true =
+                            subst⁻¹ (λ new. any test (touched_after new touched) ≡ true) is_access
+                              (grind_qf only in_it) in
+                          let still : any test last ≡ true = keeps test here in
+                          (grind_qf only (has_a, still), has_a) in
+                      subst⁻¹
+                        (λ (it : List ℕ). From goal (reading_at last [] it) pc s)
+                        (ap (λ (front : List ℕ). read ++ (front ++ read_at bytes (places others)))
+                              (sym are)
+                          ∙ sym (append_assoc read more (read_at bytes (places others))))
+                        (rest last
+                          (λ test holds. keeps test (keeps_after test _ touched holds))
+                          (λ a inside. (is_readable_here a inside).0, readable)
+                          (λ a inside. (is_readable_here a inside).1, has)))
+            ])

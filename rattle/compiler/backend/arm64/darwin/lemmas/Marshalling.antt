@@ -5,7 +5,7 @@
 -- as its `Kind` says, and the caller has what C gives, extended alike. What MIR says of such a call isn't here.
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.arm64_darwin.specs.Chip use AllRead, Computes
 from Rattle.arm64_darwin.specs.Declared use Kind, bytes_back, bytes_of, eight, extended, flag, four, number, one, two
 from Rattle.arm64_darwin.specs.Lemmas.Adapting use
     InFrame, IsAnswered, IsFree, Save, all_saved, are_inside_frame, at_rsp, calling_into,
@@ -290,6 +290,9 @@ pub record Passed (low : ℕ) (function : Computes) (parameters : List Kind) (re
       → given index % 2 ^ 64
         ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64
   pub seen : ℕ → ℕ  -- the memory when C was called
+  pub seen_same : (address : ℕ)
+      → (address < low) ⊎ (first.register Rsp ≤ address)
+      → seen address ≡ first.bytes address
   pub is_answer : IsAnswer result (last.register Rax) (function.gives given seen)
 
 with_rcx : {low word : ℕ} {first before : Core}
@@ -671,6 +674,9 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         → (Is (Alu Add Rsp (Imm (pos 360))) ▹ Is Ret) at from to
         → InFrame low first done
         → (given seen : ℕ → ℕ)
+        → ((address : ℕ)
+          → (address < low) ⊎ (first.register Rsp ≤ address)
+          → seen address ≡ first.bytes address)
         → ((index : ℕ) → index < length parameters
             → given index % 2 ^ 64
               ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64)
@@ -679,7 +685,8 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             → Passed low function parameters result first pc last
             → From goal w pc last)
         → From goal w from done
-    run_leaving {done = done} can_return rest_code done_frame given seen has_words value then =
+    run_leaving {done = done} can_return rest_code done_frame given seen seen_same has_words value
+        then =
         let is_top : wrap (done.register Rsp + 360 + 0) ≡ first.register Rsp =
           omega only (done_frame.has_rsp, done_frame.has_room, done_frame.is_low) in
         let has_return : load 8 (wrap (done.register Rsp + 360 + 0)) done.bytes
@@ -706,6 +713,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
               given = given;
               has_words = has_words;
               seen = seen;
+              seen_same = seen_same;
               is_answer = value;
             })))
 
@@ -733,7 +741,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         by_result {from = from} {to = to} {now = now} none same code answered has_words =
             run_leaving can_return
               (subst (λ (r : Option Kind). answering_of r at from to) same code) answered.frame
-              answered.given answered.seen has_words
+              answered.given answered.seen answered.seen_same has_words
               (subst⁻¹
                 (λ (r : Option Kind).
                   IsAnswer r (now.register Rax) (function.gives answered.given answered.seen))
@@ -756,7 +764,9 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                   (omega only (at_kept, kept_frame.has_room),
                     omega only (at_kept, kept_frame.has_room, small), kept_frame.is_low))
                 λ _ done rest_code done_frame came value.
-                  run_leaving can_return rest_code done_frame answered.given answered.seen has_words
+                  run_leaving can_return rest_code done_frame answered.given answered.seen
+                    answered.seen_same
+                    has_words
                     (subst⁻¹
                       (λ (r : Option Kind).
                         IsAnswer r (done.register Rax) (function.gives answered.given answered.seen))
@@ -804,12 +814,18 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         → now.register Rcx ≡ first.register Rcx
         → now.register R8 ≡ first.register R8
         → now.register R9 ≡ first.register R9
+        -- C may read what it reads, when the registers hold the words.
+        → ((x : ℕ → ℕ)
+          → ((index : ℕ) → index < length parameters
+              → x index % 2 ^ 64
+                ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64)
+          → AllRead (may_read w) (function.reads x))
         → ((pc : ℕ) (last : Core)
             → Passed low function parameters result first pc last
             → From goal w pc last)
         → From goal w from now
     run_marshalled call_c stub calls is_apart sees_image all_of {now = now} can_return code frame
-        has_0 has_1 has_2 has_3 has_4 has_5 then =
+        has_0 has_1 has_2 has_3 has_4 has_5 may_read_them then =
         let R = now.register Rsp in
         let at_block : R ≡ block = frame.has_rsp in
         let is_free : (R + 360 ≤ first.register Rsp) × (first.register Rsp < 2 ^ 47) =
@@ -960,16 +976,22 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             ∙ load_cong 8 address address first.bytes h
                 (λ i _. ap (◌% 256) (held.leaves (address + i) (inr omega)))))
       λ _ passed calling passed_frame _ filled.
+        -- What a register holds that holds its word of the block.
+        let holds_word = λ (x : ℕ → ℕ)
+            (in_block : (number : ℕ) → number < 8
+                → x number % 2 ^ 64
+                  ≡ load 8 (first.register Rsp - frame_size + 8 * number) passed.bytes)
+            (index : ℕ) (inside : index < length parameters).
+              let in_count : index < count = omega only (inside, all_of) in
+              in_block index (omega only (in_count, at_most))
+              ∙ filled index (omega only) in_count
+              ∙ ap (λ (k : ℕ). extended (get_or parameters k flag)
+                      (callers_word first index % 2 ^ 64) % 2 ^ 64) (from_zero index)
+              ∙ ap (◌% 2 ^ 64)
+                  (extended_wrap (get_or parameters index flag) (callers_word first index)) in
         run_into writes reads function call_c stub calls is_apart sees_image calling passed_frame
+          (λ x in_block. may_read_them x (holds_word x in_block))
           λ _ after answering_code answered given.
-            run_answering can_return answering_code answered
-              (λ index inside.
-                let in_count : index < count = omega only (inside, all_of) in
-                given index (omega only (in_count, at_most))
-                ∙ filled index (omega only) in_count
-                ∙ ap (λ (k : ℕ). extended (get_or parameters k flag)
-                        (callers_word first index % 2 ^ 64) % 2 ^ 64) (from_zero index)
-                ∙ ap (◌% 2 ^ 64)
-                    (extended_wrap (get_or parameters index flag) (callers_word first index)))
+            run_answering can_return answering_code answered (holds_word answered.given given)
               then
                     ))))))
