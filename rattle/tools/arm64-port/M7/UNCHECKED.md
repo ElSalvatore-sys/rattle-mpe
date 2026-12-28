@@ -768,5 +768,11 @@ A verified program may declare C functions of at most 8 integers or `bool`s with
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
   `getgid`) takes both as given.
+- A premise of the printed theorem changed (28 December), so that a C function's address is at no protected place
+  (`MacDeclared.declared_code`). It was `declared_built : AreBuilt (definitions_of written) declared`, with each
+  adapter's code anywhere in `written`, the stubs of libSystem's functions included. It is now
+  `declared_built : AreBuilt (definitions_of objects) (definitions_of written) declared`: the adapter's code is in the
+  compiler's own `objects`, its routine and stub in `written` as before. `OfBuild.are_built` gives it from the
+  builder's record, which already said this of the adapters.
 - That the command line hands the builder the program's units and declarations, and the image step its names, is
   trusted, as for other builds.
