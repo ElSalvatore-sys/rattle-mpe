@@ -424,9 +424,16 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
     thread and such a call of the same thread, earlier or later, the run has a full barrier.
 
   The words as linked have these barriers (`ThreadBarriers`, and `spawn_barred` in `MacFollows.antt`). What isn't shown
-  is that each run goes through them: no theorem and no check of the image shows that no direct branch, indirect branch
-  or return leads in between. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has` for the
-  guard's schedules, and the theorem doesn't use it to get `has`.
+  is that each run goes through them. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has`
+  for the guard's schedules, and the theorem doesn't use it to get `has`.
+- **The writer checks the linked image, but the theorem about threads doesn't use the answer yet.** `macho_image`
+  reads every word of the text, every definition and every reference, and `write_guarded` is proved to answer yes only
+  where `IsChecked` holds (`macho/image/specs/Guarded.antt`): no direct branch, far form, reference or definition of a
+  function of the program enters a protected place (a stub of `pthread_create`, `mmap`, `munmap` or the mapping call,
+  or a `BL` to one with `DMB ISH` before it) but by the barred call, and each barred call that maps or unmaps memory
+  has `DMB ISH` after it. It says nothing of where `BR`, `BLR` and `RET` go. A verified build prints the answer as
+  "calls that order memory: checked" (or why not) after the covered line; an unverified build says nothing of it.
+  A program that names a foreign function isn't written by `macho_image`, so nothing is checked of it.
 - A thread is followed to the step before its first call of libSystem that has no stand-in, or to its first failed
   call. The others go on. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and
   join reads memory written before that. That the thread is gone isn't said.
