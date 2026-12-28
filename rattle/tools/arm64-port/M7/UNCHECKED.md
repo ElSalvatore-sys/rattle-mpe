@@ -171,17 +171,19 @@ barriers is the glue's to show.
   chosen by whoever applies the theorem, each single-copy atomic (`one_load`, `one_store`); the run that the proof builds cuts plain
   accesses into bytes, and that it is allowed is proved.
 - **Runs that meet all the premises** (`order/lemmas/Witness.antt`, `WitnessCalls.antt`, `WitnessUnmap.antt`,
-  `WitnessThreads.antt`, `WitnessEndless.antt`): one thread that spills a pair and copies a word of it, also with the `STP` cut per
-  register; one thread that maps a page, stores to it and writes it out; one thread that maps a page, stores to it, loads it, swaps
-  it with `CASAL` and `DMB ISHLD` behind, unmaps it and maps one again with the mapping call, which it stores to and loads; two threads, where the first stores a word and starts the second, which
-  loads it; and the same two threads where the second loads it for ever, which meets all premises of `endless_none_is_bad`. One run
-  makes a bad step and meets all but `never`. All are runs in turns, so with every dependency and nothing out of order. In those
-  with two threads and the one that unmaps, `bad` has the shape that the glue asks (into a call's stub or its `BL` from elsewhere,
-  with two threads also a protected routine) and no step of the run is bad; in the one with `write` `bad` is empty. **No run hands
-  a mapping to another thread**, to use or to unmap. No endless run maps or unmaps, and in the endless one
-  only one thread goes on. Wrong variants (`order/tests/check.py`): sizes asked of every word; each of the two examples with
-  threads without the barrier in front of the call, the first also without the second thread's start; the endless one with slot 0
-  for every event of no thread; and the one that unmaps without the barrier in front of `munmap`, or without `DMB ISHLD`.
+  `WitnessThreads.antt`, `WitnessEndless.antt`): one thread that spills a pair and copies a word of it, also with the
+  `STP` cut per register; one thread that maps a page, stores to it and writes it out; one thread that maps a page,
+  stores to it, loads it, swaps it with `CASAL` and `DMB ISHLD` behind, unmaps it and maps one again with the mapping
+  call, which it stores to and loads; two threads, where the first stores a word and starts the second, which loads it;
+  and the same two threads where the second loads it for ever, which meets all premises of `endless_none_is_bad`. One
+  run makes a bad step and meets all but `never`. All are runs in turns, so with every dependency and nothing out of
+  order. In those with two threads and the one that unmaps, `bad` has the shape that the glue asks (into a call's stub
+  or its `BL` from elsewhere, with two threads also a protected routine) and no step of the run is bad; in the one with
+  `write` `bad` is empty. **No run hands a mapping to another thread**, to use or to unmap. No endless run maps or
+  unmaps, and in the endless one only one thread goes on. Wrong variants (`order/tests/check.py`): sizes asked of every
+  word; each of the two examples with threads without the barrier in front of the call, the first also without the
+  second thread's start; the endless one with slot 0 for every event of no thread; and the one that unmaps without the
+  barrier in front of `munmap` or of the mapping call, or without `DMB ISHLD`.
 - **`mprotect`, `read` and `write` aren't calls to these theorems:** `calls` holds of the steps that map and unmap alone, so
   `barred_before` and `barred_after` ask for no barrier around the three, and nothing is shown of a jump past one there. No run with
   `read` or `mprotect` meets the premises.
