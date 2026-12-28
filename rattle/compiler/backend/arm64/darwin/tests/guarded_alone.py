@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""guarded_alone.py [--also NAME] [--adds NAME]: asks this Mac's dlsym whether one of the guarded functions shares its address with
+"""guarded_alone.py [--also NAME] [--adds NAME] [--apart NAME]: asks this Mac's dlsym whether one of the guarded functions shares its address with
 another function that the proofs ask about. That none does is assumed of macOS (`GuardedAlone`).
 
 The names are read from the specs, so that what is asked here is what is assumed: `guarded_texts` and `spoken_texts` in
@@ -8,6 +8,10 @@ specs/Spoken.antt, and the runtime's table of functions, which is proved to be t
 names of the assumption are places of the model's own inside functions, which libSystem doesn't export, so no Mac can be
 asked about them. One of them is guarded, `mapping_place`, in `_kernelrpc_mach_vm_map_trap`: what can be shown of it is
 that no listed function begins among that function's instructions, up to its `ret`. `--also NAME` adds a name, to see the test fail: `--also __mprotect`.
+
+For a program with threads more is assumed (`ExitAlone`): no other of these names has `exit`'s address, since the
+protected places are libSystem's functions of all these names but `exit`, which the start jumps to through a register.
+`--apart NAME` asks it of another function, to see that fail: `--also __mprotect --apart mprotect`.
 
 It also reads the instructions of `OSAtomicAdd32` up to its `ret`. That macOS asks the kernel for nothing at the first of them
 is assumed (`IsNowhere.shows_nothing`, specs/MacAssumed.antt); here none of them is an `SVC`, and none before the `ret` is a
@@ -45,6 +49,13 @@ def shared(guarded, wanted, address):
     return [(own, name) for own in guarded for name, at in there.items() if name != own and at == there[own]], sorted(n for n, at in there.items() if at is None)
 
 
+def sharing(own, wanted, address):
+    """The names that have the address of `own`, which has to be there."""
+    at = address(own)
+    if at is None: raise ValueError(f"libSystem has no {own}")
+    return [name for name in dict.fromkeys(wanted) if name != own and address(name) == at]
+
+
 def length_of(word_at):
     """How many bytes a function of a few instructions takes, up to its `ret`."""
     for i in range(16):
@@ -71,7 +82,7 @@ def quiet_length(word_at, name):
     raise ValueError(f"no `ret` in the first 16 instructions of {name}")
 
 
-def main(also, adds=ADDS):
+def main(also, adds=ADDS, apart="exit"):
     if sys.platform != "darwin": sys.exit("only a Mac can be asked")
     # The names of one library and what it takes along, as our linker's two-level namespace looks them up.
     system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
@@ -81,6 +92,8 @@ def main(also, adds=ADDS):
     with open(LIST) as a, open(ROWS) as b: guarded, wanted = names(a.read(), b.read())
     wanted += also
     pairs, missing = shared(guarded, wanted, address)
+    if apart not in wanted: sys.exit(f"{apart} is none of the names that are asked about")
+    pairs += [(apart, name) for name in sharing(apart, wanted, address)]
     start = address(TRAP)
     end = start + length_of(lambda at: ctypes.c_uint32.from_address(start + at).value)
     inside = [name for name in wanted if start < (address(name) or 0) < end]
@@ -93,13 +106,16 @@ def main(also, adds=ADDS):
     try: quiet = quiet_length(lambda at: ctypes.c_uint32.from_address(first + at).value, adds)
     except ValueError as error: sys.exit(str(error))
     print(f"no SVC and no branch in the {quiet} bytes of {adds} up to its `ret`")
+    print(f"no other of the names has the address of {apart}")
     print(f"none of the {len(guarded)} guarded functions shares its address, and no name begins in the {end - start} bytes of {TRAP}")
 
 
 if __name__ == "__main__":
     # No `match`: macOS's own python3 is 3.9.
-    words = sys.argv[1:]
-    if not words: main([])
-    elif len(words) == 2 and words[0] == "--also": main(words[1:])
-    elif len(words) == 2 and words[0] == "--adds": main([], words[1])
-    else: sys.exit(__doc__)
+    words, also, others = sys.argv[1:], [], {}
+    if len(words) % 2: sys.exit(__doc__)
+    for option, value in zip(words[::2], words[1::2]):
+        if option == "--also": also.append(value)
+        elif option in ("--adds", "--apart"): others[option[2:]] = value
+        else: sys.exit(__doc__)
+    main(also, **others)
