@@ -7,7 +7,7 @@ use Arm64.Execute
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use
-    Calls, Computes, KeepsForC, Quiet, Silent, adds_zero, asks_error, closes_map, detaches,
+    AllRead, Calls, Computes, KeepsForC, Quiet, Silent, adds_zero, asks_error, closes_map, detaches,
     detaches_itself, gets_computed, gets_number, gets_place, gets_self, gets_task, gives_start,
     goes_to_ask, loose_chip, opens_map, place_of, tells_id, tells_self, tells_task
 use Rattle.arm64_darwin.specs.Lemmas.CallingBack
@@ -25,10 +25,10 @@ from RattleLanguage.Bytes use range
 from RattleLanguage.Options use is_some
 from native.List use get_or
 from std.Bool use Bool, true
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some, some-injective
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- A run of the program's own code, and on from there.
 pub follows :
@@ -46,7 +46,7 @@ quietly : {quiet : Quiet} {image : Image} {rights : Rights} {before after : Cpu 
     → image.bytes before.registers.pc ≡ none
     → ((which : Silent) → ¬ (before.registers.pc ≡ place_of quiet which))
     → (loose_chip quiet).Step image rights before after
-    → Calls quiet before.registers after.registers × (after.bytes ≡ before.bytes)
+    → Calls quiet before.registers before.bytes after.registers × (after.bytes ≡ before.bytes)
 quietly {quiet = quiet} {image = image} outside _ (inl (_, next, _)) =
     absurd (no_function quiet image next.has_word outside)
 quietly _ _ (inr (inl (_, calls, same))) = (calls, same)
@@ -57,19 +57,20 @@ quietly _ differs (inr (inr (inr (_, gives_start writes)))) =
     absurd (differs closes_map writes.is_there)
 
 -- Where a function that computes stands, that is the only answer.
-computed : {quiet : Quiet} {before after : Registers} {callee : ℕ} {function : Computes}
+computed : {quiet : Quiet} {before after : Registers} {memory : ℕ → ℕ} {callee : ℕ}
+    {function : Computes}
     → before.pc ≡ callee
     → quiet.computes callee ≡ some function
     → ((which : Silent) → ¬ (callee ≡ place_of quiet which))
-    → Calls quiet before after
-    → KeepsForC before after × (after.x 0 % 2 ^ function.bits ≡ function.gives before.x)
+    → Calls quiet before memory after
+    → KeepsForC before after × (after.x 0 % 2 ^ function.bits ≡ function.gives before.x memory)
 computed at _ differs (gets_place is _ _) = absurd (differs asks_error (sym at ∙ is))
 computed at _ differs (gets_number is _ _ _) = absurd (differs adds_zero (sym at ∙ is))
 computed at _ differs (gets_self is _ _ _) = absurd (differs tells_self (sym at ∙ is))
 computed at _ differs (detaches is _) = absurd (differs detaches_itself (sym at ∙ is))
-computed {quiet} {before} {after} at computes _ (gets_computed {function = other} found keeps is) =
+computed {quiet} {before} {after} {memory} at computes _ (gets_computed {function = other} found keeps is) =
     (keeps,
-      subst (λ (it : Computes). after.x 0 % 2 ^ it.bits ≡ it.gives before.x)
+      subst (λ (it : Computes). after.x 0 % 2 ^ it.bits ≡ it.gives before.x memory)
         (some-injective _ _ (sym found ∙ ap quiet.computes at ∙ computes)) is)
 
 mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
@@ -93,6 +94,7 @@ mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
     pub answer : ℕ
     pub second : ℕ
     pub given : ℕ → ℕ
+    pub seen : ℕ → ℕ  -- the memory when C was called
     pub is_given :
         AllOf
           [
@@ -106,7 +108,7 @@ mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
             (7, load 8 (v 10 + 56) ram),
           ]
           given
-    pub is_answer : answer % 2 ^ function.bits ≡ function.gives given
+    pub is_answer : answer % 2 ^ function.bits ≡ function.gives given seen
     pub is_back : IsBack v sp ram answer second last
 
   mod _ {readable writable : (address : ℕ) → Bool} (room : HasRoom readable writable) where
@@ -184,10 +186,12 @@ mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
         → quiet.computes destination ≡ some function
         → ((which : Silent) → ¬ (destination ≡ place_of quiet which))
         → ((n : ℕ) → n % 2 ^ 64 % 2 ^ function.bits ≡ n % 2 ^ function.bits)
+        → ((x : ℕ → ℕ) → function.reads x ≡ [])
         → Knows (base + 4 * 0) sp (handed v) ram now
         → Runs (loose_chip quiet) image (plain readable writable) (HasCalled function) now
     calls_c {quiet} {image} {function} base callee destination is_aligned is_low has_out
-          has_back has_callee callee_fits goes_there is_outside computes differs is_narrow knows =
+          has_back has_callee callee_fits goes_there is_outside computes differs is_narrow reads_nothing
+          knows =
         follows {quiet = quiet}
           (CallingOut.calls v sp ram {readable = readable} {writable = writable}
             (Knows destination sp (at_c v sp ram (base + 4 * 20)) (CallingOut.when_saved v sp ram))
@@ -197,8 +201,16 @@ mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
               ap image.bytes there.at ∙ is_outside in
             let is_there : is_some (quiet.computes before.registers.pc) ≡ true =
               ap is_some (ap quiet.computes there.at ∙ computes) in
+            let may_read_it : (it : Computes) → quiet.computes before.registers.pc ≡ some it
+                → AllRead readable (it.reads before.registers.x) =
+              λ it found.
+                subst⁻¹ (λ (all : List (ℕ × ℕ)). AllRead readable all)
+                  (ap (λ (f : Computes). f.reads before.registers.x)
+                      (some-injective _ _ (sym found ∙ ap quiet.computes there.at ∙ computes))
+                    ∙ reads_nothing before.registers.x)
+                  tt in
             advances
-              (inr (inl (tt, outside, inl (refl, inr (inr is_there)))))
+              (inr (inl (tt, outside, inl (refl, inr (inr (is_there, may_read_it))))))
               λ after step.
                 let (called, same_ram) =
                   quietly {quiet = quiet} {image = image} {rights = plain readable writable} outside
@@ -238,6 +250,7 @@ mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
                             (value_of 1 there refl, (value_of 2 there refl, (value_of 3 there refl,
                             (value_of 4 there refl, (value_of 5 there refl, (value_of 6 there refl,
                             (value_of 7 there refl, tt))))))));
+                      seen = before.bytes;
                       is_answer = is_narrow (after.registers.x 0) ∙ is;
                       is_back = back;
                     })
