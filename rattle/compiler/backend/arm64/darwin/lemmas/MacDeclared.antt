@@ -158,7 +158,8 @@ from RattleThreads.Kernel use ends_process
 from RattleThreads.Machine use Host, Process
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
 from RattleLists.Cases use by_test
-from native.Bool use eqb, leb, ltb
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from RattleDenotation.Program use no_foreign_code
 from std.Bool use Bool, false, true, cond, false≢true, ◌||◌, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from native.List use drop, length, length-append
@@ -252,9 +253,9 @@ use Rattle.arm64_darwin.specs.Lemmas.MacClosed as MacClosed
 -- The data layout that the source's meaning is given over: pointers of 8 bytes, little endian, and atomics up to 8
 -- bytes, as on arm64 macOS. The page size is Linux's 4096 (see `statement_of`).
 from Rattle.arm64_darwin.specs.Called use AreApart, Called
-from Rattle.arm64_darwin.specs.Declared use Declared, IsTrueOf, called_of, trees_of
+from Rattle.arm64_darwin.specs.Declared use Declared, IsTrueOf, called_of, gives_declared, trees_of
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
-from Rattle.arm64_darwin.specs.Lemmas.DeclaredHolds use AreDeclared, declared_holds, trees_ask
+from Rattle.arm64_darwin.specs.Lemmas.DeclaredHolds use AreDeclared, declared_holds, either, trees_ask
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredImports use CCalls, IsNamed
 from Rattle.arm64_darwin.specs.Lemmas.Marshalling use adapter_of
 from Rattle.arm64_darwin.specs.Lemmas.MacVerdict use can_show, launched_is_safe_here
@@ -288,26 +289,62 @@ c_strings = linux_loader
 
 -- ## What the build gives of each function, and what is assumed of it
 
-abbrev pub AreBuilt : List Definition → List Declared → Type 0
-AreBuilt _ [] = Unit
-AreBuilt definitions (first ∷ rest) =
-    ((code : DefinesCode definitions (Symbol.Function first.id))
+-- `own` is what the compiler wrote, without the stubs of libSystem's functions: the adapter is there, so it is at no
+-- protected place (`declared_code`). Its helpers are among all that is linked.
+abbrev pub AreBuilt : (own definitions : List Definition) → List Declared → Type 0
+AreBuilt _ _ [] = Unit
+AreBuilt own definitions (first ∷ rest) =
+    ((code : DefinesCode own (Symbol.Function first.id))
       × HasHelpers definitions first.called first.call_c first.stub
       × Meets code.code
           (adapter_of (Symbol.Function first.call_c) (Symbol.Function first.stub) first.parameters first.result))
-    × AreBuilt definitions rest
+    × AreBuilt own definitions rest
 
 abbrev pub AreTrue : List Declared → Type 0
 AreTrue [] = Unit
 AreTrue (first ∷ rest) =
     IsTrueOf first.called.does first.parameters first.result first.answer × AreTrue rest
 
-pub both_of : (definitions : List Definition) (declared : List Declared)
-    → AreBuilt definitions declared → AreTrue declared → AreDeclared definitions declared
-both_of _ [] _ _ = tt
-both_of definitions (first ∷ rest) (built, others) (true_of, rest_true) =
-    (record { code = built.0; helpers = built.1; is_adapter = built.2; is_true = true_of },
-      both_of definitions rest others rest_true)
+-- A function has either no C code or its adapter among `own`.
+pub declared_code : (own definitions : List Definition) (declared : List Declared) → AreBuilt own definitions declared
+    → (id : FunctionId) → (trees_of declared id ≡ no_foreign_code id) ⊎ DefinesCode own (Symbol.Function id)
+declared_code _ _ [] _ _ = inl refl
+declared_code own definitions (first ∷ rest) built id =
+    step (either (eqb id first.id)) (declared_code own definitions rest built.1 id)
+  where
+    step : (eqb id first.id ≡ true) ⊎ (eqb id first.id ≡ false)
+        → (trees_of rest id ≡ no_foreign_code id) ⊎ DefinesCode own (Symbol.Function id)
+        → (trees_of (first ∷ rest) id ≡ no_foreign_code id) ⊎ DefinesCode own (Symbol.Function id)
+    step (inl same) _ =
+        inr (subst (λ (at : FunctionId). DefinesCode own (Symbol.Function at))
+            (sym ((eqb-eq-true_iff id first.id).0 same)) built.0.0)
+    step (inr other) later =
+        elim later [
+          | inl absent ↦
+              let past : trees_of (first ∷ rest) id ≡ trees_of rest id = λ i arguments returned.
+                  cond (other i) (gives_declared first.parameters first.result first.answer arguments returned)
+                    (trees_of rest id arguments returned) in
+              inl (past ∙ absent)
+          | inr it ↦ inr it
+        ]
+
+pub both_of : (own definitions : List Definition) (declared : List Declared)
+    → ((it : Definition) → IsIn it own → IsIn it definitions)
+    → AreBuilt own definitions declared → AreTrue declared → AreDeclared definitions declared
+both_of _ _ [] _ _ _ = tt
+both_of own definitions (first ∷ rest) among (built, others) (true_of, rest_true) =
+    let code : DefinesCode definitions (Symbol.Function first.id) = record {
+          code = built.0.code;
+          is_defined = record {
+            it = built.0.is_defined.it;
+            is_listed = among built.0.is_defined.it built.0.is_defined.is_listed;
+            has_symbol = built.0.is_defined.has_symbol;
+            has_contents = built.0.is_defined.has_contents;
+          };
+          has_bytes = built.0.has_bytes;
+        } in
+    (record { code = code; helpers = built.1; is_adapter = built.2; is_true = true_of },
+      both_of own definitions rest among others rest_true)
 
 pub in_front : {X : Type 0} (x : X) (first second : List X) → IsIn x first → IsIn x (first ++ second)
 in_front _ [] _ inside = elim inside [ ]
@@ -315,22 +352,27 @@ in_front x (_ ∷ rest) second (inl same) = inl same
 in_front x (_ ∷ rest) second (inr inside) = inr (in_front x rest second inside)
 
 abbrev pub c_calls : (declared : List Declared) (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
-    (written : List Object) (rest : List (RefValue Text))
-    → AreBuilt (definitions_of written) declared
+    (objects written : List Object) (rest : List (RefValue Text))
+    → definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)
+    → AreBuilt (definitions_of objects) (definitions_of written) declared
     → AreTrue declared
     → ((it : Called) → IsIn it (called_of declared) → IsNamed (runtime_names ++ rest) it)
     → AreApart address_of (called_of declared)
     → CCalls false address_of may_call (runtime_names ++ rest) (definitions_of written)
-c_calls declared address_of may_call written rest built
+c_calls declared address_of may_call objects written rest written_is built
     true_of named apart = record {
   code = trees_of declared;
   called = called_of declared;
   holds =
       declared_holds address_of may_call declared (definitions_of written)
-        (both_of (definitions_of written) declared built true_of);
+        (both_of (definitions_of objects) (definitions_of written) declared
+          (λ it inside. subst⁻¹ (λ all. IsIn it all) written_is
+              (in_front it (definitions_of objects) (stubs_from 0 (runtime_names ++ rest)) inside))
+          built true_of);
   named = named;
   apart = apart;
   asks = λ allows. trees_ask allows declared;
+  unguarded = λ never. absurd (cc only never);
 }
 
 -- ## The verdict beside the trees, at a launch
@@ -393,10 +435,10 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
     (environment_given : process.environment ≡ (inputs_of launch).environment)
     -- Which range holds the stack that an SP is on, for the threads' stacks (`MacAssumed.threads_may_call`).
     (stack_of : (sp : ℕ) → Range)
-    -- Of the build: each function's adapter, routine and stub are among what is linked (the objects, or the stubs of
-    -- libSystem's functions that the image step puts beside them), and the code only calls what
+    -- Of the build: each function's adapter is in the compiler's objects, its routine and stub are among what is linked
+    -- (the objects, or the stubs of libSystem's functions that the image step puts beside them), and the code only calls what
     -- the stand-ins type (both are what evaluation says).
-    (declared_built : AreBuilt (definitions_of written) declared)
+    (declared_built : AreBuilt (definitions_of objects) (definitions_of written) declared)
     (only_called :
       points_only_to_mir (λ id. not (is_some (with_id verified.stand_ins id))) (all_code (map code_of crates))
         ≡ true)
@@ -410,8 +452,8 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
 
   abbrev pub calls : CCalls false process.address_of (threads_may_call process.stack stack_of) (runtime_names ++ rest)
       (definitions_of written)
-  calls = c_calls declared process.address_of (threads_may_call process.stack stack_of) written rest declared_built
-      declared_true is_named apart
+  calls = c_calls declared process.address_of (threads_may_call process.stack stack_of) objects written rest
+      written_is declared_built declared_true is_named apart
 
   -- The two things that the verdict is used for: the linked program is closed, and the launched program is safe.
   abbrev pub closed_here : IsClosed (link lp64_little_endian limits macos_calls (map code_of crates))
@@ -682,7 +724,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
       abbrev pub sizes : (locals_size_ + 36935 ≤ Bridged.overhead_for can image arguments variables source has_tables choices
           address_of may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
           assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-          stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+          stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
           start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
           start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
           no_bounds launch_gives main_id refl finds_main.0 finds_main.1 locals_size_)
@@ -701,14 +743,14 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
               the_host (Bridged.ran can image arguments variables source has_tables choices address_of may_call called
                   most fits code statics ids fills foreign has_addresses base macos readable readable
                   assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                  stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                  stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                   tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                   start_addresses.4 start_addresses.5 off_stack
                   start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
                   finds_main.0 finds_main.1 locals_size_ page) (Bridged.ran_layouts can image arguments variables source
                   has_tables choices address_of may_call called most fits code statics ids fills foreign has_addresses
                   base macos readable readable assumed_of_macos.library_is_past main_symbol linked load_address start
-                  config.stack_size start_tables stack_reserve is_start loaded_start it refl refl arguments_given
+                  config.stack_size start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given
                   environment_given (ap tables_for tables) refl start_addresses.0 start_addresses.1
                   start_addresses.2 start_addresses.3 start_addresses.4 start_addresses.5
                   off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds
@@ -721,7 +763,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
           (place : (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
               called most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+              stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
               refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
               start_addresses.4 start_addresses.5 off_stack
               start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -729,7 +771,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
           → HasPageRoutines quiet ((Bridged.ran_layouts can image arguments variables source has_tables choices
               address_of may_call called most fits code statics ids fills foreign has_addresses base macos readable
               readable assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
-              start_tables stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap
+              start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap
               tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
               start_addresses.3 start_addresses.4 start_addresses.5
               off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds
@@ -742,7 +784,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
           (place : (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
               called most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+              stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
               refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
               start_addresses.4 start_addresses.5 off_stack
               start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -753,7 +795,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                 cache = (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
                     called most fits code statics ids fills foreign has_addresses base macos readable readable
                     assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
-                    start_tables stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap
+                    start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap
                     tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
                     start_addresses.3 start_addresses.4 start_addresses.5
                     off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says 
@@ -762,7 +804,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
               ((Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call called
                   most fits code statics ids fills foreign has_addresses base macos readable readable
                   assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                  stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                  stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                   tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                   start_addresses.4 start_addresses.5 off_stack
                   start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -773,7 +815,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
       abbrev pub declared_safe : IsSafe (Bridged.declared can image arguments variables source has_tables choices address_of
           may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
           assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-          stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+          stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
           start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
           start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
           no_bounds launch_gives main_id refl finds_main.0 finds_main.1)
@@ -784,7 +826,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
           (place : (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
               called most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+              stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
               refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
               start_addresses.4 start_addresses.5 off_stack
               start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -792,7 +834,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
           → IsBuilt {quiet = quiet} {interface = interface} the_host (Bridged.ran can image arguments variables source
               has_tables choices address_of may_call called most fits code statics ids fills foreign has_addresses base
               macos readable readable assumed_of_macos.library_is_past main_symbol linked load_address start
-              config.stack_size start_tables stack_reserve is_start loaded_start it refl refl arguments_given
+              config.stack_size start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given
               environment_given (ap tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
               start_addresses.3 start_addresses.4 start_addresses.5
               off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds
@@ -800,7 +842,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
               (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call called
                   most fits code statics ids fills foreign has_addresses base macos readable readable
                   assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                  stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                  stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                   tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                   start_addresses.4 start_addresses.5 off_stack
                   start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -813,7 +855,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
             → MayReach (Bridged.ran can image arguments variables source has_tables choices address_of may_call called
                 most fits code statics ids fills foreign has_addresses base macos readable readable
                 assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+                stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
                 refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                 start_addresses.4 start_addresses.5 off_stack
                 start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -853,7 +895,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                   × FollowsSource the_host (Bridged.ran can image arguments variables source has_tables choices address_of
                       may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
                       assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
-                      start_tables stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap
+                      start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap
                       tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
                       start_addresses.3 start_addresses.4 start_addresses.5
                       off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (at_place place)) made_says 
@@ -879,7 +921,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                 (λ now booted. Bridged.ran can image arguments variables source has_tables choices address_of may_call
                     called most fits code statics ids fills foreign has_addresses base macos readable readable
                     assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                    stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                    stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                     tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                     start_addresses.4 start_addresses.5 off_stack
                     start_addresses.6 (λ place. assumed_of_macos.is_darwin (at_place place)) made_says no_bounds launch_gives main_id refl
@@ -887,7 +929,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
                 (Bridged.followed_at can image arguments variables source has_tables choices address_of may_call called
                     most fits code statics ids fills foreign has_addresses base macos readable readable
                     assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                    stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                    stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                     tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                     start_addresses.4 start_addresses.5 off_stack
                     start_addresses.6 (λ place. assumed_of_macos.is_darwin (at_place place)) made_says no_bounds launch_gives main_id refl

@@ -384,7 +384,7 @@ fn link_mach_object(
     let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
         .map_err(|error| link_error(arguments, &error))?;
     check_plain(&objects, runtime)?;
-    write_mach_program(arguments, objects, false, None, pool)
+    write_mach_program(arguments, objects, false, None, None, pool)
 }
 
 /// Writes a program's objects, which have its runtime, as an object for `ld` or as the executable.
@@ -398,6 +398,7 @@ pub fn write_mach_program(
     mut objects: Vec<Object>,
     is_verified: bool,
     covered: Option<&Result<(), Vec<u8>>>,
+    threads: Option<&Result<(), Vec<u8>>>,
     pool: &Pool,
 ) -> Result<(), String> {
     // With nothing but the program's own objects to link, our writer of executables does it: the one with a theorem.
@@ -410,7 +411,7 @@ pub fn write_mach_program(
                 objects = others;
                 other_reason = reason;
             }
-            None => return note_written(arguments, covered, &ordering),
+            None => return note_written(arguments, covered, threads, &ordering),
         }
     } else {
         // Both writers want every import met. `image` does this for the first.
@@ -453,10 +454,37 @@ fn refuse_runtime_names(objects: &[Object]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the line may say yes to a program that starts threads. Off until `mac_threads_follow`'s end form is accepted.
+const THREADS_THEOREM_ACCEPTED: bool = false;
+
+/// What the line says of a program by the theorem for threads, once that may be said: yes where `threads_for` and the
+/// check of the file's text say yes, else the first of these that says no. That the program has its `main` the build
+/// has checked. It is of the baseline build alone: the theorem takes no other.
+#[never_panics]
+fn threads_answer<'a>(
+    arguments: &Arguments<'_>,
+    threads: Option<&'a Result<(), Vec<u8>>>,
+    ordering: &'a Result<(), Vec<u8>>,
+) -> Option<Result<(), &'a [u8]>> {
+    if !THREADS_THEOREM_ACCEPTED || !matches!(arguments.level(), Level::Baseline) {
+        return None;
+    }
+    match (threads?, ordering) {
+        (Err(why), _) => Some(Err(why.as_slice())),
+        (Ok(()), Err(why)) => Some(Err(why.as_slice())),
+        (Ok(()), Ok(())) => Some(Ok(())),
+    }
+}
+
 /// Only prints: that `macho_image` wrote the executable and, for a build that the verdict proves, the answer of
 /// `mac_objects` and that of the check of the file's text.
 #[unconfined]
-fn note_written(arguments: &Arguments<'_>, covered: Option<&Result<(), Vec<u8>>>, ordering: &Result<(), Vec<u8>>) -> Result<(), String> {
+fn note_written(
+    arguments: &Arguments<'_>,
+    covered: Option<&Result<(), Vec<u8>>>,
+    threads: Option<&Result<(), Vec<u8>>>,
+    ordering: &Result<(), Vec<u8>>,
+) -> Result<(), String> {
     let written = "macho_image, the writer with a theorem, wrote the executable";
     let Some(covered) = covered else {
         return disk::note(written);
@@ -474,10 +502,17 @@ fn note_written(arguments: &Arguments<'_>, covered: Option<&Result<(), Vec<u8>>>
             line.push_str(theorem);
             line.push(')');
         }
-        Err(why) => {
-            line.push_str("no: ");
-            line.push_str(&String::from_utf8_lossy(why));
-        }
+        Err(why) => match threads_answer(arguments, threads, ordering) {
+            Some(Ok(())) => line.push_str("yes (mac_threads_follow)"),
+            Some(Err(why)) => {
+                line.push_str("no: ");
+                line.push_str(&String::from_utf8_lossy(why));
+            }
+            None => {
+                line.push_str("no: ");
+                line.push_str(&String::from_utf8_lossy(why));
+            }
+        },
     }
     match ordering {
         Ok(()) => line.push_str("; calls that order memory: checked"),

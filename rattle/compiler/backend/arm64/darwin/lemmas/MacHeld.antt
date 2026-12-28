@@ -6,10 +6,19 @@
 -- calls are covered (`keeps`). The baseline's build gives them as `MacClosed.antt` says, Quick's as
 -- `build/mac/followed` does. It is `Bridged.built_run_from_mac_launch` with its premises had from these.
 
+use Rattle.arm64_darwin.specs.Lemmas.NoRecipe
+use Rattle.macho_image.specs.Guarded as Guarded
+from Rattle.link.specs.Link use is_from_linux
 from Rattle.macho_image.specs.Guarded use IsChecked, checked_calls
-from Rattle.arm64_darwin.specs.OnePass use OnePass
 from Rattle.arm64_darwin.specs.Lemmas.MacGuarded use protected_places
-from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_at, linked_base, small_locals
+from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_at, linked_base, linked_text_starts, small_locals
+from Rattle.arm64_darwin.specs.Lemmas.Hosted use file_has_code
+from Rattle.arm64_darwin.specs.Lemmas.MacOwnLands use mac_callees_land, mac_own_lands
+use Rattle.arm64_darwin.specs.Lemmas.StartReturns
+from Rattle.assembler.specs.Follows use HasInsn, IsFetched, Lands
+from Rattle.link.specs.Internal.Sections use size_in, start_of
+from Rattle.link.specs.Lemmas.Sections use end_of-last
+from Rattle.link.types use section-Section as Section
 use Rattle.arm64_darwin.specs.Lemmas.MacProtected
 from Rattle.link.specs.Internal.Layout use address_in as layout_address
 from Rattle.arm64_darwin.specs.Lemmas.FromFile use image_is_linked
@@ -17,6 +26,27 @@ from Rattle.runtime_theory.specs.Mapped use is_guarded
 from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_unguarded
 from Rattle.arm64_darwin.specs.Spoken use ExitAlone
 from Rattle.arm64_darwin.specs.Lemmas.MainPlace use IsMainIn, main_default
+use Rattle.arm64_darwin.specs.Lemmas.MainPlace
+use Rattle.arm64_darwin.specs.Lemmas.OwnWords
+from Rattle.assembler.specs.Follows use OwnWordsLand
+from Rattle.link.specs.Internal.Sections use section_of
+from Rattle.link.specs.Lemmas.Addresses use items_are_disjoint
+from Rattle.x64_linking.specs.Objects use DefinesCode, HoldsFunction
+from Rattle.arm64_darwin.specs.Lemmas.NamedMade use from_any
+from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
+from Rattle.arm64_darwin.specs.Lemmas.MemorySide use at_index, in_left, in_right
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use IsPlaced
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use callee, spawn_code, spawn_is, spawn_length
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use branch_word
+from Rattle.arm64_darwin.specs.Lemmas.Threading use is_placed
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.link.specs.Lemmas.Addresses use item_starts_a_slot
+from Rattle.link.specs.Lemmas.Sections use starts_a_page
+from Rattle.link.specs.Internal.Layout use IsLayoutOf
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use symbol_of as definition_symbol
+from native.List use get_or-append
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use code_is_loaded, is_recipe
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use symbol_stays
@@ -24,7 +54,10 @@ from Rattle.arm64_darwin.specs.Lemmas.NamedMade use from_any
 from Rattle.x64_linking.specs.Lemmas.Functions use none_protected_callees, nothing_protected
 from Rattle.arm64_darwin.specs.Lemmas.ImageLands use LibraryLands, MacLands
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
-from Rattle.arm64_darwin.specs.Lemmas.MemorySide use at_index
+from Rattle.arm64_darwin.specs.Lemmas.MemorySide use at_index, in_left, in_right
+from RattleTables.Table use IsIn
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.object.specs.Object use Definition
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn as InList
 from Rattle.arm64_darwin.specs.Called use Called, suiting
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
@@ -58,7 +91,8 @@ use Rattle.arm64_darwin.specs.Lemmas.MemorySide
 use Rattle.arm64_darwin.specs.Lemmas.ProgramSide
 from Rattle.arm64_darwin.specs.Lemmas.LinkedBuilt use linked_built
 use Rattle.arm64_darwin.specs.Lemmas.Routed
-from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use spawn_code, spawn_is, spawn_length
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use callee, spawn_code, spawn_is, spawn_length
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use branch_word
 use Rattle.arm64_darwin.specs.Lemmas.Sleeping
 use Rattle.arm64_darwin.specs.Lemmas.SpawnLinked
 use Rattle.arm64_darwin.specs.Lemmas.ThreadsRun
@@ -275,9 +309,97 @@ mod MacHeld {limits : CompilationConfig} {config : RuntimeConfig} {crates : List
     -- apart from what is protected, and that `main` begins at code of the program's own objects.
     (owed : guards ≡ true
         → IsChecked written linked_file.layout file (checked_calls (map (λ name. name.now) (runtime_names ++ rest)))
-          × OnePass built.items.code × ExitAlone process.address_of
+          × ((id : FunctionId)
+              → is_some (built.functions id) ≡ true
+              → DefinesCode (definitions_of objects) (Symbol.Function id)) × ExitAlone process.address_of
           × IsMainIn main_default linked_file.layout (definitions_of objects) built.code.entry.symbol)
     where
+
+-- Two definitions of one layout that aren't empty and are at one address are one.
+same_place : {layout : Layout} → {definitions : List Definition} → IsLayoutOf layout definitions → (j k : ℕ)
+    → j < length definitions → k < length definitions
+    → layout_address layout (definition_symbol (get_or definitions j main_default))
+      ≡ layout_address layout (definition_symbol (get_or definitions k main_default))
+    → 0 < size_of (get_or definitions j main_default).contents
+    → 0 < size_of (get_or definitions k main_default).contents
+    → j ≡ k
+same_place {layout = layout} {definitions = definitions} is_layout j k few within at some_j some_k =
+    here (ltb j k) refl (ltb k j) refl
+  where
+    here : (first : Bool) → ltb j k ≡ first → (second : Bool) → ltb k j ≡ second → j ≡ k
+    here true before _ _ =
+        let apart = items_are_disjoint is_layout j k main_default (grind_qf only (before)) within in
+        absurd (omega only (apart, at, some_j, some_k))
+    here false _ true after =
+        let apart = items_are_disjoint is_layout k j main_default (grind_qf only (after)) few in
+        absurd (omega only (apart, at, some_j, some_k))
+    here false not_before false not_after = grind_qf only (not_before, not_after)
+
+
+-- Two of the objects' definitions are apart, so the word at 272 of one of 528 bytes isn't in the other.
+spawn_apart : {layout : Layout} → (defs more : List Definition) → IsLayoutOf layout (defs ++ more) → (j k : ℕ)
+    → j < length defs → k < length defs → (j ≡ k → ⊥) → (spawn text_start : ℕ)
+    → layout_address layout (definition_symbol (get_or defs k main_default)) ≡ spawn + text_start
+    → size_of (get_or defs k main_default).contents ≡ 528
+    → text_start ≤ layout_address layout (definition_symbol (get_or defs j main_default))
+    → {size : ℕ} → size_of (get_or defs j main_default).contents ≡ size
+    → (spawn + 272 < layout_address layout (definition_symbol (get_or defs j main_default)) - text_start)
+      ⊎ (layout_address layout (definition_symbol (get_or defs j main_default)) - text_start
+          + size_of (get_or defs j main_default).contents ≤ spawn + 272)
+spawn_apart {layout = layout} defs more is_layout j k few_j few_k differ spawn text_start at_k size_k above _ =
+    let j_all : get_or (defs ++ more) j main_default ≡ get_or defs j main_default =
+      get_or-append defs more main_default j few_j in
+    let k_all : get_or (defs ++ more) k main_default ≡ get_or defs k main_default =
+      get_or-append defs more main_default k few_k in
+    let long : length defs ≤ length (defs ++ more) = omega only (length-append defs more) in
+    here (ltb j k) refl (ltb k j) refl j_all k_all long
+  where
+    other_way : {a b : Type 0} → a ⊎ b → b ⊎ a
+    other_way (inl x) = inr x
+    other_way (inr y) = inl y
+
+    order : (apart : (layout_address layout (definition_symbol (get_or defs j main_default))
+              + size_of (get_or defs j main_default).contents
+            ≤ layout_address layout (definition_symbol (get_or (defs ++ more) k main_default)))
+          ⊎ (layout_address layout (definition_symbol (get_or (defs ++ more) k main_default))
+              + size_of (get_or (defs ++ more) k main_default).contents
+            ≤ layout_address layout (definition_symbol (get_or defs j main_default))))
+        → get_or (defs ++ more) k main_default ≡ get_or defs k main_default
+        → (spawn + 272 < layout_address layout (definition_symbol (get_or defs j main_default)) - text_start)
+          ⊎ (layout_address layout (definition_symbol (get_or defs j main_default)) - text_start
+              + size_of (get_or defs j main_default).contents ≤ spawn + 272)
+    order (inl first) k_all =
+        let start = ap (λ (d : Definition). layout_address layout (definition_symbol d)) k_all in
+        inr (omega only (first, start, at_k, above))
+    order (inr second) k_all =
+        let start = ap (λ (d : Definition). layout_address layout (definition_symbol d)) k_all in
+        let long = ap (λ (d : Definition). size_of d.contents) k_all in
+        inl (omega only (second, start, long, at_k, size_k, above))
+
+    here : (first : Bool) → ltb j k ≡ first → (second : Bool) → ltb k j ≡ second
+        → get_or (defs ++ more) j main_default ≡ get_or defs j main_default
+        → get_or (defs ++ more) k main_default ≡ get_or defs k main_default
+        → length defs ≤ length (defs ++ more)
+        → (spawn + 272 < layout_address layout (definition_symbol (get_or defs j main_default)) - text_start)
+          ⊎ (layout_address layout (definition_symbol (get_or defs j main_default)) - text_start
+              + size_of (get_or defs j main_default).contents ≤ spawn + 272)
+    here true before _ _ j_all k_all long =
+        let apart = items_are_disjoint is_layout j k main_default (grind_qf only (before))
+              (omega only (few_k, long)) in
+        order (subst (λ (d : Definition). (layout_address layout (definition_symbol d) + size_of d.contents
+                  ≤ layout_address layout (definition_symbol (get_or (defs ++ more) k main_default)))
+                ⊎ (layout_address layout (definition_symbol (get_or (defs ++ more) k main_default))
+                    + size_of (get_or (defs ++ more) k main_default).contents
+                  ≤ layout_address layout (definition_symbol d))) j_all apart) k_all
+    here false _ true after j_all k_all long =
+        let apart = items_are_disjoint is_layout k j main_default (grind_qf only (after))
+              (omega only (few_j, long)) in
+        order (other_way (subst (λ (d : Definition). (layout_address layout (definition_symbol
+                    (get_or (defs ++ more) k main_default)) + size_of (get_or (defs ++ more) k main_default).contents
+                  ≤ layout_address layout (definition_symbol d))
+                ⊎ (layout_address layout (definition_symbol d) + size_of d.contents
+                  ≤ layout_address layout (definition_symbol (get_or (defs ++ more) k main_default)))) j_all apart)) k_all
+    here false not_before false not_after _ _ _ = absurd (differ (grind_qf only (not_before, not_after)))
 
 -- ## What the premises give
 
@@ -474,6 +596,314 @@ unfolding NoneBarred
 barred false off place space = λ address. none_protected off place space address
 barred true _ place space = tt
 
+-- The word after the `BR X0` of the start's `calls_main` is the start's own `AND`, which no check protects.
+start_returns_from_check : (on : guards ≡ true) → (place : MacLayouts.Place can image arguments variables most)
+    (space : Space) → (at : ℕ)
+    → IsFetched (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) space) (at + 4)
+    → (linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+          called place)).is_data (at + 4) ≡ false
+    → HasInsn (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) space) at 0xD61F0000
+    → HasInsn (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) space) (at + 4) 0x12001C00
+    → Lands (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) space) (at + 4)
+start_returns_from_check on place space at fetched unmarked br and =
+    let there = MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+          called place in
+    let shown = image_in choices there space in
+    let same = image_is_linked linked_file loaded in
+    let small = small_locals linked_file in
+    let (starts, long) = linked_text_starts linked_file loaded small in
+    let text_start = start_of linked_file.layout.sizes Section.Text in
+    let text_size = size_in linked_file.layout.sizes Section.Text in
+    let process_image = (is_in_process linked_file loaded).image in
+    let base = process_image.program.base in
+    let first : process_image.program.has_text.start ≡ text_start =
+      ap (λ (it : Image written). it.program.has_text.start) same ∙ starts in
+    let size : process_image.program.has_text.end - process_image.program.has_text.start ≡ text_size =
+      ap (λ (it : Image written). it.program.has_text.end - it.program.has_text.start) same ∙ long in
+    let range_is : shown.code ≡ range (base + text_start) text_size = λ i. range (base + first i) (size i) in
+    let in_code : (one : ℕ) → base + text_start ≤ one → one < base + text_start + text_size
+        → in_range shown.code one ≡ true =
+      λ one low high. ap (λ (code : Range). in_range code one) range_is ∙ grind_qf only (low, high) in
+    -- The text is below the thread locals' end, so below every stack and the program's inputs.
+    let ends : base + text_start + text_size ≤ image.program.base + image.program.offset (Marker LocalsEnd) =
+      omega only (end_of-last linked_file.layout.sizes Section.Text,
+        MacProtected.locals_are {objects = objects} linked_file loaded written_is main_default (record { now = [] }),
+        ap (λ (it : Image written). it.program.base) same,
+        ap (λ (it : Image written). it.program.offset (Marker LocalsEnd)) same,
+        linked_at linked_file loaded small (Marker LocalsEnd) 0, linked_base linked_file loaded small) in
+    let held : (one byte : ℕ) → base + text_start ≤ one → one < base + text_start + text_size
+        → shown.bytes one ≡ some byte → process.bytes one ≡ byte =
+      λ one byte low high had.
+        let has = file_has_code there space (λ _. none) one byte
+              (ap (λ (test : Bool). cond test (shown.bytes one) none) (in_code one low high) ∙ had) in
+        sym (ap (λ (ram : ℕ → ℕ). ram one) (is_in_process linked_file loaded).ram_is)
+        ∙ sym (MacLayouts.given_keeps can image arguments variables most place.floor one
+            (omega only (high, ends, MacLayouts.program_below can image arguments variables most place
+              choices.tables.copies)))
+        ∙ has.0 in
+    let address = at + 4 in
+    let interval : (i : ℕ) → i < 4
+        → (base + text_start ≤ address + i) × (address + i < base + text_start + text_size) =
+      λ i few.
+        let inside = ap (λ (code : Range). in_range code (address + i)) (sym range_is) ∙ fetched.1 i few in
+        grind_qf only (inside) in
+    let low : base + text_start ≤ address = omega only ((interval 0 (omega only [])).0) in
+    let high : address + 4 ≤ base + text_start + text_size = omega only ((interval 3 (omega only [])).1) in
+    let off = address - (base + text_start) in
+    let inside : off < text_size = omega only (low, high) in
+    -- A recipe's definition is where the layout has it here too.
+    let placed : (symbol : Symbol) → Guarded.is_recipe symbol ≡ true
+        → there.program.base + there.program.offset symbol ≡ base + layout_address linked_file.layout symbol =
+      λ symbol recipe.
+        let stays : is_from_linux symbol ≡ false = NoRecipe.recipe_stays symbol recipe in
+        let moved : there.program.offset symbol ≡ image.program.offset symbol =
+          symbol_stays can.can_link image.program.offset
+            (place.floor + list_bytes arguments variables - image.program.base)
+            (place.floor - image.program.base) symbol stays in
+        ap (λ (offset : ℕ). there.program.base + offset) moved ∙ offset_is symbol in
+    let free : Guarded.in_recipe (MacProtected.recipes {objects = objects} linked_file loaded written_is main_default
+          (record { now = [] })) off ≡ false =
+      NoRecipe.unmarked_free {objects = objects} linked_file loaded written_is main_default (record { now = [] })
+        (λ symbol. there.program.base + there.program.offset symbol) placed off inside
+        (subst⁻¹ (λ (one : ℕ). (linked_of there).is_data one ≡ false)
+          {x = base + text_start + off} {y = address} (omega only (low)) unmarked) in
+    shut_is on place space address
+    ∙ StartReturns.unprotected {objects = objects} linked_file loaded written_is main_default (record { now = [] })
+        (owed on).0 address fetched.0 low high
+        (λ i few. held (address + i) _ (interval i few).0 (interval i few).1 (and i few))
+        (λ far i few.
+          let is_at : address - 4 + i ≡ at + i = omega only [] in
+          ap process.bytes is_at
+          ∙ held (at + i) _ (omega only (far)) (omega only (high, few)) (br i few))
+        free
+
+-- A function's words that aren't a `BL` are no protected places (`OwnWords.antt`). The function that the image holds
+-- under this symbol is the objects' own, which comes before the stubs.
+own_words_from_check : (on : guards ≡ true) → (place : MacLayouts.Place can image arguments variables most)
+    (space : Space) → (id : FunctionId)
+    (it : HoldsFunction source.program choices (definitions_of written) id)
+    → OwnWordsLand (image_in choices (MacLayouts.there_at can image arguments variables most has_tables source choices
+          address_of may_call called place) space)
+        ((linked_of (MacLayouts.there_at can image arguments variables most has_tables source choices address_of
+            may_call called place)).address (Symbol.Function id))
+        (length it.body.code.bytes)
+own_words_from_check on place space id it at word above below aligned small has other =
+    let there = MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
+          called place in
+    let shown = image_in choices there space in
+    let same = image_is_linked linked_file loaded in
+    let small_file = small_locals linked_file in
+    let (starts, long) = linked_text_starts linked_file loaded small_file in
+    let layout = linked_file.layout in
+    let text_start = start_of layout.sizes Section.Text in
+    let text_size = size_in layout.sizes Section.Text in
+    let process_image = (is_in_process linked_file loaded).image in
+    let base = process_image.program.base in
+    let first : process_image.program.has_text.start ≡ text_start =
+      ap (λ (it : Image written). it.program.has_text.start) same ∙ starts in
+    let size : process_image.program.has_text.end - process_image.program.has_text.start ≡ text_size =
+      ap (λ (it : Image written). it.program.has_text.end - it.program.has_text.start) same ∙ long in
+    let range_is : shown.code ≡ range (base + text_start) text_size = λ i. range (base + first i) (size i) in
+    let in_code : (one : ℕ) → base + text_start ≤ one → one < base + text_start + text_size
+        → in_range shown.code one ≡ true =
+      λ one low high. ap (λ (code : Range). in_range code one) range_is ∙ grind_qf only (low, high) in
+    let ends : base + text_start + text_size ≤ image.program.base + image.program.offset (Marker LocalsEnd) =
+      omega only (end_of-last layout.sizes Section.Text,
+        MacProtected.locals_are {objects = objects} linked_file loaded written_is main_default (record { now = [] }),
+        ap (λ (it : Image written). it.program.base) same,
+        ap (λ (it : Image written). it.program.offset (Marker LocalsEnd)) same,
+        linked_at linked_file loaded small_file (Marker LocalsEnd) 0, linked_base linked_file loaded small_file) in
+    let held : (one byte : ℕ) → base + text_start ≤ one → one < base + text_start + text_size
+        → shown.bytes one ≡ some byte → process.bytes one ≡ byte =
+      λ one byte low high had.
+        let found = file_has_code there space (λ _. none) one byte
+              (ap (λ (test : Bool). cond test (shown.bytes one) none) (in_code one low high) ∙ had) in
+        sym (ap (λ (ram : ℕ → ℕ). ram one) (is_in_process linked_file loaded).ram_is)
+        ∙ sym (MacLayouts.given_keeps can image arguments variables most place.floor one
+            (omega only (high, ends, MacLayouts.program_below can image arguments variables most place
+              choices.tables.copies)))
+        ∙ found.0 in
+    -- The objects' definition of this symbol is the one that the function was found at.
+    let defs = definitions_of objects in
+    let all = defs ++ stubs_from 0 (runtime_names ++ rest) in
+    let own = (owed on).1 id (ap is_some it.is_planned.has_function) in
+    let is_layout = subst (λ (list : List Definition). IsLayoutOf layout list) written_is linked_file.is_layout in
+    let (j, few, is_j) = MainPlace.place_in main_default {layout = layout} {definitions = defs}
+          {more = stubs_from 0 (runtime_names ++ rest)} is_layout own.is_defined.it defs own.is_defined.is_listed in
+    let listed : IsIn it.body.is_defined.it all =
+      subst (λ (list : List Definition). IsIn it.body.is_defined.it list) written_is it.body.is_defined.is_listed in
+    let (k, within, is_k) = MainPlace.place_in main_default {layout = layout} {definitions = defs}
+          {more = stubs_from 0 (runtime_names ++ rest)} is_layout it.body.is_defined.it all listed in
+    let at_j : get_or all j main_default ≡ own.is_defined.it =
+      get_or-append defs (stubs_from 0 (runtime_names ++ rest)) main_default j few ∙ is_j in
+    let symbols : definition_symbol (get_or all j main_default) ≡ definition_symbol (get_or all k main_default) =
+      ap definition_symbol at_j ∙ own.is_defined.has_symbol ∙ sym it.body.is_defined.has_symbol ∙ sym (ap definition_symbol is_k) in
+    let own_size : size_of (get_or all j main_default).contents ≡ length own.code.bytes =
+      ap (λ (d : Definition). size_of d.contents) at_j ∙ ap size_of own.is_defined.has_contents in
+    let found_size : size_of (get_or all k main_default).contents ≡ length it.body.code.bytes =
+      ap (λ (d : Definition). size_of d.contents) is_k ∙ ap size_of it.body.is_defined.has_contents in
+    let one : j ≡ k =
+      same_place is_layout j k (omega only (few, length-append defs (stubs_from 0 (runtime_names ++ rest)))) within
+        (ap (layout_address layout) symbols) (omega only (own_size, own.has_bytes))
+        (omega only (found_size, it.body.has_bytes)) in
+    let d = get_or defs j main_default in
+    let is_own : d ≡ own.is_defined.it = is_j in
+    let is_text : section_of d.contents ≡ Section.Text =
+      ap (λ (d : Definition). section_of d.contents) is_own
+      ∙ ap (λ contents. section_of contents) own.is_defined.has_contents in
+    let d_size : size_of d.contents ≡ length it.body.code.bytes =
+      ap (λ (other : Definition). size_of other.contents)
+          (sym (get_or-append defs (stubs_from 0 (runtime_names ++ rest)) main_default j few))
+      ∙ ap (λ (n : ℕ). size_of (get_or all n main_default).contents) one ∙ found_size in
+    let d_at : layout_address layout (definition_symbol d) ≡ layout_address layout (Symbol.Function id) =
+      ap (λ (d : Definition). layout_address layout (definition_symbol d)) is_own
+      ∙ ap (layout_address layout) own.is_defined.has_symbol in
+    let entry : (linked_of there).address (Symbol.Function id) ≡ base + layout_address layout (definition_symbol d) =
+      offset_is (Symbol.Function id) ∙ ap (λ (n : ℕ). base + n) (sym d_at) in
+    let (above_text, before_stubs) =
+      MacProtected.code_before_stubs {objects = objects} linked_file loaded written_is main_default
+        (record { now = [] }) j few is_text in
+    let stub = MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is main_default
+          (record { now = [] }) 0
+          (omega only (MacProtected.has_names {objects = objects} linked_file loaded written_is main_default
+            (record { now = [] }))) in
+    let low : base + layout_address layout (definition_symbol d) ≤ at = omega only (above, entry) in
+    let high : at + 4 ≤ base + layout_address layout (definition_symbol d) + size_of d.contents =
+      omega only (below, entry, d_size) in
+    let ram : (i : ℕ) → i < 4 → process.bytes (at + i) ≡ word / 256 ^ i % 256 =
+      λ i few_i. held (at + i) _ (omega only (low, above_text))
+          (omega only (high, before_stubs, stub, few_i)) (has i few_i) in
+    -- The spawn routine, which is one of the objects' too, and apart from the function by its symbol.
+    let runtime = built.has_code.has_runtime in
+    let (routine, inside_start, its) = from_any runtime.has_start.spawn in
+    let found_at = at_index routine runtime.start.definitions inside_start.index inside_start.is_index
+          (inside_start.is_at routine) in
+    let in_written : InList (definitions_of written) routine =
+      as_indexed routine (definitions_of written)
+        (MemorySide.runtime_is_listed limits config crates objects written rest built.has_code written_is routine
+          found_at) in
+    let in_objects : IsIn routine (definitions_of objects) =
+        (subst⁻¹ (λ (list : List Object). IsIn routine (definitions_of list)) built.has_code.are_all
+          (in_right routine built.has_code.own.definitions (definitions_of built.has_code.runtime)
+            (subst⁻¹ (λ (list : List Object). IsIn routine (definitions_of list)) runtime.are_all
+              (in_left routine runtime.start.definitions
+                (definitions_of (runtime.tables ∷ runtime.byte_routines ∷ [])) found_at)))) in
+    let spawn_listed : Routed.HasRoutine (definitions_of written) (Symbol.Runtime Runtimes.Spawn) spawn_code =
+      (routine, in_written, its.has_symbol, its.is_code ∙ ap Kinds.Code (spawn_is built.code.entry.symbol)) in
+    let spawn_is_short : there.program.offset (Marker LocalsEnd) < 2 ^ 31 =
+      (has_item there in_written).reaches (rw (its.is_code ∙ ap Kinds.Code (spawn_is built.code.entry.symbol)) refl) in
+    let spawn_placed : IsPlaced there (Symbol.Runtime Runtimes.Spawn) 528 =
+      is_placed there Runtimes.Spawn spawn_code 528 spawn_listed spawn_length refl in
+    let spawn_at = layout_address layout (Symbol.Runtime Runtimes.Spawn) in
+    let spawn = spawn_at - text_start in
+    let (m, spawn_few, is_m) = MainPlace.place_in main_default {layout = layout} {definitions = defs}
+          {more = stubs_from 0 (runtime_names ++ rest)} is_layout routine defs in_objects in
+    let routine_text : section_of (get_or defs m main_default).contents ≡ Section.Text =
+      ap (λ (d : Definition). section_of d.contents) is_m
+      ∙ ap (λ contents. section_of contents)
+          (its.is_code ∙ ap Kinds.Code (spawn_is built.code.entry.symbol)) in
+    let routine_size : size_of (get_or defs m main_default).contents ≡ 528 =
+      ap (λ (d : Definition). size_of d.contents) is_m
+      ∙ ap size_of (its.is_code ∙ ap Kinds.Code (spawn_is built.code.entry.symbol)) ∙ spawn_length in
+    let routine_at : layout_address layout (definition_symbol (get_or defs m main_default)) ≡ spawn_at =
+      ap (λ (d : Definition). layout_address layout (definition_symbol d)) is_m ∙ ap (layout_address layout) its.has_symbol in
+    let (routine_above, routine_below) =
+      MacProtected.code_before_stubs {objects = objects} linked_file loaded written_is main_default
+        (record { now = [] }) m spawn_few routine_text in
+    let spawn_stub = MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is main_default
+          (record { now = [] }) 0
+          (omega only (MacProtected.has_names {objects = objects} linked_file loaded written_is main_default
+            (record { now = [] }))) in
+    let spawn_inside : spawn + 356 ≤ text_size =
+      omega only (routine_above, routine_below, routine_size, routine_at, spawn_stub) in
+    let spawn_slot =
+      item_starts_a_slot is_layout m main_default
+        (omega only (spawn_few, length-append defs (stubs_from 0 (runtime_names ++ rest)))) in
+    let in_all : get_or (defs ++ stubs_from 0 (runtime_names ++ rest)) m main_default ≡ get_or defs m main_default =
+      get_or-append defs (stubs_from 0 (runtime_names ++ rest)) main_default m spawn_few in
+    let sixteen : layout_address layout (definition_symbol (get_or defs m main_default)) % 16 ≡ 0 =
+      elim (subst (λ (d : Definition). ((n : ℕ) × (definition_symbol d ≡ Symbol.ThreadLocal n))
+              ⊎ (layout_address layout (definition_symbol d) % 16 ≡ 0)) in_all spawn_slot) [
+        | inl is_local ↦ absurd (cc only (sym is_local.1, sym (ap definition_symbol is_m ∙ its.has_symbol)))
+        | inr aligned ↦ aligned
+      ] in
+    let spawn_aligned : spawn % 4 ≡ 0 =
+      omega only (sixteen, routine_at, routine_above, starts_a_page layout.sizes Section.Text) in
+    let entry_at : there.program.base + there.program.offset (Symbol.Runtime Runtimes.Spawn) ≡ base + spawn_at =
+      offset_is (Symbol.Runtime Runtimes.Spawn) in
+    let words = SpawnLinked.words there space (λ _. none) spawn_listed spawn_placed spawn_is_short in
+    let offset_base : there.program.base ≡ base = refl in
+    let spawn_byte : (k : ℕ) → k < 132 → (word : ℕ)
+        → HasWord (image_of there space (λ _. none)) (there.program.base + there.program.offset (Symbol.Runtime Runtimes.Spawn) + 4 * k)
+            word
+        → (i : ℕ) → i < 4 → process.bytes (base + (text_start + (spawn + 4 * k)) + i) ≡ word / 256 ^ i % 256 =
+      λ k k_few word has_word i few_i.
+        let moved : there.program.base + there.program.offset (Symbol.Runtime Runtimes.Spawn) + 4 * k + i
+            ≡ base + (text_start + (spawn + 4 * k)) + i = omega only (entry_at, routine_at, routine_above) in
+        ap process.bytes (sym moved)
+        ∙ held (there.program.base + there.program.offset (Symbol.Runtime Runtimes.Spawn) + 4 * k + i) _
+            (omega only (moved, routine_at, routine_above))
+            (omega only (moved, routine_at, routine_above, routine_below, routine_size, spawn_stub, k_few, few_i))
+            (has_word.byte i few_i) in
+    let barrier0 = spawn_byte 68 (omega only []) 0xD5033BBF
+          (SpawnLinked.few there space (λ _. none) spawn_listed spawn_placed spawn_is_short 68 (omega only [])) in
+    let call0 = spawn_byte 69 (omega only []) _
+          (SpawnLinked.few there space (λ _. none) spawn_listed spawn_placed spawn_is_short 69 (omega only [])) in
+    let barrier : (i : ℕ) → i < 4
+        → process.bytes (base + (text_start + (spawn + 272)) + i) ≡ 0xD5033BBF / 256 ^ i % 256 =
+      λ i few_i.
+        let moved : base + (text_start + (spawn + 272)) + i ≡ base + (text_start + (spawn + 4 * 68)) + i =
+          omega only [] in
+        ap process.bytes moved ∙ barrier0 i few_i in
+    let stub_symbol = definition_symbol (stub_for 12 (get_or (runtime_names ++ rest) 12 (record { now = [] })).now) in
+    let to = layout_address layout stub_symbol in
+    let target : there.program.offset (c_function (callee 69)) ≡ to =
+      let both : there.program.base + there.program.offset (c_function (callee 69)) ≡ base + to =
+        offset_is stub_symbol in
+      let same : there.program.base ≡ base = offset_base in
+      omega only (both, same) in
+    let from : there.program.offset (Symbol.Runtime Runtimes.Spawn) + 4 * 69 ≡ text_start + (spawn + 276) =
+      omega only (entry_at, offset_base, routine_at, routine_above) in
+    let call : (i : ℕ) → i < 4
+        → process.bytes (base + (text_start + (spawn + 276)) + i)
+          ≡ branch_word (text_start + (spawn + 276)) to % 2 ^ 32 / 256 ^ i % 256 =
+      λ i few_i.
+        let moved : base + (text_start + (spawn + 276)) + i ≡ base + (text_start + (spawn + 4 * 69)) + i =
+          omega only [] in
+        ap process.bytes moved ∙ call0 i few_i
+        ∙ ap (λ (word : ℕ). word / 256 ^ i % 256)
+            (λ j. branch_word (from j) (target j) % 2 ^ 32) in
+    let create = OwnWords.create_call {objects = objects} linked_file loaded written_is main_default
+          (record { now = [] }) (owed on).0 spawn spawn_aligned spawn_inside barrier call in
+    -- The two are apart: their symbols differ.
+    let other_item : j ≡ m → ⊥ =
+      λ same.
+        let symbols : Symbol.Function id ≡ Symbol.Runtime Runtimes.Spawn =
+          sym own.is_defined.has_symbol ∙ ap definition_symbol (sym is_j)
+          ∙ ap (λ (n : ℕ). definition_symbol (get_or defs n main_default)) same ∙ ap definition_symbol is_m
+          ∙ its.has_symbol in
+        cc only symbols in
+    let apart : (spawn + 272 < layout_address layout (definition_symbol d) - text_start)
+        ⊎ (layout_address layout (definition_symbol d) - text_start + size_of d.contents ≤ spawn + 272) =
+      spawn_apart defs (stubs_from 0 (runtime_names ++ rest)) is_layout j m few spawn_few other_item spawn text_start
+        (omega only (routine_at, routine_above)) routine_size above_text d_size in
+    let plain : Guarded.is_recipe (definition_symbol (get_or defs j main_default)) ≡ false =
+      ap Guarded.is_recipe (ap definition_symbol is_j ∙ own.is_defined.has_symbol) in
+    let spawn_plain : Guarded.is_recipe (definition_symbol (get_or defs m main_default)) ≡ false =
+      ap Guarded.is_recipe (ap definition_symbol is_m ∙ its.has_symbol) in
+    let create_free : Guarded.in_recipe (MacProtected.recipes {objects = objects} linked_file loaded written_is
+          main_default (record { now = [] })) (spawn + 276) ≡ false =
+      NoRecipe.code_free {objects = objects} linked_file loaded written_is main_default (record { now = [] }) m
+        spawn_few spawn_plain (spawn + 276) (omega only (spawn_inside))
+        (omega only (routine_at, routine_above)) (omega only (routine_at, routine_above, routine_size)) in
+    shut_is on place space at
+    ∙ OwnWords.unprotected {objects = objects} linked_file loaded written_is main_default (record { now = [] }) (owed on).0
+        j few is_text plain spawn spawn_aligned spawn_inside create create_free apart at word low high aligned small ram other
+
 lands : (answer : Bool) → guards ≡ answer → (place : MacLayouts.Place can image arguments variables most)
     (space : Space)
     → IsSpace (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
@@ -491,12 +921,16 @@ lands false off place space _ = record {
       space (λ _. none_protected off place space _);
   library_lands = λ _ _ _ _ _ _ _ _ _. none_protected off place space _;
   alike = λ address. none_protected off place space address ∙ sym (none_rest off (address_in image) address);
-  start_returns = λ _ _ _. none_protected off place space _;
+  start_returns = λ _ _ _ _ _. none_protected off place space _;
 }
 -- Step 3 of milestone 7.4, all from `owed on` (the check's answer and the one-pass backend's code).
 lands true on place space is_space = record {
-  lands_and_alone = ?lands_and_alone_from_check;
-  callees_land = ?callees_land_from_check;
+  lands_and_alone = (mac_own_lands {objects = objects} written_is linked_file loaded (owed on).0 places can arguments
+        variables most has_tables source choices address_of may_call called code place space (shut_is on place space),
+      own_words_from_check on place space);
+  callees_land = mac_callees_land {objects = objects} written_is linked_file loaded (owed on).0 places can arguments
+      variables most has_tables source choices address_of may_call called place space (shut_is on place space)
+      built.bodies (λ id. inl (calls.unguarded on id));
   library_lands = library_from_check on place space;
   alike = λ address.
       ap (λ (stubs : List Symbol). is_guarded (λ symbol. (MacLayouts.there_at can image arguments variables most
@@ -504,7 +938,7 @@ lands true on place space is_space = record {
             + (MacLayouts.there_at can image arguments variables most has_tables source choices address_of may_call
               called place).program.offset symbol) stubs places address) no_stubs
       ∙ sym (ap (λ (stubs : List Symbol). is_guarded (address_in image) stubs places address) no_stubs);
-  start_returns = ?start_returns_from_check;
+  start_returns = start_returns_from_check on place space;
 }
 
 pub has_addresses : (place : MacLayouts.Place can image arguments variables most) (space : Space)
@@ -827,7 +1261,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
     abbrev pub made_here : (page new floor_size : ℕ) (early ram : ℕ → ℕ) → Type 0
     made_here = Bridged.MadeHere can image arguments variables source has_tables choices address_of may_call called most fits
         code statics ids fills foreign has_addresses base macos readable readable assumed_of_macos.library_is_past
-        main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start
+        main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start refl
 
     abbrev pub made_says : (page new floor_size : ℕ) (early ram : ℕ → ℕ)
         → made_here page new floor_size early ram → made_here page new floor_size early ram
@@ -860,7 +1294,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         made_here
         (Bridged.runs_here can image arguments variables source has_tables choices address_of may_call called most fits
         code statics ids fills foreign has_addresses base macos readable readable assumed_of_macos.library_is_past
-        main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start
+        main_symbol linked load_address start config.stack_size start_tables stack_reserve is_start loaded_start refl
         process start_pointers.entries omega refl start_addresses_first.0 start_addresses_first.1 start_addresses_first.2
         start_addresses_first.3 start_addresses_first.4 arguments_given environment_given (ap tables_for tables)
         start_addresses_first.5 off_stack start_addresses_first.6 start_linking.has_code
@@ -922,7 +1356,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
     locals_size_ = Bridged.linked_locals can image arguments variables source has_tables choices address_of may_call
         called most fits code statics ids fills foreign has_addresses base macos readable readable
         assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-        stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+        stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
         start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
         start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
         no_bounds launch_gives main_id refl finds_main.0 finds_main.1
@@ -931,7 +1365,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
     pub sizes : (locals_size_ + 36935 ≤ Bridged.overhead_for can image arguments variables source has_tables choices
         address_of may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
         assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-        stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+        stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
         start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
         start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
         no_bounds launch_gives main_id refl finds_main.0 finds_main.1 locals_size_)
@@ -951,14 +1385,14 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
             the_host (Bridged.ran can image arguments variables source has_tables choices address_of may_call called
                 most fits code statics ids fills foreign has_addresses base macos readable readable
                 assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                 tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                 start_addresses.4 start_addresses.5 off_stack
                 start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
                 finds_main.0 finds_main.1 locals_size_ page) (Bridged.ran_layouts can image arguments variables source
                 has_tables choices address_of may_call called most fits code statics ids fills foreign has_addresses
                 base macos readable readable assumed_of_macos.library_is_past main_symbol linked load_address start
-                config.stack_size start_tables stack_reserve is_start loaded_start it refl refl arguments_given
+                config.stack_size start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given
                 environment_given (ap tables_for tables) refl start_addresses.0 start_addresses.1
                 start_addresses.2 start_addresses.3 start_addresses.4 start_addresses.5
                 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds
@@ -972,7 +1406,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         (Bridged.overhead_for can image arguments variables source has_tables choices
         address_of may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
         assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-        stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+        stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
         start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
         start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
         no_bounds launch_gives main_id refl finds_main.0 finds_main.1 locals_size_) sizes.0
@@ -983,7 +1417,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         (place : (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
             called most fits code statics ids fills foreign has_addresses base macos readable readable
             assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-            stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+            stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
             refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
             start_addresses.4 start_addresses.5 off_stack
             start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -991,7 +1425,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         → HasPageRoutines quiet ((Bridged.ran_layouts can image arguments variables source has_tables choices
             address_of may_call called most fits code statics ids fills foreign has_addresses base macos readable
             readable assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
-            start_tables stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap
+            start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap
             tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
             start_addresses.3 start_addresses.4 start_addresses.5
             off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds
@@ -1006,7 +1440,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         (place : (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
             called most fits code statics ids fills foreign has_addresses base macos readable readable
             assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-            stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+            stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
             refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
             start_addresses.4 start_addresses.5 off_stack
             start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1017,7 +1451,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
               cache = (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
                   called most fits code statics ids fills foreign has_addresses base macos readable readable
                   assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
-                  start_tables stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap
+                  start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap
                   tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
                   start_addresses.3 start_addresses.4 start_addresses.5
                   off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says 
@@ -1026,7 +1460,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
             ((Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call called
                 most fits code statics ids fills foreign has_addresses base macos readable readable
                 assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                 tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                 start_addresses.4 start_addresses.5 off_stack
                 start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1043,7 +1477,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
     pub declared_safe : IsSafe (Bridged.declared can image arguments variables source has_tables choices address_of
         may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
         assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-        stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+        stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
         start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
         start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
         no_bounds launch_gives main_id refl finds_main.0 finds_main.1)
@@ -1053,7 +1487,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         (place : (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call
             called most fits code statics ids fills foreign has_addresses base macos readable readable
             assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-            stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+            stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
             refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
             start_addresses.4 start_addresses.5 off_stack
             start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1061,7 +1495,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
         → IsBuilt {quiet = quiet} {interface = interface} the_host (Bridged.ran can image arguments variables source
             has_tables choices address_of may_call called most fits code statics ids fills foreign has_addresses base
             macos readable readable assumed_of_macos.library_is_past main_symbol linked load_address start
-            config.stack_size start_tables stack_reserve is_start loaded_start it refl refl arguments_given
+            config.stack_size start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given
             environment_given (ap tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
             start_addresses.3 start_addresses.4 start_addresses.5
             off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds
@@ -1069,7 +1503,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
             (Bridged.ran_layouts can image arguments variables source has_tables choices address_of may_call called
                 most fits code statics ids fills foreign has_addresses base macos readable readable
                 assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                 tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                 start_addresses.4 start_addresses.5 off_stack
                 start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1077,7 +1511,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
     built_at = Bridged.built_at_size can image arguments variables source has_tables choices address_of may_call
         called most fits code statics ids fills foreign has_addresses base macos readable readable
         assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-        stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+        stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
         start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
         start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
         no_bounds launch_gives main_id refl finds_main.0 finds_main.1 readable_is_low (λ _ is.
@@ -1089,7 +1523,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
           → MayReach (Bridged.ran can image arguments variables source has_tables choices address_of may_call called
               most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+              stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
               refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
               start_addresses.4 start_addresses.5 off_stack
               start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1098,7 +1532,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
       keeps page _ = Bridged.keeps_at_any_size can image arguments variables source has_tables choices address_of
           may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
           assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-          stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables) refl
+          stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables) refl
           start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3 start_addresses.4
           start_addresses.5 off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says
           no_bounds launch_gives main_id refl finds_main.0 finds_main.1
@@ -1139,7 +1573,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
                 × FollowsSource the_host (Bridged.ran can image arguments variables source has_tables choices address_of
                     may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
                     assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size
-                    start_tables stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap
+                    start_tables stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap
                     tables_for tables) refl start_addresses.0 start_addresses.1 start_addresses.2
                     start_addresses.3 start_addresses.4 start_addresses.5
                     off_stack start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says 
@@ -1151,7 +1585,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
           Bridged.built_run_from_mac_launch can image arguments variables source has_tables choices address_of may_call
               called most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+              stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
               refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
               start_addresses.4 start_addresses.5 off_stack
               start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1176,7 +1610,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
               (λ now booted. Bridged.ran can image arguments variables source has_tables choices address_of may_call
                   called most fits code statics ids fills foreign has_addresses base macos readable readable
                   assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                  stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                  stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                   tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                   start_addresses.4 start_addresses.5 off_stack
                   start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1184,7 +1618,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
               (Bridged.followed_at can image arguments variables source has_tables choices address_of may_call called
                   most fits code statics ids fills foreign has_addresses base macos readable readable
                   assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-                  stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for
+                  stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for
                   tables) refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
                   start_addresses.4 start_addresses.5 off_stack
                   start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl
@@ -1198,7 +1632,7 @@ mod _ (macos : Kernel (MacLayouts.processor_at can image arguments variables mos
           Bridged.built_fair_run_from_mac_launch can image arguments variables source has_tables choices address_of
               may_call called most fits code statics ids fills foreign has_addresses base macos readable readable
               assumed_of_macos.library_is_past main_symbol linked load_address start config.stack_size start_tables
-              stack_reserve is_start loaded_start it refl refl arguments_given environment_given (ap tables_for tables)
+              stack_reserve is_start loaded_start refl it refl refl arguments_given environment_given (ap tables_for tables)
               refl start_addresses.0 start_addresses.1 start_addresses.2 start_addresses.3
               start_addresses.4 start_addresses.5 off_stack
               start_addresses.6 (λ place. assumed_of_macos.is_darwin (MacLayouts.Places.at_place place)) made_says no_bounds launch_gives main_id refl

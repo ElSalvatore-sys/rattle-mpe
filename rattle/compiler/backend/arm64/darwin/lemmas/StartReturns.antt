@@ -1,0 +1,399 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The word after the `BR X0` of the start's call of `main` isn't protected.** It is `AND X0, X0, #0xFF`, and the image
+-- check's protected places of the text are known by their words: a barred `BL` is a `BL`, the place before one of
+-- `pthread_create`'s holds a `DMB ISH`, and the words of a stub are those of `stub_ok`, of which only the data word is
+-- free, and the word before that is a `B`.
+
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌, bit_and
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Writing use file_of
+use Rattle.arm64_darwin.specs.Lemmas.MacProtected
+from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_text, linked_text_starts, small_locals
+from Rattle.link.specs.Link use definitions_of
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Sections use section_of, size_in, start_of
+from Rattle.link.specs.Lemmas.Addresses use item_starts_a_slot
+from Rattle.link.specs.Lemmas.Sections use starts_a_page
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.types use section-Section as Section, Text
+from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use is_in_process
+from Rattle.arm64_darwin.specs.Lemmas.MacGuarded use protected_places
+from Rattle.arm64_darwin.specs.Lemmas.StubOrder use before_stubs, stubs_exact, stubs_length, take_zero
+from Rattle.arm64_darwin.specs.Lemmas.TextCovered use covered
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use symbol_of
+from Rattle.object.types use Function, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Stubs use stub_for
+from RattleLemmas.Proofs.Lists.Appending use get_or-append-add
+from native.List use length-append
+from RattleLanguage.Options use any
+use Rattle.macho_image.specs.Guarded
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Object use Definition, Object
+from Rattle.runtime.specs.Stubs use runtime_names, stubs_from
+from RattleOwnership.References use RefValue
+from Rattle.base.specs.Text use Bytes, Text as Bytes-Name
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-append, length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use cond
+from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
+
+-- `k / 4` is one of the nine words of a stub.
+nine : (P : Type 0) → (q : ℕ) → q < 9
+    → (q ≡ 0 → P) → (q ≡ 1 → P) → (q ≡ 2 → P) → (q ≡ 3 → P) → (q ≡ 4 → P) → (q ≡ 5 → P) → (q ≡ 6 → P)
+    → (q ≡ 7 → P) → (q ≡ 8 → P) → P
+nine _ zero _ a _ _ _ _ _ _ _ _ = a refl
+nine _ (suc zero) _ _ b _ _ _ _ _ _ _ = b refl
+nine _ (suc (suc zero)) _ _ _ c _ _ _ _ _ _ = c refl
+nine _ (suc (suc (suc zero))) _ _ _ _ d _ _ _ _ _ = d refl
+nine _ (suc (suc (suc (suc zero)))) _ _ _ _ _ e _ _ _ _ = e refl
+nine _ (suc (suc (suc (suc (suc zero))))) _ _ _ _ _ _ f _ _ _ = f refl
+nine _ (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ _ _ _ _ g _ _ = g refl
+nine _ (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ _ _ _ _ _ h _ = h refl
+nine _ (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ _ _ _ _ _ _ i = i refl
+nine _ (suc (suc (suc (suc (suc (suc (suc (suc (suc n))))))))) few _ _ _ _ _ _ _ _ _ =
+    absurd (omega only few)
+
+-- The word at `off` of `text` is `AND X0, X0, #0xFF`, after a `BR X0`: it is in no stub.
+pub not_in_stub : (text : List ℕ) → (stub off : ℕ)
+    → Guarded.stub_ok text stub ≡ true → stub % 4 ≡ 0 → stub < 2 ^ 47
+    → off % 4 ≡ 0 → off < 2 ^ 47
+    → Guarded.word_of text off ≡ 0x12001C00
+    → (4 ≤ off → Guarded.word_of text (off - 4) ≡ 0xD61F0000)
+    → Guarded.in_stub stub off ≡ false
+not_in_stub text stub off ok aligned small off_aligned off_small word before = here (Guarded.in_stub stub off) refl
+  where
+    here : (answer : Bool) → Guarded.in_stub stub off ≡ answer → Guarded.in_stub stub off ≡ false
+    here false is = is
+    here true is =
+        let above : stub ≤ off = grind_qf only (is, small, off_small) in
+        let few : off - stub < 36 = grind_qf only (is, above, small, off_small) in
+        let q = (off - stub) / 4 in
+        let at : (k : ℕ) → q ≡ k → Guarded.plus stub (4 * k) ≡ off =
+          λ k same. omega only (same, above, aligned, off_aligned, few, small) in
+        let read : (k : ℕ) → q ≡ k → Guarded.word_of text (Guarded.plus stub (4 * k)) ≡ 0x12001C00 =
+          λ k same. ap (Guarded.word_of text) (at k same) ∙ word in
+        let not_it : (w : ℕ) → (k : ℕ) → q ≡ k → eqb w 0x12001C00 ≡ false
+            → Guarded.word_of text (Guarded.plus stub (4 * k)) ≡ w → ⊥ =
+          λ w k same other found.
+            absurd (cc only (sym other, ap (λ (n : ℕ). eqb n 0x12001C00) (sym found ∙ read k same))) in
+        let w0 : eqb (Guarded.word_of text stub) 0x100000B0 ≡ true = grind_qf only (ok) in
+        let w1 : eqb (Guarded.word_of text (Guarded.plus stub 4)) 0x98000071 ≡ true = grind_qf only (ok) in
+        let w2 : eqb (Guarded.word_of text (Guarded.plus stub 8)) 0x8B110210 ≡ true = grind_qf only (ok) in
+        let w3 : eqb (Guarded.word_of text (Guarded.plus stub 12)) 0x14000002 ≡ true = grind_qf only (ok) in
+        let w5 : eqb (bit_and (Guarded.word_of text (Guarded.plus stub 20)) 0xFFE0001F) 0xD2800011 ≡ true =
+          grind_qf only (ok) in
+        let w6 : eqb (Guarded.word_of text (Guarded.plus stub 24)) 0x8B110210 ≡ true = grind_qf only (ok) in
+        let w7 : eqb (Guarded.word_of text (Guarded.plus stub 28)) 0xF8400210 ≡ true = grind_qf only (ok) in
+        let w8 : eqb (Guarded.word_of text (Guarded.plus stub 32)) 0xD61F0200 ≡ true = grind_qf only (ok) in
+        absurd (nine ⊥ q (omega only (few))
+          (λ same.
+            let first : Guarded.plus stub 0 ≡ stub = omega only (small) in
+            absurd (grind_qf only (w0, read 0 same, first)))
+          (λ same. absurd (grind_qf only (w1, read 1 same)))
+          (λ same. absurd (grind_qf only (w2, read 2 same)))
+          (λ same. absurd (grind_qf only (w3, read 3 same)))
+          (λ same.
+            -- The data word: the word before is the `B` over it, not the `BR X0`.
+            let there : off - 4 ≡ Guarded.plus stub 12 = omega only (at 4 same, above, small, few) in
+            let was : Guarded.word_of text (Guarded.plus stub 12) ≡ 0xD61F0000 =
+              ap (Guarded.word_of text) (sym there) ∙ before (omega only (at 4 same, small)) in
+            absurd (grind_qf only (w3, was)))
+          (λ same. absurd (grind_qf only (w5, read 5 same)))
+          (λ same. absurd (grind_qf only (w6, read 6 same)))
+          (λ same. absurd (grind_qf only (w7, read 7 same)))
+          (λ same. absurd (grind_qf only (w8, read 8 same))))
+
+-- Nor a barred `BL`, nor the `DMB ISH` before `pthread_create`'s.
+pub not_barred : (text stubs : List ℕ) → (off : ℕ) → off < 2 ^ 47
+    → Guarded.word_of text off ≡ 0x12001C00
+    → (Guarded.is_barred text stubs off ≡ false) × (Guarded.is_before_create text stubs off ≡ false)
+not_barred text stubs off small word =
+    let bl : Guarded.is_bl (Guarded.word_of text off) ≡ false = ap Guarded.is_bl word in
+    let next : Guarded.plus off 4 - 4 ≡ off = omega only (small) in
+    let dmb : eqb (Guarded.word_of text (Guarded.plus off 4 - 4)) Guarded.DMB ≡ false =
+      ap (λ (at : ℕ). eqb (Guarded.word_of text at) Guarded.DMB) next ∙ ap (λ (w : ℕ). eqb w Guarded.DMB) word in
+    (grind_qf only (bl), grind_qf only (dmb))
+
+refused : (answer : Bool) → (found : Bool) → answer ≡ found → (answer ≡ true → ⊥) → answer ≡ false
+refused answer false is _ = is
+refused answer true is never = absurd (never is)
+
+split_at : (k n : ℕ) → (k < n) ⊎ (n ≤ k)
+split_at k n = here (ltb k n) refl
+  where
+    here : (answer : Bool) → ltb k n ≡ answer → (k < n) ⊎ (n ≤ k)
+    here true is = inl (grind_qf only (is))
+    here false is = inr (grind_qf only (is))
+
+-- ## In the image of a file
+
+mod _ {objects written : List Object} {rest : List (RefValue Bytes-Name)} {file : Bytes} {process : Process}
+    (linked_file : IsLinked written (table_names (runtime_names ++ rest)) file)
+    (loaded : IsLoaded (file_of file) process)
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+    (none : Definition) (other : RefValue Bytes-Name)
+    (checked : Guarded.IsChecked written linked_file.layout file (Guarded.checked_calls
+        (map (λ (name : RefValue Bytes-Name). name.now) (runtime_names ++ rest)))) where
+  abbrev layout : Layout
+  layout = linked_file.layout
+
+  abbrev names : List (List ℕ)
+  names = map (λ (name : RefValue Bytes-Name). name.now) (runtime_names ++ rest)
+
+  abbrev text : Bytes
+  text = Guarded.text_of layout file
+
+  abbrev stubs : List ℕ
+  stubs = Guarded.stubs_of layout (Guarded.checked_calls names)
+
+  abbrev text_start : ℕ
+  text_start = start_of layout.sizes Text
+
+  abbrev text_size : ℕ
+  text_size = size_in layout.sizes Text
+
+  abbrev base : ℕ
+  base = (is_in_process linked_file loaded).image.program.base
+
+  abbrev all_names : List (RefValue Bytes-Name)
+  all_names = runtime_names ++ rest
+
+  abbrev defs : List Definition
+  defs = definitions_of objects
+
+  is_layout : IsLayoutOf layout (definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+  is_layout = subst (λ (it : List Definition). IsLayoutOf layout it) written_is linked_file.is_layout
+
+  pub text_is_short : text_size ≤ 134217728
+  text_is_short =
+      let small = small_locals linked_file in
+      omega only ((linked_text_starts linked_file loaded small).1, linked_text linked_file loaded small)
+
+  text_is_small : text_start + text_size < 2 ^ 47
+  text_is_small = MacProtected.text_is_small {objects = objects} linked_file loaded written_is none other
+
+  -- A stub begins at a place that four divides.
+  pub stub_aligned : (n : ℕ) → n < length all_names
+      → (address_in layout (symbol_of (stub_for n (get_or all_names n other).now)) - text_start) % 4 ≡ 0
+  stub_aligned n inside =
+      let index = length defs + n in
+      let few : index < length (defs ++ stubs_from 0 all_names) =
+        omega only (inside, length-append defs (stubs_from 0 all_names), stubs_length all_names 0) in
+      let listed : get_or (defs ++ stubs_from 0 all_names) index none
+          ≡ stub_for n (get_or all_names n other).now =
+        get_or-append-add defs (stubs_from 0 all_names) n none ∙ take_zero all_names n inside none other in
+      let slot = subst (λ (it : Definition). ((id : ℕ) × (symbol_of it ≡ Symbol.ThreadLocal id))
+              ⊎ (address_in layout (symbol_of it) % 16 ≡ 0)) listed (item_starts_a_slot is_layout index none few) in
+      let sixteen : address_in layout (symbol_of (stub_for n (get_or all_names n other).now)) % 16 ≡ 0 =
+        elim slot [
+          | inl is_local ↦ absurd (cc only is_local.1)
+          | inr aligned ↦ aligned
+        ] in
+      let page = starts_a_page layout.sizes Text in
+      omega only (sixteen, page,
+        (MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is none other n inside).0)
+
+  -- The word of the text whose bytes memory holds.
+  pub word_is : (off w : ℕ) → off + 4 ≤ text_size → w < 2 ^ 32
+      → ((i : ℕ) → i < 4 → process.bytes (base + (text_start + (off + i))) ≡ w / 256 ^ i % 256)
+      → Guarded.word_of text off ≡ w
+  word_is off w inside small held =
+      let byte : (i : ℕ) → i < 4 → get_or text (off + i) 0 ≡ w / 256 ^ i % 256 =
+        λ i few. MacProtected.text_byte {objects = objects} linked_file loaded written_is none other (off + i)
+            (omega only (inside, few)) ∙ held i few in
+      let zero_off : off ≡ off + 0 = omega only [] in
+      let b0 = ap (λ (n : ℕ). get_or text n 0) zero_off ∙ byte 0 (omega only []) in
+      let b1 = byte 1 (omega only []) in
+      let b2 = byte 2 (omega only []) in
+      let b3 = byte 3 (omega only []) in
+      let long : length text ≡ text_size =
+        MacProtected.length_text {objects = objects} linked_file loaded written_is none other in
+      let within : ltb (length text) 4 || ltb (length text - 4) off ≡ false =
+        grind_qf only (long, inside, text_is_small) in
+      ap (λ (past : Bool). cond past 0
+          (get_or text off 0 + 256 * get_or text (off + 1) 0 + 65536 * get_or text (off + 2) 0
+            + 16777216 * get_or text (off + 3) 0)) within
+      ∙ omega only (b0, b1, b2, b3, small)
+
+  -- A stub is 48 bytes after the one before, so every one of the run is the nine words of a stub.
+  stub_is_stub : (n : ℕ) → n < length all_names
+      → Guarded.stub_ok text (MacProtected.stub_place {objects = objects} linked_file loaded written_is none other n)
+        ≡ true
+  stub_is_stub n inside =
+      let count : 13 ≤ length all_names =
+        MacProtected.has_names {objects = objects} linked_file loaded written_is none other in
+      let zero_in : 0 < length all_names = omega only (count) in
+      let last : ℕ = length all_names - 1 in
+      let last_in : last < length all_names = omega only (count) in
+      let apart : (m : ℕ) → m < length all_names
+            → MacProtected.stub_place {objects = objects} linked_file loaded written_is none other m
+              ≡ MacProtected.stub_place {objects = objects} linked_file loaded written_is none other 0 + 48 * m =
+        λ m m_in. omega only (stubs_exact {names = all_names} is_layout none other m m_in,
+          (MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is none other 0 zero_in).0) in
+      let first_is : get_or stubs 4 0
+            ≡ MacProtected.stub_place {objects = objects} linked_file loaded written_is none other 0 =
+        MacProtected.first_is {objects = objects} linked_file loaded written_is none other in
+      let last_is : get_or stubs 5 0
+            ≡ MacProtected.stub_place {objects = objects} linked_file loaded written_is none other last =
+        MacProtected.last_is {objects = objects} linked_file loaded written_is none other in
+      let at = MacProtected.stub_place {objects = objects} linked_file loaded written_is none other n in
+      let low : get_or stubs 4 0 ≤ at = omega only (first_is, apart n inside) in
+      let high : at ≤ get_or stubs 5 0 = omega only (last_is, apart n inside, apart last last_in, inside) in
+      let slot : (at - get_or stubs 4 0) % 48 ≡ 0 = omega only (first_is, apart n inside) in
+      let is_slot : Guarded.is_slot stubs at ≡ true = grind_qf only (low, high, slot) in
+      checked.guarded.slots_are at is_slot
+
+  -- The word `AND X0, X0, #0xFF` after a `BR X0` isn't in the run of the stubs: its first byte is no padding, so it is
+  -- in an item's code; the objects' items come before the stubs, and in a stub there is no such word.
+  not_in_run : (off : ℕ) → off + 4 ≤ text_size → off % 4 ≡ 0
+      → Guarded.word_of text off ≡ 0x12001C00
+      → (4 ≤ off → Guarded.word_of text (off - 4) ≡ 0xD61F0000)
+      → process.bytes (base + (text_start + off)) ≡ 0
+      → Guarded.in_run stubs off ≡ true → ⊥
+  not_in_run off inside off_aligned word before byte runs =
+      let count : 13 ≤ length all_names =
+        MacProtected.has_names {objects = objects} linked_file loaded written_is none other in
+      let zero_in : 0 < length all_names = omega only (count) in
+      let small : off < 2 ^ 47 = omega only (inside, text_is_small) in
+      let first_is : get_or stubs 4 0
+            ≡ MacProtected.stub_place {objects = objects} linked_file loaded written_is none other 0 =
+        MacProtected.first_is {objects = objects} linked_file loaded written_is none other in
+      let above : get_or stubs 4 0 ≤ off = grind_qf only (runs) in
+      let few : off < text_size = omega only (inside) in
+      let not_padding : get_or linked_file.is_body.text off 0 ≡ 204 → ⊥ =
+        λ is.
+          let zero_byte : get_or linked_file.is_body.text off 0 ≡ 0 =
+            MacProtected.contents_byte {objects = objects} linked_file loaded written_is none other off few
+            ∙ MacProtected.text_byte {objects = objects} linked_file loaded written_is none other off few ∙ byte in
+          absurd (omega only (is, zero_byte)) in
+      let long : off < length linked_file.is_body.text =
+        omega only (few, MacProtected.length_contents {objects = objects} linked_file loaded written_is none other) in
+      let found = covered linked_file.is_layout linked_file.is_body.is_text off long not_padding in
+      let all = definitions_of objects ++ stubs_from 0 all_names in
+      let k = found.k in
+      let d = found.d in
+      let same : get_or (definitions_of written) k d ≡ get_or all k d =
+        ap (λ (list : List Definition). get_or list k d) written_is in
+      let at_all : address_in layout (symbol_of (get_or all k d)) ≡ text_start + found.start =
+        ap (λ (it : Definition). address_in layout (symbol_of it)) (sym same) ∙ found.address in
+      let size_all : size_of (get_or (definitions_of written) k d).contents ≡ size_of (get_or all k d).contents =
+        ap (λ (it : Definition). size_of it.contents) same in
+      let within : k < length all =
+        subst (λ (list : List Definition). k < length list) written_is found.inside in
+      elim (split_at k (length defs)) [
+        | inl objects_own ↦
+            let own : get_or all k d ≡ get_or defs k d =
+              get_or-append defs (stubs_from 0 all_names) d k objects_own in
+            let is_text : section_of (get_or defs k d).contents ≡ Text =
+              ap (λ (it : Definition). section_of it.contents) (sym own)
+              ∙ ap (λ (it : Definition). section_of it.contents) (sym same) ∙ found.is_text in
+            let early = before_stubs {names = all_names} is_layout d other k objects_own is_text 0 zero_in in
+            let ends : found.start + size_of (get_or all k d).contents
+                ≤ MacProtected.stub_place {objects = objects} linked_file loaded written_is none other 0 =
+              omega only (early, at_all,
+                ap (λ (it : Definition). address_in layout (symbol_of it)) own,
+                ap (λ (it : Definition). size_of it.contents) own) in
+            absurd (omega only (ends, found.high, size_all, above, first_is))
+        | inr a_stub ↦
+            let m = k - length defs in
+            let m_in : m < length all_names =
+              omega only (within, a_stub, length-append defs (stubs_from 0 all_names), stubs_length all_names 0) in
+            let is_k : k ≡ length defs + m = omega only (a_stub) in
+            let stub : get_or all k d ≡ stub_for m (get_or all_names m other).now =
+              ap (λ (n : ℕ). get_or all n d) is_k ∙ get_or-append-add defs (stubs_from 0 all_names) m d
+              ∙ take_zero all_names m m_in d other in
+            let nine_words : size_of (stub_for m (get_or all_names m other).now).contents ≡ 36 = refl in
+            let at = MacProtected.stub_place {objects = objects} linked_file loaded written_is none other m in
+            let there = MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is none other m
+                  m_in in
+            let is_at : found.start ≡ at =
+              omega only (at_all, ap (λ (it : Definition). address_in layout (symbol_of it)) stub, there) in
+            let size : size_of (get_or (definitions_of written) k d).contents ≡ 36 =
+              size_all ∙ ap (λ (it : Definition). size_of it.contents) stub ∙ nine_words in
+            let low : at ≤ off = omega only (is_at, found.low) in
+            let high : off < at + 36 = omega only (is_at, found.high, size) in
+            let inside_stub : Guarded.in_stub at off ≡ true =
+              grind_qf only (low, high, there, text_is_small) in
+            let outside : Guarded.in_stub at off ≡ false =
+              not_in_stub text at off (stub_is_stub m m_in) (stub_aligned m m_in)
+                (omega only (there, text_is_small)) off_aligned small word before in
+            absurd (cc only (sym inside_stub, outside))
+      ]
+
+  -- The `AND X0, X0, #0xFF` that the start ends with, at `address` after its `BR X0`, is no protected place.
+  pub unprotected : (address : ℕ) → address % 4 ≡ 0
+      → base + text_start ≤ address → address + 4 ≤ base + text_start + text_size
+      → ((i : ℕ) → i < 4 → process.bytes (address + i) ≡ 0x12001C00 / 256 ^ i % 256)
+      → (base + text_start + 4 ≤ address
+          → (i : ℕ) → i < 4 → process.bytes (address - 4 + i) ≡ 0xD61F0000 / 256 ^ i % 256)
+      → Guarded.in_recipe (MacProtected.recipes {objects = objects} linked_file loaded written_is none other)
+          (address - (base + text_start)) ≡ false
+      → any (λ (place : ℕ). eqb address place)
+          (protected_places true base layout file (Guarded.checked_calls names) written process.address_of) ≡ false
+  unprotected address aligned low high ands brs free =
+      let off = address - (base + text_start) in
+      let is_at : base + (text_start + off) ≡ address = omega only (low) in
+      let inside : off + 4 ≤ text_size = omega only (low, high) in
+      let small : off < 2 ^ 47 = omega only (inside, text_is_small) in
+      let off_aligned : off % 4 ≡ 0 =
+        omega only (aligned, low, starts_a_page layout.sizes Text,
+          (is_in_process linked_file loaded).image.program.has_bounds.is_aligned) in
+      let word : Guarded.word_of text off ≡ 0x12001C00 =
+        word_is off 0x12001C00 inside (omega only []) (λ i few.
+            let moved : base + (text_start + (off + i)) ≡ address + i = omega only (is_at) in
+            ap process.bytes moved ∙ ands i few) in
+      let before : 4 ≤ off → Guarded.word_of text (off - 4) ≡ 0xD61F0000 =
+        λ far. word_is (off - 4) 0xD61F0000 (omega only (inside, far)) (omega only []) (λ i few.
+            let moved : base + (text_start + (off - 4 + i)) ≡ address - 4 + i = omega only (is_at, far) in
+            ap process.bytes moved ∙ brs (omega only (is_at, far)) i few) in
+      let checks = checked.guarded in
+      let stub : (k n : ℕ) → k < 4 → n < length all_names
+          → get_or stubs k 0 ≡ address_in layout (symbol_of (stub_for n (get_or all_names n other).now)) - text_start
+          → Guarded.in_stub (get_or stubs k 0) off ≡ false =
+        λ k n few named is.
+          let there = MacProtected.stub_is_in_text {objects = objects} linked_file loaded written_is none other n named in
+          not_in_stub text (get_or stubs k 0) off (checks.stubs_are k few)
+            (ap (λ (at : ℕ). at % 4) is ∙ stub_aligned n named)
+            (omega only (is, there, text_is_small)) off_aligned small word before in
+      let count : 13 ≤ length all_names =
+        MacProtected.has_names {objects = objects} linked_file loaded written_is none other in
+      let one = stub 0 10 (omega only []) (omega only (count))
+            (MacProtected.place_is {objects = objects} linked_file loaded written_is none other 10
+              (omega only (count))) in
+      let two = stub 1 6 (omega only []) (omega only (count))
+            (MacProtected.place_is {objects = objects} linked_file loaded written_is none other 6
+              (omega only (count))) in
+      let three = stub 2 5 (omega only []) (omega only (count))
+            (MacProtected.place_is {objects = objects} linked_file loaded written_is none other 5
+              (omega only (count))) in
+      let four = stub 3 12 (omega only []) (omega only (count))
+            (MacProtected.place_is {objects = objects} linked_file loaded written_is none other 12
+              (omega only (count))) in
+      let in_none : Guarded.in_stubs stubs off ≡ false = grind_qf only (one, two, three, four) in
+      let first_byte : process.bytes (base + (text_start + off)) ≡ 0 =
+        ap process.bytes is_at ∙ ap process.bytes (omega only []) ∙ ands 0 (omega only []) in
+      let run : Guarded.in_run stubs off ≡ false =
+        refused (Guarded.in_run stubs off) (Guarded.in_run stubs off) refl
+          (not_in_run off inside off_aligned word before first_byte) in
+      let (barred, create) = not_barred text stubs off small word in
+      let recipes = (MacProtected.recipes {objects = objects} linked_file loaded written_is none other) in
+      let unshut_here : Guarded.is_protected text stubs recipes off ≡ false =
+        ap (λ (b : Bool). b || Guarded.in_stubs stubs off || Guarded.is_barred text stubs off
+            || Guarded.is_before_create text stubs off || Guarded.in_recipe recipes off) run
+        ∙ ap (λ (b : Bool). b || Guarded.is_barred text stubs off || Guarded.is_before_create text stubs off
+            || Guarded.in_recipe recipes off) in_none
+        ∙ ap (λ (b : Bool). b || Guarded.is_before_create text stubs off || Guarded.in_recipe recipes off) barred
+        ∙ ap (λ (b : Bool). b || Guarded.in_recipe recipes off) create
+        ∙ free in
+      subst (λ (at : ℕ). any (λ (place : ℕ). eqb at place)
+            (protected_places true base layout file (Guarded.checked_calls names) written process.address_of) ≡ false) is_at
+        (MacProtected.unprotected_in_text {objects = objects} linked_file loaded written_is none other off
+          (omega only (inside)) unshut_here)

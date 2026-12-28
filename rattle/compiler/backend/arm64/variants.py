@@ -999,6 +999,8 @@ END_REFUSED = [
     # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
+    ("a build that doesn't refuse a main that is no function of the crates", "check_main", ["mac_objects contracts", "mac_objects theorem"], [
+        (MAC_BUILD, "    Err(BuildError::NoMain)\n}\n\n/// The objects of the whole program", "    Ok(())\n}\n\n/// The objects of the whole program")]),
     # The check of the linked text for the calls that order memory (`macho_image/specs/Guarded.antt`).
     ("an image accepted with a call that maps memory and has no barrier after it", "after_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
@@ -1057,6 +1059,15 @@ END_REFUSED = [
          "|| false)")]),
     ("a link that leaves out the runtime's stubs", "of_program", END_ALONE, [
         (MAC_BUILT, "stubs_from 0 (runtime_names ++ rest)) where", "stubs_from 0 rest) where")]),
+    # The threads' places (`darwin/specs/Spoken.antt`): what a jump into libSystem may reach, and `exit` apart from it.
+    ("`exit` among the functions of libSystem that protected places are at", "entered_is_not_exit", END_ALONE, [
+        ("darwin/specs/Spoken.antt", "entered = but_exit answered", "entered = answered")]),
+    ("an `exit` that may be where another function of libSystem is", "entered_is_not_exit", END_ALONE, [
+        ("darwin/specs/Spoken.antt", "address_of other ≡ address_of libc_exit → other ≡ libc_exit",
+         "address_of other ≡ address_of libc_exit → IsSpoken other")]),
+    # The run of the stubs, which the word after the start's `BR X0` isn't in (`darwin/lemmas/StartReturns.antt`).
+    ("a check that asks for a stub's words only every 96 bytes of the run", "stub_is_stub", END_ALONE, [
+        ("../macho/image/specs/Guarded.antt", "STUB_SLOT = (36 + 15) / 16 * 16", "STUB_SLOT = (36 + 15) / 16 * 32")]),
 ]
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.

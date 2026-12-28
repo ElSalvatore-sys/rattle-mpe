@@ -220,9 +220,6 @@ the build:
   the start jumps to through a register, and `exit`'s address is assumed to be no other such name's. A theorem without
   threads doesn't take it. `guarded_alone.py` asks it: it passed on 28 December on macOS 26.7.2 (M3) and 26.7.1 (M1),
   86 of 86 names found. macOS 13, 14 and 15 haven't been tried.
-- **Owed by our code, not yet given out: `main` is a function of the program** (`Lemmas.MacOwed.Owed.main_is`). The code
-  generator proves it (`Parts/Whole.antt`, `is_main`) and doesn't export it; the source's safety doesn't give it, since a
-  call of a missing function is a call of foreign code.
 - **Assumed of macOS: the kernel is asked for nothing at the first instruction of `OSAtomicAdd32`** (`IsNowhere.shows_nothing`
   with `adds_zero`, `arm64/darwin/specs/MacAssumed.antt`; `MacQuiet`, which only the theorem about threads takes). On macOS
   26.7.2 the function is `LDADDL`, `ADD`, `RET`: no `SVC`. That is what this macOS does and no promise; `guarded_alone.py`
@@ -249,6 +246,14 @@ Assumed (`all_started`): no thread runs the program's words except the first and
 run started. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
 libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
 which the thread model hasn't).
+
+Assumed (`starts_ready`): the registers that each thread number begins with have SP aligned to 16 with libSystem's room
+below. It is assumed for every thread number, started or not. For a started thread it is macOS's: `pthread_create` with
+default attributes, as the runtime calls it, starts the thread with SP aligned and that room below, at the child that
+`asked_for` names. For a number that never starts it is met by whoever chooses `start`. `HasThreads.begins` and
+`new_stack_has_room` say the same of the kernel's children, but nothing ties `start k` to one: only its PC and X0 are asked
+(`asked_for`). Making the theorem ask it of started threads alone means that the looser kernel's answer to
+`pthread_create`, which is now given at any registers (`Starting.starting_fits_at`), is given from a step of the run.
 
 **What the theorem says of the run's output** (`InSource.thread_heard`, `unnamed_silent` and `others_silent` in
 `arm64/darwin/lemmas/Sourced.antt`). For each thread that the source has a number for, the trace of that number has, in the
@@ -352,7 +357,7 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | the premises `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
 | the premise `asked` (`FromRun`) | the runtime's words and the run | no general lemma |
 | the premise `all_started` | macOS: only `pthread_create` starts a thread that runs our words | assumed in effect |
-| the premise `starts_ready` | macOS and the runtime's words | no general lemma |
+| the premise `starts_ready` | macOS's default attributes for started threads, the chooser of `start` for the others | assumed |
 
 ## What the Mac's cli does between the objects and the writer (27 December)
 
@@ -486,6 +491,21 @@ The modules left out of `specialized` (`lemmas/Items/Running`, `lemmas/Items/The
 an x86-64 Linux executable is: its runtime, its linker's stubs, its processor, `beside`. An end theorem for Quick on a
 Mac needs none of them: it starts from `IsHeldFast` (`build/specializing/specs/Internal/Joined.antt`), which says what
 the objects hold and is checked for ARM64.
+
+**No term of the build's record exists for a particular program.** `mac_quick_program_follows` takes
+`IsQuickMacProgramOf` of the build's objects, and nothing runs the compiler inside AnTT: no concrete `IsMacBuilt` or
+`IsQuickMacProgramOf` is written down anywhere. It comes from the compiler's own contract on a real run of the compiled
+compiler. What AnTT shows (`build/mac/followed/lemmas/QuickTogether.antt`) is that the other premises can all hold at
+once for every verified program with such a record. It takes the verdict (`verified`), the record with "covered: yes"
+(`quick`), and of the written file that the linker's theorem gives it (`written_is`, `linked_file`), that its values are
+bytes (`are_bytes`) and that it ends below 2^46 - 2^32 - 4096 (`is_small`). The kernel that it uses answers a `write` and
+an `mmap` with a success (`ProcessKernel.antt`: `write_is_answered`, `mmap_is_answered`). Those are answers of single
+calls, not a run of a built program's words.
+The real program that was built and covered, on 28 December by the compiler of c60146111: one thread that pushes 262144
+numbers into a `Vec` (2 MiB, so the runtime calls `mmap`), writes a line to file 1 with `io::write` and another with
+`println!`, and ends with 42. Built plain, with `-O3` and with `--dev` it wrote the same lines and ended the same, and
+each build said "covered: yes", the `--dev` one with `mac_quick_program_follows`. That run is not a proof of anything
+in AnTT.
 
 ## Programs outside the start's theorem
 
@@ -752,5 +772,11 @@ A verified program may declare C functions of at most 8 integers or `bool`s with
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
   `getgid`) takes both as given.
+- A premise of the printed theorem changed (28 December), so that a C function's address is at no protected place
+  (`MacDeclared.declared_code`). It was `declared_built : AreBuilt (definitions_of written) declared`, with each
+  adapter's code anywhere in `written`, the stubs of libSystem's functions included. It is now
+  `declared_built : AreBuilt (definitions_of objects) (definitions_of written) declared`: the adapter's code is in the
+  compiler's own `objects`, its routine and stub in `written` as before. `OfBuild.are_built` gives it from the
+  builder's record, which already said this of the adapters.
 - That the command line hands the builder the program's units and declarations, and the image step its names, is
   trusted, as for other builds.

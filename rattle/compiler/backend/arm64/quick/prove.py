@@ -97,7 +97,8 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
-                          "specs.Lemmas.Quick.mac_quick_fair_program_follows"]}
+                          "specs.Lemmas.Quick.mac_quick_fair_program_follows",
+                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -271,6 +272,28 @@ WRONG += [
     ("a quick build's program taken to be safe because the source is, though nothing carries that over", QUICK,
      """((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
       written_is_safe""", "written_is_safe", "Quick"),
+]
+
+
+# About what a build gives of a program that starts threads (`threads_for`). The last is of the lemma that takes a quick
+# build's answer, which is of the source, to the program that the objects hold.
+THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
+WRONG += [
+    ("a check of threads that drops a statement's refusal", THREADS_CHECK,
+     "check_statement(statement, covered)?;", "let _ = check_statement(statement, covered);", "mac_objects/Threads"),
+    ("an answer about threads that reads no call", THREADS_CHECK,
+     "*threads = check_threads(crates, COVERED);", "*threads = Ok(());", "mac_objects/Threads"),
+    ("an -O3 build whose answer about threads is of the source, not of the MIR that it compiled",
+     "compiler/backend/build/mac/optimized/src/lib.rt",
+     "threads_for(&finished.units, config, &mut threads);",
+     "threads_for(&finished.units, config, &mut threads);\n    threads_for(source, config, &mut threads);",
+     "mac_optimized/Answers"),
+    ("a quick build whose answer about threads isn't the check's", "compiler/backend/build/mac/quick/src/lib.rt",
+     "mac_objects::threads_for(crates, config, &mut threads);",
+     "mac_objects::threads_for(crates, config, &mut threads);\n    threads = Ok(());", "mac_quick/Answers"),
+    ("the source's threads taken for the objects', without `stands.needs`",
+     "compiler/backend/build/mac/followed/lemmas/Threads.antt", "(stands.needs safe operation one reached)", "reached",
+     "mac_followed/Threads"),
 ]
 
 
