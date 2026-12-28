@@ -1016,7 +1016,7 @@ END_REFUSED = [
          "    w.call(Target::Foreign(\"mmap\"));")]),
     ("an image written with more code than a branch reaches over", "check_code", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_WRITER, "if size > MAX_CODE_BYTES {", "if size > u64::MAX - 1 {")]),
-    ("a program that may lie in the upper part of the lower half", "base", END_ALONE, [
+    ("a program that may lie in the upper part of the lower half", "image", END_ALONE, [
         (MAC_CLOSED, "(Marker LocalsEnd) + 4096 ≤ 2 ^ 46)", "(Marker LocalsEnd) + 4096 ≤ 2 ^ 47)")]),
     ("a main stack that may be in the first page", "readable_is_low", END_ALONE, [
         (MAC_ASSUMED, "pub stack_is_above_first_page : 4096 ≤ process.stack.start",
