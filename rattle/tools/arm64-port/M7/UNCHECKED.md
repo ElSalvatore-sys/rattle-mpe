@@ -476,10 +476,10 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   descriptor is 2 comes from the safety of the source under the stricter kernel (`Strict.right_for`), as the room does.
   The end theorem about threads takes no premise for it that it didn't take before.
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, opening files and `__fcntl`, and a thread may
-  hold a lock at one.
+  hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - **A call by name that a thread makes after its last access to memory isn't on the trace of the theorem about threads**:
   as with a `write` of 0 bytes, `thread_heard` leaves out what a thread runs after its last turn and that moves no byte
-  (`RunSaid.asks_nothing`). If `main` makes such a call before it starts threads, no other thread is covered.
+  (`RunSaid.asks_nothing`).
 - Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
   does what `std`'s `join` says.
 - The memory model is our own rendering of Arm's rules, and is trusted.
