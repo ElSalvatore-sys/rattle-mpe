@@ -1480,7 +1480,7 @@ WRONG_MACOS = [
         ("(cond (is_mapping a) to_map\n", "(cond (is_mapping a) to_close\n"), ("mapping_here : chosen a ≡ to_map", "mapping_here : chosen a ≡ to_close"),
         ("isn't to_map is refl second", "isn't to_close is refl second")], "Chosen"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear (", "to_give (cond (eqb first to_take) to_give (")], "Chosen"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(called_word (is_called a) (cond (has_code a) (word_there a % 2 ^ 32) (quiet_word (gave_at a))))", "(called_word (is_called a) (cond (has_code a) (word_there a % 2 ^ 32) 0xD503201F))")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(called_word (is_called a) (said_quiet (gave_at a) (cond (has_code a) (word_there a % 2 ^ 32) 0)", "(called_word (is_called a) (said_quiet (gave_at a) (cond (has_code a) (word_there a % 2 ^ 32) 0xD503201F)")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
     ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
