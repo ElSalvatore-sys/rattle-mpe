@@ -10,7 +10,8 @@ It is started by hand, from the Actions page or with
     gh workflow run ci-proofs.yml --ref BRANCH -f commit=SHA -f parts=all
 
 The commit has to have this folder and be on that branch. Without one, it is the branch's head. **Before a release, add
-`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main.
+`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main. Also before a release, run `prover_test`, the theorem of the
+prover, which the usual run doesn't have (`parts=x86-all` does).
 
 ## What does the checking
 
