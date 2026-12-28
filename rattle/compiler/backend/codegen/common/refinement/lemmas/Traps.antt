@@ -11,9 +11,10 @@ from Rattle.o3_interface.specs.Names use Action, is_jump, is_trap, may_overflow,
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
 from Rattle.wide_run.specs.Run use Bytes
 from Rattle.x64_refinement.specs.Internal.Statement use trap_for
-from RattleDenotation.Operations use Builtin, Call, Invocation, Op
-from RattleDenotation.Program use Program, tree_for
-from RattleFunction.Operations use IsOverflowing, IsPanicking, at_builtin, resumed
+from RattleDenotation.Denotation use reserving
+from RattleDenotation.Operations use Builtin, Call, Invocation, Op, for_frame, reserve
+from RattleDenotation.Program use Program, no_foreign_code, tree_for
+from RattleFunction.Operations use HasFaulted, IsOverflowing, IsPanicking, at_builtin, resumed
 use RattleFunction.Processor as Processors
 from RattleFunction.Processor use program_in
 from RattleFunction.Simulation use Reaches, State
@@ -25,9 +26,9 @@ use RattleLanguage.Value as Values
 from RattleLanguage.Value use Value
 from RattleMachine.Machine use runs_out
 from RattleMachine.Thread use Caller, Computation, at_node
-from RattleTrees.Node use choose, op, ω, ◌⊕◌
+from RattleTrees.Node use choose, fault, op, ω, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-node
-from RattleTrees.Tree use Tree
+from RattleTrees.Tree use Tree, node
 from std.Bool use false, false≢true, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
@@ -89,6 +90,64 @@ mod _ (scene : Scene) (Goal : State (processor_of scene) → Type 0) (callee : V
           (entered ∙ ap (λ n. at_node n callers) (root-node (choose ω tree)))
           (ThreadStep.chooses ω tree callers 0))
         (own_runs_out _ is_at refl)
+
+-- MIR enters a callee that has neither a body nor C code, and faults: nothing more is asked.
+mod _ (scene : Scene) {Goal : State (processor_of scene) → Type 0} (callee : Values.Callee)
+    (arguments : List Value) (ty : Concrete) (callers : List Caller)
+    (is_absent : scene.host.setting.program.functions callee.id ≡ none)
+    (has_no_foreign : scene.host.setting.program.foreign callee.id ≡ no_foreign_code callee.id) where
+  own_faults : (now : State (processor_of scene))
+      → now.thread
+        ≡ resumed
+          (own_tree (program_in scene.host.setting) (Invocation.call callee arguments ty)) callers
+      → Reaches (processor_of scene) scene.host.setting Goal now
+  own_faults _ entered =
+      let program = program_in scene.host.setting in
+      let is_fault : own_tree program (Invocation.call callee arguments ty)
+          ≡ reserving true for_frame (node fault) =
+        rw (is_absent, ap (λ it. it arguments ty) has_no_foreign) in
+      Reaches.by_step
+        (subst⁻¹ (λ it. ThreadStep program it (resumed (node fault) callers))
+          (entered ∙ ap (λ tree. resumed tree callers) is_fault
+            ∙ ap (λ n. at_node n callers)
+                (root-node (op (inl (reserve for_frame)) λ _. node fault)))
+          (ThreadStep.reserves for_frame (λ _. node fault) callers))
+        (Reaches.faults (subst⁻¹ (λ n. HasFaulted (at_node n callers)) (root-node fault) tt))
+
+  -- MIR may take the callee itself, not one of its copies.
+  faults_at_once : (copies : List FunctionId) (now : State (processor_of scene))
+      → now.thread
+        ≡ resumed
+          (or_instance (program_in scene.host.setting) copies (Invocation.call callee arguments ty))
+          callers
+      → Reaches (processor_of scene) scene.host.setting Goal now
+  faults_at_once [] now entered = own_faults now entered
+  faults_at_once (first ∷ rest) _ entered =
+      let program = program_in scene.host.setting in
+      let tree = λ (choice : ℕ).
+        own_tree program (Invocation.call (picked callee (first ∷ rest) choice) arguments ty) in
+      Reaches.by_step
+        (subst⁻¹ (λ it. ThreadStep program it (resumed (tree 0) callers))
+          (entered ∙ ap (λ n. at_node n callers) (root-node (choose ω tree)))
+          (ThreadStep.chooses ω tree callers 0))
+        (own_faults _ refl)
+
+pub faults_at_call :
+    (scene : Scene) {Goal : State (processor_of scene) → Type 0} (callee : Values.Callee)
+    (arguments : List Value) (ty : Concrete) {then : Caller} {callers : List Caller}
+    (now : State (processor_of scene))
+    → now.thread ≡ at_node (op (inr (Invocation.call callee arguments ty)) then) callers
+    → scene.host.setting.program.functions callee.id ≡ none
+    → scene.host.setting.program.foreign callee.id ≡ no_foreign_code callee.id
+    → Reaches (processor_of scene) scene.host.setting Goal now
+faults_at_call scene callee arguments ty {then} {callers} _ is_calling is_absent has_no_foreign =
+    let program = program_in scene.host.setting in
+    let invocation = Invocation.call callee arguments ty in
+    Reaches.by_step
+      (subst⁻¹ (λ own. ThreadStep program own (resumed (enter program invocation) (then ∷ callers)))
+        is_calling (ThreadStep.calls invocation then callers))
+      (faults_at_once scene callee arguments ty (then ∷ callers) is_absent has_no_foreign
+        (program.instance callee) _ refl)
 
 -- MIR enters the callee, which finds too little stack.
 pub overflows_at_call :

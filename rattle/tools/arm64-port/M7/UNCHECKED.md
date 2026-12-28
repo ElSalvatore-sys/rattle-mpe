@@ -636,7 +636,11 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   call with `DMB ISH` before it, or the `DMB ISH` before the `BL` to `pthread_create`) but by a `BL` to a stub's start,
   barred for those four. Each barred call that maps or unmaps memory has `DMB ISH` after it, there is at most one call
   of `pthread_create` with the `ADR` of `begin` before its barrier, and the far forms stay in the
-  text. A direct branch may leave it: constant data in the text decodes as such branches. Behind each barred call that maps or unmaps, after its `DMB ISH`, and at `begin`, a `CASAL` has `DMB ISHLD` after
+  text, and no direct branch leaves it. The recipes (data in the text) are asked nothing: no direct branch goes into
+  one, and the word before one leaves, is padding or is no instruction (below 0x04000000 or from 0xFE000000 on; that such a
+  word has no meaning in the model is proved on branch m7-no-decode). Code that is no recipe is whole words. `-O3` puts a
+  table of bytes for some matches into a function, which decodes as a branch out of the text: a program that has one is
+  refused (p-file, large-io and empty-receive in the trial of 28 Dec) until the tables are written otherwise. Behind each barred call that maps or unmaps, after its `DMB ISH`, and at `begin`, a `CASAL` has `DMB ISHLD` after
   it; no other word is asked that. It says nothing of where `BR`, `BLR` and `RET` go. A verified build prints the answer as "calls that order memory: checked" (or why
   not) after the covered line; an unverified build says nothing of it. **A program with declared C functions isn't
   covered by the check**: its adapters take the address of a stub, so its line says that. `mac_threads_follow` takes
@@ -768,5 +772,11 @@ A verified program may declare C functions of at most 8 integers or `bool`s with
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
   `getgid`) takes both as given.
+- A premise of the printed theorem changed (28 December), so that a C function's address is at no protected place
+  (`MacDeclared.declared_code`). It was `declared_built : AreBuilt (definitions_of written) declared`, with each
+  adapter's code anywhere in `written`, the stubs of libSystem's functions included. It is now
+  `declared_built : AreBuilt (definitions_of objects) (definitions_of written) declared`: the adapter's code is in the
+  compiler's own `objects`, its routine and stub in `written` as before. `OfBuild.are_built` gives it from the
+  builder's record, which already said this of the adapters.
 - That the command line hands the builder the program's units and declarations, and the image step its names, is
   trusted, as for other builds.

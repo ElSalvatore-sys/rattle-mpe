@@ -1006,35 +1006,44 @@ END_REFUSED = [
         (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
          "!memory || word(text, at.wrapping_add(4)) == word(text, at.wrapping_add(4))")]),
     ("an image accepted with a way to the DMB before the call of pthread_create", "is_protected", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "|| is_barred(text, stubs, at) || is_before_create(text, stubs, at)\n", "|| is_barred(text, stubs, at)\n")]),
+        (IMAGE_GUARD, "|| is_barred(text, stubs, at)\n        || is_before_create(text, stubs, at)\n", "|| is_barred(text, stubs, at)\n")]),
     ("an image accepted with another word than the ADR before the DMB of pthread_create's call", "create_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN &&", "word(text, at - 4) == word(text, at - 4) &&")]),
     ("an image accepted with a begin that is a protected place", "create_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, " && !is_protected(text, stubs, at.wrapping_add(TO_BEGIN)))", ")")]),
+        (IMAGE_GUARD, " && !is_protected(text, stubs, inside, at.wrapping_add(TO_BEGIN)))", ")")]),
     ("an image accepted with a CASAL without its barrier behind a call that maps memory", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, " && !is_fenced(text, at.wrapping_add(8))", " && !is_fenced(text, at.wrapping_add(8)) && false")]),
     ("an image accepted with a CASAL without its barrier at begin", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "|| is_fenced(text, at.wrapping_add(TO_BEGIN))", "|| is_fenced(text, at.wrapping_add(TO_BEGIN)) || true")]),
     ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "if create.is_some() {", "if create.is_some() && false {")]),
+        (IMAGE_GUARD, "create = Some(at);", "create = None::<u64>;")]),
+    ("an image accepted with a branch into the data of a recipe", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if !is_protected(text, stubs, inside, to) {\n        return true;",
+         "if !is_protected(text, stubs, inside, to) || inside.has(to) {\n        return true;")]),
+    ("an image accepted with code that runs on into the data of a recipe", "before_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| word(text, at) >= 0xFE00_0000\n", "|| word(text, at) >= 0xFE00_0000\n        || true\n")]),
+    ("an image accepted with a recipe marked one word short", "guard-impl-Recipes-new", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "while at < start + size {", "while at + 4 < start + size {")]),
     ("an image accepted with a branch other than BL to the start of a stub", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "if is_bl(word(text, at)) && is_slot(stubs, to)", "if is_slot(stubs, to)")]),
     ("an image accepted with a run of stubs that has another word", "slots_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "if !stub_ok(text, at) {\n            return false;", "if !stub_ok(text, at) && false {\n            return false;")]),
     ("an image accepted with the run of stubs not protected", "is_protected", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "in_run(stubs, at) || in_stubs(stubs, at)", "in_stubs(stubs, at)")]),
+        (IMAGE_GUARD, "in_run(stubs, at)\n        || in_stubs(stubs, at)", "in_stubs(stubs, at)")]),
     ("an image accepted with a far jump out of the text", "far_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_GUARD, "return !is_protected(text, stubs, to) && to < text.len() as u64;", "return !is_protected(text, stubs, to);")]),
+        (IMAGE_GUARD, "return !is_protected(text, stubs, inside, to) && to < text.len() as u64;",
+         "return !is_protected(text, stubs, inside, to);")]),
     ("an image accepted with a definition that starts at a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "&& !guard::start_ok(text, stubs, at) {", "&& !guard::start_ok(text, stubs, at) && false {")]),
+        (IMAGE_WRITER, "&& !guard::start_ok(text, stubs, inside, at)\n", "&& !guard::start_ok(text, stubs, inside, at)\n            && false\n")]),
     ("an image accepted with a reference that isn't a branch to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to) {", "if !guard::start_ok(text, stubs, to) && false {")]),
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, inside, to) && !inside.has(to) {",
+         "if !guard::start_ok(text, stubs, inside, to) && !inside.has(to) && false {")]),
     ("an image accepted with a static's pointer to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) {",
-         "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) && false {")]),
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, inside, at) && !inside.has(at) {",
+         "if !guard::start_ok(text, stubs, inside, at) && !inside.has(at) && false {")]),
     ("an image accepted without a look at its definitions", "guards", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !object_ok(text, &stubs, layout, calls, object) {",
-         "if !object_ok(text, &stubs, layout, calls, object) && false {")]),
+        (IMAGE_WRITER, "if !object_ok(text, &stubs, &inside, layout, calls, object) {",
+         "if !object_ok(text, &stubs, &inside, layout, calls, object) && false {")]),
     ("a start that calls mmap without a barrier before it", "asks_pages", RUNTIME, [
         ("../runtime/src/macos_arm64/begin.rt", "    w.put(runtime_words::dmb_ish());\n    w.call(Target::Foreign(\"mmap\"));",
          "    w.call(Target::Foreign(\"mmap\"));")]),
