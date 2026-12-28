@@ -5,7 +5,8 @@
 
 It fails where
 - a file under std/macos is a changed copy of a shared one and std/macos/copies doesn't name it: that list is what has
-  yet to move into the layer, and it only gets shorter;
+  yet to move into the layer, and it only gets shorter. A `#` starts a comment there, and a line of its own that says
+  why a file was added is a debt's and not the rule's;
 - the list names a file that is no copy any more;
 - the std that a Mac's proofs are built on declares a C function: only a module that std/macos/unproved leaves out
   of it may (its functions would be foreign and unsafe to a proof);
@@ -49,7 +50,7 @@ def main():
         with open(LIST, "w") as out:
             out.write("".join(f + "\n" for f in copies))
         return 0
-    listed = open(LIST).read().split()
+    listed = [word for line in open(LIST) for word in line.split("#")[0].split()]
     faults = [f"std/macos/{f} is a copy of std/{f}: move what differs into the layer" for f in copies if f not in listed]
     faults += [f"std/macos/copies names {f}, which is no copy: take the line out" for f in listed if f not in copies]
     # Not yet moved: a shared file that a copy stands for, and what std/macos leaves out of the Mac's std.
