@@ -8,7 +8,7 @@
 -- the `DMB ISH` before a barred call of `pthread_create`.
 -- At EVERY aligned word of the text, code, data and padding alike:
 --
--- 1. a direct branch (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`) goes to no protected place, but a barred
+-- 1. a direct branch (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`) stays in the text (`stays_inside`) and goes to no protected place, but a barred
 --    call to the start of one of the four stubs, a `BL` to the start of another stub of the run, and a stub's own `B`
 --    over its literal (`branch_ok`);
 -- 2. a barred call of one of the first three has `DMB ISH` after it too (`after_ok`);
@@ -18,7 +18,9 @@
 -- 5. each of the four stubs, and each 36 bytes of the run, is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`);
 -- 6. the word before the `DMB ISH` of a call of `pthread_create` is `ADR X2, .+84` (`create_ok`). In the runtime's spawn
 --    routine `begin` is 84 bytes on: both are words of one definition, so the word says where `begin` is. That place,
---    where the new thread starts, isn't protected (`unshut_entry`).
+--    where the new thread starts, isn't protected (`unshut_entry`);
+-- 7. behind a barred call of one of the first three, and behind its `DMB ISH`, and at `begin` where there's a create, a
+--    `CASAL` has `DMB ISHLD` after it (`answered_ok`). Only those places are asked, since data can look like a `CASAL`.
 --
 -- And of the whole text: at most one word is a barred call of `pthread_create` (`one_create`).
 
@@ -146,15 +148,38 @@ create_ok text stubs at =
     not (is_before_create text stubs at)
       || (leb 4 at && eqb (word_of text (at - 4)) ADR_BEGIN && not (is_protected text stubs (plus at 80)))
 
+-- `CASAL` of any size and registers.
+abbrev pub is_casal_word : ℕ → Bool
+is_casal_word w = eqb (bit_and w 0x3FE0FC00) 0x08E0FC00
+
+-- A `CASAL` at `at` has `DMB ISHLD` after it.
+abbrev pub is_fenced : (text : List ℕ) → (at : ℕ) → Bool
+is_fenced text at = not (is_casal_word (word_of text at)) || eqb (word_of text (plus at 4)) 0xD50339BF
+
+-- A barred call of one of the first three, which map or unmap memory.
+abbrev pub is_mapping_call : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_mapping_call text stubs at =
+    let to = plus at (distance_of (word_of text at) 67108864) in
+    is_barred text stubs at
+      && (eqb (get_or stubs 0 0) to || eqb (get_or stubs 1 0) to || eqb (get_or stubs 2 0) to)
+
+-- What runs after such a call, 8 bytes on, and at `begin` is fenced.
+abbrev pub answered_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+answered_ok text stubs at =
+    (not (is_mapping_call text stubs at) || is_fenced text (plus at 8))
+      && (not (is_before_create text stubs at) || is_fenced text (plus at 80))
+
 -- ## What each word is asked
 
 abbrev pub branch_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 branch_ok text stubs at =
     let to = target_of (word_of text at) at in
-    not (goes (word_of text at)) || not (is_protected text stubs to)
-      || (is_stub_start stubs to && is_barred text stubs at)
-      || (is_bl (word_of text at) && is_slot stubs to && not (is_stub_start stubs to))
-      || (leb 12 at && is_slot stubs (at - 12) && eqb to (plus at 8))
+    not (goes (word_of text at))
+      || (ltb to (length text)
+        && (not (is_protected text stubs to)
+          || (is_stub_start stubs to && is_barred text stubs at)
+          || (is_bl (word_of text at) && is_slot stubs to && not (is_stub_start stubs to))
+          || (leb 12 at && is_slot stubs (at - 12) && eqb to (plus at 8))))
 
 abbrev pub after_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 after_ok text stubs at =
@@ -208,7 +233,7 @@ stub_ok text stub =
 abbrev pub word_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
 word_ok text stubs at =
     branch_ok text stubs at && after_ok text stubs at && next_ok text stubs at && far_ok text stubs at
-      && create_ok text stubs at
+      && create_ok text stubs at && answered_ok text stubs at
 
 -- What `check` says where it says yes.
 pub record IsGuarded (text stubs : List ℕ) : Type 0 where
@@ -218,6 +243,14 @@ pub record IsGuarded (text stubs : List ℕ) : Type 0 where
   -- `begin`, 80 bytes after the barrier before the call of `pthread_create`, isn't a protected place.
   pub unshut_entry : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → is_before_create text stubs at ≡ true
       → is_protected text stubs (plus at 80) ≡ false
+  -- A direct branch doesn't leave the text.
+  pub stays_inside : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → goes (word_of text at) ≡ true
+      → ltb (target_of (word_of text at) at) (length text) ≡ true
+  -- A `CASAL` behind a call that maps or unmaps memory, after its `DMB ISH`, or at `begin`, has `DMB ISHLD` after it.
+  pub returns_fenced : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → is_mapping_call text stubs at ≡ true
+      → is_fenced text (plus at 8) ≡ true
+  pub entry_fenced : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → is_before_create text stubs at ≡ true
+      → is_fenced text (plus at 80) ≡ true
   pub one_create : (a b : ℕ) → a % 4 ≡ 0 → a + 4 ≤ length text → is_create_call text stubs a ≡ true
       → b % 4 ≡ 0 → b + 4 ≤ length text → is_create_call text stubs b ≡ true → a ≡ b
 

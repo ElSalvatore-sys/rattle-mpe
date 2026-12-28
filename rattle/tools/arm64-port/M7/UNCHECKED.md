@@ -607,8 +607,9 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   the program enters a protected place (a byte of that run, a `BL` to `pthread_create`, `mmap`, `munmap` or the mapping
   call with `DMB ISH` before it, or the `DMB ISH` before the `BL` to `pthread_create`) but by a `BL` to a stub's start,
   barred for those four. Each barred call that maps or unmaps memory has `DMB ISH` after it, there is at most one call
-  of `pthread_create` with the `ADR` of `begin` before its barrier, and the far forms stay in the text. It says nothing
-  of where `BR`, `BLR` and `RET` go. A verified build prints the answer as "calls that order memory: checked" (or why
+  of `pthread_create` with the `ADR` of `begin` before its barrier, and every direct branch and far form stays in the
+  text. Behind each barred call that maps or unmaps, after its `DMB ISH`, and at `begin`, a `CASAL` has `DMB ISHLD` after
+  it; no other word is asked that. It says nothing of where `BR`, `BLR` and `RET` go. A verified build prints the answer as "calls that order memory: checked" (or why
   not) after the covered line; an unverified build says nothing of it. **A program with declared C functions isn't
   covered by the check**: its adapters take the address of a stub, so its line says that. `mac_threads_follow` takes
   `IsChecked` as a premise, which `cli`'s `image` gives, and doesn't use it yet.
