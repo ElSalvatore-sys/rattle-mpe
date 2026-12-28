@@ -101,6 +101,8 @@ the words carry a load to a plain store, also through the thread's own memory.
 - **Now:** the access whose value is followed has the byte that the load reads (`ReadsOwn`, `Followed.Keeps`, `RunReadsOwn`). It asks less
   of the processor. `lemmas/Slots.antt` has the four words: a way by the step (`by_its_step`), none by the access
   (`not_by_its_access`), and still one with `LDR x3,[sp]`, which reads what X1 was (`same_slot`).
+- **How `STP` is cut into accesses** (`Parts`) isn't computed from the word: whoever applies a theorem chooses it, run by run. A real run
+  meets the premise with each register in an access of its own, and a coarser cut asks more of the graph than Arm gives.
 
 ## Assumed of the processor and of macOS: dependencies across a call (added 28 December)
 
