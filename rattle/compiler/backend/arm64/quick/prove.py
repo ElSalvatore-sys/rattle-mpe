@@ -246,17 +246,39 @@ WRONG += [
 QUICK = "compiler/backend/build/mac/followed/lemmas/Quick.antt"
 WRONG += [
     ("a quick build that says covered and checks no call", "compiler/backend/build/mac/quick/src/lib.rt",
-     "mac_objects::covered_for(crates, config, covered);", "*covered = Ok(());", "Answers"),
+     "mac_objects::covered_for(crates, config, covered);",
+     "mac_objects::covered_for(crates, config, covered);\n    *covered = Ok(());", "Answers"),
     ("a check of the source that reads no call", "compiler/backend/build/mac/src/lib.rt",
      """*covered = check_covered(crates, COVERED);
     note_input(crates, covered);""", """*covered = Ok(());
-    note_input(crates, covered);""", "mac_objects/Answers"),
+    note_input(crates, covered);""", "mac_objects/Lib"),
     ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
      """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
                 written_is_safe operation one reached)""", "reached", "Quick"),
     ("a quick build's program taken to be safe because the source is, though nothing carries that over", QUICK,
      """((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
       written_is_safe""", "written_is_safe", "Quick"),
+]
+
+
+# About what a build gives of a program that starts threads (`threads_for`). The last is of the lemma that takes a quick
+# build's answer, which is of the source, to the program that the objects hold.
+THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
+WRONG += [
+    ("a check of threads that takes every system call", THREADS_CHECK,
+     "if is_among(call.name(), covered) {", "if is_among(call.name(), covered) || true {", "mac_objects/Answers"),
+    ("an answer about threads that reads no call", THREADS_CHECK,
+     "*threads = check_threads(crates, COVERED);", "*threads = Ok(());", "mac_objects/Threads"),
+    ("an -O3 build whose answer about threads is of the source, not of the MIR that it compiled",
+     "compiler/backend/build/mac/optimized/src/lib.rt",
+     "threads_for(&finished.units, config, &mut threads);", "threads_for(crates, config, &mut threads);",
+     "mac_optimized/Answers"),
+    ("a quick build whose answer about threads isn't the check's", "compiler/backend/build/mac/quick/src/lib.rt",
+     "mac_objects::threads_for(crates, config, &mut threads);",
+     "mac_objects::threads_for(crates, config, &mut threads);\n    threads = Ok(());", "mac_quick/Answers"),
+    ("the source's threads taken for the objects', without `stands.needs`",
+     "compiler/backend/build/mac/followed/lemmas/Threads.antt", "(stands.needs safe operation one reached)", "reached",
+     "mac_followed/Threads"),
 ]
 
 
@@ -321,7 +343,7 @@ def one_wrong(tree, proof, variant):
             open(f"{tree}/rattle/{at}", "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
-            for step in ("contracts", "theorem")[:1 + (crate == "flat")]:
+            for step in ("contracts", "theorem")[:1 + (crate == "flat" or bool(want) and want[:2] == (crate, "theorem"))]:
                 said = check(other, crate, step)
                 if said: break
             if said: break

@@ -22,10 +22,16 @@ def instructions(program):
 
 
 def loops(code):
-    """Gives the load before each loop that ends in b.ne and has one casal."""
+    """Gives the load before each loop that goes back with one casal in it. The proved encoder writes its end as
+    `b.eq` over a `b` to the start, since a condition's own reach is short."""
     at = {address: i for i, (address, _, _) in enumerate(code)}
     for end, (address, name, operands) in enumerate(code):
-        start = at.get(int(operands, 16)) if name == "b.ne" else None
+        if name != "b" or end == 0:
+            continue
+        test = code[end - 1]
+        if test[1] != "b.eq" or int(test[2], 16) != address + 4:
+            continue
+        start = at.get(int(operands, 16))
         if start is None or start >= end or end - start > 24:
             continue
         if sum(it[1].startswith("casal") for it in code[start:end]) == 1:

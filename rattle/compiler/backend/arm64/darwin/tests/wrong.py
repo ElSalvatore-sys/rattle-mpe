@@ -196,9 +196,9 @@ wrong |= {
     "a pointer to the next name": (C, "BIND + next + index as u64", "BIND + next + index as u64 + 1", "commands-put_table"),
     "a name's place a byte off": (C, "NAME_UNIT * names.len() as u32", "NAME_UNIT * (names.len() as u32 + 1)", "commands-links"),
     "an entry point a byte off": (C, "low(plan.entry), high", "low(plan.entry + 1), high", "commands-header"),
-    "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "write"),
+    "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "written"),
     "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "plan-"),
-    "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
+    "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "written"),
     "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "asks_it"),
     "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "asks_it"),
     "a failure that gives 0": (S, "moves_bytes (negsuc _) word = word ≡ failed_long", "moves_bytes (negsuc _) word = word ≡ 0", "stands_for"),
@@ -293,9 +293,9 @@ wrong |= {
     "an import past the table's page": (LG2, "slot < 256", "slot < 257", "gets_near"),
     "a stub that is a word early": (LG2, ("0x94000020", "{imm26 = 32}"), ("0x9400001F", "{imm26 = 31}"), "has_body"),
     "write's row for read": (LS2, "values are_listed.1", "values are_listed.0", "does_write"),
-    "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
+    "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "written"),
     "no look at the alignment": (f"image/proofs/Answers/Root.antt {I}",
-        ("layout.sizes().align() > MACOS_PAGE_BYTES", "if-align-gt16384"), ("layout.sizes().align() > u64::MAX", "if-align-gt18446744073709551615"), "write"),
+        ("layout.sizes().align() > MACOS_PAGE_BYTES", "if-align-gt16384"), ("layout.sizes().align() > u64::MAX", "if-align-gt18446744073709551615"), "written"),
 }
 # What a spawn does, in the caller and the new thread.
 SP1, SP2, TH = "lemmas/Spawns.antt", "lemmas/Spawned.antt", "specs/Threads.antt"
