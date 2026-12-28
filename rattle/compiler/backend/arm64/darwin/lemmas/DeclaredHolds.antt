@@ -12,9 +12,10 @@ from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Called use Called, suiting
 from Rattle.arm64_darwin.specs.Chip use Computes
 from Rattle.arm64_darwin.specs.Declared use
-    Declared, Fit, IsTrueOf, Kind, Size, all_bits, are_of, bit_of, bits_of, bound_of, bytes_of,
-    called_of, eight, flag, four, gives_declared, int_of, is_of, is_ty, number, one, trees_of,
-    two, ty_back, ty_code, ty_of, value_back, value_of
+    Agrees, Declared, Fit, IsTrueOf, Kind, Parameter, Size, all_bits, are_of, bit_of, bits_of, bound_of, byte_slice,
+    bytes_of, c_words, called_of, eight, flag, four, gives_declared, int_of, is_of, is_ty, number, numbers_in,
+    one, ranges_of, read_at, reading, reads_of, single, trees_of, two, ty_back, ty_code, ty_of, value_back,
+    value_of
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
 from Rattle.arm64_darwin.specs.Lemmas.AdapterDeclared use declared_runs, int_width
 from Rattle.arm64_darwin.specs.Lemmas.Marshalling use adapter_of
@@ -25,7 +26,9 @@ from Rattle.object.specs.Object use Definition
 from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.x64_linking.specs.Foreign use HoldsForeign, RunsAsForeign
 from Rattle.x64_linking.specs.Objects use DefinesCode
-from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Operations use Call, Op, on_memory
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Value use Pointer
 from RattleDenotation.Program use no_foreign_code
 from RattleInstances.Proofs.Calls.Trees use Foreign, ForeignAsks, Keeps, by_node, by_pure
 from RattleInstances.Calls use Allows, only_named
@@ -39,7 +42,7 @@ from RattleTrees.Tree use Tree, node, pure
 from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -52,7 +55,7 @@ pub record HasDeclared (definitions : List Definition) (it : Declared) : Type 0 
   pub helpers : HasHelpers definitions it.called it.call_c it.stub
   pub is_adapter :
       Meets code.code
-        (adapter_of (Symbol.Function it.call_c) (Symbol.Function it.stub) it.parameters it.result)
+        (adapter_of (Symbol.Function it.call_c) (Symbol.Function it.stub) (c_words it.parameters) it.result)
   pub is_true : IsTrueOf it.called.does it.parameters it.result it.answer
 
 abbrev pub AreDeclared : List Definition → List Declared → Type 0
@@ -100,16 +103,37 @@ find definitions (first ∷ rest) id (here , there) = step (either (eqb id first
         one_at first (inl refl) (sym ((eqb-eq-true_iff id first.id).0 same)) (at_first same) here
     step (inr other) later = further other later
 
--- Every tree is one value, or a fault: none makes a system call.
-tree_asks : (allows : Allows) (parameters : List Kind) (result : Option Kind) (answer : List ℕ → ℕ)
-    (arguments : List Value) (returned : Concrete)
+-- Every tree reads memory and then is one value, or is a fault: none makes a system call.
+reading_asks : (allows : Allows) (ranges : List (Pointer × ℕ)) (read : List ℕ)
+    (answering : List ℕ → Tree (Op ⊕ Call) Value)
+    → ((all : List ℕ) → Keeps allows (answering all))
+    → Keeps allows (reading ranges read answering)
+reading_asks allows [] read answering answered = answered read
+reading_asks allows ((start, count) ∷ rest) read answering answered =
+    by_node allows (op (inl (on_memory (load start count 1))) _) (refl, λ got. after (numbers_in got count))
+  where
+    after : (found : Option (List ℕ))
+        → Keeps allows (elim found [
+            | none ↦ node fault
+            | some more ↦ reading rest (read ++ more) answering
+          ])
+    after none = by_node allows fault tt
+    after (some more) = reading_asks allows rest (read ++ more) answering answered
+
+tree_asks : (allows : Allows) (parameters : List Parameter) (result : Option Kind)
+    (answer : List ℕ → List ℕ → ℕ) (arguments : List Value) (returned : Concrete)
     → Keeps allows (gives_declared parameters result answer arguments returned)
 tree_asks allows parameters result answer arguments returned =
     split (are_of parameters arguments && is_ty (ty_back result) returned)
   where
+    answering : List ℕ → Tree (Op ⊕ Call) Value
+    answering read = pure (value_back result (answer (all_bits arguments) read))
+
     split : (b : Bool)
-        → Keeps allows (cond b (pure (value_back result (answer (all_bits arguments)))) (node fault))
-    split true = by_pure allows (value_back result (answer (all_bits arguments)))
+        → Keeps allows (cond b (reading (ranges_of parameters arguments) [] answering) (node fault))
+    split true =
+        reading_asks allows (ranges_of parameters arguments) [] answering
+          (λ read. by_pure allows (value_back result (answer (all_bits arguments) read)))
     split false = by_node allows fault tt
 
 -- No tree of `trees_of` asks for anything.
@@ -167,6 +191,24 @@ values_at [] _ = []
 values_at (_ ∷ _) [] = []
 values_at (kind ∷ others) (first ∷ rest) = value_of kind first ∷ values_at others rest
 
+-- Parameters that are each one word.
+abbrev pub singles : List Kind → List Parameter
+singles [] = []
+singles (kind ∷ others) = single kind ∷ singles others
+
+c_words_singles : (kinds : List Kind) → c_words (singles kinds) ≡ kinds
+c_words_singles [] = refl
+c_words_singles (kind ∷ others) = ap (λ (rest : List Kind). kind ∷ rest) (c_words_singles others)
+
+reads_singles : (x : ℕ → ℕ) (at : ℕ) (kinds : List Kind) → reads_of x at (singles kinds) ≡ []
+reads_singles _ _ [] = refl
+reads_singles x at (_ ∷ others) = reads_singles x (suc at) others
+
+ranges_singles : (kinds : List Kind) (values : List Value) → ranges_of (singles kinds) values ≡ []
+ranges_singles [] _ = refl
+ranges_singles (_ ∷ _) [] = refl
+ranges_singles (_ ∷ others) (_ ∷ rest) = ranges_singles others rest
+
 one_value : (kind : Kind) (bits : ℕ) → bits < bound_of kind
     → (is_of kind (value_of kind bits) ≡ true) × (bits_of (value_of kind bits) ≡ bits)
 one_value flag zero _ = (refl, refl)
@@ -180,20 +222,25 @@ one_value (number size is_signed) bits small =
         ∙ fits-from_bits ty bits under,
       to_bits-from_bits ty bits under)
 
--- With values of its kinds, the tree is the answer and nothing else.
-pub gives_real : (parameters : List Kind) (result : Option Kind) (answer : List ℕ → ℕ) (args : List ℕ)
-    → Fit parameters args
-    → gives_declared parameters result answer (values_at parameters args) (scalar (ty_back result))
-      ≡ pure (value_back result (answer args))
-gives_real parameters result answer args fit =
-    let found = all_values parameters args fit in
+-- With values of its kinds, the tree of a function whose parameters are words is the answer and nothing else.
+pub gives_real : (kinds : List Kind) (result : Option Kind) (answer : List ℕ → List ℕ → ℕ)
+    (args : List ℕ)
+    → Fit (singles kinds) args
+    → gives_declared (singles kinds) result answer (values_at kinds args) (scalar (ty_back result))
+      ≡ pure (value_back result (answer args []))
+gives_real kinds result answer args fit =
+    let found = all_values kinds args fit in
+    let values = values_at kinds args in
+    let answering : List ℕ → Tree (Op ⊕ Call) Value =
+      λ read. pure (value_back result (answer (all_bits values) read)) in
     ap (λ (are : Bool). cond (are && is_ty (ty_back result) (scalar (ty_back result)))
-          (pure (value_back result (answer (all_bits (values_at parameters args))))) (node fault))
+          (reading (ranges_of (singles kinds) values) [] answering) (node fault))
       found.0
     ∙ ap (λ (same : Bool). cond same
-          (pure (value_back result (answer (all_bits (values_at parameters args))))) (node fault))
+          (reading (ranges_of (singles kinds) values) [] answering) (node fault))
         (same_ty result)
-    ∙ ap (λ (bits : List ℕ). pure (value_back result (answer bits))) found.1
+    ∙ ap (λ (ranges : List (Pointer × ℕ)). reading ranges [] answering) (ranges_singles kinds values)
+    ∙ ap (λ (bits : List ℕ). pure (value_back result (answer bits []))) found.1
   where
     same_kind : (kind : Kind) → is_ty (ty_of kind) (scalar (ty_of kind)) ≡ true
     same_kind flag = refl
@@ -210,14 +257,14 @@ gives_real parameters result answer args fit =
     same_ty none = refl
     same_ty (some kind) = same_kind kind
 
-    all_values : (kinds : List Kind) (bits : List ℕ) → Fit kinds bits
-        → (are_of kinds (values_at kinds bits) ≡ true)
+    all_values : (kinds : List Kind) (bits : List ℕ) → Fit (singles kinds) bits
+        → (are_of (singles kinds) (values_at kinds bits) ≡ true)
           × (all_bits (values_at kinds bits) ≡ bits)
     all_values [] [] _ = (refl, refl)
     all_values (kind ∷ others) (first ∷ rest) (small , more) =
         let here = one_value kind first small in
         let there = all_values others rest more in
-        (ap (λ (it : Bool). it && are_of others (values_at others rest)) here.0 ∙ there.0,
+        (ap (λ (it : Bool). it && are_of (singles others) (values_at others rest)) here.0 ∙ there.0,
           λ i. here.1 i ∷ there.1 i)
     all_values [] (_ ∷ _) never = absurd never
     all_values (_ ∷ _) [] never = absurd never
@@ -229,28 +276,28 @@ abbrev pub process_number : ℕ → Computes
 process_number pid = record { bits = 32; reads = λ _. []; gives = λ _ _. pid % 2 ^ 32 }
 
 pub getpid_is_true : (pid : ℕ)
-    → IsTrueOf (process_number pid) [] (some (number four true)) (λ _. pid % 2 ^ 32)
+    → IsTrueOf (process_number pid) [] (some (number four true)) (λ _ _. pid % 2 ^ 32)
 getpid_is_true pid =
     record {
       at_most = omega;
       is_sized = refl;
-      reads_none = λ _. refl;
+      reads_are = λ _. refl;
       fits = λ _ _. omega;
-      answers = λ _ _. omega;
+      answers = λ _ _ _. omega;
       computes = λ _ _ _ _ _. refl;
     }
 
 -- `getgid`, the same as `getpid` with an unsigned result: the group that a process runs as doesn't change unless the
 -- process asks for it.
 pub getgid_is_true : (gid : ℕ)
-    → IsTrueOf (process_number gid) [] (some (number four false)) (λ _. gid % 2 ^ 32)
+    → IsTrueOf (process_number gid) [] (some (number four false)) (λ _ _. gid % 2 ^ 32)
 getgid_is_true gid =
     record {
       at_most = omega;
       is_sized = refl;
-      reads_none = λ _. refl;
+      reads_are = λ _. refl;
       fits = λ _ _. omega;
-      answers = λ _ _. omega;
+      answers = λ _ _ _. omega;
       computes = λ _ _ _ _ _. refl;
     }
 
@@ -259,27 +306,27 @@ abbrev pub same_word : Computes
 same_word = record { bits = 64; reads = λ _. []; gives = λ x _. x 0 % 2 ^ 64 }
 
 pub same_is_true :
-    IsTrueOf same_word [ number eight false ] (some (number eight false)) (λ args. get_or args 0 0)
+    IsTrueOf same_word [ single (number eight false) ] (some (number eight false)) (λ args _. get_or args 0 0)
 same_is_true =
     record {
       at_most = omega;
       is_sized = refl;
-      reads_none = λ _. refl;
+      reads_are = λ _. refl;
       fits = λ x _. omega;
-      answers = λ args fit. under args fit;
-      computes = λ x _ args fit given. same x args fit (given 0 (omega only tt));
+      answers = λ args _ fit. under args fit;
+      computes = λ x _ args fit given. same x args fit given;
     }
   where
-    under : (args : List ℕ) → Fit [ number eight false ] args → get_or args 0 0 < 2 ^ 64
+    under : (args : List ℕ) → Fit [ single (number eight false) ] args → get_or args 0 0 < 2 ^ 64
     under (a ∷ []) (small , _) = small
     under [] never = absurd never
     under (_ ∷ _ ∷ _) (_ , never) = absurd never
 
     same : (x : ℕ → ℕ) (args : List ℕ)
-        → Fit [ number eight false ] args
-        → x 0 % 2 ^ 64 ≡ get_or args 0 0 % 2 ^ 64 % 2 ^ 64
+        → Fit [ single (number eight false) ] args
+        → Agrees x 0 [ single (number eight false) ] args
         → x 0 % 2 ^ 64 ≡ get_or args 0 0
-    same x (a ∷ []) (small , _) has = has ∙ omega only (small)
+    same x (a ∷ []) (small , _) (has , _) = has ∙ omega only (small)
     same _ [] never _ = absurd never
     same _ (_ ∷ _ ∷ _) (_ , never) _ = absurd never
 
@@ -287,15 +334,15 @@ same_is_true =
 abbrev pub does_nothing : Computes
 does_nothing = record { bits = 0; reads = λ _. []; gives = λ _ _. 0 }
 
-pub nothing_is_true : (parameters : List Kind) → length parameters ≤ 8
-    → IsTrueOf does_nothing parameters none (λ _. 0)
-nothing_is_true _ few =
+pub nothing_is_true : (kinds : List Kind) → length kinds ≤ 8
+    → IsTrueOf does_nothing (singles kinds) none (λ _ _. 0)
+nothing_is_true kinds few =
     record {
-      at_most = few;
+      at_most = subst⁻¹ (λ (words : List Kind). length words ≤ 8) (c_words_singles kinds) few;
       is_sized = refl;
-      reads_none = λ _. refl;
+      reads_are = λ x. sym (reads_singles x 0 kinds);
       fits = λ _ _. omega only tt;
-      answers = λ _ _. omega only tt;
+      answers = λ _ _ _. omega only tt;
       computes = λ _ _ _ _ _. refl;
     }
 
@@ -327,23 +374,23 @@ low_of_signed w = split (ltb (w % 2 ^ 8) (2 ^ 7))
     split false = omega
 
 pub narrow_is_true :
-    IsTrueOf narrow_test [ number one true, number two false ] (some flag) narrow_answer
+    IsTrueOf narrow_test [ single (number one true), single (number two false) ] (some flag)
+      (λ args _. narrow_answer args)
 narrow_is_true =
     record {
       at_most = omega;
       is_sized = refl;
-      reads_none = λ _. refl;
+      reads_are = λ _. refl;
       fits = λ x _. let small = tells_small (x 0) (x 1) in omega only small;
-      answers = λ args _. tells_small (get_or args 0 0) (get_or args 1 0);
-      computes = λ x _ args fit given. same x args fit (given 0 (omega only tt)) (given 1 (omega only tt));
+      answers = λ args _ _. tells_small (get_or args 0 0) (get_or args 1 0);
+      computes = λ x _ args fit given. same x args fit given;
     }
   where
     same : (x : ℕ → ℕ) (args : List ℕ)
-        → Fit [ number one true, number two false ] args
-        → x 0 % 2 ^ 64 ≡ sign_extend 8 (get_or args 0 0) % 2 ^ 64
-        → x 1 % 2 ^ 64 ≡ get_or args 1 0 % 2 ^ 16 % 2 ^ 64
+        → Fit [ single (number one true), single (number two false) ] args
+        → Agrees x 0 [ single (number one true), single (number two false) ] args
         → tells (x 0) (x 1) ≡ narrow_answer args
-    same x (a ∷ b ∷ []) (_ , (small , _)) first second =
+    same x (a ∷ b ∷ []) (_ , (small , _)) (first , (second , _)) =
         let low : x 0 % 256 ≡ a % 256 =
           let narrowed : x 0 % 256 ≡ x 0 % 2 ^ 64 % 256 = omega in
           narrowed
@@ -355,6 +402,30 @@ narrow_is_true =
           narrowed ∙ ap (λ (word : ℕ). word % 65536) second ∙ widened in
         ap (λ (l : ℕ). bit_of (leb 128 l && ltb 40000 (x 1 % 65536))) low
         ∙ ap (λ (h : ℕ). bit_of (leb 128 (a % 256) && ltb 40000 h)) high
-    same _ [] never _ _ = absurd never
-    same _ (_ ∷ []) (_ , never) _ _ = absurd never
-    same _ (_ ∷ _ ∷ _ ∷ _) (_ , (_ , never)) _ _ = absurd never
+    same _ [] never _ = absurd never
+    same _ (_ ∷ []) (_ , never) _ = absurd never
+    same _ (_ ∷ _ ∷ _ ∷ _) (_ , (_ , never)) _ = absurd never
+
+-- As `uint32_t sum(const uint8_t *, size_t)`: it reads the bytes of a slice and gives their sum, in 32 bits.
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (first ∷ rest) = first + total rest
+
+abbrev pub sum_bytes : Computes
+sum_bytes = record {
+  bits = 32;
+  reads = λ x. [ (x 0 % 2 ^ 64, x 1 % 2 ^ 64) ];
+  gives = λ x memory. total (read_at memory [ (x 0 % 2 ^ 64, x 1 % 2 ^ 64) ]) % 2 ^ 32;
+}
+
+pub sum_is_true :
+    IsTrueOf sum_bytes [ byte_slice ] (some (number four false)) (λ _ read. total read % 2 ^ 32)
+sum_is_true =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      reads_are = λ _. refl;
+      fits = λ _ _. omega;
+      answers = λ _ _ _. omega;
+      computes = λ _ _ _ _ _. refl;
+    }
