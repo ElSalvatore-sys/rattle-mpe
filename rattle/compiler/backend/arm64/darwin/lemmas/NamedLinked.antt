@@ -20,7 +20,7 @@ from RattleThreads.Machine use Host, Process, code_bytes as image_code_bytes
 from Rattle.arm64_darwin.specs.ByName use
     Answer, int_answer, long_answer, unsigned_answer, zero_answer
 from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, error_symbol
-from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of, StubLands
 from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, is_call_to
 from Rattle.arm64_darwin.specs.Lemmas.CallingCode use only_low
 from Rattle.arm64_darwin.specs.Lemmas.Library use back_words
@@ -367,7 +367,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
         (at ≤ start + 2 ^ 27) × (start < at + 2 ^ 27)
       → HasWord shown at (branch_word at (address_of mapped (foreign c)) % 2 ^ 32)
       → (ram : ℕ → ℕ) → Holds ram shown.bytes
-      → Lands shown (library (95 ∷ c))  -- the stub may go there
+      → StubLands shown (address_of mapped (foreign c)) (library (95 ∷ c))  -- the stub may go there
       → IsNear shown ram at (library (95 ∷ c))
   reaches_stub_in shown codes same at c name aligned below near word ram holds lands =
       let j = name.slot in
@@ -452,7 +452,12 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
         destination_lands = lands;
       }
 
-  pub reaches_stub : (at : ℕ) (c : Text) (name : HasName cnames c)
+  -- A jump out of a C function's stub may reach the function.
+  abbrev pub StubsLand : Type 0
+  StubsLand = (c : Text) → HasName cnames c
+      → StubLands the_image (address_of mapped (foreign c)) (library (95 ∷ c))
+
+  pub reaches_stub : StubsLand → (at : ℕ) (c : Text) (name : HasName cnames c)
       → at % 4 ≡ 0
       → at < table
       → let start = address_of mapped (foreign c) in
@@ -460,11 +465,11 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       → HasWord the_image at (branch_word at (address_of mapped (foreign c)) % 2 ^ 32)
       → (ram : ℕ → ℕ) → Holds ram the_image.bytes
       → IsNear the_image ram at (library (95 ∷ c))
-  reaches_stub at c name aligned below near word ram holds =
-      reaches_stub_in the_image refl (λ _ _. refl) at c name aligned below near word ram holds refl
+  reaches_stub stubs_land at c name aligned below near word ram holds =
+      reaches_stub_in the_image refl (λ _ _. refl) at c name aligned below near word ram holds (stubs_land c name)
 
   -- A `BL` to the C function's stub, from a word of a routine.
-  pub calls_name : {symbol : Symbol} {code : Code} (it : Definition) (size : ℕ)
+  pub calls_name : StubsLand → {symbol : Symbol} {code : Code} (it : Definition) (size : ℕ)
       → IsIn (items mapped) it
       → symbol_of it ≡ symbol
       → it.contents ≡ Kinds.Code code
@@ -480,7 +485,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
           (branch_word (offset symbol + at_byte) (offset (foreign c)) % 2 ^ 32)
       → (ram : ℕ → ℕ) → Holds ram the_image.bytes
       → IsNear the_image ram (address_of mapped symbol + at_byte) (library (95 ∷ c))
-  calls_name {symbol} {code} it size listed named is placed index at_byte c name whole inside
+  calls_name stubs_land {symbol} {code} it size listed named is placed index at_byte c name whole inside
         few is_the there ram holds =
       let j = name.slot in
       let target = foreign c in
@@ -525,14 +530,14 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
             ∙ ap (λ a. branch_word a start % 2 ^ 32)
                 {x = mapped.program.base + (offset symbol + at_byte)} {y = at} (omega only))
           there in
-      reaches_stub at c name (omega only (placed.is_aligned, whole))
+      reaches_stub stubs_land at c name (omega only (placed.is_aligned, whole))
         (omega only (placed.is_below, inside)) (omega only near) word ram holds
 
   -- ### `spawn`'s eight calls
   --
   -- The routine is the runtime's (`SpawnCode.spawn_is`), and `knows` and `detaches` are `pthread_self` and
   -- `pthread_detach`.
-  pub has_spawn_calls : (has : Routed.HasRoutine (items mapped) (Symbol.Runtime Spawn) spawn_code)
+  pub has_spawn_calls : StubsLand → (has : Routed.HasRoutine (items mapped) (Symbol.Runtime Spawn) spawn_code)
       → HasName cnames (codes "mmap") → HasName cnames (codes "mprotect")
       → HasName cnames (codes "pthread_create") → HasName cnames (codes "munmap")
       → HasName cnames (codes "pthread_self") → HasName cnames (codes "pthread_detach")
@@ -540,7 +545,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       → (ram : ℕ → ℕ) → Holds ram the_image.bytes
       → HasSpawnCalls the_image ram (address_of mapped (Symbol.Runtime Spawn)) library
           (library (95 ∷ codes "pthread_self")) (library (95 ∷ codes "pthread_detach"))
-  has_spawn_calls (it, listed, named, is) has_map has_close has_create has_unmap has_know has_detach
+  has_spawn_calls stubs_land (it, listed, named, is) has_map has_close has_create has_unmap has_know has_detach
         has_exit_name ram holds =
       let symbol : Symbol = Symbol.Runtime Spawn in
       let long : length spawn_code.bytes ≡ 528 = spawn_length in
@@ -560,7 +565,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
               → get_or spawn_code.relocations index other ≡ branches at_byte (foreign to))
           (word : HasWord the_image (base + at_byte)
               (branch_word (at + at_byte) (offset (foreign to)) % 2 ^ 32)).
-        calls_name {symbol = symbol} {code = spawn_code} it 528 listed named is placed index at_byte
+        calls_name stubs_land {symbol = symbol} {code = spawn_code} it 528 listed named is placed index at_byte
           to has_name whole small few is_the word ram holds in
       let count : length spawn_code.relocations ≡ 18 = refl in
       let found = λ (k : ℕ) (inside : k < 132).
@@ -608,7 +613,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       (constants_are_fixed : (address : ℕ) → in_range mapped.constants address ≡ true → IsFixed host address)
       (holds : Holds origin.memory.ram host.image.bytes) where
     pub named_stub : (c : Text) → HasName cnames c
-        → Lands host.image (library (95 ∷ c))  -- the stub may go there
+        → StubLands host.image (address_of mapped (foreign c)) (library (95 ∷ c))  -- the stub may go there
         → ImportStub more abi host origin is_not_run (address_of mapped (foreign c)) (library (95 ∷ c))
     named_stub c name lands =
         let j = name.slot in
@@ -696,7 +701,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
               constants_are_fixed (table + 8 * j + i) (is_constant (table + 8 * j + i) (grind_qf only (few, name.is_few)));
         }
 
-  pub has_routine : (quiet : Quiet) (main : Symbol) (name : String) (c : Text) (answer : Answer)
+  pub has_routine : StubsLand → (quiet : Quiet) (main : Symbol) (name : String) (c : Text) (answer : Answer)
       (it : Definition)
       → IsIn (items mapped) it
       → symbol_of it ≡ Symbol.Runtime (call_named (codes name))
@@ -707,7 +712,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       → quiet.adds ≡ library add_symbol
       → HasRoutineFor quiet the_image library name answer (95 ∷ c)
   unfolding std.Option.bind
-  has_routine quiet main name c answer it listed named is is_entry has_c has_error has_add
+  has_routine stubs_land quiet main name c answer it listed named is is_entry has_c has_error has_add
         finds adds =
       let symbol : Symbol = Symbol.Runtime (call_named (codes name)) in
       let code = code_in (by_name (c_function c) (runtime_answer answer)) main in
@@ -743,7 +748,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
           (word : HasWord the_image (base + at_byte)
               (branch_word (at + at_byte) (offset (foreign to)) % 2 ^ 32))
           (ram : ℕ → ℕ) (holds : Holds ram the_image.bytes).
-        calls_name {symbol = symbol} {code = code} it 160 listed named is placed index at_byte to has
+        calls_name stubs_land {symbol = symbol} {code = code} it 160 listed named is placed index at_byte to has
           whole small few is_the word ram holds in
       let count : length code.relocations ≡ 3 = ap length refers in
       (base,
@@ -801,7 +806,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
           })
 
   -- `report`, which the runtime makes itself.
-  pub has_report : (main : Symbol) (it : Definition)
+  pub has_report : StubsLand → (main : Symbol) (it : Definition)
       → IsIn (items mapped) it
       → symbol_of it ≡ Symbol.Runtime (call_named (codes "report"))
       → it.contents ≡ Kinds.Code (code_in calls.report main)
@@ -809,7 +814,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       → HasName cnames (codes "write$NOCANCEL")
       → HasReportFor the_image library
   unfolding std.Option.bind
-  has_report main it listed named is is_entry has_write =
+  has_report stubs_land main it listed named is is_entry has_write =
       let symbol : Symbol = Symbol.Runtime (call_named (codes "report")) in
       let code = code_in calls.report main in
       let bytes : code.bytes ≡ code_bytes report_layout =
@@ -843,7 +848,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
                   (get_or-front report_front (one ∷ report_back) k few)
                   (word_of there k (rw (length_report_words one) (omega only few)));
             reaches = inr
-                (calls_name {symbol = symbol} {code = code} it 148 listed named is placed 0 76
+                (calls_name stubs_land {symbol = symbol} {code = code} it 148 listed named is placed 0 76
                   (codes "write$NOCANCEL") has_write refl (omega only) (omega only reports)
                   (λ other. ap (λ r. get_or r 0 other) refers)
                   (word_of there 19 (rw (length_report_words one) omega)) ram holds);

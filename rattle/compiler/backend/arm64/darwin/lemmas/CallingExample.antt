@@ -5,10 +5,10 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
-from Rattle.arm64_darwin.specs.Called use Called, calling
+from Rattle.arm64_darwin.specs.Called use NoneBarred, Called, IsReady, calling, suiting
 from Rattle.arm64_darwin.specs.Chip use
     Quiet, Silent, adds_zero, asks_error, closes_map, darwin_chip, detaches_itself, loose_chip,
-    opens_map, place_of, tells_id, tells_self, tells_task
+    opens_map, place_of, silent_symbol, tells_id, tells_self, tells_task
 from Rattle.arm64_darwin.specs.Lemmas.CallingBack use back_words
 from Rattle.arm64_darwin.specs.Lemmas.CallingOut use handed, out_words
 from Rattle.arm64_darwin.specs.Lemmas.CallingWhole use HasCalled, HasRoom, calls_c
@@ -16,15 +16,16 @@ from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Example use example_address
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
-from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, load_unchanged, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use all, is_some, only_if
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
-from std.Bool use cond, false, true
+from std.Bool use cond, false, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use none
@@ -179,3 +180,77 @@ the_call_has_room cpu at_getpid has_sp =
     let computed : is_some (example_quiet.computes cpu.registers.pc) ≡ true =
       ap (λ pc. is_some (example_quiet.computes pc)) at_getpid in
     inr (inl (tt, outside, inl (has, inr (inr computed))))
+
+-- ## A protected set that isn't empty
+-- What `_call_c` asks of an image (`NeedsImage`) holds with `getpid` called and with places protected: 36 bytes, as a
+-- stub's, and `dyld`'s address of `mmap`. The table with `getpid`'s address is at 2^32, and every function is there too.
+abbrev pub table_at : ℕ
+table_at = 2 ^ 32
+
+abbrev pub stub_at : ℕ
+stub_at = 2 ^ 32 + 4096
+
+abbrev pub mmap_at : ℕ
+mmap_at = example_address [ 95, 109, 109, 97, 112 ]  -- _mmap
+
+abbrev pub guarded_image : Image
+guarded_image = record code_image {
+  bytes = λ address. only_if (in_range (range table_at 8) address) (stored 8 table_at getpid_at (λ _. 0) address);
+  protected = λ address. in_range (range stub_at 36) address || eqb address mmap_at;
+}
+
+abbrev pub table_linked : Linked
+table_linked = record {
+  text = λ _. none;
+  address = λ _. table_at;
+  start = table_at;
+  end = table_at + 8;
+  has_symbol = λ _. (omega, omega);
+  in_user_space = omega;
+}
+
+pub protects_stub : guarded_image.protected stub_at ≡ true
+protects_stub = refl
+
+pub protects_mmap : guarded_image.protected mmap_at ≡ true
+protects_mmap = refl
+
+getpid_differs : (which : Silent) → ¬ (example_address getpid.name ≡ example_address (silent_symbol which))
+getpid_differs asks_error same = omega only same
+getpid_differs adds_zero same = omega only same
+getpid_differs tells_self same = omega only same
+getpid_differs detaches_itself same = omega only same
+getpid_differs tells_id same = omega only same
+getpid_differs tells_task same = omega only same
+getpid_differs opens_map same = omega only same
+getpid_differs closes_map same = omega only same
+
+getpid_is_ready : IsReady example_address [ getpid ] guarded_image table_at getpid
+getpid_is_ready = record {
+  slot_is_small = omega;
+  has_address = record {
+    is_low = omega;
+    is_seen = λ i low.
+        let within : in_range (range table_at 8) (table_at + i) ≡ true = grind_qf only low in
+        rw within refl;
+    is_held = λ ram has.
+        let same : load 8 table_at ram ≡ load 8 table_at (stored 8 table_at getpid_at λ _. 0) =
+          load_cong 8 table_at table_at (stored 8 table_at getpid_at λ _. 0) ram (λ i low.
+            let within : in_range (range table_at 8) (table_at + i) ≡ true = grind_qf only low in
+            ap (◌% 256) (has (table_at + i) _ (rw within refl))) in
+        same ∙ load-stored 8 table_at getpid_at (λ _. 0);
+  };
+  is_outside = refl;
+  does = refl;
+  differs = getpid_differs;
+}
+
+pub met_with_protected_places :
+    (suiting true example_address (λ _ sp. leb (2 ^ 42) sp) [ getpid ]).NeedsImage table_linked guarded_image
+unfolding NoneBarred
+met_with_protected_places =
+    (λ it inside. elim inside [
+      | inl same ↦ rw same getpid_is_ready
+      | inr never ↦ absurd never
+    ],
+      tt)
