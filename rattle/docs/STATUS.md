@@ -489,7 +489,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       `UNCHECKED.md`. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
       libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
       which the thread model hasn't).
-      **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, and the calls
+      **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, fifteen calls
+      that touch no memory (under M7.8), and the calls
       that show nothing (such as `pthread_self`, `pthread_detach` and `__error`). Its run stops at any other call of libSystem. We read this
       off the words; no theorem states it, and no run of a particular built program is shown to meet the premises.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
@@ -763,8 +764,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       every load reads what it read in the real run). That macOS returned that count and moved exactly those bytes is assumed
       of the word. A panic of `core`'s writes its message with `write$NOCANCEL`, which has a stand-in: the message is on the
       trace and the thread is followed past it, as it is past a failed call. It isn't counted as output of `write` and `read`.
+      **A thread is also followed through fifteen calls that touch no memory:** `close`, `lseek`, `fsync`, `ftruncate`,
+      `flock`, `dup2`, `fchmod`, `fchown`, `fchdir`, `socket`, `listen`, `shutdown`, `kqueue`, `getpid` and `getuid`. Each is
+      on the trace with its arguments and result, except one that a thread makes after its last access to memory. That macOS
+      returns that result and writes nothing is assumed of the word, and that `dyld` gives these functions addresses of their
+      own is assumed of macOS (`UNCHECKED.md`).
       **What still cuts a run:** a thread is followed to the step before its first call of libSystem that has no stand-in,
-      among them sleep, the clock, opening, closing and the other calls on files, and `pthread_exit` at its end; if `main`
+      among them sleep, the clock, opening files, `__fcntl` and the other calls on files and sockets that read or write memory,
+      and `pthread_exit` at its end; if `main`
       makes such a call before it starts threads, no other thread is covered. Open: the order in which different threads'
       calls reach the kernel, the exit status, and `join` (M7.6).
       Accepted from nothing on our Mac (`aac01ee5a`).
