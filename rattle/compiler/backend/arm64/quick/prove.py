@@ -73,7 +73,7 @@ optimizing_mir {B}build/optimizing core layout mir_library rewrite_theory codege
 mac_optimized {B}build/mac/optimized core layout recipes mir_library codegen x64_linking lanes mac_objects inlined rewrite rewrite_theory mir_optimizer profile optimizing_mir object runtime base goal_lemmas limits mir pool std
 specialized {P}quick-specialize/executable core layout recipes codegen x64_refinement x64_linking link object inlined pruned specializer_passes folded linux runtime runtime_theory mir std
 specializing {B}build/specializing core layout tables recipes lanes codegen x64_refinement x64_backend x64_linking o3_worker flat_stages flat fallback link object evidence apply pruning specialized specializer_passes specializer_rules specializer folded runtime base base_slices goal_lemmas std_lemmas limits mir pool std
-mac_quick {B}build/mac/quick core codegen mac_objects specializing specialized specializer fallback object runtime base goal_lemmas limits pool std
+mac_quick {B}build/mac/quick core codegen mac_objects specializing specialized specializer fallback object runtime x64_linking link base goal_lemmas limits pool std
 mac_followed {B}build/mac/followed core arm64_darwin mac_optimized mac_quick specializing mac_objects codegen link inlined object mir std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):

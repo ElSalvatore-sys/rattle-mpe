@@ -11,13 +11,18 @@
 
 ghost { from Rattle.mac_objects.specs.Threads use IsThreadsReady };
 ghost { from Rattle.mac_quick.specs.Program use IsQuickMacProgramOf };
+ghost { from Rattle.link.specs.Link use definitions_of };
+ghost { from Rattle.x64_linking.specs.Objects use DefinesCode };
+ghost { from RattleLemmas.Tests use IsTrue };
+ghost { from RattleLemmas.Lists use flat_map };
+ghost { from std.Path use ◌≡◌ };
 ghost { from RattleLemmas.Results use IfOk, is_ok };
 
 use base::ItemId;
 use codegen::{BuildError, Unit};
 use fallback::Fallback;
 use limits::CompilationConfig;
-use object::Object;
+use object::{Batch, Contents, Definition, Object, Symbol};
 use pool::Pool;
 use runtime::RuntimeConfig;
 use specializer::{Hint, Policy};
@@ -29,6 +34,62 @@ pub struct Quick {
     pub fallbacks: Vec<Fallback>,
     /// What `mac_objects`' `threads_for` says of the crates.
     pub threads: Result<(), Vec<u8>>,
+}
+
+/// Whether both are the symbol of one function, or both that of its thunk: what the start may call.
+#[never_panics]
+fn is_same_entry(one: Symbol, other: Symbol) -> bool
+    ensures { IsTrue result → one ≡ other }
+{
+    match (one, other) {
+        (Symbol::Function(left), Symbol::Function(right)) => left.to_bits() == right.to_bits(),
+        (Symbol::Thunk(left), Symbol::Thunk(right)) => left.to_bits() == right.to_bits(),
+        _ => false,
+    }
+}
+
+/// Whether one of `definitions` is code of `entry` that takes some room.
+#[never_panics]
+fn has_code_of(definitions: &[Definition], entry: Symbol) -> bool
+    ensures { IsTrue result → DefinesCode definitions.now entry }
+{
+    for definition in definitions {
+        if is_same_entry(definition.symbol(), entry) {
+            if let Contents::Code(code) = definition.contents() {
+                if !code.bytes().is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// As `has_code_of`, of a crate's definitions.
+#[never_panics]
+fn has_code_in(batches: &[Batch], entry: Symbol) -> bool
+    ensures { IsTrue result → DefinesCode (flat_map (λ batch. batch) batches.now) entry }
+{
+    for batch in batches {
+        if has_code_of(batch.definitions(), entry) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the objects have code where the start calls into the program. The theorem about a run takes that from here:
+/// `main` is then at code of the program's own, also in the program that the passes made of the crates'.
+#[never_panics]
+fn has_entry(objects: &[Object], entry: Symbol) -> bool
+    ensures { IsTrue result → DefinesCode (definitions_of objects.now) entry }
+{
+    for object in objects {
+        if has_code_in(object.batches(), entry) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The objects of the whole program. `hints` and `policy` needn't be trusted. The program calls no code without MIR.
@@ -56,7 +117,11 @@ where
 {
     let (code, fallbacks) = specializing::quick_code(crates, hints, main, policy, limits, pool)?;
     mac_objects::covered_for(crates, config, covered);
+    let entry = code.entry_symbol();
     let objects = code.with_macos_runtime(crates, limits, config)?;
+    if !has_entry(objects.as_slice(), entry) {
+        return Err(BuildError::NoMain);
+    }
     let mut threads = Ok(());
     mac_objects::threads_for(crates, config, &mut threads);
     Ok(Quick { objects, fallbacks, threads })
