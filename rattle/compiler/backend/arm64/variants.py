@@ -1047,6 +1047,15 @@ END_REFUSED = [
     ("a link that leaves out the first stub", "items", END_ALONE, [
         (MAC_CLOSED, "stubs_from 0 (runtime_names ++ rest))\n    (linked_file",
          "stubs_from 0 (drop 1 runtime_names ++ rest))\n    (linked_file")]),
+    # The threads' places (`darwin/specs/Spoken.antt`): what a jump into libSystem may reach, and `exit` apart from it.
+    ("`exit` among the functions of libSystem that protected places are at", "entered_is_not_exit", END_ALONE, [
+        ("darwin/specs/Spoken.antt", "entered = but_exit answered", "entered = answered")]),
+    ("an `exit` that may be where another function of libSystem is", "entered_is_not_exit", END_ALONE, [
+        ("darwin/specs/Spoken.antt", "address_of other ≡ address_of libc_exit → other ≡ libc_exit",
+         "address_of other ≡ address_of libc_exit → IsSpoken other")]),
+    # The run of the stubs, which the word after the start's `BR X0` isn't in (`darwin/lemmas/StartReturns.antt`).
+    ("a check that asks for a stub's words only every 96 bytes of the run", "stub_is_stub", END_ALONE, [
+        ("../macho/image/specs/Guarded.antt", "STUB_SLOT = (36 + 15) / 16 * 16", "STUB_SLOT = (36 + 15) / 16 * 32")]),
 ]
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.
