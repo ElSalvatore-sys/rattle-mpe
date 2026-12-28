@@ -1514,6 +1514,11 @@ WRONG_MACOS = [
         ("× (m < (thread_heard t i named).0)", "× (suc m < (thread_heard t i named).0)")], "Sourced"),
     ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
         ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
+    ("a thread that has had no turn stays where it was", "darwin/lemmas/Sourced.antt", [
+        ("× ((i : ℕ) → ((t : ℕ) → name t ≡ some i → ⊥)",
+         "× ((i : ℕ) → ((t : ℕ) → name t ≡ some i → 0 < (run its_words ram turns).slot t → ⊥)")], "Sourced"),
+    ("every thread goes on only to its first step", "darwin/lemmas/Sourced.antt", [
+        ("next.tasks i ≡ ready (r.before t (count t)))", "next.tasks i ≡ ready (r.before t 0))")], "Sourced"),
     ("a write wrote all of its buffer", "darwin/lemmas/RunSaid.antt", [
         ("= cond (eqb file fd) (take count bytes) []\nwritten_by", "= cond (eqb file fd) bytes []\nwritten_by")], "RunSaid"),
     ("a thread's calls are told with the newest first", "darwin/lemmas/RunSaid.antt", [
