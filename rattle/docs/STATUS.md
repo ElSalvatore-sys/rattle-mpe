@@ -652,7 +652,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       not something we assume.
     One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
     and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
-    Open: arguments to C, in registers and above all **on the stack**, where the routine moves SP; **callbacks**, from C into
+    **Declared C functions of integers and `bool`s** (`mac_declared_program_follows`): up to 8 arguments and one result, called
+    directly, by a program of one thread; each does what its axiom says. The build's premises follow from the build's record
+    ([limits](../tools/arm64-port/M7/UNCHECKED.md)).
+    Open: arguments to C **on the stack**, where the routine moves SP; **callbacks**, from C into
     the program; C functions that read or write the program's memory; `errno`; and other calls and errors.
     What we assume about foreign C is that each function does what its contract says (`HoldsForeign`), and with it that C
     has enough room below the stack pointer that it's called with. The original assumes the same. A guard page is below
