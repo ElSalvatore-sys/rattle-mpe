@@ -98,7 +98,10 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
                           "specs.Lemmas.Quick.mac_quick_fair_program_follows",
-                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
+                          "specs.Lemmas.QuickTogether.quick_holds_together",
+                         "specs.Lemmas.Threaded.mac_optimized_threads_follow",
+                         "specs.Lemmas.Threaded.shown_of_source",
+                         "specs.Lemmas.ThreadedApplies.mac_optimized_threads_applies"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -278,6 +281,13 @@ WRONG += [
 # About what a build gives of a program that starts threads (`threads_for`). The last is of the lemma that takes a quick
 # build's answer, which is of the source, to the program that the objects hold.
 THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
+# The end theorem of a program with threads, of a build that compiled another program than the one that was verified.
+THREADED = "compiler/backend/build/mac/followed/lemmas/Threaded.antt"
+WRONG += [
+    ("what the program that the passes made shows, passed off as what the verified source shows", THREADED,
+     "source_shows = λ page seen shown. shows_old (stands page) (safe_old page) seen shown;",
+     "source_shows = λ page seen shown. ∣ shown ∣₁;", "Threaded"),
+]
 WRONG += [
     ("a check of threads that drops a statement's refusal", THREADS_CHECK,
      "check_statement(statement, covered)?;", "let _ = check_statement(statement, covered);", "mac_objects/Threads"),
