@@ -1806,7 +1806,7 @@ def earlier(job, folder):
         tools.download(said["run"], name, part + "/in", repo)
         with contextlib.redirect_stdout(sys.stderr): unpack(f"{part}/in/{name}.tar.zst", part, said["made"][name + ".tar.zst"])
         os.makedirs(folder + "/proved", exist_ok=True)
-        for file in {n for step in names for n in said["kept"][step]["files"]}:
+        for file in {n for step in names for n in said["kept"][step].get("files", ())}:
             if os.path.lexists(f"{part}/proved/{file}") and not os.path.lexists(f"{folder}/proved/{file}"): os.rename(f"{part}/proved/{file}", f"{folder}/proved/{file}")
         shutil.rmtree(part)
     shutil.rmtree(folder, ignore_errors=True)
