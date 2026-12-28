@@ -9,6 +9,8 @@
 
 from Arm64.Decode use
     Instr, decode, logic, sum, shift_by, madd, msub, umulh, sdiv, udiv, csel, csinc, clz, rbit, extr, movz, movk, ubfm, sbfm, bfm, ldr, str, ldrsw_literal, adr, branch, branch_if, br, branch_nonzero, sub_immediate, ccmp, cfinv, swpal, ldaddal, casal, hint, ldur_q, stur_q, cmeq_2d, dup_2d, umov_d, cnt_8b, addv_8b, arithmetic, single, fmadd, fcmp, scvtf, fcvtzs, fcvt, mrs_nzcv, msr_nzcv, fmov_to_d, fmov_from_d, fmov_from_s, add_stack, richer
+from Arm64.Decode use decode_more
+from Arm64.Richer use decode_richer
 from Arm64.Execute use Machine, execute, holds, next_pc, signed, wrap
 from Arm64.RicherRuns use extended, low, next_richer
 from Arm64.State use reg
@@ -256,6 +258,18 @@ low_pc (fmov_from_s _ _) _ = omega
 low_pc (add_stack _ _ _) _ = omega
 low_pc (richer it) s = low_richer it s
 
+-- ## What may stand at a protected place
+--
+-- The `DMB ISH` in front of a barred `BL`, or that `BL`.
+abbrev pub Shields : (word_at : (address : ℕ) → ℕ) → (a : ℕ) → Type 0
+Shields word_at a =
+    ((word_at a ≡ 0xD5033BBF) × ((m : ℕ) × (decode (word_at (a + 4)) ≡ some (richer (Richer.call m)))))
+    ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n))))
+
+-- Or a stand-in at the start of a stub: a word for a call, or a word with no operation, where the thread stops.
+abbrev pub Stands : (word_at : (address : ℕ) → ℕ) → (a : ℕ) → Type 0
+Stands word_at a = (is_for_call (word_at a) ≡ true) ⊎ ((op_of (word_at a) ≡ none) ⊎ Shields word_at a)
+
 -- ## What the image is asked
 --
 -- All in one place: what the build's check of the linked text says (`macho_image`'s `Guarded`) with what is assumed of
@@ -300,10 +314,13 @@ pub record IsImageChecked (word_at : (address : ℕ) → ℕ) (protected : (addr
       ⊎ ((first : ℕ) × (pc ≡ first + 2 ^ 64 + 2 ^ 64) × (word_at first ≡ to_map) × (word_at pc ≡ to_map_start)))))))
   -- ### Arrivals
   --
+  -- What something comes to at a protected place: never a stub's own words, nor a `BR`.
+  pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands word_at place
   -- A word that isn't an indirect jump goes to a protected place only from where one may come there: direct branches, and
   -- what goes on to the next word.
   pub direct : (s : Registers) → (i : Instr) → s.pc % 4 ≡ 0 → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
-      → is_indirect i ≡ false → protected (next_pc i s) ≡ true → comes s.pc (next_pc i s) ≡ true
+      → is_indirect i ≡ false → protected (next_pc i s) ≡ true → (protected s.pc ≡ true → Shields word_at s.pc)
+      → comes s.pc (next_pc i s) ≡ true
   -- ### X30 at the stubs and the entries
   --
   -- A call's words are all at such places.
@@ -335,6 +352,8 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
         → is_for_call (word_at (w.its_run.before t x).pc) ≡ false
         → (i : Instr) → decode (word_at (w.its_run.before t x).pc) ≡ some i → is_indirect i ≡ true
         → protected (next_pc i (w.its_run.before t x)) ≡ true
+        -- A `BR` of such a thread stands at no protected place.
+        → ((n : ℕ) → i ≡ br n → protected (w.its_run.before t x).pc ≡ false)
         → comes (w.its_run.before t x).pc (next_pc i (w.its_run.before t x)) ≡ true)
     -- **Of a `CASAL` that a step arrives at**: the process says that `DMB ISHLD` follows it (`AtStep.word_runs`).
     (followed : (w : WordsRun word_at start first limit) → (t x : ℕ) → w.its_run.ran t x
@@ -357,6 +376,14 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
       let op : op_of (word_at s.pc) ≡ some (chip (richer (Richer.call site.bl_offset))) =
         ap (λ a. op_of (word_at a)) is ∙ plain_op (word_at bl) _ site.bl_plain site.bl_is in
       subst⁻¹ (λ o. (after o s bytes).registers.x 2 ≡ s.x 2) op refl
+
+  abbrev is_br_read : Option Instr → Bool
+  is_br_read (some (br _)) = true
+  is_br_read _ = false
+
+  barrier_read : decode 0xD5033BBF ≡ some (richer Richer.barrier)
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+  barrier_read = refl
 
   -- ### One thread, which starts at an address that isn't protected
 
@@ -456,6 +483,44 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
                   ∙ before leaves.0
             ]
 
+    abbrev starts_shut_out : protected (at 0).pc ≡ false
+    starts_shut_out = ap (λ (r : Registers). protected r.pc) begins ∙ open_at
+
+    -- **A thread with no bad step stands, at a protected place, at a word that may stand there.**
+    stands_at : (x : ℕ) → w.its_run.ran t x → ((y : ℕ) → y < x → Bad (at y) (at (suc y)) → ⊥)
+        → protected (at x).pc ≡ true → Stands word_at (at x).pc
+    stands_at zero _ _ shut = absurd (false≢true (sym starts_shut_out ∙ shut))
+    stands_at (suc y) ran good shut =
+        image.comes_stands (at y).pc (at (suc y)).pc (came_from y (good y omega) shut) shut
+
+    -- So at a word for no call it is at a barred `BL` or the barrier in front of one.
+    shielded_at : (x : ℕ) → w.its_run.ran t x → ((y : ℕ) → y < x → Bad (at y) (at (suc y)) → ⊥)
+        → is_for_call (word_at (at x).pc) ≡ false → protected (at x).pc ≡ true → Shields word_at (at x).pc
+    shielded_at x ran good isnt shut = elim (stands_at x ran good shut) [
+      | inl call ↦ absurd (false≢true (sym isnt ∙ call))
+      | inr (inl none_here) ↦
+          -- A thread takes no step at a word without an operation.
+          let known = w.is_one_run.is_known t x ran in
+          absurd (false≢true (sym (ap (λ o. elim o [ | none ↦ false | some _ ↦ true ]) none_here) ∙ known))
+      | inr (inr it) ↦ it
+    ]
+
+    -- And no `BR` of it stands at a protected place.
+    br_open : (x : ℕ) → w.its_run.ran t x → ((y : ℕ) → y < x → Bad (at y) (at (suc y)) → ⊥)
+        → is_for_call (word_at (at x).pc) ≡ false → (i : Instr) → decode (word_at (at x).pc) ≡ some i
+        → (n : ℕ) → i ≡ br n → protected (at x).pc ≡ false
+    br_open x ran good isnt i means n jumps = by (protected (at x).pc) refl
+      where
+        by : (b : Bool) → protected (at x).pc ≡ b → protected (at x).pc ≡ false
+        by false is = is
+        by true is =
+            let here : decode (word_at (at x).pc) ≡ some (br n) = means ∙ ap some jumps in
+            elim (shielded_at x ran good isnt is) [
+              | inl barrier ↦
+                  absurd (false≢true (ap is_br_read (sym (ap decode barrier.0 ∙ barrier_read) ∙ here)))
+              | inr call ↦ absurd (false≢true (ap is_br_read (sym call.1 ∙ here)))
+            ]
+
     arrives_well : (x : ℕ) → w.its_run.ran t x → ((y : ℕ) → y < x → Bad (at y) (at (suc y)) → ⊥)
         → ArrivesBadly word_at protected comes (λ a. is_fenced_at word_at a) (at x) (at (suc x)) → ⊥
     arrives_well x ran good wrong = elim wrong [
@@ -487,11 +552,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool)
           where
             way : (i : Instr) → decode (word_at (at x).pc) ≡ some i → protected (next_pc i (at x)) ≡ true
                 → (j : Bool) → is_indirect i ≡ j → comes (at x).pc (next_pc i (at x)) ≡ true
-            way i means shut'' true jumps = indirect w t x ran good isnt i means jumps shut''
-            way i means shut'' false goes = image.direct (at x) i (ordinary_aligned w t x ran isnt) isnt means goes shut''
-
-    abbrev starts_shut_out : protected (at 0).pc ≡ false
-    starts_shut_out = ap (λ (r : Registers). protected r.pc) begins ∙ open_at
+            way i means shut'' true jumps =
+                indirect w t x ran good isnt i means jumps shut'' (br_open x ran good isnt i means)
+            way i means shut'' false goes =
+                image.direct (at x) i (ordinary_aligned w t x ran isnt) isnt means goes shut'' (shielded_at x ran good isnt)
 
     pub no_bad_step : (x : ℕ) → w.its_run.ran t x → Bad (at x) (at (suc x)) → ⊥
     no_bad_step x ran =
