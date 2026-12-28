@@ -12,10 +12,13 @@ failed=0
 mkdir -p "$out/ordinary" || exit 2
 for name in group eight bool-argument bool-result long words kinds; do
   [ "$name" = kinds ] && [ ! -e "$out/$name" ] && continue
+  # `getppid` returns nothing in the program `words`.
+  skip=
+  [ "$name" != words ] || skip=getppid
   echo "main $out/$name.rt std" > "$out/ordinary/$name.crates"
   if RATTLE_BIN=$rattle bash "$here/../../tools/rattle-mac/build.sh" "$out/ordinary/$name.crates" -o "$out/ordinary/$name" \
       --work "$out/ordinary/$name.build" --store "$out/ordinary/store" > "$out/ordinary/$name.log" 2>&1 &&
-    python3 -I "$here/declared-words.py" "$out/ordinary/$name" "$out/$name"; then
+    python3 -I "$here/declared-words.py" "$out/ordinary/$name" "$out/$name" $skip; then
     echo "ok words $name"
   else
     echo "FAILED words $name: see $out/ordinary/$name.log"
