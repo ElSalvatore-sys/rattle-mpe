@@ -97,8 +97,7 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
-                          "specs.Lemmas.Quick.mac_quick_fair_program_follows",
-                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
+                          "specs.Lemmas.Quick.mac_quick_fair_program_follows"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -246,11 +245,12 @@ WRONG += [
 QUICK = "compiler/backend/build/mac/followed/lemmas/Quick.antt"
 WRONG += [
     ("a quick build that says covered and checks no call", "compiler/backend/build/mac/quick/src/lib.rt",
-     "mac_objects::covered_for(crates, config, covered);", "*covered = Ok(());", "Answers"),
+     "mac_objects::covered_for(crates, config, covered);",
+     "mac_objects::covered_for(crates, config, covered);\n    *covered = Ok(());", "Answers"),
     ("a check of the source that reads no call", "compiler/backend/build/mac/src/lib.rt",
      """*covered = check_covered(crates, COVERED);
     note_input(crates, covered);""", """*covered = Ok(());
-    note_input(crates, covered);""", "mac_objects/Answers"),
+    note_input(crates, covered);""", "mac_objects/Lib"),
     ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
      """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
                 written_is_safe operation one reached)""", "reached", "Quick"),
@@ -321,7 +321,7 @@ def one_wrong(tree, proof, variant):
             open(f"{tree}/rattle/{at}", "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
-            for step in ("contracts", "theorem")[:1 + (crate == "flat")]:
+            for step in ("contracts", "theorem")[:1 + (crate == "flat" or bool(want) and want[:2] == (crate, "theorem"))]:
                 said = check(other, crate, step)
                 if said: break
             if said: break

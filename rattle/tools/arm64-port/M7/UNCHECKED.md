@@ -571,9 +571,28 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   The end theorem about threads takes no premise for it that it didn't take before.
 - Among the calls without a stand-in are sleep (`nanosleep`), the clock, opening files and `__fcntl`, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
-- **A call by name that a thread makes after its last access to memory isn't on the trace of the theorem about threads**:
-  as with a `write` of 0 bytes, `thread_heard` leaves out what a thread runs after its last turn and that moves no byte
-  (`RunSaid.asks_nothing`).
+- **A call by name that a thread makes after its last access to memory is on the trace only of `goes_to`'s process**
+  (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that had
+  a turn can go on to a later step that the reader names, with its calls' two events each, in the thread's own order, and
+  that the source shows the process then. Beside the step that the reader names it asks one thing: none of the steps counted
+  after the thread's last turn starts a thread (the turn of such a step is only an empty piece, which the turns needn't
+  take). **So a thread that is started after its parent's last access and never touches memory itself isn't followed**, and
+  neither is anything that its parent does from that start on.
+  A thread that had no turn stays: what it asks isn't on the trace, and `goes_to` neither says where it stands nor takes
+  it further. Each thread that had a turn stands in that process at the run's registers at the step named, where the word
+  there isn't one of the model's calls. Nothing new is said of the order between threads.
+- **A run that stops at `main`'s return** (`StopsAtReturn`, `darwin/lemmas/Sourced.antt`) says what a reader has to show so
+  that `goes_to` and `ends_there` say something, of the run and of the cut alone, and `return_ends` draws from it that the
+  model's process can end with `main`'s status. It is about the run and doesn't stand in for the theorem's other premises.
+  **No concrete program has been shown to meet all of `InSource`'s premises with threads**: no graph, run, events,
+  dependencies, kernel and source of one such program are written out and checked together. So that the premises don't
+  contradict each other for a threaded program is not shown (M7.8, and owed for M7.4).
+- **How the process ends** (`InSource.ends_there`): where a thread stands, after `goes_to`, at `_exit`, at C's `exit`
+  (which the start calls when `main` returns) or at `pthread_exit`, the model's process has a step that ends it with
+  X0's low byte, which the source shows, or that takes the thread out. That the reader must show of the run: the registers
+  there and, for the first two, the room. That the source's own thread has ended at `pthread_exit` isn't said (what the
+  source shows has no threads). That the real kernel does what the model's process does is the kernel's row
+  (`IsDarwin.serves`, `IsStarted.serves_leave`, `HasThreads.serves_exit`), as before.
 - Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
   does what `std`'s `join` says.
 - The memory model is our own rendering of Arm's rules, and is trusted.
@@ -585,7 +604,8 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   whole buffer that was asked for: after a partial write only the first bytes, as many as the count, were written, and after
   a failed one none. For `read` the reply holds all the bytes asked for, as the word stores them, not only as many as the
   count.
-- Nothing is said of the exit status (M7.8).
+- Of the exit status only what `ends_there` says above: no theorem shows that a given run comes to `_exit` or `exit`
+  with the status that the source returns (M7.8).
 - No lemma shows that a given process run gets to `main` (the tests do), no run of a particular built program is
   shown to meet the premises inside the conclusion (but see the guard below), and no run of one is shown with a page unmapped.
 
