@@ -261,6 +261,27 @@ WRONG += [
 ]
 
 
+# About what a build gives of a program that starts threads (`threads_for`). The last is of the lemma that takes a quick
+# build's answer, which is of the source, to the program that the objects hold.
+THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
+WRONG += [
+    ("a check of threads that takes every system call", THREADS_CHECK,
+     "if is_among(call.name(), covered) {", "if is_among(call.name(), covered) || true {", "mac_objects/Answers"),
+    ("an answer about threads that reads no call", THREADS_CHECK,
+     "*threads = check_threads(crates, COVERED);", "*threads = Ok(());", "mac_objects/Threads"),
+    ("an -O3 build whose answer about threads is of the source, not of the MIR that it compiled",
+     "compiler/backend/build/mac/optimized/src/lib.rt",
+     "threads_for(&finished.units, config, &mut threads);", "threads_for(crates, config, &mut threads);",
+     "mac_optimized/Answers"),
+    ("a quick build whose answer about threads isn't the check's", "compiler/backend/build/mac/quick/src/lib.rt",
+     "mac_objects::threads_for(crates, config, &mut threads);",
+     "mac_objects::threads_for(crates, config, &mut threads);\n    threads = Ok(());", "mac_quick/Answers"),
+    ("the source's threads taken for the objects', without `stands.needs`",
+     "compiler/backend/build/mac/followed/lemmas/Threads.antt", "(stands.needs safe operation one reached)", "reached",
+     "mac_followed/Threads"),
+]
+
+
 def edits_of(variant):
     """Each file that it changes, with the text and the replacement."""
     _, file, old, new, _ = variant
