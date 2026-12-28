@@ -7,9 +7,16 @@ from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_share
 from Rattle.arm64_performs.specs.Lemmas.Stepping use LeavesAll, LeavesFlags, consults
 from Rattle.arm64_performs.specs.Lemmas.Sites use Site
 from Rattle.arm64_performs.specs.Words use words
+from Rattle.assembler.specs.Follows use Lands
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
-from Rattle.flat_emission.specs.Lemmas.Executing use executes
+from Rattle.flat_emission.specs.Lemmas.Executing use executes_asking
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.flat_machine.specs.Internal.Spelling use CallsReturn
 from Rattle.flat_machine.specs.Lines use LineBehaves, plain
+from Rattle.o3_bytes.specs.Behaves use Returns
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use both_true, guarded
+from native.Bool use eqb
 from Rattle.flat_machine.specs.Target use resting
 from Rattle.o3_bytes.specs.Behaves use Syncs, settles
 from Rattle.o3_bytes.specs.Lemmas.Atomic use syncs_by_words
@@ -20,10 +27,10 @@ from Rattle.x64.types use Inst
 from RattleFunction.Processor use Image
 from native.List use length
 from package.X86.State.Control use Flag
-from std.Bool use Bool, false, false≢true
+from std.Bool use Bool, false, false≢true, not
 from std.List use List, []
-from std.Option use some
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 leaves : (host : Host)
     → ((address : ℕ) (f : Flag) → host.is_read address f ≡ false)
@@ -45,23 +52,39 @@ pub syncs_at_rest : (host : Host) (image : Image) (here next : ℕ) (sets : Bool
     → here % 4 ≡ 0
     → next ≡ here + 4 * length code
     → next < 2 ^ 47
-    → ((address : ℕ) → image.protected address ≡ false)
     → Syncs (resting host) image here it next
-syncs_at_rest host image here next sets (Inst.Sync op w place r) code same has aligned ends low unprotected =
+syncs_at_rest host image here next sets (Inst.Sync op w place r) code same has aligned ends low =
     syncs_by_words (resting host) image sets here next (Inst.Sync op w place r) code same λ _. record {
       has_words = has;
       is_aligned = aligned;
       ends_at = ends;
       is_low = low;
-      unprotected = unprotected;
       flags = record { passes = λ _ never. absurd (false≢true never); leaves = tt; reads = tt };
     }
-syncs_at_rest _ _ _ _ _ it _ _ _ _ _ _ _ = λ core _ _.
+syncs_at_rest _ _ _ _ _ it _ _ _ _ _ _ = λ core _ _.
     settles λ access _ _ _ makes _. absurd (words_share_nothing it core.gpr access refl makes)
+
+-- A call in words ends with its `BLR`.
+pub returns_after : (image : Image) → CallsReturn image → (here next : ℕ) (sets : Bool) (it : Inst)
+    (code : List ℕ)
+    → words sets it ≡ some code
+    → HasWords image here code
+    → next ≡ here + 4 * length code
+    → Returns image it next
+returns_after image calls here next sets (Inst.CallTo r) code is_spelled are_there ends =
+    let (fits, is) = guarded _ _ code is_spelled in
+    let (is_ours_too, _) = both_true (is_ours r.n) (not (eqb r.n 4)) fits in
+    elim (rw (← some-injective _ _ is) at are_there) [
+      | then _ (then _ (then third _)) ↦
+          let after : next ≡ here + 4 + 4 + 4 =
+            omega only (ends, ap (λ (list : List ℕ). length list) (some-injective _ _ is)) in
+          rw after (calls (here + 4 + 4) r.n (omega only (lt_of_ltb r.n 16 is_ours_too)) third.byte)
+    ]
+returns_after _ _ _ _ _ _ _ _ _ _ = tt
 
 pub plain_behaves : (host : Host) (image : Image)
     → ((address : ℕ) (f : Flag) → host.is_read address f ≡ false)
-    → ((address : ℕ) → image.protected address ≡ false)
+    → CallsReturn image
     → (label : ℕ → ℕ) (place : Symbol → ℕ) (IsAhead : ℕ → Type 0) (here next : ℕ) (sets : Bool)
       (it : Inst) (code : List ℕ)
     → words sets it ≡ some code
@@ -71,10 +94,11 @@ pub plain_behaves : (host : Host) (image : Image)
     → next ≡ here + 4 * length code
     → next < 2 ^ 47
     → LineBehaves label place IsAhead host image here next (plain it)
-plain_behaves host image quiet unprotected _ _ _ here next sets it code same reads_none has aligned ends low =
-    (executes host image here next it (λ ordinary. from_words host image here next it (
+plain_behaves host image quiet calls _ _ _ here next sets it code same reads_none has aligned ends low =
+    (executes_asking host image here next it (λ ordinary. from_words host image here next it (
         (words_are_sound sets it ordinary).does host image here next code same site)),
-      syncs_at_rest host image here next sets it code same has aligned ends low unprotected)
+      (syncs_at_rest host image here next sets it code same has aligned ends low,
+        returns_after image calls here next sets it code same has ends))
   where
     site : Site host image here next sets it code
     site = record {
@@ -82,7 +106,6 @@ plain_behaves host image quiet unprotected _ _ _ here next sets it code same rea
       is_aligned = aligned;
       ends_at = ends;
       is_low = low;
-      unprotected = unprotected;
       flags = record {
         passes = λ f is_read. absurd (false≢true (sym (quiet next f) ∙ is_read));
         leaves = leaves host quiet it here;
