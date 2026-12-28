@@ -417,6 +417,16 @@ an x86-64 Linux executable is: its runtime, its linker's stubs, its processor, `
 Mac needs none of them: it starts from `IsHeldFast` (`build/specializing/specs/Internal/Joined.antt`), which says what
 the objects hold and is checked for ARM64.
 
+**No term of the build's record exists for a particular program.** `mac_quick_program_follows` takes
+`IsQuickMacProgramOf` of the build's objects, and nothing runs the compiler inside AnTT: no concrete `IsMacBuilt` or
+`IsQuickMacProgramOf` is written down anywhere. It comes from the compiler's own contract on a real run of the compiled
+compiler. What AnTT shows (`build/mac/followed/lemmas/QuickTogether.antt`) is that the other premises can all hold at
+once for every verified program with such a record. It takes the verdict (`verified`), the record with "covered: yes"
+(`quick`), and of the written file that the linker's theorem gives it (`written_is`, `linked_file`), that its values are
+bytes (`are_bytes`) and that it ends below 2^46 - 2^32 - 4096 (`is_small`). The kernel that it uses answers a `write` and
+an `mmap` with a success (`ProcessKernel.antt`: `write_is_answered`, `mmap_is_answered`). Those are answers of single
+calls, not a run of a built program's words.
+
 ## Programs outside the start's theorem
 
 An earlier form of the start's theorem (`Joining.antt`) is stated with `IsStart [] []`: no table is made by the start.
