@@ -35,14 +35,21 @@ memory equal at calls. It is a middle step, not what is claimed of a function.
   `compiler/backend/arm64/order`. Its premise is what the linked objects hold, whichever generator wrote it.
 
 For a whole Mac program on one thread the way is there for the baseline's build, for Quick's and for `-O3`'s
-(`mac_program_follows`, `mac_quick_program_follows`, `mac_optimized_program_follows`). What is missing is threads in O3's
-and Quick's code (M7.4's open items).
+(`mac_program_follows`, `mac_quick_program_follows`, `mac_optimized_program_follows`).
+
+With threads there is an end theorem for Quick's (`--dev`) build (`mac_quick_threads_follow`,
+`build/mac/followed/lemmas/QuickThreaded.antt`), and it says two things of two programs. That no run has a race
+(`never_races`), that the process follows the program (`InSource.follows`), and what the threads wrote and read, are said
+of the program that the quick stage made, not of the source that was verified. Of the source it says what is seen: at
+each moment at which something is shown of the process, some run of the verified source shows the same
+(`shown_of_source`). It assumes protected places, as a plain build's theorem does. `-O3`'s form of it is not covered
+here. The CLI still refuses a program with threads (`THREADS_THEOREM_ACCEPTED` is off).
 
 ## The atomic words and thread starts of a program that Quick builds
 
 `M5-quick/compare-std.py --atomic` checks that each atomic function of `atomic.rt` has the word of its operation, which lemmas of
 `compiler/backend/arm64` are about for one thread (named there). A `--dev` program without threads is covered by
-`mac_quick_program_follows`; the thread runs of such a program aren't yet. Until 28 December 2026 `--prove-atomics` also matched an
+`mac_quick_program_follows`, one with threads by `mac_quick_threads_follow` (above). Until 28 December 2026 `--prove-atomics` also matched an
 object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-events`. Those are the words of the older encoder,
 which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
 

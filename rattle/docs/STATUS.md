@@ -130,7 +130,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   takes, or of whether a refusal's message is seen.
   `mac_threads_follow`, the theorem for programs with threads, has its premises about the program from the baseline build's
   verdict, and `ProcessMac.threads_theorem_applies` shows that those about `dyld` and macOS can hold together with it. What it
-  doesn't say is under M7.4.
+  doesn't say is under M7.4. Quick's (`--dev`) build has the theorem too (`mac_quick_threads_follow`,
+  `build/mac/followed/lemmas/QuickThreaded.antt`): there the absence of races, and what follows about each thread, are said of
+  the program that the quick stage made, and of the verified source only that some run of it shows what is seen. The CLI still
+  refuses a program with threads.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3, and the Quick that it falls back to, have the proved
   encoders with or without `--proved-quick`. `--compact`, `--quick-arm64` and the `--m6-arm64` still use

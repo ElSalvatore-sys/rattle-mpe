@@ -98,7 +98,10 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
                           "specs.Lemmas.Quick.mac_quick_fair_program_follows",
-                          "specs.Lemmas.QuickTogether.quick_holds_together"]}
+                          "specs.Lemmas.QuickTogether.quick_holds_together",
+                          "specs.Lemmas.QuickThreaded.mac_quick_threads_follow",
+                          "specs.Lemmas.Threaded.shown_of_source",
+                          "specs.Lemmas.QuickThreadedApplies.mac_quick_threads_applies"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -278,6 +281,18 @@ WRONG += [
 # About what a build gives of a program that starts threads (`threads_for`). The last is of the lemma that takes a quick
 # build's answer, which is of the source, to the program that the objects hold.
 THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
+# The end theorem of a `--dev` build's program with threads, and the one program that the build holds.
+QUICK_THREADED = "compiler/backend/build/mac/followed/lemmas/QuickThreaded.antt"
+HELD_PROGRAM = "compiler/backend/build/specializing/lemmas/Held.antt"
+WRONG += [
+    ("the program that is held is said to be, as it stands, the one that the objects at hand pick", HELD_PROGRAM,
+     """            λ i id. (new_is other id
+              ∙ ap (λ (found : Option Function). or_else found ((source scene).functions id))
+                  (same_pick shares _ _ (λ _ _ _ _. refl) id)
+              ∙ sym (new_is scene id)) i in""", "            refl in", "specializing/Held"),
+    ("a --dev build's threads with no protected places", QUICK_THREADED, "true no_calls held", "false no_calls held",
+     "QuickThreaded"),
+]
 WRONG += [
     ("a check of threads that drops a statement's refusal", THREADS_CHECK,
      "check_statement(statement, covered)?;", "let _ = check_statement(statement, covered);", "mac_objects/Threads"),
