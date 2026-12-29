@@ -1014,6 +1014,12 @@ WRONG_SYSTEM = [
        "Kind.wide, Kind.input (Extent.fixed 3) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);")], "CalledByRow"),
     ("a `futimens` that reads a byte less than its two times", "CalledByRow",
      [("Kind.input (Extent.fixed 32) false ]; test = Table.Test.anything;", "Kind.input (Extent.fixed 31) false ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `fstat` that fills a byte less than its `struct stat`", "CalledByRow",
+     [("Kind.output (Extent.fixed 144) true ]; test = Table.Test.anything;",
+       "Kind.output (Extent.fixed 143) true ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `socketpair` whose descriptors the kernel only reads, so another thread may too during the call", "CalledByRow",
+     [("Kind.output (Extent.fixed 8) true ]; test = Table.Test.plain_socket;",
+       "Kind.input (Extent.fixed 8) false ]; test = Table.Test.plain_socket;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
