@@ -1006,8 +1006,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         with unittest.mock.patch.object(pin, "names", lambda *_: [out, *beside]): self.assertEqual(pin.stops("a", "b"), beside)
         # A run that is put together didn't count it either, and no key of a proof step's parts had it: the tools don't read it.
         self.assertFalse(pin.is_guarded(out, set(), set()))
-        for part in ci_proofs.tools.PARTS: self.assertFalse(ci_proofs.tools.is_read(out, part), part)
-        for path in ci_proofs.tools.tracked():
+        for part in tools.PARTS: self.assertFalse(tools.is_read(out, part), part)
+        for path in tools.tracked():
             if path != out and path.endswith((".sh", ".bzl", ".bazel")) and path.startswith(("rattle/bootstrap/", "rattle/bazel/", "rattle/tools/ci-proofs/")):
                 self.assertNotIn("notices.sh", text_of(os.path.join(ci_proofs.REPO, path)), path)
 
