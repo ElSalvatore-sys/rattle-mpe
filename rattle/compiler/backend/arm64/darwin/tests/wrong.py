@@ -40,6 +40,7 @@ ET = "lemmas/EndingThread.antt"
 OS = "lemmas/OnOurStack.antt"
 RN = "lemmas/RunningThread.antt"
 SW = "lemmas/SwitchedToC.antt"
+UH, SH = "lemmas/UnmappedHere.antt", "lemmas/SizedHere.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -296,6 +297,10 @@ wrong |= {
     "C may change X19": (SW, "keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ was", "keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ last", "comes_from_c"),
     "C may write what the switch saved first": (SW, "keeps_saved : (a : ℕ) → low - 224 ≤ a", "keeps_saved : (a : ℕ) → low - 208 ≤ a", "comes_from_c"),
     "C may write the way back to our code": (SW, "low - 224 ≤ a → a < low + 8 → last.bytes a ≡ was", "low - 224 ≤ a → a < low → last.bytes a ≡ was", "comes_from_c"),
+    "`munmap` may write the way back to our code": (UH, "low ≤ a → a < low + 8 → last.bytes a", "low ≤ a → a < low → last.bytes a", "unmaps_here"),
+    "a spare stack of C's without 1 MiB below it": (UH, "(1048576 ≤ other) × (other + long", "(1 ≤ other) × (other + long", "frees_with_c"),
+    "a pair of stacks without the 64 KiB more": (SH, "+ 65536 + 16383) / 16384 * 16384", "+ 16383) / 16384 * 16384", "sizes_here"),
+    "a pair of stacks in pages of 4 KiB": (SH, "+ 65536 + 16383) / 16384 * 16384", "+ 65536 + 4095) / 4096 * 4096", "sizes_here"),
     # The start of a new thread.
     "a new thread's start keeps SP in X21": (FB, "0x910003F6", "0x910003F5", "after"),
     "a new thread's start asks to come back a word later": (FB, "0x10000070", "0x10000090", "goes_in"),
@@ -690,7 +695,9 @@ premises = {*solved, "a first thread's room that nothing promises",
             "`_run_thread` may write the frame", "a new thread's stack where C's frame is",
             "the closure of a new thread may write the way back", "the closure of a new thread may leave a call open",
             "a new thread's stack that begins in the frame", "a stack of C's that is longer than its end is high",
-            "C may change X19", "C may write what the switch saved first", "C may write the way back to our code"}
+            "C may change X19", "C may write what the switch saved first", "C may write the way back to our code",
+            "`munmap` may write the way back to our code",
+            "a spare stack of C's without 1 MiB below it"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"

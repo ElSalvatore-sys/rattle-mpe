@@ -793,7 +793,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         they call come back with SP and the frame as they were. For the drop of a thread's locals and for a new thread that is
         proved of `_end_thread_here` and `_run_thread` themselves, from their own instructions (`from_c_ends_a_thread`,
         `from_c_runs_a_thread`), and the premises are about what they call.
-        Where that is C, by our switch to C's stack, only C's own part is a premise (`comes_from_c`). The start of the encoder that doesn't push, and its new thread, don't
+        Where that is C, by our switch to C's stack, only C's own part is a premise (`comes_from_c`), and so it is where a thread frees its memory (`frees`). The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
         `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
