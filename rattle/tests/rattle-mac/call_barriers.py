@@ -22,11 +22,11 @@ def main(path):
         if count < least:
             sys.exit(f"call_barriers: {count} calls of {name}, expected at least {least}")
     bare = [(at, name) for at, name in found if not (words[at - 1] == words[at + 1] == "dmb\tish")]
-    # The start maps the main stack before `main`, so no thread runs beside it, and the theorems' run begins later.
-    if bare != [found[0]] or found[0][1] != "_mmap":
-        sys.exit("call_barriers: only the start's mmap may lack a barrier; without one: "
+    # That is so of the start's mmap too, which maps the main stack before `main`.
+    if bare:
+        sys.exit("call_barriers: without a barrier on each side: "
                  + ", ".join(f"{name} (call {found.index((at, name))})" for at, name in bare))
-    print(f"call_barriers: {len(found) - 1} memory calls between barriers, and the start's mmap")
+    print(f"call_barriers: {len(found)} memory calls, each between barriers")
 
 
 main(sys.argv[1])
