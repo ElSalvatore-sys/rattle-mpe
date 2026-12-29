@@ -258,7 +258,7 @@ wrong |= {
     "a C function with another's place in the page": (AP, "slot = 152", "slot = 144", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
-    "a C function whose result depends on what it is given": (AP, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
+    "a C function whose result depends on what it is given": (AP, "gives = λ _ _. answer }", "gives = λ x _. x 0 }", "is_constant"),
     "a C function without room": (CE, "λ _ sp. leb (2 ^ 42) sp", "λ _ sp. ltb sp (2 ^ 42)", "the_call_has_room"),
     "C called with SP a word too low": (CE, "→ cpu.registers.sp ≡ 2 ^ 42", "→ cpu.registers.sp ≡ 2 ^ 42 - 8", "the_call_has_room"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
@@ -364,8 +364,10 @@ wrong |= {
 }
 BH = "specs/Behaves.antt"
 wrong |= {
-    # `IsDarwin` speaks of `pread` as of a `read` with no room, so its row can't be assumed beside it.
-    "a row of pread beside IsDarwin's word": (BH, '\n    && not (same_name row.name "pread" && Pread.asks (word 2) (word 3))', "", "at_call"),
+    # With the empty read by `_pread` again, `IsDarwin` and `pread`'s row would both speak of that function.
+    "the empty read by _pread": ("specs/System.antt",
+        "[ 95, 112, 114, 101, 97, 100, 36, 78, 79, 67, 65, 78, 67, 69, 76 ]", "[ 95, 112, 114, 101, 97, 100 ]",
+        "rows_are_alone"),
     "proc_pidpath answers as an int": (BH, "| true ↦ zero_answer", "| true ↦ int_answer", "every_function_is_named"),
 }
 # The two halves of calls by name, `lemmas/Matching.antt` and `runs_row` of `lemmas/Named.antt`.
@@ -572,12 +574,12 @@ controls["the descriptor written out"] = (RP, "eqb (argument before 0 % 2 ^ 32) 
 # The form for threads over macOS's own kernel (`lemmas/ApartNames.antt`). counts: a function that the rows call is one
 # where an answer is added
 AS = "lemmas/Assuming.antt"
-wrong["a row at pread taken to stand apart"] = (AS,
-    'same_name name "read" || same_name name "write" || same_name name "pread"',
-    'same_name name "read" || same_name name "write"', "every_row_stands")
-controls["the three rows in another order"] = (AS,
-    'same_name name "read" || same_name name "write" || same_name name "pread"',
-    'same_name name "write" || same_name name "read" || same_name name "pread"')
+wrong["a row at write taken to stand apart"] = (AS,
+    'same_name name "read" || same_name name "write"',
+    'same_name name "read"', "every_row_stands")
+controls["the two rows in another order"] = (AS,
+    'same_name name "read" || same_name name "write"',
+    'same_name name "write" || same_name name "read"')
 
 # The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
 # counts, all three: what is claimed to be in memory isn't

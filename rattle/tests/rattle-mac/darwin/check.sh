@@ -32,18 +32,24 @@ diff "$work/direct.out" "$work/proved.out" >&2 || miss "the direct and the prove
 # Both programs call macOS's functions by name: the file of each imports them from libSystem, and no call goes through
 # the runtime's shim, which would log it under RATTLE_SHIM_LOG=2. The runtime imports write for itself too, so that
 # name alone doesn't show how the program's own write goes; its lines in the log would.
+# imports.py reads the list from the file itself: see there why not dyld_info. What dyld_info finds wrong with the
+# proved file, if it does, is printed and doesn't fail the check.
 for mode in direct proved; do
   if grep '^rattle-shim: ' "$work/$mode.log" >&2; then
     miss "$mode: the calls above went through the runtime's shim, not by name"
   fi
-  if ! dyld_info -imports "$work/$mode" > "$work/$mode.imports"; then
-    miss "$mode: dyld_info couldn't list the imports"
+  dyld_info -validate_only "$work/$mode" >&2 || true
+  if ! python3 -I imports.py "$work/$mode" > "$work/$mode.imports"; then
+    miss "$mode: imports.py couldn't list the imports"
     continue
   fi
+  failed_before=$failed
   for name in _write ___openat _unlinkat _getpid _pipe _socket _bind _accept _connect; do
-    awk -v name="$name" '$2 == name && /\(from libSystem\)/ { found = 1 } END { exit !found }' "$work/$mode.imports" ||
+    grep -qxF "$name /usr/lib/libSystem.B.dylib" "$work/$mode.imports" ||
       miss "$mode: the program doesn't import $name from libSystem"
   done
+  # If a name is missing, show the list that was read.
+  [ "$failed" = "$failed_before" ] || cat "$work/$mode.imports" >&2
   if grep -q '_rattle_linux_call' "$work/$mode.imports"; then miss "$mode: the program imports the shim's rattle_linux_call"; fi
 done
 [ "$failed" = 0 ] || exit 1
