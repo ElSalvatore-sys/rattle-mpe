@@ -36,7 +36,9 @@ REFUSED = [
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
     ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
-         "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))")]),
+         "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))"),
+        # The run that shows the order theorem's premises follows, or its own computation is refused first.
+        ("order/lemmas/WitnessCalls.antt", "≡ Does.loads false 262144 8", "≡ Does.loads false 262144 7")]),
     ("a call of `read` that stores one byte past its buffer", "moves_touches", TO_MOVES, [
         (CALLS, "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
          "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 + 1))")]),
@@ -908,7 +910,10 @@ pub arrives_at : {image"""),
     ("a mapping's start is written in 7 bytes", "tells_as", ["arm64_order contracts", *TO_THEOREMS], [
         ("order/lemmas/Calls.antt",
          "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 8)",
-         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 7)")]),
+         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 7)"),
+        # The table of what each word touches follows, so that what the model of the call tells is left to fail.
+        ("order/lemmas/Table.antt", "(under ((start_written s).x 0 % 2 ^ 64) 8 (wrapped ((start_written s).x 0)) omega)",
+         "(under ((start_written s).x 0 % 2 ^ 64) 7 (wrapped ((start_written s).x 0)) omega)")]),
     ("a mapping takes a start that the mask of 2 MiB forbids", "by_misplaced", ["arm64_order contracts", *TO_THEOREMS], [
         ("order/lemmas/Calls.antt",
          "asked s = record (sized s) { x = λ n. cond (eqb n 128 && is_misplaced s) 0 ((sized s).x n) }",
@@ -999,20 +1004,51 @@ END_REFUSED = [
     # and "a pointer in a static filled in from the wrong table" (`fill`).
     ("a build that says yes with another table space than the default", "note_tables", ["mac_objects contracts", "mac_objects theorem"], [
         (MAC_BUILD, "config.table_space() != limits::DEFAULT_TABLE_SPACE_BYTES {", "config.table_space() == 0 {")]),
+    ("a build that doesn't refuse a main that is no function of the crates", "check_main", ["mac_objects contracts", "mac_objects theorem"], [
+        (MAC_BUILD, "    Err(BuildError::NoMain)\n}\n\n/// The objects of the whole program", "    Ok(())\n}\n\n/// The objects of the whole program")]),
     # The check of the linked text for the calls that order memory (`macho_image/specs/Guarded.antt`).
     ("an image accepted with a call that maps memory and has no barrier after it", "after_ok", ["macho_image contracts", "macho_image theorem"], [
         (IMAGE_GUARD, "!memory || word(text, at.wrapping_add(4)) == DMB",
          "!memory || word(text, at.wrapping_add(4)) == word(text, at.wrapping_add(4))")]),
+    ("an image accepted with a way to the DMB before the call of pthread_create", "is_protected", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| is_barred(text, stubs, at)\n        || is_before_create(text, stubs, at)\n", "|| is_barred(text, stubs, at)\n")]),
+    ("an image accepted with another word than the ADR before the DMB of pthread_create's call", "create_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "word(text, at - 4) == ADR_BEGIN &&", "word(text, at - 4) == word(text, at - 4) &&")]),
+    ("an image accepted with a begin that is a protected place", "create_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, " && !is_protected(text, stubs, inside, at.wrapping_add(TO_BEGIN)))", ")")]),
+    ("an image accepted with a CASAL without its barrier behind a call that maps memory", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, " && !is_fenced(text, at.wrapping_add(8))", " && !is_fenced(text, at.wrapping_add(8)) && false")]),
+    ("an image accepted with a CASAL without its barrier at begin", "answered_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| is_fenced(text, at.wrapping_add(TO_BEGIN))", "|| is_fenced(text, at.wrapping_add(TO_BEGIN)) || true")]),
+    ("an image accepted with a second call of pthread_create", "guard-check", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "create = Some(at);", "create = None::<u64>;")]),
+    ("an image accepted with a branch into the data of a recipe", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if !is_protected(text, stubs, inside, to) {\n        return true;",
+         "if !is_protected(text, stubs, inside, to) || inside.has(to) {\n        return true;")]),
+    ("an image accepted with code that runs on into the data of a recipe", "before_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "|| word(text, at) >= 0xFE00_0000\n", "|| word(text, at) >= 0xFE00_0000\n        || true\n")]),
+    ("an image accepted with a recipe marked one word short", "guard-impl-Recipes-new", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "while at < start + size {", "while at + 4 < start + size {")]),
+    ("an image accepted with a branch other than BL to the start of a stub", "branch_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if is_bl(word(text, at)) && is_slot(stubs, to)", "if is_slot(stubs, to)")]),
+    ("an image accepted with a run of stubs that has another word", "slots_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "if !stub_ok(text, at) {\n            return false;", "if !stub_ok(text, at) && false {\n            return false;")]),
+    ("an image accepted with the run of stubs not protected", "is_protected", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "in_run(stubs, at)\n        || in_stubs(stubs, at)", "in_stubs(stubs, at)")]),
+    ("an image accepted with a far jump out of the text", "far_ok", ["macho_image contracts", "macho_image theorem"], [
+        (IMAGE_GUARD, "return !is_protected(text, stubs, inside, to) && to < text.len() as u64;",
+         "return !is_protected(text, stubs, inside, to);")]),
     ("an image accepted with a definition that starts at a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, at) {", "if !guard::start_ok(text, stubs, at) && false {")]),
+        (IMAGE_WRITER, "&& !guard::start_ok(text, stubs, inside, at)\n", "&& !guard::start_ok(text, stubs, inside, at)\n            && false\n")]),
     ("an image accepted with a reference that isn't a branch to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to) {", "if !guard::start_ok(text, stubs, to) && false {")]),
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, inside, to) && !inside.has(to) {",
+         "if !guard::start_ok(text, stubs, inside, to) && !inside.has(to) && false {")]),
     ("an image accepted with a static's pointer to a protected place", "definition_ok", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) {",
-         "if !guard::start_ok(text, stubs, to.wrapping_add(pointer.addend())) && false {")]),
+        (IMAGE_WRITER, "if !guard::start_ok(text, stubs, inside, at) && !inside.has(at) {",
+         "if !guard::start_ok(text, stubs, inside, at) && !inside.has(at) && false {")]),
     ("an image accepted without a look at its definitions", "guards", ["macho_image contracts", "macho_image theorem"], [
-        (IMAGE_WRITER, "if !object_ok(text, &stubs, layout, calls, object) {",
-         "if !object_ok(text, &stubs, layout, calls, object) && false {")]),
+        (IMAGE_WRITER, "if !object_ok(text, &stubs, &inside, layout, calls, object) {",
+         "if !object_ok(text, &stubs, &inside, layout, calls, object) && false {")]),
     ("a start that calls mmap without a barrier before it", "asks_pages", RUNTIME, [
         ("../runtime/src/macos_arm64/begin.rt", "    w.put(runtime_words::dmb_ish());\n    w.call(Target::Foreign(\"mmap\"));",
          "    w.call(Target::Foreign(\"mmap\"));")]),
@@ -1028,6 +1064,21 @@ END_REFUSED = [
          "|| false)")]),
     ("a link that leaves out the runtime's stubs", "of_program", END_ALONE, [
         (MAC_BUILT, "stubs_from 0 (runtime_names ++ rest)) where", "stubs_from 0 rest) where")]),
+    # The threads' places (`darwin/specs/Spoken.antt`): what a jump into libSystem may reach, and `exit` apart from it.
+    ("`exit` among the functions of libSystem that protected places are at", "entered_is_not_exit", END_ALONE, [
+        ("darwin/specs/Spoken.antt", "entered = but_exit answered", "entered = answered")]),
+    ("an `exit` that may be where another function of libSystem is", "entered_is_not_exit", END_ALONE, [
+        ("darwin/specs/Spoken.antt", "address_of other ≡ address_of libc_exit → other ≡ libc_exit",
+         "address_of other ≡ address_of libc_exit → IsSpoken other")]),
+    # The run of the stubs, which the word after the start's `BR X0` isn't in (`darwin/lemmas/StartReturns.antt`).
+    # The spec and the check change together, so that the image's own proofs accept it. `STUB_SLOT` itself has to stay
+    # what the linker does (`stub_slot_is_the_linkers`).
+    ("a check that asks for a stub's words only every 96 bytes of the run", "stub_is_stub",
+     ["macho_image contracts", "macho_image theorem"] + END_ALONE, [
+        ("../macho/image/specs/Guarded.antt", "eqb ((at - get_or stubs 4 0) % STUB_SLOT) 0",
+         "eqb ((at - get_or stubs 4 0) % (STUB_SLOT * 2)) 0"),
+        ("../macho/image/src/guard.rt", "(at - stubs[4]) % SLOT_BYTES == 0",
+         "(at - stubs[4]) % (SLOT_BYTES * 2) == 0")]),
 ]
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.

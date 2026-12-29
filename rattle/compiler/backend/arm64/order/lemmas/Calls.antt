@@ -26,6 +26,7 @@ from Arm64.State use Registers
 from RattleBehavior.UserSpace use user_space_end
 from RattleIntegers.Integer use ℤ
 from Rattle.arm64_order.specs.Lemmas.ByShape use
+    fills_of, sends_of, parts_of, part_of, is_sendto, c_getentropy, c_clock_gettime, c_pread, c_pwrite, c_sendto,
     NamedCall, c_close, c_dup2, c_fchdir, c_fchmod, c_fchown, c_fcntl, c_flock, c_fsync, c_ftruncate, c_getpid, c_getuid,
     c_kqueue, c_listen, c_lseek, c_shutdown, c_socket, error_of, kept_word, result_of, shape_of
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
@@ -73,7 +74,8 @@ pub data Op : Type 0 where
   sends : Op  -- a call of `write`, which reads the buffer
   fills : Op  -- a call of `read`, which stores in it
   silently : (gave : ℕ) → Op
-  answers : NamedCall → Op  -- a call by name that touches no memory (`ByShape`)
+  answers : NamedCall → Op  -- a call by name, which touches no memory but a buffer that it fills or reads (`ByShape`)
+  reads_part : NamedCall → (part : ℕ) → Op  -- one of the earlier words of a call by name with more than one buffer
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
 -- waits for, but nothing is claimed of what it found: a wait may come back at any time, for no reason, as the original's machine lets it
@@ -170,7 +172,7 @@ to_read = 0x100000027
 abbrev pub to_report : ℕ
 to_report = 0x100000028
 
--- **The calls by name that touch no memory** (`ByShape.antt`): one step each, which orders nothing and goes on as `back_from` says.
+-- **The calls by name** (`ByShape.antt`): one step each, which orders nothing and goes on as `back_from` says.
 -- The word is `to_call c`; 0x100000200 to 0x10000020F.
 abbrev pub call_base : ℕ
 call_base = 0x100000200
@@ -192,6 +194,11 @@ number_of c_shutdown = 12
 number_of c_kqueue = 13
 number_of c_getpid = 14
 number_of c_getuid = 15
+number_of c_getentropy = 16
+number_of c_clock_gettime = 17
+number_of c_pread = 18
+number_of c_pwrite = 19
+number_of c_sendto = 20
 
 abbrev pub call_numbered : (number : ℕ) → NamedCall
 call_numbered zero = c_close
@@ -209,13 +216,18 @@ call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))
 call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) = c_shutdown
 call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) = c_kqueue
 call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) = c_getpid
-call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))))))))) = c_getuid
+call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) = c_getuid
+call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) = c_getentropy
+call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) = c_clock_gettime
+call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) = c_pread
+call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) = c_pwrite
+call_numbered (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))))))) = c_sendto
 
 abbrev pub to_call : NamedCall → ℕ
 to_call c = call_base + number_of c
 
 abbrev pub is_answered : (word : ℕ) → Bool
-is_answered word = ltb (call_base - 1) word && ltb word (call_base + 16)
+is_answered word = ltb (call_base - 1) word && ltb word (call_base + 21)
 
 pub numbered : (c : NamedCall) → call_numbered (to_call c - call_base) ≡ c
 numbered c_close = refl
@@ -234,6 +246,34 @@ numbered c_shutdown = refl
 numbered c_kqueue = refl
 numbered c_getpid = refl
 numbered c_getuid = refl
+numbered c_getentropy = refl
+numbered c_clock_gettime = refl
+numbered c_pread = refl
+numbered c_pwrite = refl
+numbered c_sendto = refl
+
+-- **The earlier words of a call by name with more than one buffer** (`parts_of`), from 0x100000300 on: one for each part of each call.
+abbrev pub part_base : ℕ
+part_base = 0x100000300
+
+abbrev pub to_part : NamedCall → (part : ℕ) → ℕ
+to_part c part = part_base + 32 * part + number_of c
+
+-- The word that a thread calls such a function with: the first part's where there are parts.
+abbrev pub first_word_of : NamedCall → ℕ
+first_word_of c = cond (ltb 0 (parts_of c)) (to_part c 0) (to_call c)
+
+abbrev pub part_call : (word : ℕ) → NamedCall
+part_call word = call_numbered ((word - part_base) % 32)
+
+abbrev pub part_index : (word : ℕ) → ℕ
+part_index word = (word - part_base) / 32
+
+abbrev pub is_part : (word : ℕ) → Bool
+is_part word = eqb word (to_part (part_call word) (part_index word)) && ltb (part_index word) (parts_of (part_call word))
+
+pub part_is : (word : ℕ) → is_part word ≡ true → (word ≡ to_part (part_call word) (part_index word)) × (part_index word < parts_of (part_call word))
+part_is word it = (grind_qf only (it), grind_qf only (it))
 
 abbrev pub to_take : ℕ
 to_take = 0x100000002
@@ -278,13 +318,24 @@ op_of word =
           (cond (eqb word to_read) (some fills)
           (cond (eqb word to_report) (some sends)
           (cond (is_answered word) (some (answers (call_numbered (word - call_base))))
-            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))))))))))
+            (cond (is_silent word) (some (silently (word - silent_base))) (cond (is_part word) (some (reads_part (part_call word) (part_index word))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))))))))))))))
 
 -- Whether a number in the program's place is for a call and is no word.
+-- **Where the program calls a function that the words give no answer**: a word with no operation (`op_of to_stop ≡ none`), so a
+-- thread that comes there takes no step, and never runs the words that follow. It is one of the stand-ins (`is_for_call`), so that
+-- nothing takes it for a word of the program.
+abbrev pub to_stop : ℕ
+to_stop = 0x100000030
+
+-- The chip has no instruction there either.
+pub stop_has_no_op : op_of to_stop ≡ none
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+stop_has_no_op = refl
+
 abbrev pub is_for_call : (word : ℕ) → Bool
 is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
       || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || eqb word to_write || eqb word to_read || eqb word to_report
-      || is_answered word || is_silent word
+      || is_answered word || is_silent word || eqb word to_stop || is_part word
 
 -- What is true of each of these words.
 pub call_op : (c : NamedCall) → op_of (to_call c) ≡ some (answers c)
@@ -304,6 +355,11 @@ call_op c_shutdown = refl
 call_op c_kqueue = refl
 call_op c_getpid = refl
 call_op c_getuid = refl
+call_op c_getentropy = refl
+call_op c_clock_gettime = refl
+call_op c_pread = refl
+call_op c_pwrite = refl
+call_op c_sendto = refl
 
 pub call_is_for : (c : NamedCall) → is_for_call (to_call c) ≡ true
 call_is_for c_close = refl
@@ -322,8 +378,13 @@ call_is_for c_shutdown = refl
 call_is_for c_kqueue = refl
 call_is_for c_getpid = refl
 call_is_for c_getuid = refl
+call_is_for c_getentropy = refl
+call_is_for c_clock_gettime = refl
+call_is_for c_pread = refl
+call_is_for c_pwrite = refl
+call_is_for c_sendto = refl
 
-pub number_small : (c : NamedCall) → number_of c < 16
+pub number_small : (c : NamedCall) → number_of c < 32
 number_small c_close = omega
 number_small c_lseek = omega
 number_small c_fsync = omega
@@ -340,11 +401,94 @@ number_small c_shutdown = omega
 number_small c_kqueue = omega
 number_small c_getpid = omega
 number_small c_getuid = omega
+number_small c_getentropy = omega
+number_small c_clock_gettime = omega
+number_small c_pread = omega
+number_small c_pwrite = omega
+number_small c_sendto = omega
+
+parts_few : (c : NamedCall) → parts_of c < 4
+parts_few c_sendto = omega
+parts_few c_close = omega
+parts_few c_lseek = omega
+parts_few c_fsync = omega
+parts_few c_ftruncate = omega
+parts_few c_flock = omega
+parts_few c_dup2 = omega
+parts_few c_fchmod = omega
+parts_few c_fchown = omega
+parts_few c_fchdir = omega
+parts_few c_fcntl = omega
+parts_few c_socket = omega
+parts_few c_listen = omega
+parts_few c_shutdown = omega
+parts_few c_kqueue = omega
+parts_few c_getpid = omega
+parts_few c_getuid = omega
+parts_few c_getentropy = omega
+parts_few c_clock_gettime = omega
+parts_few c_pread = omega
+parts_few c_pwrite = omega
+
+-- Where the words of the earlier parts stand.
+pub part_range : (word : ℕ) → is_part word ≡ true → (0x100000300 ≤ word) × (word < 0x100000380)
+part_range word is =
+    let parts = part_is word is in
+    let few = parts_few (part_call word) in
+    let small = number_small (part_call word) in
+    let at : word ≡ part_base + 32 * part_index word + number_of (part_call word) = parts.0 in
+    let low : part_index word < 4 = omega only (parts.1, few) in
+    (omega only (at), omega only (at, low, small))
+
+pub part_op : (word : ℕ) → is_part word ≡ true → op_of word ≡ some (reads_part (part_call word) (part_index word))
+part_op word is =
+    let range = part_range word is in
+    let other : eqb word call_of_others ≡ false = grind_qf only (range.0) in
+    let paged : is_for_pages word ≡ false = grind_qf only (range.0) in
+    let create : eqb word to_create ≡ false = grind_qf only (range.0) in
+    let tell : eqb word to_tell ≡ false = grind_qf only (range.0) in
+    let close : eqb word to_close ≡ false = grind_qf only (range.0) in
+    let map_ : eqb word to_map ≡ false = grind_qf only (range.0) in
+    let zeros : eqb word to_map_zeros ≡ false = grind_qf only (range.0) in
+    let start_ : eqb word to_map_start ≡ false = grind_qf only (range.0) in
+    let write_ : eqb word to_write ≡ false = grind_qf only (range.0) in
+    let read_ : eqb word to_read ≡ false = grind_qf only (range.0) in
+    let report : eqb word to_report ≡ false = grind_qf only (range.0) in
+    let answered : is_answered word ≡ false = grind_qf only (range.0) in
+    let silent : is_silent word ≡ false = grind_qf only (range.0) in
+    rw (other, paged, create, tell, close, map_, zeros, start_, write_, read_, report, answered, silent, is) refl
+
+
+pub numbered_call : (c : NamedCall) → call_numbered (number_of c) ≡ c
+numbered_call c =
+    let same : number_of c ≡ to_call c - call_base = omega in
+    ap call_numbered same ∙ numbered c
 
 pub same_call : (one two : NamedCall) → to_call one ≡ to_call two → one ≡ two
 same_call one two is = sym (numbered one) ∙ ap (λ word. call_numbered (word - call_base)) is ∙ numbered two
 
-number_again : (n : ℕ) → n < 16 → number_of (call_numbered n) ≡ n
+pub part_numbers : (c : NamedCall) (part : ℕ) → (part_call (to_part c part) ≡ c) × (part_index (to_part c part) ≡ part)
+part_numbers c part =
+    let small = number_small c in
+    let low : (to_part c part - part_base) % 32 ≡ number_of c = omega only (small) in
+    let high : (to_part c part - part_base) / 32 ≡ part = omega only (small) in
+    (ap call_numbered low ∙ numbered_call c, high)
+
+pub part_true : (c : NamedCall) (k : ℕ) → k < parts_of c → is_part (to_part c k) ≡ true
+part_true c k there =
+    let numbers = part_numbers c k in
+    let low : ltb k (parts_of c) ≡ true = grind only there in
+    let self : eqb (to_part c k) (to_part c k) ≡ true = grind_qf only (there) in
+    rw (numbers.0, numbers.1, self, low) refl
+
+pub first_part_op : (c : NamedCall) (k : ℕ) → k < parts_of c → op_of (to_part c k) ≡ some (reads_part c k)
+first_part_op c k there =
+    let numbers = part_numbers c k in
+    part_op (to_part c k) (part_true c k there)
+    ∙ ap (λ call. some (reads_part call (part_index (to_part c k)))) numbers.0
+    ∙ ap (λ part. some (reads_part c part)) numbers.1
+
+number_again : (n : ℕ) → n < 21 → number_of (call_numbered n) ≡ n
 number_again zero _ = refl
 number_again (suc zero) _ = refl
 number_again (suc (suc zero)) _ = refl
@@ -360,12 +504,18 @@ number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))
 number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
 number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
 number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
-number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc m))))))))))))))) small = omega only (small)
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = refl
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = refl
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = refl
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = refl
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))) _ = refl
+number_again (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc m))))))))))))))))))))) small = omega only (small)
 
 pub answered_is : (word : ℕ) → is_answered word ≡ true → word ≡ to_call (call_numbered (word - call_base))
 answered_is word it =
     let low : call_base ≤ word = grind_qf only it in
-    let small : word - call_base < 16 = grind_qf only it in
+    let small : word - call_base < 21 = grind_qf only it in
     let again = number_again (word - call_base) small in
     omega only (again, low)
 
@@ -573,6 +723,34 @@ after_map asks_pages s bytes = next_in_call (granted macos (asked s) bytes) s
 after_map zeroes_pages s _ = next_in_call (s.x 0) s
 after_map tells_start s _ = returned_from_others (start_written s)
 
+-- The access of a call by name: a store to all of the buffer that it fills.
+abbrev pub filled_access : Option (ℕ × ℕ) → Option Access
+filled_access none = none
+filled_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))
+
+-- That of a call that only reads a buffer (`sends_of`) is a load of all of it.
+abbrev pub sent_access : Option (ℕ × ℕ) → Option Access
+sent_access none = none
+sent_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))
+
+abbrev pub call_access : (filled sent : Option (ℕ × ℕ)) → Option Access
+call_access (some buffer) _ = filled_access (some buffer)
+call_access none sent = sent_access sent
+
+-- `getentropy` with a null pointer has no buffer. It is said to store no byte at 0, so that two such calls of size 0 do the same
+-- but for where they store nothing, whether or not the pointer is null.
+abbrev pub is_getentropy : NamedCall → Bool
+is_getentropy c_getentropy = true
+is_getentropy _ = false
+
+-- A call with a second buffer that a null pointer leaves out is said to load no byte at 0, for the same reason: `sendto`'s address.
+abbrev pub empty_access : NamedCall → Option Access
+empty_access c = cond (is_getentropy c) (some (writes 0 0)) (cond (is_sendto c) (some (reads 0 0)) none)
+
+abbrev pub with_empty : NamedCall → Option Access → Option Access
+with_empty c none = empty_access c
+with_empty _ (some it) = some it
+
 abbrev pub accesses_of : Op → Registers → Option Access
 accesses_of (mapping it) s = map_access it s
 accesses_of (chip i) s = access_of i s
@@ -583,12 +761,17 @@ accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
 accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
 accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
 accesses_of (silently _) _ = none
-accesses_of (answers _) _ = none
+accesses_of (answers c) s = with_empty c (call_access (fills_of c s) (sends_of c s))
+accesses_of (reads_part c part) s = sent_access (part_of c part s)
 accesses_of closes s = page_access macos spoils s
 
 -- What a call of `mprotect` stores `offset` bytes into its range: the byte of that number in one answer, so that each byte can be any.
 abbrev pub kept_byte : Registers → (offset : ℕ) → ℕ
 kept_byte s offset = answer s 69 / 256 ^ offset % 256
+
+abbrev pub filled_bytes : Option (ℕ × ℕ) → Registers → Bytes → (address : ℕ) → ℕ
+filled_bytes none _ bytes = bytes
+filled_bytes (some buffer) s _ = λ a. kept_byte s (a - buffer.0 % 2 ^ 64)
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
@@ -601,7 +784,8 @@ sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
 sets sends _ bytes = bytes
 sets fills s _ = λ a. kept_byte s (a - s.x 1 % 2 ^ 64)
 sets (silently _) _ bytes = bytes
-sets (answers _) _ bytes = bytes
+sets (answers c) s bytes = filled_bytes (fills_of c s) s bytes
+sets (reads_part _ _) _ bytes = bytes
 sets closes s _ = λ a. kept_byte s (a - s.x 0 % 2 ^ 64)
 
 abbrev pub carries_out : Op → Machine → Machine
@@ -618,7 +802,10 @@ carries_out tells now =
 carries_out sends now = record { registers = moved_back now.registers; bytes = now.bytes }
 carries_out fills now = record { registers = moved_back now.registers; bytes = sets fills now.registers now.bytes }
 carries_out (silently gave) now = record { registers = returned_silently gave now.registers; bytes = now.bytes }
-carries_out (answers c) now = record { registers = back_from c now.registers; bytes = now.bytes }
+carries_out (answers c) now =
+    record { registers = back_from c now.registers; bytes = filled_bytes (fills_of c now.registers) now.registers now.bytes }
+-- As `creates`: the next word of the call is at `pc + 2 ^ 64`, and finds the registers as they are.
+carries_out (reads_part _ _) now = record { registers = record now.registers { pc = now.registers.pc + 2 ^ 64 }; bytes = now.bytes }
 carries_out closes now = record { registers = returned now.registers; bytes = sets closes now.registers now.bytes }
 
 -- The first step of `pthread_create` leaves the answers where they are, and the program gets in X0 what decided the start.

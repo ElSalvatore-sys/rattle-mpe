@@ -26,7 +26,7 @@ from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, both_true, code, does_load, does_order, in_the_step, same_state, state, touches
 from Rattle.arm64_order.specs.Lemmas.Threads use History, SameBelow
 from Rattle.arm64_order.specs.Lemmas.Needs use
-    Needs, Reaches, Spot, TakesFrom, LoadsInto, by_address, by_branch, by_size, by_value, felt, kept, loaded, place_of,
+    Needs, Reaches, Spot, TakesFrom, LoadsInto, by_address, by_branch, by_size, by_value, felt, kept, loaded, place_of, zeros,
     leaves, stored_at
 from Rattle.arm64_order.specs.Lemmas.Needed use NeedsIt, needs_later
 from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, size_in
@@ -769,7 +769,7 @@ mod _ (limit : ℕ) (g : Graph) (is_endless : g.size ≡ endless) (ram : (addres
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
     (stage : Stage g) (ram : (address : ℕ) → ℕ) (r : Run (arm64 word_at) start parts g)
-    (is_run : IsRun (arm64 word_at) start parts g r) (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
+    (is_run : IsRun (arm64 word_at) start parts g r) (has : HasUnfenced (arm64 word_at) start parts g r ram (spawns_at word_at))
     (formed : IsFormed g) where
   abbrev pub the_graph : Graph
   the_graph = staged parts.limit g is_endless stage ram
@@ -878,9 +878,8 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
         subst⁻¹ (λ u. g.started_at (suc k) ≤ stage.steps u) old.0 (omega only (old.1, low)) in
       (pick_yes kept (g.started_by (suc k)) 0 it ∙ old.0, pick_yes kept (g.started_at (suc k)) 0 it ∙ old.1)
 
-  pub staged_has : HasEvents (arm64 word_at) start parts the_graph the_run ram (spawns_at word_at)
+  pub staged_has : HasUnfenced (arm64 word_at) start parts the_graph the_run ram (spawns_at word_at)
   staged_has = record {
-    unfenced = record {
       loads_it = λ t n a ran loads touched.
           let (is_load, kind, at) = has.loads_it t n a ran.0 loads touched in
           let it = loaded_of t n a ran.0 ran.1 loads touched in
@@ -1020,9 +1019,15 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           (t, n, (ran, done), thread_in parts.limit g is_endless stage ram f it ∙ thread,
             slot_in parts.limit g is_endless stage ram f it ∙ slot, orders ∙ ap some (sym same));
       always_stores = λ t n ran updates fails. has.always_stores t n ran.0 updates fails;
-    };
-    is_fenced_before = λ t n call a ran under calls touched. has.is_fenced_before t n call a ran.0 under calls touched;
-    is_fenced_after = λ t call n a ran under calls touched. has.is_fenced_after t call n a ran.0 under calls touched;
+  }
+
+  -- And the barriers around its calls, where the whole run has them.
+  abbrev pub staged_events : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at)
+      → HasEvents (arm64 word_at) start parts the_graph the_run ram (spawns_at word_at)
+  staged_events whole = record {
+    unfenced = staged_has;
+    is_fenced_before = λ t n call a ran under calls touched. whole.is_fenced_before t n call a ran.0 under calls touched;
+    is_fenced_after = λ t call n a ran under calls touched. whole.is_fenced_after t call n a ran.0 under calls touched;
   }
 
 -- ## The words' dependencies of a run that may go on for ever
@@ -1119,7 +1124,7 @@ mod _ (parts : Parts) (t : ℕ) (word word' : ℕ → ℕ) (keeps keeps' : (stor
     feels = subst (λ w. Feels (stored_at w takes.bytes takes.far) (place_of from)) (same_word (parts.number t access) low) takes.feels;
   }
 
-  reaches_too : {load step : ℕ} {spot : Spot} → step ≤ suc last → Reaches parts t word' keeps' load step spot
+  pub reaches_too : {load step : ℕ} {spot : Spot} → step ≤ suc last → Reaches parts t word' keeps' load step spot
       → Reaches parts t word keeps load step spot
   reaches_too {load = load} low (loaded {spot = spot} it) =
       loaded (subst (λ w. LoadsInto w parts.limit (parts.offset t load) (parts.size t load) spot)
@@ -1133,21 +1138,24 @@ mod _ (parts : Parts) (t : ℕ) (word word' : ℕ → ℕ) (keeps keeps' : (stor
         (subst (λ w. LoadsInto w parts.limit (parts.offset t later) (parts.size t later) to)
           (same_word (parts.number t later) (omega only low)) into)
 
-  pub needs_too : {load store : ℕ} → parts.number t store ≤ last → Needs parts t word' keeps' load store
-      → Needs parts t word keeps load store
-  needs_too low (by_value reaches takes) =
+  -- And each step's access touches as many bytes.
+  pub needs_too : (sizes sizes' : ℕ → ℕ) → ((n : ℕ) → n ≤ last → sizes' n ≡ sizes n)
+      → {load store : ℕ} → parts.number t store ≤ last → Needs parts t word' keeps' sizes' load store
+      → Needs parts t word keeps sizes load store
+  needs_too _ _ _ low (by_value reaches takes) =
       by_value (reaches_too (omega only low) reaches) (takes_too _ low takes)
-  needs_too low (by_address {step = step} {from = from} bytes under reaches feels) =
+  needs_too sizes sizes' same_size low (by_address {step = step} {from = from} bytes under reaches feels touches) =
       by_address bytes under (reaches_too (omega only (low, under)) reaches)
         (subst (λ w. Feels (address_in w bytes) (place_of from)) (same_word step (omega only (low, under))) feels)
-  needs_too low (by_size {step = step} {from = from} bytes under reaches feels) =
+        (subst (λ (n : ℕ). 0 < n) (same_size step (omega only (low, under))) touches)
+  needs_too _ _ _ low (by_size {step = step} {from = from} bytes under reaches feels) =
       by_size bytes under (reaches_too (omega only (low, under)) reaches)
         (subst (λ w. Feels (size_in w bytes) (place_of from)) (same_word step (omega only (low, under))) feels)
-  needs_too low (by_branch under reaches) = by_branch under (reaches_too (omega only (low, under)) reaches)
+  needs_too _ _ _ low (by_branch under reaches) = by_branch under (reaches_too (omega only (low, under)) reaches)
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (is_endless : g.size ≡ endless)
     (stage : Stage g) (ram : (address : ℕ) → ℕ) (r : Run (arm64 word_at) start parts g)
-    (is_run : IsRun (arm64 word_at) start parts g r) (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
+    (is_run : IsRun (arm64 word_at) start parts g r) (has : HasUnfenced (arm64 word_at) start parts g r ram (spawns_at word_at))
     (formed : IsFormed g) where
   abbrev pub small : Graph
   small = the_graph word_at start parts g is_endless stage ram r is_run has formed
@@ -1158,7 +1166,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   abbrev pub small_is_run : IsRun (arm64 word_at) start parts small small_run
   small_is_run = staged_is_run word_at start parts g is_endless stage ram r is_run has formed
 
-  abbrev pub small_has : HasEvents (arm64 word_at) start parts small small_run ram (spawns_at word_at)
+  abbrev pub small_has : HasUnfenced (arm64 word_at) start parts small small_run ram (spawns_at word_at)
   small_has = staged_has word_at start parts g is_endless stage ram r is_run has formed
 
   abbrev old_gives : (thread : ℕ) → History
@@ -1193,20 +1201,20 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
             (source_in word_at start parts g is_endless stage ram r is_run has formed (r.load t n a) at_l is_load))
 
   -- So the thread is at the same place at every step up to that one.
-  state_alike : (t last m : ℕ) → r.ran t last → last < stage.steps (suc t) → m ≤ last
+  pub state_alike : (t last m : ℕ) → r.ran t last → last < stage.steps (suc t) → m ≤ last
       → state (arm64 word_at) start parts t m (new_gives t) ≡ state (arm64 word_at) start parts t m (old_gives t)
   state_alike t last m ran low under =
       sym (same_state (arm64 word_at) start parts t m (parts.first t last) (old_gives t) (new_gives t)
         (first_rises parts t m last under) (gave_same t last ran low))
 
-  reads_alike : (t last j a : ℕ) → r.ran t last → last < stage.steps (suc t) → parts.number t j ≤ last
+  pub reads_alike : (t last j a : ℕ) → r.ran t last → last < stage.steps (suc t) → parts.number t j ≤ last
       → (code (arm64 word_at) start parts).reads t j (new_gives t) a ≡ (code (arm64 word_at) start parts).reads t j (old_gives t) a
   reads_alike t last j a ran low under =
       ap (λ s. does_load ((arm64 word_at).does s)
           && touches parts.limit ((arm64 word_at).does s) (parts.offset t j) (parts.size t j) a)
         (state_alike t last (parts.number t j) ran low under)
 
-  covers_alike : (t last j a : ℕ) → r.ran t last → last < stage.steps (suc t) → parts.number t j ≤ last
+  pub covers_alike : (t last j a : ℕ) → r.ran t last → last < stage.steps (suc t) → parts.number t j ≤ last
       → (code (arm64 word_at) start parts).covers t j (new_gives t) a ≡ (code (arm64 word_at) start parts).covers t j (old_gives t) a
   covers_alike t last j a ran low under =
       ap (λ s. touches parts.limit ((arm64 word_at).does s) (parts.offset t j) (parts.size t j) a)
@@ -1219,8 +1227,8 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       ap (λ s. does_order ((arm64 word_at).does s)) (state_alike t last (parts.number t j) ran low under)
 
   -- **The stage's graph has its words' dependencies** where the whole one has.
-  pub small_depends : RunHasDependencies word_at start parts g r is_run ram has.unfenced
-      → HasWordsDependencies word_at start parts small small_run small_is_run ram small_has.unfenced
+  pub small_depends : RunHasDependencies word_at start parts g r is_run ram has
+      → HasWordsDependencies word_at start parts small small_run small_is_run ram small_has
   small_depends deps load store it =
       let t = it.thread in
       let last : ℕ = parts.number t it.to in
@@ -1245,6 +1253,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
             (λ store later in_turn under own.
               (own.0, sym (reads_alike t last later own.0 ran low under) ∙ own.1, own.2,
                 sym (covers_alike t last store own.0 ran low (omega only (in_turn, under))) ∙ own.3))
+            _ _ (λ n under. ap (λ s. size_in (word_at s.pc) zeros s) (state_alike t last n ran low under))
             omega it.needs;
         no_call = it.no_call;
       })
@@ -1263,10 +1272,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       → ((place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run place (barrier_at place + 4))
       → ((place : ℕ) → word_at place ≡ to_create
           → ComesFrom {word_at = word_at} r is_run (barrier_at place + 4) (barrier_at place))
-      → FromRun word_at start parts (the_graph word_at start parts g is_endless stage ram r is_run has formed)
-          (the_run word_at start parts g is_endless stage ram r is_run has formed)
-          (staged_is_run word_at start parts g is_endless stage ram r is_run has formed) ram
-          (staged_has word_at start parts g is_endless stage ram r is_run has formed)
+      → FromRun word_at start parts (the_graph word_at start parts g is_endless stage ram r is_run has.unfenced formed)
+          (the_run word_at start parts g is_endless stage ram r is_run has.unfenced formed)
+          (staged_is_run word_at start parts g is_endless stage ram r is_run has.unfenced formed) ram
+          (staged_events word_at start parts g is_endless stage ram r is_run has.unfenced formed has)
           (staged_formed parts.limit g is_endless stage ram formed) stage.bound refl
   small_asked asked_for barrier_at is_form to_call to_link = record {
     asked_for = λ t n k ran says. asked_for t n k ran.0 says;

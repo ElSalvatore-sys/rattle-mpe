@@ -74,6 +74,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
+| `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
+| `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -307,8 +309,37 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
 - **Its wrong variants**: `tests/wrong.py` has 7, all refused. 5 of those refusals count: registers that come back from the wrong
   place, SP off by 16 at the return, V14 and V15 left out, the block kept in X21 while the code runs, and X22 stored in the
   block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
-- **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
-  about `from_c`, by which a thread's end comes in.
+- **Not said**: what the code does with the arguments, and that a panic ends the program before C is reached.
+
+### The frame, and a thread's end
+
+The runtime's specification has one frame for what C wants back: the 11 words of `open_c_frame` and the 12 of `close_c_frame`.
+`_enter` and `from_c` have it, and so has the first function of each thread in a program that C may call (`pushed_spawn`). With
+the encoder that doesn't push, the start (`head` and `tail`) and `spawn` have it too. The start of the other encoder has none: it
+leaves by `exit`, so it never returns to C.
+
+- **The frame** (`Framed.antt`): `opens_with` and `closes_with` say that the two parts add these words to any routine with room for
+  them. `frame_gives_back` runs them on the processor's model, wherever they lie. C gets back SP, X19 to X30 and V8 to V15, and
+  finds X0 and memory as they were when the frame was closed.
+- **Its premise is what runs in between** (`IsUntouched`): it comes to the closing part with the frame's 224 bytes as they were and
+  the frame's address in X22. The thread may still use the frame, and SP may go back to it.
+- **A thread's end** (`EndedFromC.antt`): `from_c`, by which C drops the locals of a thread. `from_c_gives_back` follows all its 33
+  words. `is_what_from_c_writes` says that they are what the runtime's specification has, and `has_from_c` that a linked program has
+  them, with a `BL` to the `_end_thread_here` that the linker chose. `from_c` finds the frame by SP, so X22 is no premise here.
+- **Premises about `_end_thread_here`** (`HasEnded`): it comes back to the word after the call, with SP and the frame as they were, and
+  the thread may still use the frame and the 8 bytes below it. **None of this is proved from its own words.**
+  `end_keeps` gives SP and the frame for a stretch that runs with rights that leave the frame out and calls no C. The routine has such
+  a way through only where C ended a thread that we started. Otherwise it calls `pthread_setspecific` and the
+  destructors, so there it stays a premise that these leave SP and the frame alone.
+- **Smaller premises**: SP is a multiple of 16 when C calls, as Apple's convention has it. C calls from no protected
+  place (`Lands`), as for `_enter`. The thread may use the frame, and for
+  `from_c` also the 8 bytes below it. The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
+  `from_c` the two by 4080 bytes as well.
+- **No assumption about macOS or the processor is new.** What C must leave alone is inside the premises above.
+- **Its wrong variants**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
+  between write the frame or change X22, and show only that these premises are used.
+- **Not said**: what runs between the frame's two parts in a new thread, and in the start that has the frame. For these only the
+  frame itself is proved, and no theorem finds its words in a linked program.
 
 ## `read`, `write` and `exit_group`
 
@@ -321,7 +352,7 @@ theorem above.
 - The compiler doesn't write these routines. It makes these calls through the runtime in Rattle
   (`runtime/src/macos_arm64.rt`), with routines of its own.
 - **`read` is two routines behind one test** (`asking_words` in `Routed.antt`, 190 words). With room it calls `read`. With none it
-  calls `pread` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
+  calls `pread$NOCANCEL` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
   are 0. See "A read with no room" below.
 - The two calls after a failure are steps of the processor here (`darwin_chip` in `specs/Chip.antt`), since they ask the
   kernel for nothing and MIR allows no second request. Such a step is possible only outside the program's image.
@@ -517,7 +548,7 @@ following.
 
 **libSystem** (`System.antt`)
 
-11. Eleven functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `pread`, `write`,
+11. Eleven functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `pread$NOCANCEL`, `write`,
     `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
     one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
     numbers its own assumptions.
@@ -526,7 +557,7 @@ following.
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
 14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
-    process if SIGPIPE isn't ignored. After a failed `read`, `pread` or `write` the thread's `errno` is the number of the failure, above
+    process if SIGPIPE isn't ignored. After a failed `read`, `pread$NOCANCEL` or `write` the thread's `errno` is the number of the failure, above
     0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
     **The words for `read` and `write` in a program with threads assume more** (`../order/lemmas/Calls.antt`): the two give -1 with
     `errno` 1 to 4095, or a count no greater than asked and below 2^63. `Replying.antt` shows that these are the answers that
@@ -579,9 +610,9 @@ following.
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
 
-**A read with no room** is a `pread` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
+**A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
-`service_for`), so for such a call this assumes that `pread` does what an empty `read` may do. `pread` fails where a file has no
+`service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no
 position, with `ESPIPE` for a pipe or a socket and `ENXIO` for a terminal, and Linux's `read` gives 0 there. So those two are told as 0
 (`empty_number`), and every other failure is told as for any call: a bad file number still gives -9. That these are the two, and that
 no datagram is lost, comes from a test on macOS 26.7.2, and Apple's manual doesn't promise it. The model says nothing of
@@ -600,8 +631,7 @@ tries it on a Mac, which shows the answers and `errno`s of one system only. Its 
 and the registers that macOS's convention lets a function change, may hold anything. A call that the row refuses isn't
 covered: nothing is assumed of it. Nor of the vectored calls and the messages, whose list of
 buffers a row's kinds don't describe. `read` and `write` are not among
-them, since `IsDarwin` speaks of them, and neither is a `pread` of no bytes at offset 0, which it speaks of too and
-calls a "read". `lemmas/Behaving.antt` proves that one row at most allows a call of one
+them, since `IsDarwin` speaks of them. `lemmas/Behaving.antt` proves that one row at most allows a call of one
 function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
 two don't contradict each other. That kernel shows nothing about macOS.
 
@@ -611,8 +641,8 @@ row's function. `lemmas/NamedMoves.antt` and `NamedExit.antt` prove the same of 
 libSystem is as `IsDarwin` says. They and `report` take one assumption more, of `specs/Assumed.antt`: **`read`, `write`
 and `report`'s `write$NOCANCEL` each answer with a `long`, a success below 2^63 or the word -1** (`read_answers`,
 `write_answers` and `IsReporting`), and `report` that what libSystem is asked is MIR's `report`
-(`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program that calls `pread`
-isn't covered. Neither is one with threads, a vectored call or a message.
+(`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program with threads, a
+vectored call or a message isn't covered.
 
 **Every assumption about macOS is about macOS's own kernel**, with its results and error numbers as it has them
 (`MacAssumed`: a failed `read` of a pipe that doesn't block gives 35, EAGAIN). A program that calls by name gets that

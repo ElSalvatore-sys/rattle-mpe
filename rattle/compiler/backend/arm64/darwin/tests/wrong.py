@@ -35,6 +35,7 @@ CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
 CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
 AP = "lemmas/AskingProgram.antt"
 EN, CC = "lemmas/Entered.antt", "lemmas/CalledFromC.antt"
+FD, FC = "lemmas/Framed.antt", "lemmas/EndedFromC.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -48,15 +49,15 @@ wrong = {
         ("→ service_for image call (argument registers) ≡ some service\n      → kernel.service_at",
          "is_served registers call is ∙ asks;",
          "(rw there.has_sp (has_room.of_call call)) due in",
-         "(ap (λ n. some (ends_process (exited n)))\n                                (omega only (same_status, has_status))),",
-         "(rw there.has_sp (has_room.of_call exits))\n                          (ap (λ word. some (ends_process (exited (Exit.code_of word))))\n                            (read_of 0 there refl)),",
+         '(ap (λ n. some (ends_process (exited n)))\n                                  (omega only (same_status, has_status))),',
+         '(rw there.has_sp (has_room.of_call exits))\n                            (ap (λ word. some (ends_process (exited (Exit.code_of word))))\n                              (read_of 0 there refl)),',
          "knows.at can served))",
          "(rw (same_sp, same_there) has_room)\n                    (ap (λ n. some (ends_process (exited n)))\n                      (omega only (same_status, ended.has_status)))))"),
         ("→ kernel.service_at",
          "is_served registers call is ∙ refl;",
          "(rw there.has_sp (has_room.of_call call)) in",
-         ",",
-         "(rw there.has_sp (has_room.of_call exits)),",
+         ',',
+         '(rw there.has_sp (has_room.of_call exits)),',
          "knows.at can))",
          "(rw (same_sp, same_there) has_room)))"), "is_darwin"),
     "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", "gets_pages"),
@@ -251,6 +252,17 @@ wrong |= {
     "`_enter` puts X22 where the code's SP is": (EN, "0xF81F0FF5", "0xF81F0FF6", "goes_there"),
     "the code may write the word at its SP": (CC, "keeps_word : Same sp 8 before", "keeps_word : Same sp 0 before", "after_run"),
     "the code may write C's registers in the frame": (CC, "keeps_frame : Same (block + 224) 272 before", "keeps_frame : Same (block + 224) 48 before", "after_run"),
+    # The frame of the ways in from C, and the end of a thread's locals.
+    "the frame gives X19 and X20 back from another place": (FD, "0xA94153F3", "0xA94253F3", "closes"),
+    "the frame returns with SP off by 16": (FD, "0xA8CE7BFD", "0xA8CF7BFD", "closes"),
+    "the frame leaves out V14 and V15 at its end": (FD, "0xAD463FEE,  -- LDP", "0xD503201F,  -- LDP", "closes"),
+    "the frame leaves out V14 and V15 at its start": (FD, "0xAD063FEE  -- STP", "0xD503201F  -- STP", "opens"),
+    "what runs in the frame may write C's vectors": (FD, "keeps_frame : Same top 224 frame", "keeps_frame : Same top 96 frame", "after"),
+    "what runs in the frame comes back with another X22": (FD, "has_address : last.registers.x 22 ≡ top", "has_address : last.registers.x 22 ≡ top + 16", "after"),
+    "`from_c` finds the frame 16 bytes off": (FC, "0x913FC3F6", "0x913F83F6", "after"),
+    "`from_c` doesn't lower SP for C": (FC, "0xD13FC3FF", "0xD10003FF", "goes_in"),
+    "`from_c` asks to come back a word later": (FC, "0x10000070", "0x10000090", "goes_in"),
+    "`_end_thread_here` may write the frame": (FC, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
     "a stub that loads another place of the page": (AC, ("move_word = 0xD2801311", "movz 17 152 0"),
@@ -258,7 +270,7 @@ wrong |= {
     "a C function with another's place in the page": (AP, "slot = 152", "slot = 144", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
-    "a C function whose result depends on what it is given": (AP, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
+    "a C function whose result depends on what it is given": (AP, "gives = λ _ _. answer }", "gives = λ x _. x 0 }", "is_constant"),
     "a C function without room": (CE, "λ _ sp. leb (2 ^ 42) sp", "λ _ sp. ltb sp (2 ^ 42)", "the_call_has_room"),
     "C called with SP a word too low": (CE, "→ cpu.registers.sp ≡ 2 ^ 42", "→ cpu.registers.sp ≡ 2 ^ 42 - 8", "the_call_has_room"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
@@ -281,7 +293,10 @@ wrong |= {
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall quiet may_call child.sp", "→ MayCall quiet may_call parent.sp", "keeps_good"),
     "the words without pthread_create's": ("lemmas/Chosen.antt", "cond (is_create a) to_create", "cond (is_create a) 0", "creates_at"),
-    "no word for a function that shows nothing": ("lemmas/Chosen.antt", "quiet_word (some gave) = silent_word (gave % 256)", "quiet_word (some gave) = 0", "shows_nothing_at"),
+    # What is said to be at the address is `said_quiet`'s word; `quiet_word` serves only the guards' schedules.
+    "the stand-in of the next function that shows nothing": ("lemmas/Chosen.antt",
+        "cond (eqb gave 256) to_stop (silent_word (gave % 256))\n",
+        "cond (eqb gave 256) to_stop (silent_word ((gave + 1) % 256))\n", "shows_nothing_at"),
     "a new thread that calls past `pthread_self`'s stub": ("lemmas/SpawnInline.antt", "fixed 0x94000046", "fixed 0x9400004D", "asks_who_it_is"),
     "a first thread's room that nothing promises": (LC1, "of_call = λ call. gives (symbol_for_call call);",
         "of_call = λ call. grind_qf only stack_is_known;", "has_room_first"),
@@ -361,8 +376,10 @@ wrong |= {
 }
 BH = "specs/Behaves.antt"
 wrong |= {
-    # `IsDarwin` speaks of `pread` as of a `read` with no room, so its row can't be assumed beside it.
-    "a row of pread beside IsDarwin's word": (BH, '\n    && not (same_name row.name "pread" && Pread.asks (word 2) (word 3))', "", "at_call"),
+    # With the empty read by `_pread` again, `IsDarwin` and `pread`'s row would both speak of that function.
+    "the empty read by _pread": ("specs/System.antt",
+        "[ 95, 112, 114, 101, 97, 100, 36, 78, 79, 67, 65, 78, 67, 69, 76 ]", "[ 95, 112, 114, 101, 97, 100 ]",
+        "rows_are_alone"),
     "proc_pidpath answers as an int": (BH, "| true ↦ zero_answer", "| true ↦ int_answer", "every_function_is_named"),
 }
 # The two halves of calls by name, `lemmas/Matching.antt` and `runs_row` of `lemmas/Named.antt`.
@@ -373,9 +390,9 @@ wrong |= {
         "→ (meaning (record row {test = Table.anything})).footprint header listed operands ≡ some footprint", "is_matched"),
     "a routine that calls another row's function": ("lemmas/Named.antt",
         ("pub runs_row : (row : Table.Row) (name", "    runs_row row name called",
-         "                (address_of (Assumed.symbol_of_row row)) quiet.finds_error quiet.adds)\n        → Requests"),
+         '                (address_of (Assumed.symbol_of_row row)) quiet.finds_error quiet.adds)\n          → Requests'),
         ("pub runs_row : (row other : Table.Row) (name", "    runs_row row other name called",
-         "                (address_of (Assumed.symbol_of_row other)) quiet.finds_error quiet.adds)\n        → Requests"),
+         '                (address_of (Assumed.symbol_of_row other)) quiet.finds_error quiet.adds)\n          → Requests'),
         "runs_row"),
 }
 
@@ -383,8 +400,8 @@ wrong |= {
 wrong |= {
     # MIR's `read` is said to be answered as its `write`.
     "a call answered by another row": ("lemmas/NamedMoves.antt",
-        "values start \"read\" operands\n          (meaning reading)",
-        "values start \"read\" operands\n          (meaning writing)", "does_named_read"),
+        'values start "read" operands\n            (meaning reading)',
+        'values start "read" operands\n            (meaning writing)', "does_named_read"),
     # A failure's number is said to reach MIR as it stands, a positive result, as if nothing had failed.
     "a failure's number given as it stands": ("lemmas/Named.antt",
         "× Result parameters (negsuc less) last)", "× Result parameters (pos number) last)", "gives_error"),
@@ -429,11 +446,10 @@ wrong |= {
     "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnInline.antt lemmas/SpawnCode.antt",
         ("0xD5033BBF, 0xD2800000, 0 ]", "fixed 0x94000019, fixed 0xD5033BBF, fixed 0xD2800000,",
          "fixed 0xD5033BBF, fixed 0xD2800000, call 131 ]",
-         "leaves_one (movz 0 0 0) (word_at at (code 42 omega refl)) (rw at (omega only is_aligned)) refl\n                refl tt\n"),
+         'leaves_one (movz 0 0 0) (word_at at (code 42 omega refl)) (rw at (omega only is_aligned)) refl\n                  refl tt\n'),
         ("0xD5033BBF, 0xF8400260, 0 ]", "fixed 0x94000019, fixed 0xD5033BBF, fixed 0xF8400260,",
          "fixed 0xD5033BBF, fixed 0xF8400260, call 131 ]",
-         "leaves_one (ldr bits64 unscaled 0 19 0) (word_at at (code 42 omega refl)) (rw at (omega only is_aligned)) refl\n"
-         "                refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves_after"),
+         'leaves_one (ldr bits64 unscaled 0 19 0) (word_at at (code 42 omega refl)) (rw at (omega only is_aligned)) refl\n                  refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n'), "leaves_after"),
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
     "a start that asks to write only the first byte of its message": ("lemmas/Early.antt",
         'record { name = "write"; arguments = [ 2, length text ]; sent = [ text ] }',
@@ -515,8 +531,8 @@ wrong["an int's success left as libSystem gave it"] = (NM, ('extend_word int_ans
 wrong['a branch to the failure that is a word short'] = (NM, ('branch_word = 0xB4000171\n', '        → Knows (base + 4 * 25) start.registers.sp (answered w number place) ram now\n', '            → Knows (base + 4 * 25) start.registers.sp ((17, tested answer word) ∷ (0, word) ∷ answered w number place)\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts\n    looks {readable} {writable} long_answer Goal word number place test branch knows fails counts =\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts\n    looks {readable} {writable} unsigned_answer Goal word number place test branch knows fails counts =\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts\n    looks {readable} {writable} zero_answer Goal word number place test branch knows fails counts =\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts\n\n', '              (Knows (base + 4 * 25) sp (answered w number place) ram) word number place code.tests code.branches_on\n'),
     ('branch_word = 0xB4000151\n', '        → Knows (base + 4 * 24) start.registers.sp (answered w number place) ram now\n', '            → Knows (base + 4 * 24) start.registers.sp ((17, tested answer word) ∷ (0, word) ∷ answered w number place)\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 10 24 summed omega branch refl refl refl (omega only is_low) fails counts\n    looks {readable} {writable} long_answer Goal word number place test branch knows fails counts =\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 10 24 summed omega branch refl refl refl (omega only is_low) fails counts\n    looks {readable} {writable} unsigned_answer Goal word number place test branch knows fails counts =\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 10 24 summed omega branch refl refl refl (omega only is_low) fails counts\n    looks {readable} {writable} zero_answer Goal word number place test branch knows fails counts =\n', '            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned\n              (omega only is_low) 14 17 10 24 summed omega branch refl refl refl (omega only is_low) fails counts\n\n', '              (Knows (base + 4 * 24) sp (answered w number place) ram) word number place code.tests code.branches_on\n'), 'gives_error')
 # counts
-wrong["an error number that isn't negated"] = (NM, ('  pub negates : HasWord image (base + 4 * 30) 0xCB0003E0  -- `NEG X0, X0`\n', '                        (Library.gives {readable = readable} {writable = writable}\n                          (Knows (base + 4 * 31) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)\n', '                            Library.gives {readable = readable} {writable = writable}\n                              (Knows (base + 4 * 31) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)\n                              base sp is_aligned (omega only is_low) {value = 2 ^ 64 - number}\n                              {i = sum sub 0 31 0} 30 0 _ widened omega code.negates refl refl refl refl\n                              (rw widened.has.0 (omega only (is_error, is_int)))\n', '                            (2 ^ 64 - number) (omega only (is_error, is_int)) is_i64\n'),
-    ('  pub negates : HasWord image (base + 4 * 30) 0xAA0003E0  -- `NEG X0, X0`\n', '                        (Library.gives {readable = readable} {writable = writable}\n                          (Knows (base + 4 * 31) sp ((0, number) ∷ saved w) ram)\n', '                            Library.moves {readable = readable} {writable = writable}\n                              (Knows (base + 4 * 31) sp ((0, number) ∷ saved w) ram) base sp is_aligned\n                              (omega only is_low) {value = number} 30 0 0 widened omega code.negates refl refl\n                              refl (omega only is_int)\n', '                            number (omega only is_int) is_i64\n'), 'gives_error')
+wrong["an error number that isn't negated"] = (NM, ('  pub negates : HasWord image (base + 4 * 30) 0xCB0003E0  -- `NEG X0, X0`\n', '                        (Library.gives {readable = readable} {writable = writable}\n                            (Knows (base + 4 * 31) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)\n', '                            Library.gives {readable = readable} {writable = writable}\n                                (Knows (base + 4 * 31) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)\n                                base sp is_aligned (omega only is_low) {value = 2 ^ 64 - number}\n                                {i = sum sub 0 31 0} 30 0 _ widened omega code.negates refl refl refl refl\n                                (rw widened.has.0 (omega only (is_error, is_int)))\n', '                            (2 ^ 64 - number) (omega only (is_error, is_int)) is_i64\n'),
+    ('  pub negates : HasWord image (base + 4 * 30) 0xAA0003E0  -- `NEG X0, X0`\n', '                        (Library.gives {readable = readable} {writable = writable}\n                            (Knows (base + 4 * 31) sp ((0, number) ∷ saved w) ram)\n', '                            Library.moves {readable = readable} {writable = writable}\n                                (Knows (base + 4 * 31) sp ((0, number) ∷ saved w) ram) base sp is_aligned\n                                (omega only is_low) {value = number} 30 0 0 widened omega code.negates refl refl\n                                refl (omega only is_int)\n', '                            number (omega only is_int) is_i64\n'), 'gives_error')
 # shows that a premise is used
 wrong["openat's mode from another register"] = (NM, ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 1, move 0 7,\n', '              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),\n'),
     ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 2, move 0 7,\n', '              7 3 2 g omega (code.before 7 omega) refl refl refl (fits_all 2) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 2), (27, w 15), (26, w 14), (25, w 13),\n'), 'runs_serving')
@@ -570,12 +586,12 @@ controls["the descriptor written out"] = (RP, "eqb (argument before 0 % 2 ^ 32) 
 # The form for threads over macOS's own kernel (`lemmas/ApartNames.antt`). counts: a function that the rows call is one
 # where an answer is added
 AS = "lemmas/Assuming.antt"
-wrong["a row at pread taken to stand apart"] = (AS,
-    'same_name name "read" || same_name name "write" || same_name name "pread"',
-    'same_name name "read" || same_name name "write"', "every_row_stands")
-controls["the three rows in another order"] = (AS,
-    'same_name name "read" || same_name name "write" || same_name name "pread"',
-    'same_name name "write" || same_name name "read" || same_name name "pread"')
+wrong["a row at write taken to stand apart"] = (AS,
+    'same_name name "read" || same_name name "write"',
+    'same_name name "read"', "every_row_stands")
+controls["the two rows in another order"] = (AS,
+    'same_name name "read" || same_name name "write"',
+    'same_name name "write" || same_name name "read"')
 
 # The linker's list of pointers as the start finds it (`lemmas/LinkerFacts.antt`): the list claimed is another one.
 # counts, all three: what is claimed to be in memory isn't
@@ -625,7 +641,8 @@ alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "
 # Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
 premises = {*solved, "a first thread's room that nothing promises",
             "a new thread's room that nothing promises",
-            "the code may write the word at its SP", "the code may write C's registers in the frame"}
+            "the code may write the word at its SP", "the code may write C's registers in the frame",
+            "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"

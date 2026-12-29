@@ -6,11 +6,12 @@
 //! that it returns is the value that `write_mach_image` hands to `disk::write_executable`, as it is.
 
 ghost { from Rattle.link.specs.Link use definitions_of };
+ghost { from Rattle.macho_image.specs.Guarded use IsChecked, checked_calls };
 ghost { from Rattle.macho_image.specs.Image use IsLinked };
 ghost { from Rattle.cli.specs.Image use AreAbsent };
 ghost { from Rattle.runtime.specs.Stubs use AreTabled, IsTabled, runtime_names, stubs_from };
 ghost { from Rattle.base.specs.Text use Text };
-ghost { from RattleLemmas.Results use IfOk };
+ghost { from RattleLemmas.Results use IfOk, IsOk };
 ghost { from RattleOwnership.References use RefValue };
 ghost { from native.List use get_or };
 ghost { from std.List use map, ◌++◌, ◌∷◌ };
@@ -30,13 +31,18 @@ pub struct Made {
     pub file: Result<Rope, macho_image::Error>,
     /// Whether the file's text enters the calls that order memory as the runtime does. Else why not, in words.
     pub barriers: Result<(), Vec<u8>>,
+    /// Whether there are at most 512 stubs (`is_stubbed`). A program with more is written all the same, but the theorem for
+    /// threads takes none: the words of a run give a stand-in to the stubs below that only.
+    pub stubbed: bool,
 }
 
 /// The calls of libSystem that order memory, in the order that `macho_image`'s check takes them.
 const ORDERING: [&str; 4] = ["mmap", "munmap", "_kernelrpc_mach_vm_map_trap", "pthread_create"];
 
 /// Leaves the imports that nothing uses out of `objects`, puts a stub for each function of libSystem beside them, and
-/// has `macho_image` write the file. The contract also says that the file's values are bytes. The error is the number of foreign functions, where it is too large for stubs.
+/// has `macho_image` write the file. The contract also says that the file's values are bytes, and that the answer of the
+/// check of the text is yes only of a file that is as `IsChecked` says, for the stubs of the four calls that order
+/// memory. The error is the number of foreign functions, where it is too large for stubs.
 #[partial]
 pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Made, usize>
     ensures {
@@ -44,9 +50,12 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
           IfOk made.file λ file.
             (rest : List (RefValue Text))
             × (definitions_of made.objects ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
-            × IsLinked made.objects (map (λ name. 95 ∷ name.now) (runtime_names ++ rest)) file
+            × (linked : IsLinked made.objects (map (λ name. 95 ∷ name.now) (runtime_names ++ rest)) file)
             × ((i : ℕ) → get_or file i 0 < 256)
             × (made.names ≡ map (λ name. 95 ∷ name.now) (runtime_names ++ rest))
+            × (IsOk made.barriers → IsChecked made.objects linked.layout file
+                (checked_calls (map (λ name. name.now) (runtime_names ++ rest))))
+            × (made.stubbed ≡ true → length (runtime_names ++ rest) ≤ 512)
     }
 {
     let mut objects = stubs::without_unused(objects);
@@ -56,6 +65,9 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
     }
     let (definitions, names) = stubs::linked(needed.as_slice());
     drop(needed);
+    // The stubs are one run of definitions, so the check takes its first and last: the runtime's names are never none.
+    let first = definitions[0].symbol();
+    let last = definitions[definitions.len() - 1].symbol();
     let mut table = Vec::with_capacity(names.len());
     for name in names.iter() {
         table.push(name.as_slice());
@@ -66,6 +78,8 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
         Symbol::Function(foreign_id(ORDERING[1])),
         Symbol::Function(foreign_id(ORDERING[2])),
         Symbol::Function(foreign_id(ORDERING[3])),
+        first,
+        last,
     ];
     let mut barriers = Ok(());
     let file = match macho_image::write_guarded(objects.as_slice(), table.as_slice(), identifier, &calls, pool) {
@@ -76,7 +90,8 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
         Err(error) => Err(error),
     };
     drop(table);
-    Ok(Made { objects, names, file, barriers })
+    let stubbed = is_stubbed(&[], names.as_slice());
+    Ok(Made { objects, names, file, barriers, stubbed })
 }
 
 /// Whether each of the declared names has a stub among `names`, which are `Made`'s, and the table of the names is no

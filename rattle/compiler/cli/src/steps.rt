@@ -19,7 +19,7 @@ use link_versions::Versions;
 use macho::{MachImport, MachInput};
 use mir_library::{Foreign, Layouts};
 use foreign::Role;
-use object::{Object, Rope, Symbol};
+use object::{Object, Rope, Runtime, Symbol};
 use pool::Pool;
 use runtime::macos_arm64::stubs;
 use resolve::{BuildTarget, Interface};
@@ -384,7 +384,7 @@ fn link_mach_object(
     let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
         .map_err(|error| link_error(arguments, &error))?;
     check_plain(&objects, runtime)?;
-    write_mach_program(arguments, objects, false, None, pool)
+    write_mach_program(arguments, objects, false, None, None, pool)
 }
 
 /// Writes a program's objects, which have its runtime, as an object for `ld` or as the executable.
@@ -398,19 +398,22 @@ pub fn write_mach_program(
     mut objects: Vec<Object>,
     is_verified: bool,
     covered: Option<&Result<(), Vec<u8>>>,
+    threads: Option<&Result<(), Vec<u8>>>,
     pool: &Pool,
 ) -> Result<(), String> {
     // With nothing but the program's own objects to link, our writer of executables does it: the one with a theorem.
     // Each executable says which of the two wrote it.
     let mut other_reason = String::from("it is linked with other objects, or has another entry");
+    let unfollowed = not_followed(objects.as_slice());
     if arguments.writes_executable && arguments.native_objects.is_empty() && arguments.entry.is_none() {
         let mut ordering = Ok(());
-        match write_mach_image(arguments, objects, is_verified, &mut ordering, pool)? {
+        let mut has_few_stubs = false;
+        match write_mach_image(arguments, objects, is_verified, &mut ordering, &mut has_few_stubs, pool)? {
             Some((others, reason)) => {
                 objects = others;
                 other_reason = reason;
             }
-            None => return note_written(arguments, covered, &ordering),
+            None => return note_written(arguments, covered, threads, &ordering, has_few_stubs, unfollowed.as_slice()),
         }
     } else {
         // Both writers want every import met. `image` does this for the first.
@@ -453,10 +456,98 @@ fn refuse_runtime_names(objects: &[Object]) -> Result<(), String> {
     Ok(())
 }
 
+/// The calls that `threads_for` allows and that the theorems about threads have no stand-in for: such a theorem follows a
+/// thread up to its first call of one, and no further. The other names that `threads_for` allows have a stand-in in
+/// `backend/arm64/darwin/lemmas/CallPlaces.antt`, or end the program. `tests/rattle-mac/followed_names.py` holds this
+/// list against those two.
+const NOT_FOLLOWED: &[&str] = &[
+    "openat", "fstat", "fstatat", "fchmodat", "fchownat", "futimens", "utimensat", "mkdirat", "unlinkat", "renameat",
+    "renameatx_np", "linkat", "symlinkat", "readlinkat", "chdir", "getattrlistbulk", "fcntl_getfd", "fcntl_setfd",
+    "fcntl_getfl", "fcntl_setfl", "fcntl_getpath", "fcntl_fullfsync", "fcntl_dupfd_cloexec", "ioctl_tiocgeta",
+    "ioctl_fionbio", "pipe", "fcopyfile_data", "poll", "kevent", "kevent_change", "socketpair", "bind", "connect",
+    "accept", "getsockname", "getpeername", "recvfrom", "getsockopt_error", "getsockopt_broadcast",
+    "getsockopt_rcvtimeo", "getsockopt_sndtimeo", "getsockopt_nodelay", "getsockopt_ip_ttl",
+    "getsockopt_ip_multicast_ttl", "getsockopt_ip_multicast_loop", "getsockopt_ipv6_multicast_loop",
+    "setsockopt_reuseaddr", "setsockopt_broadcast", "setsockopt_nosigpipe", "setsockopt_rcvtimeo",
+    "setsockopt_sndtimeo", "setsockopt_nodelay", "setsockopt_ip_ttl", "setsockopt_ip_multicast_ttl",
+    "setsockopt_ip_multicast_loop", "setsockopt_ip_add_membership", "setsockopt_ip_drop_membership",
+    "setsockopt_ipv6_v6only", "setsockopt_ipv6_multicast_loop", "setsockopt_ipv6_add_membership",
+    "setsockopt_ipv6_drop_membership", "nanosleep", "sysconf", "proc_pidpath", "sigprocmask_block", "writev", "readv",
+    "sendmsg", "preadv", "pwritev", "recvmsg",
+];
+
+/// Those of `NOT_FOLLOWED` that the code of the objects refers to.
+#[never_panics]
+fn not_followed(objects: &[Object]) -> Vec<&'static str> {
+    let mut called = HashSet::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                for relocation in definition.contents().relocations() {
+                    if let Symbol::Runtime(Runtime::SystemCall(id)) = relocation.target() {
+                        called.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for &name in NOT_FOLLOWED {
+        if called.contains(&ItemId::root(name)) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// What the line says of a program by the theorem for threads: yes where `threads_for` and the check of the file's text
+/// say yes and there are at most 512 stubs (`image::is_stubbed`), else the first of these that says no. That the program
+/// has its `main` the build has checked. A yes is said in part, with the names, where `not_followed` finds any.
+#[never_panics]
+fn threads_answer<'a>(
+    threads: Option<&'a Result<(), Vec<u8>>>,
+    ordering: &'a Result<(), Vec<u8>>,
+    has_few_stubs: bool,
+) -> Option<Result<(), &'a [u8]>> {
+    match (threads?, ordering) {
+        (Err(why), _) => Some(Err(why.as_slice())),
+        (Ok(()), Err(why)) => Some(Err(why.as_slice())),
+        (Ok(()), Ok(())) if has_few_stubs => Some(Ok(())),
+        (Ok(()), Ok(())) => Some(Err(b"the program uses more than 512 functions of libSystem, the runtime's among them")),
+    }
+}
+
+#[never_panics]
+fn say_threads(line: &mut String, level: Level, unfollowed: &[&str]) {
+    // Each way of building has a theorem of its own, and the line says which.
+    let theorem = match level {
+        Level::O3 => "mac_optimized_threads_follow",
+        Level::Dev => "mac_quick_threads_follow",
+        Level::Baseline => "mac_threads_follow",
+    };
+    line.push_str(if unfollowed.is_empty() { "yes (" } else { "in part (" });
+    line.push_str(theorem);
+    line.push(')');
+    let mut separator = ": each thread is followed up to its first call of `";
+    for &name in unfollowed {
+        line.push_str(separator);
+        line.push_str(name);
+        line.push('`');
+        separator = ", `";
+    }
+}
+
 /// Only prints: that `macho_image` wrote the executable and, for a build that the verdict proves, the answer of
 /// `mac_objects` and that of the check of the file's text.
 #[unconfined]
-fn note_written(arguments: &Arguments<'_>, covered: Option<&Result<(), Vec<u8>>>, ordering: &Result<(), Vec<u8>>) -> Result<(), String> {
+fn note_written(
+    arguments: &Arguments<'_>,
+    covered: Option<&Result<(), Vec<u8>>>,
+    threads: Option<&Result<(), Vec<u8>>>,
+    ordering: &Result<(), Vec<u8>>,
+    has_few_stubs: bool,
+    unfollowed: &[&str],
+) -> Result<(), String> {
     let written = "macho_image, the writer with a theorem, wrote the executable";
     let Some(covered) = covered else {
         return disk::note(written);
@@ -474,10 +565,17 @@ fn note_written(arguments: &Arguments<'_>, covered: Option<&Result<(), Vec<u8>>>
             line.push_str(theorem);
             line.push(')');
         }
-        Err(why) => {
-            line.push_str("no: ");
-            line.push_str(&String::from_utf8_lossy(why));
-        }
+        Err(why) => match threads_answer(threads, ordering, has_few_stubs) {
+            Some(Ok(())) => say_threads(&mut line, arguments.level(), unfollowed),
+            Some(Err(why)) => {
+                line.push_str("no: ");
+                line.push_str(&String::from_utf8_lossy(why));
+            }
+            None => {
+                line.push_str("no: ");
+                line.push_str(&String::from_utf8_lossy(why));
+            }
+        },
     }
     match ordering {
         Ok(()) => line.push_str("; calls that order memory: checked"),
@@ -503,6 +601,7 @@ fn write_mach_image(
     objects: Vec<Object>,
     is_verified: bool,
     ordering: &mut Result<(), Vec<u8>>,
+    has_few_stubs: &mut bool,
     pool: &Pool,
 ) -> Result<Option<(Vec<Object>, String)>, String> {
     refuse_runtime_names(objects.as_slice())?;
@@ -512,8 +611,9 @@ fn write_mach_image(
             return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
         }
     };
-    let image::Made { mut objects, names, file: written, barriers } = made;
+    let image::Made { mut objects, names, file: written, barriers, stubbed } = made;
     *ordering = barriers;
+    *has_few_stubs = stubbed;
     let mut wanted = Vec::with_capacity(names.len());
     for name in names.iter() {
         wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
@@ -573,7 +673,7 @@ pub fn write_declared_mach_program(
             return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
         }
     };
-    let image::Made { objects, names, file: written, barriers } = made;
+    let image::Made { objects, names, file: written, barriers, stubbed: _ } = made;
     if !image::is_stubbed(declared, names.as_slice()) {
         return Err(String::from(
             "error: with declared C functions, a proved build covers at most 512 functions of libSystem, the runtime's among them",

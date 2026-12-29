@@ -40,7 +40,7 @@ X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_i
 UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 2, "arm64-wrong": 6, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 6, "o3-wrong": 10, "quick-theorems": 3, "quick-wrong": 8, "darwin-wrong": 5}
+GROUPS = {"arm64-theorems": 2, "arm64-wrong": 14, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 6, "o3-wrong": 12, "quick-theorems": 3, "quick-wrong": 8, "darwin-wrong": 7}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "proof_terms": 7300, "statements": 2900, "simplify": 2100, "resolve": 1500, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
@@ -61,10 +61,11 @@ SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRO
            "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)), "wrong_steps": ("macOS's machine code", ("WRONG_STEPS",)),
            "wrong_races": ("several threads", ("WRONG_RACES",)), "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
 # Those of SEVERAL that run their rows one after another, so that each row is a row of its own here too: by the kind that the row has
-# here, the function and the list. wrong_steps changes many functions in one round, and order/ is one script, so those two stay whole.
+# here, the function and the list. wrong_steps changes many functions in one round, so it stays whole. order/'s rows are run by its own
+# script, which `order` gives the names of those that are left in the list.
 LISTS = {"limits": ("wrong_limits", "WRONG_LIMITS"), "encoder": ("wrong_limits", "WRONG_ENCODER"), "writer": ("wrong_limits", "WRONG_WRITER"),
          "programs": ("wrong_programs", "WRONG_PROGRAMS"), "code": ("wrong_programs", "WRONG_CODE"), "routines": ("wrong_routines", "WRONG_ROUTINES"),
-         "macos": ("wrong_macos", "WRONG_MACOS"), "races": ("wrong_races", "WRONG_RACES")}
+         "macos": ("wrong_macos", "WRONG_MACOS"), "races": ("wrong_races", "WRONG_RACES"), "order": ("order", "WRONG_ORDER")}
 SPLIT = {function for function, _ in LISTS.values()}
 # Part `darwin`: the wrong variants of arm64_darwin, which their own script tries. A job gives it some of their names.
 DARWIN = ARM64 + "/darwin/tests/wrong.py"
@@ -415,7 +416,7 @@ def for_x86(prove, kind="x86"):
             rule = "\n" + rule_of(folder_of(prove.CRATES[crate][0]), crate)
             axioms = re.search(r"\n    axioms = \[(.*?)\]", rule, re.S)
             asks = re.findall(r'"([^"]+)"', axioms[1]) if axioms else []
-            if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved")
+            if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
             # needs_type_depth and sliced aren't passed on either, but without them a step only refuses more.
             for name in ("processor", "crate_features", "debug_assertions", "crate_edition", "crate_env"):
                 if attribute(rule, name): raise prove.Surprise(f"{crate} is proved with {name}, which this step doesn't pass on")
@@ -480,7 +481,7 @@ def weight_of(prove, change):
     if seconds := timed("arm64-wrong", f"{kind} {name}"): return seconds
     its = next((it for n, it, _ in prove.WRONG_THEOREMS if n == name), None) if kind == "theorem" else None
     if its and isinstance(its, tuple): return LAST_STEP.get(its[0][-1].split()[0], 150)
-    return {"word": 150, "several": 500}.get(kind, 100)
+    return {"word": 150, "several": 500, "order": 13}.get(kind, 100)  # one of order/'s is a check of its one crate
 
 
 def several(prove, name):
@@ -710,6 +711,12 @@ def counts(it):
     return it.get("from_nothing") is True or (it["run"] == its["run"] and "from_nothing" not in it and its.get("seed_step") == STEP)
 
 
+def may_take_from(said, own):
+    """Whether what an earlier run's result has may be looked at for taking, `own` being this run's `rattle`: the very same compiler made
+    it. Each step and row is then taken by its key, which has the compiler too (`Kept.placed`, `Rows.refuses`)."""
+    return said["used"].get("rattle") == own
+
+
 class Kept:
     """The key of each step that is accepted, and the sums of what it wrote, as rattle-store has them. With an earlier run's folder, a step
     with the same key is taken from there. A step that can't be given a key just runs.
@@ -724,7 +731,7 @@ class Kept:
         self.all, self.damaged = {}, {}
         if earlier:
             with open(earlier + "/result.json") as f: said = json.load(f)
-            if said["used"]["rattle"] != result.has["used"]["rattle"]: raise SystemExit("the earlier run had another compiler")
+            if not may_take_from(said, result.has["used"]["rattle"]): raise SystemExit("the earlier run had another compiler")
             self.old = {name: {"run": said["run"], **it} for name, it in said["kept"].items()}
             self.all = self.old
             if TOGETHER: self.old = {name: it for name, it in self.old.items() if counts(it)}
@@ -1044,7 +1051,7 @@ def put_back(tree, before):
 
 
 # Rows that prove.py builds together, so that nothing says which of them a failure is about.
-TOGETHER_BUILT = ("WRONG_CODE", "WRONG_ORDER")
+TOGETHER_BUILT = ("WRONG_CODE",)
 
 
 def row_name(listed, row):
@@ -1143,7 +1150,7 @@ class Rows:
         if self.kind == "darwin-wrong": return self.closure("arm64_darwin")
         if row.startswith("threads "): return [["repo", "rattle"]]  # no crate, so only those of all rows
         # order/'s own script has AnTT read its crate's files, with no command of the compiler that would name the crate.
-        if row == "several order": return [["tree", "rattle/" + self.prove.CRATES["arm64_order"][0]]]
+        if row.startswith("order "): return [["tree", "rattle/" + self.prove.CRATES["arm64_order"][0]]]
         return []
 
     def closure(self, crate):
@@ -1521,7 +1528,7 @@ def earlier_rows(kind, folder):
             for at, run in enumerate(runs):
                 try:
                     # What a run found stale counts above whatever its tests say, as that only makes rows run.
-                    if not (said := read(run, name)) or said["used"].get("rattle") != own or not said.get("finished") or not tested(run, repo): continue
+                    if not (said := read(run, name)) or not may_take_from(said, own) or not said.get("finished") or not tested(run, repo): continue
                     for row, entry in said.get("rows", {}).get("kept", {}).items():
                         if int(run) >= entries.get(row, (0, None))[0]: entries[row] = (int(run), entry)
                     unread[name] = runs[at + 1:]
@@ -1780,7 +1787,7 @@ def earlier(job, folder):
         shutil.rmtree(folder + "/said", ignore_errors=True)
         tools.download(run, f"result-{name}", folder + "/said", repo)
         with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
-        if (said["job"], said["run"], said["used"].get("rattle")) != (name, run, own) or not said.get("kept") or not said["made"].get(name + ".tar.zst"): return None
+        if (said["job"], said["run"]) != (name, run) or not may_take_from(said, own) or not said.get("kept") or not said["made"].get(name + ".tar.zst"): return None
         if not said.get("finished"): print(f"  run {run}: {name} failed or didn't end there, so nothing is taken from it"); return None
         return said
     def found(name):
@@ -2052,7 +2059,9 @@ def verdict(parts, folder, needs):
         try: pin.have(daily["commit"]); differ = pin.changed(daily["commit"], commit)
         except (OSError, subprocess.SubprocessError) as e: found.append(f"the files that differ from the pinned compiler's can't be listed: {e}")
         if found: head = "FAILED"
-        else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, itself accepted at {daily['commit'][:9]} in run {daily['run']}, accepts these sources. "
+        else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, " + (
+                          f"built with -O3 by the compiler accepted at {daily['commit'][:9]} in run {daily['run']} (no theorem covers this binary), accepts these sources. " if daily.get("o3") else
+                          f"itself accepted at {daily['commit'][:9]} in run {daily['run']}, accepts these sources. ") +
                       f"{count - reused} of {count} steps ran now" + (f", {reused} are from runs {', '.join(origins(results))}" if reused else "") + "".join(f", {it}" for it in old)
                       + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}") + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
     if from_mac and not found: head += f". The model's test on a Mac didn't run now, and is from run {from_mac}, as nothing that it rests on has changed"
@@ -2071,7 +2080,8 @@ def verdict(parts, folder, needs):
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
     if DAILY:
         by = (f"**This doesn't say that the commit's own compiler accepts these sources, or its own.** The proofs were checked by the `rattle` for x86-64 Linux with the sum {daily['rattle']}, "
-              f"with its AnTT and `antt-core`, built from commit {daily['commit']}. This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
+              f"with its AnTT and `antt-core`, built from commit {daily['commit']}. " + ("That `rattle` is the accepted one's sources built again with -O3, by the accepted one; no theorem covers what -O3 writes. " if daily.get("o3") else "") +
+              f"This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
               "A run from nothing says it: the weekly one, and the one before a release. The part `library` uses a compiler of its own, not the pinned one.\n\n"
               + (f"{len(differ)} files that a check's answer may rest on differ from the pinned compiler's commit:\n\n" + "".join(f"- `{n}`\n" for n in differ[:100])
                  + (f"- and {len(differ) - 100} more\n" if len(differ) > 100 else "") if differ else "No file that a check's answer may rest on differs from the pinned compiler's commit.") + "\n\n")

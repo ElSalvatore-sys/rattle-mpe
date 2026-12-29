@@ -1,0 +1,357 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A whole ARM64 graph in which a page goes from one thread to another by way of the kernel.** Two threads:
+--
+--     0      dmb    ish
+--     4      bl     pthread_create  to 65600; X2 is 100, the new thread's routine
+--     8      dmb    ish
+--     12     mov    x1, #64
+--     16     dmb    ish
+--     20     bl     mmap            to 65536, two steps: the table is marked, and the page gets zeros
+--     24     dmb    ish
+--     28     str    x19, [x0]       X19 is 9, X0 is the page at 262144
+--     32     mov    x1, #64
+--     36     dmb    ish
+--     40     bl     munmap          to 65568, two steps: 5 is left in the page, and it is given back
+--     44     dmb    ish
+--
+--     100    mov    x1, #64         the new thread
+--     104    dmb    ish
+--     108    bl     mmap            to 65632; the system maps at 262144 here too
+--     112    dmb    ish
+--     116    ldr    x3, [x0]
+--
+-- The new thread is started before the first one has the page, so the start orders nothing of what the first thread does
+-- with it. The schedule runs the first thread to its end and then the new one. `formed` and `allowed` say that the graph of
+-- this run is formed and allowed by Arm's rules, and `the_events` that it is the graph of the run. The new thread gets the
+-- page that the first one gave back (`new_owner_maps`) and loads 0 from it (`loads_zero`), where 9 and then 5 had been
+-- (`what_was_there`).
+--
+-- **What this doesn't say.** The graph is of this one run, which takes turns. The new thread could also ask before the page
+-- is given back, and be refused; nothing here is about such a run. `Mapped.new_page_on_arm64` is about two other threads,
+-- which aren't started by a call, and no graph of theirs is written out.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed
+from Rattle.arm64_order.specs.Lemmas.ByTurns use
+    Turns, conf, run, is_run, events, threads_start, parts, graph, formed, allowed, step_turn
+from Rattle.arm64_order.specs.Lemmas.Calls use macos, to_clear, to_create, to_give, to_map, to_spoil, to_take, to_tell
+from Rattle.arm64_order.specs.Lemmas.Concrete use all_from, and_left, and_right, asked_of, comes, nth, one_of_all, turns_of, walk
+from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Fenced use Begins, ComesFrom, InMapping, IsCalled, IsCompiled, a_mapping, came_by_call
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, is_memory_call, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, ◌≡◌
+
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 0) 0xD5033BBF (cond (eqb pc 4) 0x9400400F (cond (eqb pc 8) 0xD5033BBF (cond (eqb pc 12) 0xD2800801
+      (cond (eqb pc 16) 0xD5033BBF (cond (eqb pc 20) 0x94003FFB (cond (eqb pc 24) 0xD5033BBF (cond (eqb pc 28) 0xF9000013
+      (cond (eqb pc 32) 0xD2800801 (cond (eqb pc 36) 0xD5033BBF (cond (eqb pc 40) 0x94003FFE (cond (eqb pc 44) 0xD5033BBF
+      (cond (eqb pc 100) 0xD2800801 (cond (eqb pc 104) 0xD5033BBF (cond (eqb pc 108) 0x94003FFD (cond (eqb pc 112) 0xD5033BBF
+      (cond (eqb pc 116) 0xF9400003 (cond (eqb pc 65536) to_take (cond (eqb pc (65536 + 2 ^ 64)) to_clear
+      (cond (eqb pc 65568) to_spoil (cond (eqb pc (65568 + 2 ^ 64)) to_give (cond (eqb pc 65600) to_create
+      (cond (eqb pc (65600 + 2 ^ 64)) to_tell (cond (eqb pc 65632) to_take (cond (eqb pc (65632 + 2 ^ 64)) to_clear
+        0))))))))))))))))))))))))
+
+-- X0 is where the thread's number is stored, X2 the routine and X19 what is stored in the page. Each call takes 128 answer
+-- registers: the first (`pthread_create`) succeeds and numbers the thread 1 (X199), the second (`mmap`) maps at 262144
+-- (X256), and the third (`munmap`) succeeds (X384 is 0) and leaves 5 in the page (X453).
+abbrev pub main_registers : Registers
+main_registers = record blank {
+  x = λ n. cond (eqb n 0) 8192 (cond (eqb n 2) 100 (cond (eqb n 19) 9 (cond (eqb n 199) 1
+      (cond (eqb n 256) 262144 (cond (eqb n 453) 5 0)))));
+  sp = 16384;
+}
+
+-- The new thread's `mmap` is its first call: it maps at 262144 (X128).
+abbrev pub ready : (thread : ℕ) → Registers
+ready _ = record blank { x = λ n. cond (eqb n 128) 262144 0; pc = 1000; sp = 32768; }
+
+abbrev pub memory : (address : ℕ) → ℕ
+memory _ = 0
+
+abbrev pub limit : ℕ
+limit = 2 ^ 65 + 2 ^ 33
+
+abbrev pub total : ℕ
+total = 25
+
+abbrev pub who : (turn : ℕ) → ℕ
+who j = cond (ltb j 18) 0 1
+
+-- ## What is asked of each turn
+
+-- To each stub from its BL, to each BL of a call that maps or unmaps from the barrier before it, and to each second step
+-- from its first.
+abbrev pub arrivals : List (ℕ × ℕ)
+arrivals = [ (65536, 20), (20, 16), (65536 + 2 ^ 64, 65536), (65568, 40), (40, 36), (65568 + 2 ^ 64, 65568),
+    (65632, 108), (108, 104), (65632 + 2 ^ 64, 65632) ]
+
+abbrev pub is_first : (pc : ℕ) → Bool
+is_first pc = eqb pc 65536 || eqb pc 65568 || eqb pc 65632
+
+abbrev pub is_stub : (pc : ℕ) → Bool
+is_stub pc = is_first pc || eqb pc (65536 + 2 ^ 64) || eqb pc (65568 + 2 ^ 64) || eqb pc (65632 + 2 ^ 64)
+
+abbrev pub begins : (word : ℕ) → Bool
+begins word = eqb word to_take || eqb word to_spoil || eqb word (to_take + 0x10) || eqb word (to_spoil + 0x10)
+
+abbrev pub place_ok : (pc : ℕ) → Bool
+place_ok pc =
+    cond (begins (word_at pc)) (is_first pc) true
+      && (cond (eqb (word_at pc) to_map) false true
+      && (ltb (word_at pc) (2 ^ 32) || cond (is_memory_call (word_at pc)) false true || is_stub pc))
+
+abbrev pub asked : (s : Registers) (count next : ℕ) → Bool
+asked s count next = place_ok s.pc && all_from arrivals s count next
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub checked : walk word_at who total main_registers ready memory limit asked total 0
+      (conf word_at who total main_registers ready memory limit 0) ≡ true
+  checked = refl
+
+pub turns : Turns word_at who total main_registers ready memory limit
+turns = turns_of word_at who total main_registers ready memory limit asked checked
+
+abbrev pub the_start : (thread : ℕ) → Registers
+the_start = threads_start word_at who total main_registers ready memory limit turns
+
+abbrev pub the_parts : Parts
+the_parts = parts word_at who total main_registers ready memory limit turns
+
+abbrev pub the_graph : Graph
+the_graph = graph word_at who total main_registers ready memory limit
+
+abbrev pub the_run : Run (arm64 word_at) the_start the_parts the_graph
+the_run = run word_at who total main_registers ready memory limit turns
+
+abbrev pub the_is_run : IsRun (arm64 word_at) the_start the_parts the_graph the_run
+the_is_run = is_run word_at who total main_registers ready memory limit turns
+
+pub the_formed : IsFormed the_graph
+the_formed = formed word_at who total main_registers ready memory limit turns
+
+pub the_allowed : IsAllowed the_graph
+the_allowed = allowed word_at who total main_registers ready memory limit turns
+
+-- ## It is the run that is meant
+
+mod _ where
+  unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer Rattle.arm64_order.specs.Lemmas.Calls.are_free
+    Arm64.Execute.load Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  pub starts_one : spawns_at word_at (the_run.before 0 2) ≡ some 1
+  starts_one = refl
+
+  pub maps : ((the_run.before 0 8).pc ≡ 65536) × ((the_run.before 0 9).pc ≡ 65536 + 2 ^ 64)
+  maps = (refl, refl)
+
+  pub stores_the_page : (arm64 word_at).does (the_run.before 0 11) ≡ Does.stores false 262144 8
+  stores_the_page = refl
+
+  pub unmaps : ((the_run.before 0 15).pc ≡ 65568) × ((the_run.before 0 16).pc ≡ 65568 + 2 ^ 64)
+  unmaps = (refl, refl)
+
+  pub new_owner_maps : ((the_run.before 1 3).pc ≡ 65632) × ((the_run.before 1 4).pc ≡ 65632 + 2 ^ 64)
+      × ((the_run.before 1 5).x 0 ≡ 262144)
+  new_owner_maps = (refl, refl, refl)
+
+  pub loads_the_page : (arm64 word_at).does (the_run.before 1 6) ≡ Does.loads false 262144 8
+  loads_the_page = refl
+
+  pub loads_zero : (the_run.before 1 7).x 3 ≡ 0
+  loads_zero = refl
+
+  -- The memory after the first thread's store, and after it has given the page back.
+  pub what_was_there : ((conf word_at who total main_registers ready memory limit 12).mem 262144 ≡ 9)
+      × ((conf word_at who total main_registers ready memory limit 18).mem 262144 ≡ 5)
+  what_was_there = (refl, refl)
+
+  -- The steps of the three calls that map or unmap are the kernel's.
+  pub are_calls : ((arm64 word_at).calls (the_run.before 0 8) ≡ true) × ((arm64 word_at).calls (the_run.before 0 9) ≡ true)
+      × ((arm64 word_at).calls (the_run.before 0 15) ≡ true) × ((arm64 word_at).calls (the_run.before 0 16) ≡ true)
+      × ((arm64 word_at).calls (the_run.before 1 3) ≡ true) × ((arm64 word_at).calls (the_run.before 1 4) ≡ true)
+  are_calls = (refl, refl, refl, refl, refl, refl)
+
+  pub all_run : the_run.ran 0 17 × the_run.ran 1 6
+  all_run = ((let low : 17 < 18 = omega in low), (let low : 6 < 7 = omega in low))
+
+-- ## The graph is the graph of the run
+
+asked_parts : (s : Registers) (count next : ℕ) → asked s count next ≡ true
+    → (place_ok s.pc ≡ true) × (all_from arrivals s count next ≡ true)
+asked_parts s count next it =
+    (and_left (place_ok s.pc) (all_from arrivals s count next) it,
+      and_right (place_ok s.pc) (all_from arrivals s count next) it)
+
+pub arrives : (i to from : ℕ) → nth arrivals i ≡ some (to, from)
+    → ComesFrom {word_at = word_at} the_run the_is_run to from
+arrives i to from found =
+    comes word_at who total main_registers ready memory limit asked checked turns to from
+      (λ s count next it. one_of_all arrivals i to from found s count next (asked_parts s count next it).1)
+
+reached : (pc : ℕ) (t n : ℕ) → the_run.ran t n → (the_run.before t n).pc ≡ pc → place_ok pc ≡ true
+reached pc t n ran is =
+    let s = the_run.before t n in
+    let next = ((conf word_at who total main_registers ready memory limit
+        (suc (step_turn word_at who total main_registers ready memory limit turns t n))).regs t).pc in
+    let all_ : asked s n next ≡ true =
+      asked_of word_at who total main_registers ready memory limit asked checked turns t n ran in
+    subst (λ p. place_ok p ≡ true) is (asked_parts s n next all_).0
+
+mmap_is_called : IsCalled word_at 16
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+mmap_is_called = record {
+  is_low = omega;
+  has_barrier = refl;
+  is_word = omega;
+  offset = 16379;
+  is_call = refl;
+  has_other = refl;
+}
+
+munmap_is_called : IsCalled word_at 36
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+munmap_is_called = record {
+  is_low = omega;
+  has_barrier = refl;
+  is_word = omega;
+  offset = 16382;
+  is_call = refl;
+  has_other = refl;
+}
+
+second_is_called : IsCalled word_at 104
+unfolding Arm64.Decode.decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+second_is_called = record {
+  is_low = omega;
+  has_barrier = refl;
+  is_word = omega;
+  offset = 16381;
+  is_call = refl;
+  has_other = refl;
+}
+
+is_begun : {word : ℕ} → Begins word → begins word ≡ true
+is_begun a_mapping = refl
+is_begun Begins.an_unmapping = refl
+is_begun Begins.a_small_mapping = refl
+is_begun Begins.a_small_unmapping = refl
+
+either_of : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either_of true _ _ = inl refl
+either_of false _ it = inr it
+
+abbrev pub Reached_ : (pc : ℕ) → Type 0
+Reached_ pc = (word_at pc < 2 ^ 32) ⊎ (Begins (word_at pc)
+    ⊎ (((first : ℕ) × (pc ≡ first + 2 ^ 64) × Begins (word_at first) × (word_at pc ≡ suc (word_at first))
+        × ComesFrom {word_at = word_at} the_run the_is_run pc first)
+      ⊎ ((is_memory_call (word_at pc) ≡ false) ⊎ InMapping {word_at = word_at} the_run the_is_run pc)))
+
+-- The second step of a call, from its first.
+second_of : (pc first i : ℕ) → pc ≡ first + 2 ^ 64 → Begins (word_at first) → word_at (first + 2 ^ 64) ≡ suc (word_at first)
+    → nth arrivals i ≡ some (first + 2 ^ 64, first) → Reached_ pc
+second_of pc first i at is next_ found =
+    inr (inr (inl (first, at, is, subst⁻¹ (λ p. word_at p ≡ suc (word_at first)) at next_,
+      subst⁻¹ (λ p. ComesFrom {word_at = word_at} the_run the_is_run p first) at
+        (arrives i (first + 2 ^ 64) first found))))
+
+at_stub : (pc : ℕ) → is_stub pc ≡ true → Reached_ pc
+at_stub pc it =
+    elim (either_of (is_first pc || eqb pc (65536 + 2 ^ 64) || eqb pc (65568 + 2 ^ 64)) (eqb pc (65632 + 2 ^ 64)) it) [
+      | inl early ↦
+          elim (either_of (is_first pc || eqb pc (65536 + 2 ^ 64)) (eqb pc (65568 + 2 ^ 64)) early) [
+            | inl earlier ↦
+                elim (either_of (is_first pc) (eqb pc (65536 + 2 ^ 64)) earlier) [
+                  | inl first_ ↦
+                      elim (either_of (eqb pc 65536 || eqb pc 65568) (eqb pc 65632) first_) [
+                        | inl two ↦
+                            elim (either_of (eqb pc 65536) (eqb pc 65568) two) [
+                              | inl one ↦
+                                  let at : pc ≡ 65536 = grind_qf only one in
+                                  inr (inl (subst⁻¹ (λ p. Begins (word_at p)) at a_mapping))
+                              | inr unmapping_ ↦
+                                  let at : pc ≡ 65568 = grind_qf only unmapping_ in
+                                  inr (inl (subst⁻¹ (λ p. Begins (word_at p)) at Begins.an_unmapping))
+                            ]
+                        | inr third ↦
+                            let at : pc ≡ 65632 = grind_qf only third in
+                            inr (inl (subst⁻¹ (λ p. Begins (word_at p)) at a_mapping))
+                      ]
+                  | inr second ↦
+                      let at : pc ≡ 65536 + 2 ^ 64 = grind_qf only second in
+                      second_of pc 65536 2 at a_mapping refl refl
+                ]
+            | inr second ↦
+                let at : pc ≡ 65568 + 2 ^ 64 = grind_qf only second in
+                second_of pc 65568 5 at Begins.an_unmapping refl refl
+          ]
+      | inr second ↦
+          let at : pc ≡ 65632 + 2 ^ 64 = grind_qf only second in
+          second_of pc 65632 8 at a_mapping refl refl
+    ]
+
+words_at : (pc : ℕ)
+    → ltb (word_at pc) (2 ^ 32) || cond (is_memory_call (word_at pc)) false true || is_stub pc ≡ true
+    → Reached_ pc
+words_at pc it = small (ltb (word_at pc) (2 ^ 32)) refl
+  where
+    small : (b : Bool) → ltb (word_at pc) (2 ^ 32) ≡ b → Reached_ pc
+    small true is = inl (grind_qf only is)
+    small false is = quiet_one (is_memory_call (word_at pc)) refl
+      where
+        quiet_one : (b : Bool) → is_memory_call (word_at pc) ≡ b → Reached_ pc
+        quiet_one false none_ = inr (inr (inr (inl none_)))
+        quiet_one true does_ = at_stub pc (grind only (is, does_, it))
+
+pub compiled : IsCompiled {word_at = word_at} the_run the_is_run
+compiled = record {
+  calls = λ t n ran is.
+      let pc = (the_run.before t n).pc in
+      let here : cond (begins (word_at pc)) (is_first pc) true ≡ true = and_left _ _ (reached pc t n ran refl) in
+      let one : is_first pc ≡ true =
+        subst (λ b. cond b (is_first pc) true ≡ true) (is_begun is) here in
+      elim (either_of (eqb pc 65536 || eqb pc 65568) (eqb pc 65632) one) [
+        | inl two ↦
+            elim (either_of (eqb pc 65536) (eqb pc 65568) two) [
+              | inl mapping_ ↦
+                  let at : pc ≡ 65536 = grind_qf only mapping_ in
+                  let (k, is_k, at_link) = arrives 0 65536 20 refl t n ran at in
+                  (came_by_call {word_at = word_at} the_run the_is_run 16 t n k ran mmap_is_called is_k at_link
+                      (arrives 1 20 16 refl),
+                    subst⁻¹ (λ p. word_at (p + 2 ^ 64) ≡ suc (word_at p)) at refl)
+              | inr unmapping_ ↦
+                  let at : pc ≡ 65568 = grind_qf only unmapping_ in
+                  let (k, is_k, at_link) = arrives 3 65568 40 refl t n ran at in
+                  (came_by_call {word_at = word_at} the_run the_is_run 36 t n k ran munmap_is_called is_k at_link
+                      (arrives 4 40 36 refl),
+                    subst⁻¹ (λ p. word_at (p + 2 ^ 64) ≡ suc (word_at p)) at refl)
+            ]
+        | inr second ↦
+            let at : pc ≡ 65632 = grind_qf only second in
+            let (k, is_k, at_link) = arrives 6 65632 108 refl t n ran at in
+            (came_by_call {word_at = word_at} the_run the_is_run 104 t n k ran second_is_called is_k at_link
+                (arrives 7 108 104 refl),
+              subst⁻¹ (λ p. word_at (p + 2 ^ 64) ≡ suc (word_at p)) at refl)
+      ];
+  mappings = λ t n ran is.
+      let pc = (the_run.before t n).pc in
+      let here : cond (eqb (word_at pc) to_map) false true ≡ true = and_left _ _ (and_right _ _ (reached pc t n ran refl)) in
+      let same : eqb (word_at pc) to_map ≡ true = grind_qf only is in
+      absurd (grind only (subst (λ b. cond b false true ≡ true) same here));
+  are_words = λ pc (t, n, ran, is). words_at pc (and_right _ _ (and_right _ _ (reached pc t n ran is)));
+}
+
+pub the_events : HasEvents (arm64 word_at) the_start the_parts the_graph the_run memory (spawns_at word_at)
+the_events = events word_at who total main_registers ready memory limit turns compiled

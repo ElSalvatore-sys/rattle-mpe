@@ -107,6 +107,12 @@ def in_signature(text, line, name):
     return False
 
 
+def is_part(name, claim):
+    """Whether `name` is `claim`, or a loop's goal of the function `claim`: the compiler names those `claim-loop-X-entry` and
+    `claim-loop-X-preserved`, and numbers a second one. The order of a function's goals isn't fixed."""
+    return bool(re.fullmatch(re.escape(claim) + r"(-loop-\w+-(entry|preserved)(-\d+)?)?", name))
+
+
 def judge(said, text_of=lambda at: "", claim=None, examples=()):
     """What the refusal's whole text says. `text_of` gives a file's text as it was tried. With `claim`, the refusal shows something
     only in the lemma or function of that name. An example may be refused only since its text no longer fits, so an error in
@@ -128,7 +134,9 @@ def judge_one(error, at, text_of, claim):
     text = text_of(at[1]) or ""
     name = named_at(text, int(at[2]))
     shown = shows(error) and not (name and at[1].endswith(".antt") and in_signature(text, int(at[2]), name))
-    if shown and claim and claim != name: shown, reason = False, f"it had to be refused in {claim}, not in {name}: {reason}"
+    # A goal that nothing proves is at its function, and the error gives the goal's whole name.
+    if claim and at[1].endswith(".rt") and error.startswith(f"`{claim}` has goals"): name = claim
+    if shown and claim and not is_part(name, claim): shown, reason = False, f"it had to be refused in {claim}, not in {name}: {reason}"
     return Refusal(shown, f"{at[1]}:{at[2]}", name, reason)
 
 

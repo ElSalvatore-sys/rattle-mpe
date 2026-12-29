@@ -3,18 +3,23 @@
 """check.py: checks this crate's files with $ANTT alone, sees wrong variants refused, and runs litmus.c on this Mac.
 
 ../../prove.py proves the crate. This shows that its rules are needed: each variant breaks one rule or one statement,
-and has to be refused in the declaration that is named beside it."""
+and has to be refused in the declaration that is named beside it.
+
+With names of variants as words, only those are tried, after the same check of the crate as it is."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
+FILLED = "FilledByCall"
 STARTING = "Starting"
+BYSHAPE = "ByShape"
 GRANTING = "Granting"
 GATED_RUN = "GatedRun"
 PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
 CLEARED = "Cleared"
 JOINED = "Joined"
 MODEL = os.path.realpath(HERE + "/../../model")
+LISTS = os.path.realpath(HERE + "/../../../../base/lists")  # for `NeverRun`
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
     ("no barrier stands before the call that starts a thread", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "pub has_barrier : word_at at ≡ 0xD503201F\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "barrier_before_call"),
@@ -75,8 +80,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a load goes into every register", NEEDS, "  pub differs : ¬ (leaves word one spot registers ≡ leaves word other spot registers)\n",
      "  pub differs : leaves word one spot registers ≡ leaves word one spot registers\n", "loads_x1_only"),
     ("a branch after the store counts", NEEDS, "by_branch : {step : ℕ} → step ≤ step_of store", "by_branch : {step : ℕ} → step ≤ suc (step_of store)", "overwritten_isn't_needed"),
-    ("an address after the store counts", NEEDS, "        → step ≤ step_of store\n        → Reaches load step from\n",
-     "        → step ≤ suc (step_of store)\n        → Reaches load step from\n", "overwritten_isn't_needed"),
+    ("an address after the store counts", NEEDS, "          → step ≤ step_of store\n          → Reaches load step from\n",
+     "          → step ≤ suc (step_of store)\n          → Reaches load step from\n", "overwritten_isn't_needed"),
     ("a register that is written keeps what it had", NEEDS, "0xD2800001", "0xF2800001", "movz_drops_x1"),
     ("the flag Z isn't followed", NEEDS, "place_of zeroed = 67", "place_of zeroed = 68", "agree_by_spot"),
     ("an address that the store doesn't need", NEEDS, "× ((step : ℕ) → step ≤ step_of store → (bytes : Bytes)", "× ((step : ℕ) → step ≤ suc (step_of store) → (bytes : Bytes)", "acts_alike"),
@@ -194,6 +199,14 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "→ (g.by_system (d.store t j a) ≡ g.by_system (d.store t j a)) ⊎ (Walled t j ×", "from_a_write"),
     ("what was loaded is another store's value", PASSING, "source = row 0 0 0 2 0 0 0 0;", "source = row 0 0 0 0 0 0 0 0;", "is_a_run"),
     ("the store is said not to need what was loaded", PASSING, "Wants (suc zero) zero (suc zero) = Unit", "Wants (suc zero) zero (suc zero) = ⊥", "follows"),
+    ("a filled buffer is read without the flag having been found", FILLED, "not waits ||", "true ||", "no_races"),
+    ("the second word of a `sendto` loads nothing of its second buffer", "Calls",
+     "accesses_of (answers c) s = with_empty c (call_access (fills_of c s) (sends_of c s))",
+     "accesses_of (answers c) s = with_empty c (call_access (fills_of c s) (cond (is_sendto c) none (sends_of c s)))", "same_access"),
+    ("a buffer that a call fills is said to be one byte longer", FILLED, "accesses_of (answers c_getentropy) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_getentropy) s ≡ some (writes 64 2)", "the_call"),
+    ("`pread` is said to store one byte past its buffer", FILLED, "accesses_of (answers c_pread) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_pread) s ≡ some (writes 64 2)", "the_pread"),
     # The accesses of the ARM64 model.
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),
@@ -251,6 +264,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("munmap doesn't keep X19", CALLS, "ltb 18 n && ltb n 30", "ltb 19 n && ltb n 30", "left_b6"),
     ("munmap touches nothing", CALLS, "page_access spoils s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (answer s 0) 0) (pages_in (size_asked s) * (page_bytes its)) 0))", "page_access spoils s = none", "b3"),
     ("how much a call frees needn't be the same", NEEDS, "→ Feels (size_in (word step) bytes) (place_of from)", "→ Feels (address_in (word step) bytes) (place_of from)", "acts_alike"),
+    # An address is excused only where the size is 0, which holds for both runs because each size is settled by its own rule.
+    ("a size that a call takes from X1 isn't settled", NEEDS,
+     "→ Feels (size_in (word step) bytes) (place_of from)", "→ Feels (size_in (word step) bytes) (cond (eqb (place_of from) 1) 71 (place_of from))", "acts_alike"),
+    ("the address of an access of 1 byte is excused too", NEEDS, "→ 0 < sizes step\n", "→ 1 < sizes step\n", "acts_alike"),
     ("the barrier before a call may come too early", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n ≤ m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "parted_by"),
     ("the barrier after a call may come too late", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n < m) × (m ≤ later) × (steps.orders (r.before t m) ≡ some fence)", "parted_by"),
     ("DMB ISHLD around a call is enough", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some load_fence)", "parted_by"),
@@ -334,6 +351,26 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
     ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
     ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
+    ("the gate of a started thread isn't counted when the turns are taken without it", "Ungated", "skip_of (suc _) = 1", "skip_of (suc _) = 0", "is_after"),
+    ("the kernel's sizes are asked of every word, not of page words alone", "Turned", "(real : PageSizes word_at) where\n", "(real_all : (address : ℕ) → sizes_of (word_at address) ≡ macos) where\n  real : PageSizes word_at\n  real = λ a _. real_all a\n\n", "applied"),
+    ("the example with two threads doesn't have that the second was started", "WitnessThreads", "→ IsStarted word_at the_start P bound memory turns_ 1\n", "→ ℕ\n", "past_store"),
+    ("the call of the example with two threads has no barrier in front", "WitnessThreads", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
+    ("the call of the endless example has no barrier in front", "WitnessEndless", "cond (eqb pc 4) 0xD5033BBF", "cond (eqb pc 4) 0xD503201F", "the_call"),
+    ("the events of no thread have slot 0 in the endless example", "WitnessEndless", "cond (eqb (g0.thread x) 0) x (g0.slot x)\n", "g0.slot x\n", "slot_none"),
+    ("the munmap of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 32) 0xD5033BBF", "cond (eqb pc 32) 0xD503201F", "munmap_is_called"),
+    ("the CASAL of the example has no DMB ISHLD behind", "WitnessUnmap", "cond (eqb pc 24) 0xD50339BF", "cond (eqb pc 24) 0xD503201F", "fenced_here"),
+    ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
+    ("the second mmap of the handover has no barrier in front", "WitnessHandover", "cond (eqb pc 104) 0xD5033BBF", "cond (eqb pc 104) 0xD503201F", "second_is_called"),
+    ("the handover's first thread fails to unmap, and the second gets the page anyway", "WitnessHandover", "cond (eqb n 453) 5 0", "cond (eqb n 453) 5 (cond (eqb n 384) 1 0)", "new_owner_maps"),
+    ("an ordinary stub is entered by a B", "WitnessReturn", "branch = 0x94000002", "branch = 0x14000002", "by_bl_is_good"),
+    # What the image's check gives (`IsImageChecked`), made weaker.
+    ("a direct branch may go into a protected place", "NeverRun", "→ is_indirect i ≡ false → protected (next_pc i s) ≡ true → (protected s.pc", "→ is_indirect i ≡ true → protected (next_pc i s) ≡ true → (protected s.pc", "arrives_well"),
+    ("a mapping call returns to a CASAL without its barrier", "NeverRun", "× ((is_fenced_at word_at (at + 12) ≡ true) × (at % 4 ≡ 0))", "× ((at % 4 ≡ 0) × (at % 4 ≡ 0))", "arrived"),
+    ("a thread starts at a CASAL without its barrier", "NeverPast", "pub entry_fenced : is_fenced_at word_at entry ≡ true", "pub entry_fenced : entry ≡ entry", "starts_open"),
+    ("something comes to a protected place that isn't a barred call, without the create's barrier", "NeverRun", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands word_at place", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true\n      → (is_for_call (word_at place) ≡ true) ⊎ ((op_of (word_at place) ≡ none) ⊎ ((n : ℕ) × (decode (word_at place) ≡ some (richer (Richer.call n)))))", "checked"),
+    ("a BR may stand at a protected place", "NeverRun", "    ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n))))\n", "    ⊎ (((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n)))) ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (br n))))\n", "br_open"),
+    ("a buffer that a call fills is only read by its thread", CALLS, "filled_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "filled_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "loads_keep"),
+    ("a filled buffer is one byte longer than its register says", BYSHAPE, "(some (s.x 0, s.x 1))", "(some (s.x 0, s.x 1 + 1))", "same_access"),
 ]
 
 
@@ -342,6 +379,7 @@ def project(root):
     config = json.load(open(CACHE + "/antt-project.json"))
     mounts = {k: os.path.realpath(f"{CACHE}/{v}") for k, v in config["mounts"].items()}
     mounts["Arm64"] = MODEL
+    mounts["RattleLists"] = LISTS
     more = [*mounts.values()]
     while more:  # what those use in turn
         at = more.pop()
@@ -359,10 +397,14 @@ def project(root):
 
 
 def main():
+    asked = set(sys.argv[1:])
+    if unknown := asked - {what for what, *_ in WRONG}: sys.exit(f"no such variant: {', '.join(sorted(unknown))}")
     with tempfile.TemporaryDirectory() as root:
         files = project(root)
         texts = {n: open(f"{CRATE}/specs/Graph.antt" if n == GRAPH else f"{CRATE}/lemmas/{n}.antt").read() for n in files}
         for n, path in files.items(): open(path, "w").write(texts[n])
+        gone = [f"{name}: {what}" for what, name, old, *_ in WRONG if old not in texts[name]]
+        if gone: sys.exit("these rows' texts are gone from their files, so nothing would be shown:\n" + "\n".join(gone))
         def check():
             r = subprocess.run([os.environ["ANTT"], "check", "-j", "1", "--no-cache", "src"], cwd=root, capture_output=True, text=True)
             return r.returncode, r.stdout + r.stderr
@@ -370,6 +412,7 @@ def main():
         if code or not re.search(r"\b0 not, in [\d.]+ s\s*$", said): sys.exit("the crate is refused:\n" + said[-3000:])
         print(said.strip().split("\n")[-1])
         for what, name, old, new, where in WRONG:
+            if asked and what not in asked: continue
             if texts[name].count(old) < 1: sys.exit(f"{name} has no {old!r}")
             open(files[name], "w").write(texts[name].replace(old, new))
             code, said = check()

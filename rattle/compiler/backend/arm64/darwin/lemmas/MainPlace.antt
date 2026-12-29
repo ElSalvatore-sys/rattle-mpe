@@ -1,0 +1,194 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Where `main` begins**: at a definition of the objects that is code and not empty. Its thunk has no code of its own
+-- where all ways lead to one place, and then it is at the address of the body, which follows it.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌
+from Rattle.macho_image.specs.Guarded use is_recipe
+from Rattle.assembler.specs.Lemmas.Running use Abi
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Sections use section_of
+from Rattle.link.specs.Lemmas.Addresses use empty_code_labels
+from Rattle.link.specs.Link use is_code
+from Rattle.link.specs.Placement use Labels, start_of_item
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.types use section-Section as Section, Text
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use contents-Contents as Kinds
+from std.Logic use inl, inr
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.codegen.specs.Internal.Entry use entry_of
+from Rattle.x64_linking.specs.Objects use
+    AreAdjacent, Choices, DefinesCode, DefinesLabel, HoldsCode
+from RattleDenotation.Program use Program
+from RattleTables.Table use IsIn
+from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
+from Rattle.base.specs.Text use Bytes, Text as Bytes-Name
+from Rattle.codegen.specs.Closed use IsClosed
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Program use code_of
+from Rattle.link.specs.Link use definitions_of
+from Rattle.mac_objects.specs.Program use IsMacProgramOf
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Object use Object
+from Rattle.runtime.specs.Stubs use runtime_names, stub_for, stubs_from
+from RattleBehavior.Budget use RuntimeConfig
+from RattleGuarantees.Crates use link
+from RattleInstances.Proofs.Calls.Trees use Foreign
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from RattleMacos.SystemCalls use macos_calls
+from RattleOwnership.References use RefValue
+from RattleLanguage.Options use is_some
+from native.List use get_or, get_or-append, length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsMainIn : Definition → Layout → List Definition → Symbol → Type 0
+IsMainIn none layout definitions symbol =
+    (i : ℕ) × (i < length definitions) × (section_of (get_or definitions i none).contents ≡ Text)
+      × (0 < size_of (get_or definitions i none).contents)
+      × (address_in layout (symbol_of (get_or definitions i none)) ≡ address_in layout symbol)
+      × (is_recipe (symbol_of (get_or definitions i none)) ≡ false)
+
+mod _ (none : Definition) {layout : Layout} {definitions more : List Definition}
+    (is_layout : IsLayoutOf layout (definitions ++ more)) where
+  pub place_in : (it : Definition) → (list : List Definition) → IsIn it list
+      → (i : ℕ) × (i < length list) × (get_or list i none ≡ it)
+  place_in it (first ∷ rest) (inl is) = (0, omega only [], sym is)
+  place_in it (first ∷ rest) (inr later) =
+      let found = place_in it rest later in
+      (suc found.0, omega only (found.1), found.2)
+  place_in _ [] never = elim never [ ]
+
+  listed_code : (symbol : Symbol) → (code : DefinesCode definitions symbol) → is_recipe symbol ≡ false
+      → IsMainIn none layout definitions symbol
+  listed_code symbol code plain =
+      let found = code.is_defined in
+      let place = place_in found.it definitions found.is_listed in
+      let index = place.0 in
+      let same : get_or definitions index none ≡ found.it = place.2 in
+      (index, place.1,
+        ap (λ (it : Definition). section_of it.contents) same
+          ∙ ap (λ (contents : Contents). section_of contents) found.has_contents,
+        subst (λ (it : Definition). 0 < size_of it.contents) (sym same)
+          (subst (λ (contents : Contents). 0 < size_of contents) (sym found.has_contents) code.has_bytes),
+        ap (λ (it : Definition). address_in layout (symbol_of it)) same ∙ ap (address_in layout) found.has_symbol,
+        ap (λ (it : Definition). is_recipe (symbol_of it)) same ∙ ap is_recipe found.has_symbol ∙ plain)
+
+  adjacent_at : (first second : Definition) → (list : List Definition) → AreAdjacent first second list
+      → (k : ℕ) × (suc k < length list) × (get_or list k none ≡ first) × (get_or list (suc k) none ≡ second)
+  adjacent_at first second (a ∷ b ∷ rest) (inl (is_first, is_second)) = (0, omega only [], is_first, is_second)
+  adjacent_at first second (a ∷ b ∷ rest) (inr later) =
+      let found = adjacent_at first second (b ∷ rest) later in
+      (suc found.0, omega only (found.1), found.2, found.3)
+  adjacent_at _ _ [] never = elim never [ ]
+  adjacent_at _ _ (_ ∷ []) never = elim never [ ]
+
+  -- Empty code is at the address of the code that follows it.
+  label_of : (symbol : Symbol) → (body : Definition) → (label : DefinesLabel definitions symbol body)
+      → (code : DefinesCode definitions (symbol_of body)) → code.is_defined.it ≡ body
+      → is_recipe (symbol_of body) ≡ false → IsMainIn none layout definitions symbol
+  label_of symbol body label code is_body plain =
+      let (k, inside, first, second) = adjacent_at label.it body definitions label.comes_before in
+      let at_first : get_or (definitions ++ more) k none ≡ label.it =
+        get_or-append definitions more none k (omega only (inside)) ∙ first in
+      let at_second : get_or (definitions ++ more) (suc k) none ≡ body =
+        get_or-append definitions more none (suc k) inside ∙ second in
+      let after : get_or (definitions ++ more) (k + 1) none ≡ body =
+        ap (λ (at : ℕ). get_or (definitions ++ more) at none) (omega only []) ∙ at_second in
+      let labels = empty_code_labels is_layout k none
+            (omega only (inside, length-append definitions more)) in
+      let body_code : body.contents ≡ Kinds.Code code.code =
+        sym (ap (λ (it : Definition). it.contents) is_body) ∙ code.is_defined.has_contents in
+      let same : address_in layout symbol ≡ address_in layout (symbol_of body) =
+        sym (ap (address_in layout) label.has_symbol)
+        ∙ subst (λ (it : Definition). start_of_item (address_in layout) label.it
+              ≡ start_of_item (address_in layout) it) after
+            (subst (λ (it : Definition). Labels (address_in layout) it
+                  (get_or (definitions ++ more) (k + 1) none)) at_first labels
+              (ap is_code label.is_empty.0)
+              (ap size_of label.is_empty.0 ∙ label.is_empty.1)
+              (ap (λ (it : Definition). is_code it.contents) after ∙ ap is_code body_code)) in
+      let (i, few, is_text, long, at, other) = listed_code (symbol_of body) code plain in
+      (i, few, is_text, long, at ∙ sym same, other)
+
+  pub main_in : {program : Program} → {choices : Choices} → (holds : HoldsCode program choices definitions)
+      → (main : ℕ) → (there : is_some (program.functions main) ≡ true)
+      → (by_thunk : Bool) → (entry : Symbol) → entry ≡ entry_of by_thunk main
+      → (by_thunk ≡ true → choices.tables.has_thunk main ≡ true)
+      → IsMainIn none layout definitions entry
+  main_in holds main there false entry is_entry _ =
+      subst (λ (symbol : Symbol). IsMainIn none layout definitions symbol) (sym is_entry)
+        (listed_code (Symbol.Function main) (holds.function main there).body refl)
+  main_in holds main there true entry is_entry has_entry =
+      let function = holds.function main there in
+      subst (λ (symbol : Symbol). IsMainIn none layout definitions symbol) (sym is_entry)
+        (elim (function.thunk (has_entry refl)).code [
+          | inl (inl (thunk, _)) ↦ listed_code (Symbol.Thunk main) thunk refl
+          | inl (inr (label, _)) ↦ label_of (Symbol.Thunk main) function.body.is_defined.it label
+              (record {
+                code = function.body.code;
+                is_defined = record {
+                  it = function.body.is_defined.it;
+                  is_listed = function.body.is_defined.is_listed;
+                  has_symbol = refl;
+                  has_contents = function.body.is_defined.has_contents;
+                };
+                has_bytes = function.body.has_bytes;
+              }) refl (ap is_recipe function.body.is_defined.has_symbol)
+          | inr startup ↦ listed_code (Symbol.Thunk main) startup.it refl
+        ])
+
+-- The default of `get_or`.
+abbrev pub main_default : Definition
+main_default = stub_for 0 []
+
+-- `main` is at a definition of the program's own objects: what the verdict's items say of them alone.
+pub main_in_objects : {limits : CompilationConfig} → {config : RuntimeConfig} → {crates : List Crate} → {main_id : ℕ}
+    → {objects written : List Object} → {rest : List (RefValue Bytes-Name)} → {covered : Bool} → {file : Bytes}
+    → (closed : IsClosed (link x86_64 limits macos_calls (map code_of crates)))
+    → (built : IsMacProgramOf limits config crates main_id objects covered)
+    → definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest)
+    → (linked_file : IsLinked written (table_names (runtime_names ++ rest)) file)
+    → (beside : Foreign)
+    → is_some ((link x86_64 limits macos_calls (map code_of crates)).functions main_id) ≡ true
+    → IsMainIn main_default linked_file.layout (definitions_of objects) built.code.entry.symbol
+main_in_objects {main_id = main_id} {objects = objects} closed built written_is linked_file beside there =
+    let held =
+      ((built.is_code_for.compiled beside).with_runtime macos_calls built.has_code.ids built.has_code.holes objects
+          built.has_code.is_complete).if_closed (record {
+        terms = closed.terms;
+        methods = closed.methods;
+        bodies = closed.bodies;
+        static_terms = closed.static_terms;
+        static_functions = closed.static_functions;
+        static_values = closed.static_values;
+      }) in
+    let is_layout = subst (λ (it : List Definition). IsLayoutOf linked_file.layout it) written_is linked_file.is_layout in
+    main_in main_default is_layout held.code main_id there held.by_thunk built.code.entry.symbol held.is_entry
+        held.has_entry
+
+-- Every function of the program has its code among the objects' own definitions.
+pub functions_in_objects : {limits : CompilationConfig} → {config : RuntimeConfig} → {crates : List Crate} → {main_id : ℕ}
+    → {objects : List Object} → {covered : Bool}
+    → (closed : IsClosed (link x86_64 limits macos_calls (map code_of crates)))
+    → (built : IsMacProgramOf limits config crates main_id objects covered)
+    → (beside : Foreign)
+    → (id : ℕ) → is_some ((link x86_64 limits macos_calls (map code_of crates)).functions id) ≡ true
+    → DefinesCode (definitions_of objects) (Symbol.Function id)
+functions_in_objects {objects = objects} closed built beside id there =
+    let held =
+      ((built.is_code_for.compiled beside).with_runtime macos_calls built.has_code.ids built.has_code.holes objects
+          built.has_code.is_complete).if_closed (record {
+        terms = closed.terms;
+        methods = closed.methods;
+        bodies = closed.bodies;
+        static_terms = closed.static_terms;
+        static_functions = closed.static_functions;
+        static_values = closed.static_values;
+      }) in
+    (held.code.function id there).body

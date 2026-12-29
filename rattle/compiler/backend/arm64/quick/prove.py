@@ -97,7 +97,13 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Follows.mac_optimized_fair_program_follows",
                           "specs.Lemmas.Together.optimized_holds_together",
                           "specs.Lemmas.Quick.mac_quick_program_follows",
-                          "specs.Lemmas.Quick.mac_quick_fair_program_follows"]}
+                          "specs.Lemmas.Quick.mac_quick_fair_program_follows",
+                          "specs.Lemmas.QuickTogether.quick_holds_together",
+                          "specs.Lemmas.ThreadedOptimized.mac_optimized_threads_follow",
+                          "specs.Lemmas.QuickThreaded.mac_quick_threads_follow",
+                          "specs.Lemmas.Said.shown_of_source",
+                          "specs.Lemmas.ThreadedApplies.mac_optimized_threads_applies",
+                          "specs.Lemmas.QuickThreadedApplies.mac_quick_threads_applies"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -198,8 +204,8 @@ WRONG = [
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
     ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
-        (REACHING, "_ spelled has_line aligned", "_ spelled _ aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
-        (COVERED, "λ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
+        (REACHING, "_ spelled has_line calls aligned", "_ spelled _ calls aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
+        (COVERED, "λ _ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
     ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
     ("a constant of 64 bits in lanes of 32", SPREADING, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
@@ -224,6 +230,20 @@ WRONG = [
     ("a call that pushes nothing", Q + "src/encode/control.rt", "    out.word(NEXT);\n    out.word(PUSH);\n}", "    out.word(NEXT);\n    out.word(0xD503_201F);\n}", "Control"),
     ("the encoder's calls return to their last word", Q + "src/encode/control.rt", "NEXT: u32 = 0x1000_0070", "NEXT: u32 = 0x1000_0050", "Control"),
     ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Branch26, symbol);", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "Control"),
+]
+
+
+# Where a jump through a register goes, in an image with protected places.
+WRONG += [
+    ("a RET that takes its Lands from nothing", Q + "emission/lemmas/Calls/Leaving.antt",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 lands restoring.fits",
+     "(it.behaves.each line (plain Inst.Ret) found tt).0 tt restoring.fits", "flat_emission/Leaving"),
+    ("a call that leaves out that its return address may be gone to", Q + "emission/lemmas/Calls/Handing.antt",
+     """subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to)
+                (shown_return_address (processor it) shown last_fits.2) lands;""", "tt;", "flat_emission/Handing"),
+    # A jump to a symbol is said to run with no premise about the place, so the claim has to be the right place.
+    ("a jump to a symbol goes 4 bytes past it", LINES, "effect (jump_to it) _ core = jumping false (place it) core",
+     "effect (jump_to it) _ core = jumping false (place it + 4) core", "Witness"),
 ]
 
 
@@ -252,11 +272,55 @@ WRONG += [
     note_input(crates, covered);""", """*covered = Ok(());
     note_input(crates, covered);""", "mac_objects/Lib"),
     ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
-     """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
+     """((quick.program.stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
                 written_is_safe operation one reached)""", "reached", "Quick"),
     ("a quick build's program taken to be safe because the source is, though nothing carries that over", QUICK,
-     """((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
+     """(quick.program.stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
       written_is_safe""", "written_is_safe", "Quick"),
+]
+
+
+# About what a build gives of a program that starts threads (`threads_for`). The last is of the lemma that takes a quick
+# build's answer, which is of the source, to the program that the objects hold.
+THREADS_CHECK = "compiler/backend/build/mac/src/threads.rt"
+# The end theorem of a program with threads, of a build that compiled another program than the one that was verified.
+THREADED = "compiler/backend/build/mac/followed/lemmas/Threaded.antt"
+WRONG += [
+    ("what the program that the passes made shows, passed off as what the verified source shows", THREADED,
+     "source_shows = λ page seen shown. shows_old (stands page) (safe_old page) seen shown;",
+     "source_shows = λ page seen shown. ∣ shown ∣₁;", "Threaded"),
+]
+# The end theorem of a `--dev` build's program with threads, and the one program that the build holds.
+QUICK_THREADED = "compiler/backend/build/mac/followed/lemmas/QuickThreaded.antt"
+HELD_PROGRAM = "compiler/backend/build/specializing/lemmas/Held.antt"
+WRONG += [
+    ("the program that is held is said to be, as it stands, the one that the objects at hand pick", HELD_PROGRAM,
+     """            λ i id. (new_is other id
+              ∙ ap (λ found. or_else (chosen_in found) ((source scene).functions id)) (choice_is other id)
+              ∙ ap (λ (found : Option Function). or_else found ((source scene).functions id))
+                  (same_pick shares (made_of started.starts.declared declared_part) (made_of compiled has_declared)
+                      (λ _ _ _ _. refl) id)
+              ∙ sym (ap (λ found. or_else (chosen_in found) ((source scene).functions id)) (choice_is scene id))
+              ∙ sym (new_is scene id)) i in""", "            refl in", "specializing/Held"),
+    ("a --dev build's threads with no protected places", QUICK_THREADED, "true no_calls held", "false no_calls held",
+     "QuickThreaded"),
+]
+WRONG += [
+    ("a check of threads that drops a statement's refusal", THREADS_CHECK,
+     "check_statement(statement, covered)?;", "let _ = check_statement(statement, covered);", "mac_objects/Threads"),
+    ("an answer about threads that reads no call", THREADS_CHECK,
+     "*threads = check_threads(crates, COVERED);", "*threads = Ok(());", "mac_objects/Threads"),
+    ("an -O3 build whose answer about threads is of the source, not of the MIR that it compiled",
+     "compiler/backend/build/mac/optimized/src/lib.rt",
+     "threads_for(&finished.units, config, &mut threads);",
+     "threads_for(&finished.units, config, &mut threads);\n    threads_for(source, config, &mut threads);",
+     "mac_optimized/Answers"),
+    ("a quick build whose answer about threads isn't the check's", "compiler/backend/build/mac/quick/src/lib.rt",
+     "mac_objects::threads_for(crates, config, &mut threads);",
+     "mac_objects::threads_for(crates, config, &mut threads);\n    threads = Ok(());", "mac_quick/Answers"),
+    ("the source's threads taken for the objects', without `stands.needs`",
+     "compiler/backend/build/mac/followed/lemmas/Threads.antt", "(stands.needs safe operation one reached)", "reached",
+     "mac_followed/Threads"),
 ]
 
 
@@ -385,7 +449,7 @@ def tell(proved, only_stated, originals, found):
     for c in both + originals:
         if found[c][1]: print(parts.verdict(c, found))
     print(f"only contracts, as nothing of ours reaches them or ../prove.py has their theorem: {', '.join(originals) or 'none'}")
-    print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
+    print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/{parts.development()}", flush=True)
 
 
 def main():

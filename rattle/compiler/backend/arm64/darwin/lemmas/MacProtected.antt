@@ -1,0 +1,989 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Which places of a linked Mac program with threads are protected** (`MacGuarded.protected_places`): the text of the
+-- loaded image is that of the file, libSystem's functions are elsewhere, the objects' code comes before the stubs, and
+-- every stub is in the protected run. From that and the image check: a definition of the objects that isn't empty
+-- begins at no protected place (`main` among them), every byte of a stub is protected, and `exit` isn't.
+
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.ExitApart use entered_is_not_exit
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use is_in_process
+from Rattle.arm64_darwin.specs.Lemmas.Image use body, text_in_body
+from Rattle.link.specs.Lemmas.Contents use contents_size
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use image_is_linked
+from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_darwin.specs.Lemmas.Linked use linked_at, linked_base, small_locals
+from Rattle.arm64_darwin.specs.Lemmas.Loading use has_body_byte, in_one, is_in_segments, is_plan, table_is_in_segments
+from Rattle.arm64_darwin.specs.Lemmas.MacGuarded use marked, none_appended, none_mapped, none_marked, protected_places
+from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
+from Rattle.arm64_darwin.specs.Lemmas.StubOrder use before_stubs, stubs_in_order, stubs_length, stubs_spread, take_zero
+from Rattle.arm64_darwin.specs.Lemmas.MainPlace use IsMainIn
+from Rattle.arm64_darwin.specs.Lemmas.NamedLinked use HasName
+from RattleLemmas.Proofs.Lists.Appending use get_or-append-add
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, in_segments
+from Rattle.arm64_darwin.specs.MachO use Name, page
+from Rattle.arm64_darwin.specs.Spoken use ExitAlone, entered, libc_exit
+from Rattle.arm64_darwin.specs.Writing use IsWritten, file_of, first_address, segment, segments_of
+from Rattle.base.specs.Text use Bytes, Text as Bytes-Name
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, find
+from Rattle.link.specs.Internal.Sections use end_of, locals_end, same_section, section_of, size_in, start_of
+from Rattle.link.specs.Lemmas.Addresses use address_in-last, item_is_in_section, item_starts_a_slot
+from Rattle.link.specs.Lemmas.Sections use
+    code_is_in_text, end_of-last, in_pages-whole, inside_or_apart, is_code-section, start_of-first, starts_a_page
+from Rattle.object.types use LocalsEnd
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.link.specs.Link use definitions_of, is_code
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.types use layout-table-Entry as Entry, section-Section as Section, Text
+from Rattle.macho_image.specs.Guarded use
+    in_recipe, is_bl, is_recipe, recipes_of, word_of,
+    in_run, in_stub, in_stubs, is_barred, is_before_create, is_protected, minus, place_of, plus, stubs_of, text_of,
+    checked_calls, definition_ok, is_call, is_function_of, is_slot, IsChecked
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use Function, symbol-Runtime as Runtime, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Stubs use runtime_names, stub_code, stub_for, stubs_from
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use contents-Contents as Kinds
+from Rattle.runtime.specs.Written use foreign
+from RattleOwnership.References use RefValue
+from RattleLists.Cases use by_test
+from RattleLemmas.Options use IsSome
+from std.Option use Option, get_or as value_or, map as option_map, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use get_or, get_or-append, get_or-drop, get_or-take, length, length-append, length-drop, length-map, length-take_of_le, take, drop
+from std.Bool use Bool, false, true, cond, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleLanguage.Options use all, any
+
+-- A marked place is in the list.
+pub marked_has : (base : ℕ) (test : ℕ → Bool) (count n : ℕ) → n < count → test n ≡ true
+    → any (λ (place : ℕ). eqb (base + n) place) (marked base test count) ≡ true
+marked_has _ _ zero _ never _ = absurd (omega only never)
+marked_has base test (suc count) n below is =
+    here (test count) refl (eqb n count) refl (λ differs. marked_has base test count n (fewer differs) is)
+  where
+    here : (answer : Bool) → test count ≡ answer → (same : Bool) → eqb n count ≡ same
+        → (eqb n count ≡ false → any (λ (place : ℕ). eqb (base + n) place) (marked base test count) ≡ true)
+        → any (λ (place : ℕ). eqb (base + n) place)
+              (cond answer ((base + count) ∷ marked base test count) (marked base test count)) ≡ true
+    here true _ true equal _ =
+        let n_is : n ≡ count = (eqb-eq-true_iff n count).0 equal in
+        let found : eqb (base + n) (base + count) ≡ true =
+          (eqb-eq-true_iff (base + n) (base + count)).1 (ap (λ (k : ℕ). base + k) n_is) in
+        ap (λ (b : Bool). b || any (λ (place : ℕ). eqb (base + n) place) (marked base test count)) found
+    here false not_it true equal _ =
+        let n_is : n ≡ count = (eqb-eq-true_iff n count).0 equal in
+        absurd (cc only (sym not_it, sym (ap test n_is) ∙ is))
+    here true _ false differs again =
+        let earlier = again differs in
+        grind_qf only (earlier)
+    here false _ false differs again = again differs
+
+    fewer : eqb n count ≡ false → n < count
+    fewer differs =
+        let apart : n ≡ count → ⊥ = λ same. cc only (sym differs, (eqb-eq-true_iff n count).1 same) in
+        omega only (below, apart)
+
+entry_or_zero : (found : Option Entry)
+    → IsSome found ⊎ (value_or (option_map (λ (entry : Entry). entry.site.address) found) 0 ≡ 0)
+entry_or_zero none = inr refl
+entry_or_zero (some _) = inl refl
+
+mod _ {objects written : List Object} {rest : List (RefValue Bytes-Name)} {file : Bytes} {process : Process}
+    (linked_file : IsLinked written (table_names (runtime_names ++ rest)) file)
+    (loaded : IsLoaded (file_of file) process)
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+    (none : Definition) (other : RefValue Bytes-Name) where
+  abbrev pub layout : Layout
+  layout = linked_file.layout
+
+  abbrev pub names : List (List ℕ)
+  names = map (λ (name : RefValue Bytes-Name). name.now) (runtime_names ++ rest)
+
+  abbrev pub text : Bytes
+  text = text_of layout file
+
+  abbrev pub stubs : List ℕ
+  stubs = stubs_of layout (checked_calls names)
+
+  -- Where the check took the recipes of the objects to be.
+  abbrev pub recipes : List (ℕ × ℕ)
+  recipes = recipes_of layout written
+
+  abbrev pub text_start : ℕ
+  text_start = start_of layout.sizes Text
+
+  abbrev pub text_size : ℕ
+  text_size = size_in layout.sizes Text
+
+  abbrev pub base : ℕ
+  base = (is_in_process linked_file loaded).image.program.base
+
+  abbrev pub places : List ℕ
+  places = protected_places true base layout file (checked_calls names) written process.address_of
+
+  abbrev all_names : List (RefValue Bytes-Name)
+  all_names = runtime_names ++ rest
+
+  abbrev defs : List Definition
+  defs = definitions_of objects
+
+  is_layout : IsLayoutOf layout (definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+  is_layout = subst (λ (it : List Definition). IsLayoutOf layout it) written_is linked_file.is_layout
+
+  -- ## The text of the file, and of the loaded image
+
+  whole : Bytes
+  whole = body written linked_file.has_pages linked_file.is_layout linked_file.is_body
+
+  is_written : IsWritten linked_file.plan whole file
+  unfolding whole
+  is_written = subst (λ (it : Bytes). IsWritten linked_file.plan it file) linked_file.is_body.is_joined
+      linked_file.is_written
+
+  text_is_inside : (text_start + text_size ≤ linked_file.plan.zeros) × (page ≤ text_start)
+      × (text_start + text_size < linked_file.plan.end)
+  text_is_inside =
+      let whole_pages = in_pages-whole layout.sizes.page layout.sizes.text layout.sizes.pages.0 in
+      (grind_qf only (linked_file.has_sizes.zeros, whole_pages),
+        omega only (start_of-first layout.sizes Text, linked_file.has_pages),
+        omega only (end_of-last layout.sizes Text, linked_file.has_sizes.end))
+
+  pub length_text : length text ≡ text_size
+  length_text =
+      let ends : text_start + text_size ≤ length file =
+        omega only (text_is_inside.0, is_written.has_body.fits, is_written.body_size) in
+      omega only (length-drop text_start (take (text_start + text_size) file),
+        length-take_of_le (text_start + text_size) file ends)
+
+  pub base_is : base ≡ process.slide + first_address
+  base_is =
+      ap (λ (it : Image written). it.program.base) (image_is_linked linked_file loaded)
+      ∙ linked_base linked_file loaded (small_locals linked_file)
+
+  pub text_byte : (off : ℕ) → off < text_size
+      → get_or text off 0 ≡ process.bytes (base + (text_start + off))
+  text_byte off inside =
+      let in_file : get_or text off 0 ≡ get_or file (text_start + off) 0 =
+        get_or-drop text_start (take (text_start + text_size) file) off 0
+        ∙ get_or-take (text_start + text_size) file (text_start + off) 0 (omega only inside) in
+      let offset = text_start + off - page in
+      let few : offset < length whole =
+        omega only (text_is_inside, is_written.body_size, inside) in
+      let back : page + offset ≡ text_start + off = omega only (text_is_inside.1) in
+      let in_body : get_or file (text_start + off) 0 ≡ get_or whole offset 0 =
+        ap (λ (at : ℕ). get_or file at 0) (sym back) ∙ is_written.has_body.byte offset few in
+      let in_memory = has_body_byte linked_file.plan whole file process is_written loaded (text_start + off)
+            (omega only (text_is_inside.1)) (omega only (text_is_inside.2, inside)) in
+      in_file ∙ in_body ∙ sym in_memory
+        ∙ ap (λ (at : ℕ). process.bytes (at + (text_start + off)))
+            (sym base_is)
+
+  pub length_contents : length linked_file.is_body.text ≡ text_size
+  length_contents = contents_size linked_file.is_layout linked_file.is_body.is_text
+
+  whole_contents : (off : ℕ) → off < text_size
+      → get_or whole (text_start + off - page) 0 ≡ get_or linked_file.is_body.text off 0
+  unfolding whole
+  whole_contents off inside =
+      let there = text_in_body written linked_file.has_pages linked_file.is_layout linked_file.is_body in
+      let moved : text_start + off - page ≡ text_start - 16384 + off = omega only (text_is_inside.1) in
+      ap (λ (at : ℕ). get_or whole at 0) moved
+      ∙ there.byte off (omega only (inside, length_contents))
+
+  -- The text of the file is the text section's contents.
+  pub contents_byte : (off : ℕ) → off < text_size
+      → get_or linked_file.is_body.text off 0 ≡ get_or text off 0
+  contents_byte off inside =
+      let in_file : get_or text off 0 ≡ get_or file (text_start + off) 0 =
+        get_or-drop text_start (take (text_start + text_size) file) off 0
+        ∙ get_or-take (text_start + text_size) file (text_start + off) 0 (omega only inside) in
+      let offset = text_start + off - page in
+      let few : offset < length whole =
+        omega only (text_is_inside, is_written.body_size, inside) in
+      let back : page + offset ≡ text_start + off = omega only (text_is_inside.1) in
+      let in_body : get_or file (text_start + off) 0 ≡ get_or whole offset 0 =
+        ap (λ (at : ℕ). get_or file at 0) (sym back) ∙ is_written.has_body.byte offset few in
+      sym (in_file ∙ in_body ∙ whole_contents off inside)
+
+  -- libSystem's functions are no places of the text.
+  pub not_in_text : (name : Name) (off : ℕ) → off ≤ text_size
+      → base + (text_start + off) ≡ process.address_of name → ⊥
+  not_in_text name off inside same =
+      let there = is_in_segments linked_file.plan whole file process is_written loaded (text_start + off)
+            (omega only (text_is_inside.1)) (omega only (text_is_inside.2, inside)) in
+      let at : process.slide + first_address + (text_start + off) ≡ process.address_of name =
+        sym (ap (λ (it : ℕ). it + (text_start + off)) base_is) ∙ same in
+      let both : false ≡ true =
+        sym (loaded.has_library name).2
+        ∙ ap (λ (it : ℕ). in_segments process.slide loaded.macho.segments it) (sym at)
+        ∙ there in
+      absurd (cc only both)
+
+  -- ## The protected places
+
+  pub unprotected_in_text : (off : ℕ) → off < text_size → is_protected text stubs recipes off ≡ false
+      → any (λ (place : ℕ). eqb (base + (text_start + off)) place) places ≡ false
+  unprotected_in_text off inside unshut =
+      none_appended (λ (place : ℕ). eqb (base + (text_start + off)) place) (map process.address_of entered)
+        (marked (base + text_start) (is_protected text stubs recipes) (length text))
+        (none_mapped (base + (text_start + off)) process.address_of entered
+          (λ name _ same. not_in_text name off (omega only (inside)) same))
+        (none_marked (base + (text_start + off)) (base + text_start) (is_protected text stubs recipes) (length text) (λ at few yes same.
+          let same_off : at ≡ off = omega only same in
+          absurd (cc only (sym unshut, sym (ap (is_protected text stubs recipes) same_off) ∙ yes))))
+
+  pub exit_unprotected : ExitAlone process.address_of
+      → any (λ (place : ℕ). eqb (process.address_of libc_exit) place) places ≡ false
+  exit_unprotected apart =
+      none_appended (λ (place : ℕ). eqb (process.address_of libc_exit) place) (map process.address_of entered)
+        (marked (base + text_start) (is_protected text stubs recipes) (length text))
+        (none_mapped (process.address_of libc_exit) process.address_of entered
+          (λ name member same. entered_is_not_exit apart name member same))
+        (none_marked (process.address_of libc_exit) (base + text_start) (is_protected text stubs recipes) (length text) (λ at few _ same.
+          not_in_text libc_exit at (omega only (few, length_text)) (sym (same ∙ omega only []))))
+
+  any_appended : (test : ℕ → Bool) (first second : List ℕ) → any test second ≡ true → any test (first ++ second) ≡ true
+  any_appended _ [] _ is = is
+  any_appended test (x ∷ more) second is =
+      let later = any_appended test more second is in
+      grind_qf only (later)
+
+  pub protected_in_text : (off : ℕ) → off < text_size → is_protected text stubs recipes off ≡ true
+      → any (λ (place : ℕ). eqb (base + (text_start + off)) place) places ≡ true
+  protected_in_text off inside shut =
+      let among = marked_has (base + text_start) (is_protected text stubs recipes) (length text) off
+            (omega only (inside, length_text)) shut in
+      let moved : base + text_start + off ≡ base + (text_start + off) = omega only [] in
+      any_appended (λ (place : ℕ). eqb (base + (text_start + off)) place) (map process.address_of entered)
+        (marked (base + text_start) (is_protected text stubs recipes) (length text))
+        (subst (λ (at : ℕ). any (λ (place : ℕ). eqb at place)
+              (marked (base + text_start) (is_protected text stubs recipes) (length text)) ≡ true) moved among)
+
+  -- ## Where the stubs are
+
+  abbrev pub stub_address : (n : ℕ) → ℕ
+  stub_address n = address_in layout (symbol_of (stub_for n (get_or all_names n other).now))
+
+  -- A stub's place in the text.
+  abbrev pub stub_place : (n : ℕ) → ℕ
+  stub_place n = stub_address n - text_start
+
+  pub stub_is_in_text : (n : ℕ) → n < length all_names
+      → (text_start ≤ stub_address n) × (stub_address n + 36 ≤ text_start + text_size)
+  stub_is_in_text n inside =
+      let index = length defs + n in
+      let few : index < length (defs ++ stubs_from 0 all_names) =
+        omega only (inside, length-append defs (stubs_from 0 all_names), stubs_length all_names 0) in
+      let listed : get_or (defs ++ stubs_from 0 all_names) index none
+          ≡ stub_for n (get_or all_names n other).now =
+        get_or-append-add defs (stubs_from 0 all_names) n none ∙ take_zero all_names n inside none other in
+      let inside_text = item_is_in_section is_layout index none few in
+      subst (λ (it : Definition). (start_of layout.sizes (section_of it.contents)
+              ≤ address_in layout (symbol_of it))
+            × (address_in layout (symbol_of it) + size_of it.contents
+              ≤ end_of layout.sizes (section_of it.contents))) listed inside_text
+
+  pub stubs_apart : (n m : ℕ) → n < m → m < length all_names → stub_address n + 36 ≤ stub_address m
+  stubs_apart n m before inside =
+      stubs_in_order {names = all_names} is_layout none other n m before inside
+
+  -- The objects' code that isn't empty begins and ends before the first stub.
+  pub code_before_stubs : (i : ℕ) → i < length defs → section_of (get_or defs i none).contents ≡ Text
+      → (text_start ≤ address_in layout (symbol_of (get_or defs i none)))
+        × (address_in layout (symbol_of (get_or defs i none)) + size_of (get_or defs i none).contents
+            ≤ stub_address 0)
+  code_before_stubs i few is_code =
+      let index_few : i < length (defs ++ stubs_from 0 all_names) =
+        omega only (few, length-append defs (stubs_from 0 all_names)) in
+      let same : get_or (defs ++ stubs_from 0 all_names) i none ≡ get_or defs i none =
+        get_or-append defs (stubs_from 0 all_names) none i few in
+      let there = item_is_in_section is_layout i none index_few in
+      let starts = subst (λ (it : Definition). start_of layout.sizes (section_of it.contents)
+              ≤ address_in layout (symbol_of it)) same there.0 in
+      (subst (λ (section : Section). start_of layout.sizes section ≤ address_in layout (symbol_of (get_or defs i none)))
+          is_code starts,
+        before_stubs {names = all_names} is_layout none other i few is_code 0 (omega only (length-append runtime_names rest)))
+
+  -- ## The protected run of the image check
+
+  abbrev pub count : ℕ
+  count = length all_names
+
+  pub has_names : 13 ≤ count
+  has_names = omega only (length-append runtime_names rest)
+
+  name_at : (names : List (RefValue Bytes-Name)) → (n : ℕ) → n < length names
+      → get_or (map (λ (name : RefValue Bytes-Name). name.now) names) n [] ≡ (get_or names n other).now
+  name_at (_ ∷ _) zero _ = refl
+  name_at (_ ∷ more) (suc n) inside = name_at more n (omega only inside)
+  name_at [] _ never = absurd (omega only never)
+
+  minus_is : (a b : ℕ) → b ≤ a → a < 2 ^ 63 → minus a b ≡ a - b
+  minus_is a b below small =
+      let same : (2 ^ 64 + a) - b ≡ 2 ^ 64 + (a - b) = omega only below in
+      ap (λ (n : ℕ). n % 2 ^ 64) same ∙ omega only (below, small)
+
+  pub locals_are : address_in layout (Symbol.Marker LocalsEnd) ≡ locals_end layout.sizes
+  unfolding address_in
+  locals_are = refl
+
+  pub locals_are_small : locals_end layout.sizes < 2 ^ 47
+  locals_are_small =
+      let small = small_locals linked_file in
+      let same = image_is_linked linked_file loaded in
+      omega only (locals_are,
+        (is_in_process linked_file loaded).image.program.has_bounds.in_user_space,
+        ap (λ (it : Image written). it.program.base) same,
+        ap (λ (it : Image written). it.program.offset (Symbol.Marker LocalsEnd)) same,
+        linked_at linked_file loaded small (Symbol.Marker LocalsEnd) 0, linked_base linked_file loaded small)
+
+  pub text_is_small : text_start + text_size < 2 ^ 47
+  text_is_small = omega only (end_of-last layout.sizes Text, locals_are_small)
+
+  -- The place of the stub of the name with this number, as the check takes it.
+  pub place_is : (n : ℕ) → n < count → place_of layout (foreign (get_or names n [])) ≡ stub_place n
+  place_is n inside =
+      let there = stub_is_in_text n inside in
+      ap (λ (name : List ℕ). place_of layout (foreign name)) (name_at all_names n inside)
+      ∙ minus_is (stub_address n) text_start there.0 (omega only (there, text_is_small))
+
+  first_stays : (n : ℕ) → n < count → stub_place 0 ≤ stub_place n
+  first_stays zero _ = omega only []
+  first_stays (suc n) inside =
+      let apart = stubs_apart 0 (suc n) (omega only []) inside in
+      omega only (apart)
+
+  last_stays : (n : ℕ) → n < count → stub_place n ≤ stub_place (count - 1)
+  last_stays n inside = here (eqb n (count - 1)) refl
+    where
+      here : (same : Bool) → eqb n (count - 1) ≡ same → stub_place n ≤ stub_place (count - 1)
+      here true is = omega only (ap stub_place ((eqb-eq-true_iff n (count - 1)).0 is))
+      here false differs =
+          let apart : n ≡ count - 1 → ⊥ = λ same. cc only (sym differs, (eqb-eq-true_iff n (count - 1)).1 same) in
+          let less : n < count - 1 = omega only (inside, apart) in
+          omega only (stubs_apart n (count - 1) less (omega only (inside)),
+            (stub_is_in_text n inside).0)
+
+  pub first_is : get_or stubs 4 0 ≡ stub_place 0
+  first_is = place_is 0 (omega only (has_names))
+
+  pub last_is : get_or stubs 5 0 ≡ stub_place (count - 1)
+  last_is =
+      let same : length names - 1 ≡ count - 1 =
+        ap (λ (n : ℕ). n - 1) (length-map all_names (λ (name : RefValue Bytes-Name). name.now)) in
+      ap (λ (n : ℕ). place_of layout (foreign (get_or names n []))) same
+      ∙ place_is (count - 1) (omega only (has_names))
+
+  -- Every byte of a stub is protected.
+  pub stub_protected : (n k : ℕ) → n < count → k < 36
+      → (stub_place n + k < text_size) × (is_protected text stubs recipes (stub_place n + k) ≡ true)
+  stub_protected n k inside few =
+      let there = stub_is_in_text n inside in
+      let last = stub_is_in_text (count - 1) (omega only (has_names)) in
+      let at = stub_place n + k in
+      let above : get_or stubs 4 0 ≤ at = omega only (first_is, first_stays n inside) in
+      let end : plus (get_or stubs 5 0) 36 ≡ stub_place (count - 1) + 36 =
+        ap (λ (p : ℕ). plus p 36) last_is ∙ omega only (last, text_is_small) in
+      let below : at < plus (get_or stubs 5 0) 36 = omega only (end, last_stays n inside, few) in
+      let runs : in_run stubs at ≡ true = grind_qf only (above, below) in
+      (omega only (there, few), ap (λ (b : Bool). b || in_stubs stubs at || is_barred text stubs at
+        || is_before_create text stubs at || in_recipe recipes at) runs)
+
+  -- Before the first stub a place is in neither the run nor the four stubs.
+  pub before_the_stubs : (off : ℕ) → off < stub_place 0
+      → is_protected text stubs recipes off
+        ≡ is_barred text stubs off || is_before_create text stubs off || in_recipe recipes off
+  before_the_stubs off before =
+      let outside : in_run stubs off ≡ false =
+        let low : leb (get_or stubs 4 0) off ≡ false = grind_qf only (before, first_is) in
+        ap (λ (b : Bool). b && ltb off (plus (get_or stubs 5 0) 36)) low in
+      let each : (n : ℕ) → n < count → in_stub (stub_place n) off ≡ false =
+        λ n inside.
+          let there = stub_is_in_text n inside in
+          let under : off < stub_place n = omega only (before, first_stays n inside) in
+          let small : stub_place n < 2 ^ 47 = omega only (there, text_is_small) in
+          let wraps : minus off (stub_place n) ≡ 2 ^ 64 - (stub_place n - off) = omega only (under, small) in
+          grind_qf only (wraps, under, small) in
+      let one = place_is 10 (omega only (has_names)) in
+      let two = place_is 6 (omega only (has_names)) in
+      let three = place_is 5 (omega only (has_names)) in
+      let four = place_is 12 (omega only (has_names)) in
+      let none : in_stubs stubs off ≡ false =
+        let a : in_stub (get_or stubs 0 0) off ≡ false =
+          ap (λ (s : ℕ). in_stub s off) one ∙ each 10 (omega only (has_names)) in
+        let b : in_stub (get_or stubs 1 0) off ≡ false =
+          ap (λ (s : ℕ). in_stub s off) two ∙ each 6 (omega only (has_names)) in
+        let c : in_stub (get_or stubs 2 0) off ≡ false =
+          ap (λ (s : ℕ). in_stub s off) three ∙ each 5 (omega only (has_names)) in
+        let d : in_stub (get_or stubs 3 0) off ≡ false =
+          ap (λ (s : ℕ). in_stub s off) four ∙ each 12 (omega only (has_names)) in
+        grind_qf only (a, b, c, d) in
+      ap (λ (b : Bool). b || in_stubs stubs off || is_barred text stubs off || is_before_create text stubs off
+          || in_recipe recipes off) outside
+      ∙ ap (λ (b : Bool). b || is_barred text stubs off || is_before_create text stubs off || in_recipe recipes off) none
+
+  -- ## The objects' code
+
+  pub every_at : (test : Definition → Bool) (list : List Definition) (i : ℕ) → i < length list → all test list ≡ true
+      → test (get_or list i none) ≡ true
+  every_at test (first ∷ _) zero _ is = grind_qf only (is)
+  every_at test (first ∷ more) (suc i) inside is = every_at test more i (omega only inside) (grind_qf only (is))
+  every_at _ [] _ never _ = absurd (omega only never)
+
+  pub definitions_are : (test : Definition → Bool) (list : List Object)
+      → all (λ (object : Object). all test object.definitions) list ≡ true → all test (definitions_of list) ≡ true
+  definitions_are _ [] _ = refl
+  definitions_are test (first ∷ more) is =
+      both first.definitions (definitions_of more) (grind_qf only (is))
+        (definitions_are test more (grind_qf only (is)))
+    where
+      both : (one other : List Definition) → all test one ≡ true → all test other ≡ true
+          → all test (one ++ other) ≡ true
+      both [] _ _ is = is
+      both (x ∷ one) other first second =
+          let later = both one other (grind_qf only (first)) second in
+          grind_qf only (first, later)
+
+  same_function : (call symbol : Symbol) → is_function_of call symbol ≡ true → call ≡ symbol
+  same_function (Function a) (Function b) is = ap (λ (id : ℕ). Function id) ((eqb-eq-true_iff a b).0 is)
+  same_function _ _ never = absurd (cc only never)
+
+  not_that : (call symbol : Symbol) → address_in layout symbol < stub_address 0
+      → stub_address 0 ≤ address_in layout call → is_function_of call symbol ≡ false
+  not_that call symbol before after = here (is_function_of call symbol) refl
+    where
+      here : (answer : Bool) → is_function_of call symbol ≡ answer → is_function_of call symbol ≡ false
+      here false is = is
+      here true is =
+          let same = ap (address_in layout) (same_function call symbol is) in
+          absurd (omega only (same, before, after))
+
+  name_after : (n : ℕ) → n < count
+      → stub_address 0 ≤ address_in layout (foreign (get_or names n []))
+  name_after n inside =
+      let same : address_in layout (foreign (get_or names n [])) ≡ stub_address n =
+        ap (λ (name : List ℕ). address_in layout (foreign name)) (name_at all_names n inside) in
+      omega only (same, first_stays n inside, (stub_is_in_text n inside).0,
+        (stub_is_in_text 0 (omega only (has_names))).0)
+
+  -- A definition of the objects that is code, and not empty, begins at no protected place.
+  pub code_unshut : IsChecked written layout file (checked_calls names)
+      → (i : ℕ) → i < length defs → section_of (get_or defs i none).contents ≡ Text
+      → 0 < size_of (get_or defs i none).contents
+      → is_recipe (symbol_of (get_or defs i none)) ≡ false
+      → any (λ (place : ℕ). eqb (base + address_in layout (symbol_of (get_or defs i none))) place) places ≡ false
+  code_unshut checked i few is_code long plain =
+      let it = get_or defs i none in
+      let address = address_in layout (symbol_of it) in
+      let off = address - text_start in
+      let there = code_before_stubs i few is_code in
+      let first = stub_is_in_text 0 (omega only (has_names)) in
+      let under : address < stub_address 0 = omega only (there, long) in
+      let inside : off < text_size = omega only (there.0, under, first.1) in
+      let before : off < stub_place 0 = omega only (there.0, under, first.0) in
+      let listed : get_or (definitions_of written) i none ≡ it =
+        ap (λ (all : List Definition). get_or all i none) written_is
+        ∙ get_or-append defs (stubs_from 0 all_names) none i few in
+      let index : i < length (definitions_of written) =
+        omega only (few, ap (λ (all : List Definition). length all) written_is,
+          length-append defs (stubs_from 0 all_names)) in
+      let ok : definition_ok text stubs recipes layout (checked_calls names) it ≡ true =
+        subst (λ (one : Definition). definition_ok text stubs recipes layout (checked_calls names) one ≡ true) listed
+          (every_at (definition_ok text stubs recipes layout (checked_calls names)) (definitions_of written) i index
+            (definitions_are (definition_ok text stubs recipes layout (checked_calls names)) written checked.objects_are)) in
+      let no_slot : is_slot stubs off ≡ false =
+        let low : leb (get_or stubs 4 0) off ≡ false = grind_qf only (before, first_is) in
+        grind_qf only (low) in
+      let no_call : is_call (checked_calls names) (symbol_of it) ≡ false =
+        let each : (n : ℕ) → n < count → is_function_of (foreign (get_or names n [])) (symbol_of it) ≡ false =
+          λ n small. not_that _ _ under (name_after n small) in
+        let one : is_function_of (foreign (get_or names 10 [])) (symbol_of it) ≡ false =
+          each 10 (omega only (has_names)) in
+        let two : is_function_of (foreign (get_or names 6 [])) (symbol_of it) ≡ false =
+          each 6 (omega only (has_names)) in
+        let three : is_function_of (foreign (get_or names 5 [])) (symbol_of it) ≡ false =
+          each 5 (omega only (has_names)) in
+        let four : is_function_of (foreign (get_or names 12 [])) (symbol_of it) ≡ false =
+          each 12 (omega only (has_names)) in
+        let five : is_function_of (foreign (get_or names 0 [])) (symbol_of it) ≡ false =
+          each 0 (omega only (has_names)) in
+        let six : is_function_of (foreign (get_or names (length names - 1) [])) (symbol_of it) ≡ false =
+          let same : length names - 1 ≡ count - 1 =
+            ap (λ (n : ℕ). n - 1) (length-map all_names (λ (name : RefValue Bytes-Name). name.now)) in
+          ap (λ (n : ℕ). is_function_of (foreign (get_or names n [])) (symbol_of it)) same
+          ∙ each (count - 1) (omega only (has_names)) in
+        grind_qf only (one, two, three, four, five, six) in
+      let place : place_of layout (symbol_of it) ≡ off =
+        minus_is address text_start there.0 (omega only (under, first.1, text_is_small)) in
+      let unshut : is_protected text stubs recipes off ≡ false =
+        let at_place : is_protected text stubs recipes (place_of layout (symbol_of it)) ≡ false =
+          grind_qf only (ok, no_call, plain, ap (is_slot stubs) place, no_slot) in
+        sym (ap (is_protected text stubs recipes) place) ∙ at_place in
+      let moved : base + (text_start + off) ≡ base + address = omega only (there.0) in
+      subst (λ (at : ℕ). any (λ (place : ℕ). eqb at place) places ≡ false) moved
+        (unprotected_in_text off inside unshut)
+
+  -- What isn't empty of the objects and reaches into the text is code there, so it ends before the first stub.
+  pub ends_before_stubs : (i : ℕ) → i < length defs → 0 < size_of (get_or defs i none).contents
+      → text_start < address_in layout (symbol_of (get_or defs i none)) + size_of (get_or defs i none).contents
+      → address_in layout (symbol_of (get_or defs i none)) < text_start + text_size
+      → address_in layout (symbol_of (get_or defs i none)) + size_of (get_or defs i none).contents
+          ≤ stub_address 0
+  ends_before_stubs i few long reaches begins =
+      let it = get_or defs i none in
+      let index : i < length (defs ++ stubs_from 0 all_names) =
+        omega only (few, length-append defs (stubs_from 0 all_names)) in
+      let same : get_or (defs ++ stubs_from 0 all_names) i none ≡ it =
+        get_or-append defs (stubs_from 0 all_names) none i few in
+      let in_section = subst (λ (one : Definition).
+              (start_of layout.sizes (section_of one.contents) ≤ address_in layout (symbol_of one))
+              × (address_in layout (symbol_of one) + size_of one.contents
+                  ≤ end_of layout.sizes (section_of one.contents)))
+            same (item_is_in_section is_layout i none index) in
+      let apart = inside_or_apart layout.sizes Text (section_of it.contents) _ _ in_section in
+      let is_code_it : section_of it.contents ≡ Text =
+        by_test (is_code it.contents)
+          (λ yes. (code_is_in_text it.contents (grind_qf only (yes))).0)
+          (λ no.
+            let off : same_section Text (section_of it.contents) ≡ false =
+              sym (is_code-section it.contents) ∙ no in
+            let out = rw off at apart in
+            absurd (elim out [
+              | inl before ↦ omega only (before, reaches)
+              | inr after ↦ omega only (after, begins)
+            ])) in
+      (code_before_stubs i few is_code_it).1
+
+  -- ## The end of the text
+
+  pub stub_aligned : (n : ℕ) → n < count → stub_place n % 4 ≡ 0
+  stub_aligned n inside =
+      let index : length defs + n < length (defs ++ stubs_from 0 all_names) =
+        omega only (inside, length-append defs (stubs_from 0 all_names), stubs_length all_names 0) in
+      let listed : get_or (defs ++ stubs_from 0 all_names) (length defs + n) none
+          ≡ stub_for n (get_or all_names n other).now =
+        get_or-append-add defs (stubs_from 0 all_names) n none ∙ take_zero all_names n inside none other in
+      let slot = item_starts_a_slot is_layout (length defs + n) none index in
+      let slot_there = subst (λ (it : Definition). ((id : ℕ) × (symbol_of it ≡ Symbol.ThreadLocal id))
+              ⊎ (address_in layout (symbol_of it) % 16 ≡ 0)) listed slot in
+      elim slot_there [
+        | inl (_, never) ↦ absurd (cc only never)
+        | inr whole ↦
+            omega only (whole, starts_a_page layout.sizes Text, (stub_is_in_text n inside).0)
+      ]
+
+  -- A last word that the text cuts short is in no stub and is no call; a recipe's, the caller says.
+  pub tail_open : (o : ℕ) → o % 4 ≡ 0 → o < text_size → text_size < o + 4 → in_recipe recipes o ≡ false
+      → is_protected text stubs recipes o ≡ false
+  tail_open o aligned inside cut no_recipe =
+      let past : (n : ℕ) → n < count → stub_place n + 36 ≤ o =
+        λ n small.
+          let there = stub_is_in_text n small in
+          omega only (there, aligned, stub_aligned n small, cut) in
+      let each : (n : ℕ) → n < count → in_stub (stub_place n) o ≡ false =
+        λ n small.
+          let above = past n small in
+          let same : minus o (stub_place n) ≡ o - stub_place n =
+            minus_is o (stub_place n) (omega only (above)) (omega only (inside, text_is_small)) in
+          grind_qf only (same, above) in
+      let outside : in_run stubs o ≡ false =
+        let above = past (count - 1) (omega only (has_names)) in
+        let there = stub_is_in_text (count - 1) (omega only (has_names)) in
+        let end : plus (get_or stubs 5 0) 36 ≡ stub_place (count - 1) + 36 =
+          ap (λ (p : ℕ). plus p 36) last_is ∙ omega only (there, text_is_small) in
+        let high : ltb o (plus (get_or stubs 5 0) 36) ≡ false = grind_qf only (above, end) in
+        grind_qf only (high) in
+      let one = place_is 10 (omega only (has_names)) in
+      let two = place_is 6 (omega only (has_names)) in
+      let three = place_is 5 (omega only (has_names)) in
+      let four = place_is 12 (omega only (has_names)) in
+      let none : in_stubs stubs o ≡ false =
+        let a : in_stub (get_or stubs 0 0) o ≡ false =
+          ap (λ (s : ℕ). in_stub s o) one ∙ each 10 (omega only (has_names)) in
+        let b : in_stub (get_or stubs 1 0) o ≡ false =
+          ap (λ (s : ℕ). in_stub s o) two ∙ each 6 (omega only (has_names)) in
+        let c : in_stub (get_or stubs 2 0) o ≡ false =
+          ap (λ (s : ℕ). in_stub s o) three ∙ each 5 (omega only (has_names)) in
+        let d : in_stub (get_or stubs 3 0) o ≡ false =
+          ap (λ (s : ℕ). in_stub s o) four ∙ each 12 (omega only (has_names)) in
+        grind_qf only (a, b, c, d) in
+      let no_word : (at : ℕ) → o ≤ at → word_of text at ≡ 0 =
+        λ at above.
+          let short : ltb (length text) 4 || ltb (length text - 4) at ≡ true =
+            grind_qf only (above, cut, length_text) in
+          ap (λ (b : Bool). cond b 0
+              (get_or text at 0 + 256 * get_or text (at + 1) 0 + 65536 * get_or text (at + 2) 0
+                + 16777216 * get_or text (at + 3) 0)) short in
+      let zero_is : is_bl 0 ≡ false = refl in
+      let here : is_barred text stubs o ≡ false =
+        let no : is_bl (word_of text o) ≡ false = ap is_bl (no_word o (omega only [])) ∙ zero_is in
+        grind_qf only (no) in
+      let next : is_barred text stubs (plus o 4) ≡ false =
+        let at : plus o 4 ≡ o + 4 = omega only (inside, text_is_small) in
+        let no : is_bl (word_of text (plus o 4)) ≡ false =
+          ap is_bl (no_word (plus o 4) (omega only (at))) ∙ zero_is in
+        grind_qf only (no) in
+      let before : is_before_create text stubs o ≡ false = grind_qf only (next) in
+      grind_qf only (outside, none, here, before, no_recipe)
+
+  pub address_is_below : (symbol : Symbol) → address_in layout symbol ≤ locals_end layout.sizes
+  address_is_below symbol = address_in-last is_layout symbol
+
+  -- A recipe's definition with a byte in the text ends before the first stub, so no recipe reaches the text's end.
+  pub no_recipe_at_the_end : (o : ℕ) → o < text_size → text_size < o + 4
+      → any (λ (it : Definition). is_recipe (symbol_of it)
+              && in_range (range (base + address_in layout (symbol_of it)) (size_of it.contents))
+                (base + text_start + o))
+          (definitions_of written) ≡ true
+      → ⊥
+  no_recipe_at_the_end o inside cut found =
+      among (defs ++ stubs_from 0 all_names) 0
+        (λ i few.
+          let same : i ≡ 0 + i = omega only [] in
+          (subst (λ (at : ℕ). at < length (defs ++ stubs_from 0 all_names)) same few,
+            ap (λ (at : ℕ). get_or (defs ++ stubs_from 0 all_names) at none) same))
+        (subst (λ (list : List Definition). any (there o) list ≡ true) written_is found)
+    where
+      there : (o : ℕ) → Definition → Bool
+      there o it =
+          is_recipe (symbol_of it)
+          && in_range (range (base + address_in layout (symbol_of it)) (size_of it.contents)) (base + text_start + o)
+
+      -- No definition is such.
+      none_is : (k : ℕ) → k < length (defs ++ stubs_from 0 all_names)
+          → there o (get_or (defs ++ stubs_from 0 all_names) k none) ≡ true → ⊥
+      none_is k within is =
+          let it = get_or (defs ++ stubs_from 0 all_names) k none in
+          let recipe : is_recipe (symbol_of it) ≡ true = grind_qf only (is) in
+          let held : in_range (range (base + address_in layout (symbol_of it)) (size_of it.contents))
+                (base + text_start + o) ≡ true = grind_qf only (is) in
+          let low : address_in layout (symbol_of it) ≤ text_start + o = grind_qf only (held) in
+          let high : text_start + o < address_in layout (symbol_of it) + size_of it.contents = grind_qf only (held) in
+          let objects_own : k < length defs =
+            by_test (ltb k (length defs))
+              (λ yes. grind_qf only (yes))
+              (λ no.
+                let past : length defs ≤ k = grind_qf only (no) in
+                let n = k - length defs in
+                let small : n < count =
+                  omega only (past, within, length-append defs (stubs_from 0 all_names), stubs_length all_names 0) in
+                let listed : get_or (defs ++ stubs_from 0 all_names) (length defs + n) none
+                    ≡ stub_for n (get_or all_names n other).now =
+                  get_or-append-add defs (stubs_from 0 all_names) n none ∙ take_zero all_names n small none other in
+                let stub : stub_for n (get_or all_names n other).now ≡ it =
+                  sym listed ∙ ap (λ (i : ℕ). get_or (defs ++ stubs_from 0 all_names) i none) (omega only (past)) in
+                let function : is_recipe (symbol_of it) ≡ false = ap (λ (one : Definition). is_recipe (symbol_of one)) (sym stub) in
+                absurd (cc only (sym function, recipe))) in
+          let same : it ≡ get_or defs k none = get_or-append defs (stubs_from 0 all_names) none k objects_own in
+          let low_of : address_in layout (symbol_of (get_or defs k none)) ≤ text_start + o =
+            subst (λ (one : Definition). address_in layout (symbol_of one) ≤ text_start + o) same low in
+          let high_of : text_start + o
+              < address_in layout (symbol_of (get_or defs k none)) + size_of (get_or defs k none).contents =
+            subst (λ (one : Definition). text_start + o < address_in layout (symbol_of one) + size_of one.contents)
+              same high in
+          let before = ends_before_stubs k objects_own (omega only (low_of, high_of))
+                (omega only (high_of)) (omega only (low_of, inside)) in
+          let first = stub_is_in_text 0 (omega only (has_names)) in
+          absurd (omega only (before, high_of, first, cut, inside))
+
+      among : (list : List Definition) → (from : ℕ)
+          → ((i : ℕ) → i < length list → from + i < length (defs ++ stubs_from 0 all_names)
+              × get_or list i none ≡ get_or (defs ++ stubs_from 0 all_names) (from + i) none)
+          → any (there o) list ≡ true → ⊥
+      among [] _ _ never = absurd (cc only never)
+      among (first ∷ more) from each is =
+          by_test (there o first)
+            (λ yes.
+              let here = each 0 (omega only []) in
+              none_is (from + 0) here.0 (subst (λ (one : Definition). there o one ≡ true) here.1 yes))
+            (λ no.
+              among more (from + 1)
+                (λ i few.
+                  let next = each (suc i) (omega only (few)) in
+                  let moved : from + suc i ≡ from + 1 + i = omega only [] in
+                  (subst (λ (at : ℕ). at < length (defs ++ stubs_from 0 all_names)) moved next.0,
+                    next.1 ∙ ap (λ (at : ℕ). get_or (defs ++ stubs_from 0 all_names) at none) moved))
+                (grind_qf only (no, is)))
+
+  -- ## A symbol of no function
+
+  -- A place of the program up to its end is none of libSystem's.
+  pub not_library : (name : Name) (off : ℕ) → off ≤ locals_end layout.sizes
+      → base + off ≡ process.address_of name → ⊥
+  not_library name off upto same =
+      let inside : in_segments process.slide loaded.macho.segments (process.slide + first_address + off) ≡ true =
+        among (ltb off page) refl in
+      let at : process.slide + first_address + off ≡ process.address_of name =
+        sym (ap (λ (it : ℕ). it + off) base_is) ∙ same in
+      let both : false ≡ true =
+        sym (loaded.has_library name).2
+        ∙ ap (λ (it : ℕ). in_segments process.slide loaded.macho.segments it) (sym at)
+        ∙ inside in
+      absurd (cc only both)
+    where
+      among : (in_header : Bool) → ltb off page ≡ in_header
+          → in_segments process.slide loaded.macho.segments (process.slide + first_address + off) ≡ true
+      among true is =
+          let under : off < page = grind_qf only (is) in
+          rw (is_plan linked_file.plan whole file process is_written loaded) (
+            in_one process.slide [] (segment first_address page 0 page 5 0)
+              (drop 1 (segments_of linked_file.plan)) (process.slide + first_address + off) off
+              (omega only []) (omega only (under)))
+      among false is = past (ltb off linked_file.plan.end) refl
+        where
+          past : (before : Bool) → ltb off linked_file.plan.end ≡ before
+              → in_segments process.slide loaded.macho.segments (process.slide + first_address + off) ≡ true
+          past true low =
+              let over : page ≤ off = grind_qf only (is) in
+              let under : off < linked_file.plan.end = grind_qf only (low) in
+              is_in_segments linked_file.plan whole file process is_written loaded off over under
+          past false high =
+              let beyond : linked_file.plan.end ≤ off = grind_qf only (high) in
+              let same_end : off ≡ linked_file.plan.end =
+                omega only (beyond, upto, linked_file.has_sizes.end) in
+              subst (λ (it : ℕ). in_segments process.slide loaded.macho.segments it ≡ true)
+                (omega only (same_end))
+                (table_is_in_segments linked_file.plan whole file process is_written loaded 0 (omega only []))
+
+  -- A place up to the program's end is protected by no list, unless it is a protected byte of the text.
+  pub unprotected_at : (off : ℕ) → off ≤ locals_end layout.sizes
+      → ((at : ℕ) → at < text_size → off ≡ text_start + at → is_protected text stubs recipes at ≡ false)
+      → any (λ (place : ℕ). eqb (base + off) place) places ≡ false
+  unprotected_at off upto clear =
+      none_appended (λ (place : ℕ). eqb (base + off) place) (map process.address_of entered)
+        (marked (base + text_start) (is_protected text stubs recipes) (length text))
+        (none_mapped (base + off) process.address_of entered (λ name _ same. not_library name off upto same))
+        (none_marked (base + off) (base + text_start) (is_protected text stubs recipes) (length text)
+          (λ at few yes same.
+            let is : off ≡ text_start + at = omega only (same) in
+            absurd (cc only (sym (clear at (omega only (few, length_text)) is), yes))))
+
+  same_default : {it : Definition} (list : List Definition) (i : ℕ) → i < length list
+      → get_or list i none ≡ get_or list i it
+  same_default (_ ∷ _) zero _ = refl
+  same_default (_ ∷ more) (suc i) inside = same_default more i (omega only inside)
+  same_default [] _ never = absurd (omega only never)
+
+  every_at_of : (test : Definition → Bool) (list : List Definition) (default : Definition) (i : ℕ)
+      → i < length list → all test list ≡ true → test (get_or list i default) ≡ true
+  every_at_of test (first ∷ _) _ zero _ is = grind_qf only (is)
+  every_at_of test (first ∷ more) default (suc i) inside is =
+      every_at_of test more default i (omega only inside) (grind_qf only (is))
+  every_at_of _ [] _ _ never _ = absurd (omega only never)
+
+  -- A symbol that is no marker has an entry of the layout, or the address zero.
+  pub found_thunk : (id : ℕ)
+      → IsSome (find layout (Symbol.Thunk id)) ⊎ (address_in layout (Symbol.Thunk id) ≡ 0)
+  unfolding address_in
+  found_thunk id = entry_or_zero (find layout (Symbol.Thunk id))
+
+  pub found_runtime : (name : Runtime)
+      → IsSome (find layout (Symbol.Runtime name)) ⊎ (address_in layout (Symbol.Runtime name) ≡ 0)
+  unfolding address_in
+  found_runtime name = entry_or_zero (find layout (Symbol.Runtime name))
+
+  -- What the runtime and the adapters name (`Thunk`, `Runtime`) is at no protected place, defined or not: what is at a
+  -- stub's slot isn't empty, and what isn't empty of the objects ends before the stubs.
+  pub symbol_unshut : IsChecked written layout file (checked_calls names) → (symbol : Symbol)
+      → IsSome (find layout symbol) ⊎ (address_in layout symbol ≡ 0)
+      → ((id : ℕ) → symbol ≡ Symbol.Function id → ⊥) → is_recipe symbol ≡ false
+      → is_call (checked_calls names) symbol ≡ false
+      → any (λ (place : ℕ). eqb (base + address_in layout symbol) place) places ≡ false
+  symbol_unshut checked symbol found_or no_function plain no_call =
+      unprotected_at (address_in layout symbol) (address_in-last is_layout symbol) λ at inside is.
+        elim found_or [
+          | inr is_zero ↦ absurd (omega only (is_zero, is, text_is_inside.1))
+          | inl found ↦
+              let (k, it, within, is_it, same) = is_layout.finds.has_only symbol found in
+              let in_section = rw is_it at (item_is_in_section is_layout k it within) in
+              by_test (is_protected text stubs recipes at)
+                (λ shut. absurd (shut_is_none k it within is_it same in_section at inside is shut))
+                (λ clear. clear)
+        ]
+    where
+      shut_is_none : (k : ℕ) (it : Definition) → k < length (defs ++ stubs_from 0 all_names)
+          → get_or (defs ++ stubs_from 0 all_names) k it ≡ it → symbol_of it ≡ symbol
+          → (start_of layout.sizes (section_of it.contents) ≤ address_in layout (symbol_of it))
+            × (address_in layout (symbol_of it) + size_of it.contents
+              ≤ end_of layout.sizes (section_of it.contents))
+          → (at : ℕ) → at < text_size → address_in layout symbol ≡ text_start + at
+          → is_protected text stubs recipes at ≡ true → ⊥
+      shut_is_none k it within is_it named in_section at inside is shut =
+          let objects_own : k < length defs =
+            by_test (ltb k (length defs))
+              (λ yes. grind_qf only (yes))
+              (λ no.
+                let past : length defs ≤ k = grind_qf only (no) in
+                let n = k - length defs in
+                let small : n < count =
+                  omega only (past, within, length-append defs (stubs_from 0 all_names), stubs_length all_names 0) in
+                let listed : get_or (defs ++ stubs_from 0 all_names) (length defs + n) it
+                    ≡ stub_for n (get_or all_names n other).now =
+                  get_or-append-add defs (stubs_from 0 all_names) n it ∙ take_zero all_names n small it other in
+                let stub : stub_for n (get_or all_names n other).now ≡ it =
+                  sym listed ∙ ap (λ (i : ℕ). get_or (defs ++ stubs_from 0 all_names) i it) (omega only (past)) ∙ is_it in
+                let function : symbol ≡ Symbol.Function _ = sym named ∙ ap symbol_of (sym stub) in
+                absurd (no_function _ function)) in
+          let same_it : get_or defs k it ≡ it =
+            sym (get_or-append defs (stubs_from 0 all_names) it k objects_own) ∙ is_it in
+          let index : k < length (definitions_of written) =
+            omega only (objects_own, ap (λ (all : List Definition). length all) written_is,
+              length-append defs (stubs_from 0 all_names)) in
+          let listed : get_or (definitions_of written) k it ≡ it =
+            ap (λ (all : List Definition). get_or all k it) written_is
+            ∙ get_or-append defs (stubs_from 0 all_names) it k objects_own ∙ same_it in
+          let ok : definition_ok text stubs recipes layout (checked_calls names) it ≡ true =
+            subst (λ (one : Definition). definition_ok text stubs recipes layout (checked_calls names) one ≡ true) listed
+              (every_at_of (definition_ok text stubs recipes layout (checked_calls names)) (definitions_of written) it k
+                index
+                (definitions_are (definition_ok text stubs recipes layout (checked_calls names)) written
+                  checked.objects_are)) in
+          let address : address_in layout (symbol_of it) ≡ text_start + at =
+            ap (address_in layout) named ∙ is in
+          let first = stub_is_in_text 0 (omega only (has_names)) in
+          let place : place_of layout (symbol_of it) ≡ at =
+            minus_is (address_in layout (symbol_of it)) text_start (omega only (address))
+              (omega only (address, inside, text_is_small))
+            ∙ omega only (address) in
+          let shut_there : is_protected text stubs recipes (place_of layout (symbol_of it)) ≡ true =
+            ap (is_protected text stubs recipes) place ∙ shut in
+          let call : is_call (checked_calls names) (symbol_of it) ≡ false = ap (is_call (checked_calls names)) named ∙ no_call in
+          let recipe : is_recipe (symbol_of it) ≡ false = ap is_recipe named ∙ plain in
+          let slot_and_long : is_slot stubs (place_of layout (symbol_of it)) && ltb 0 (size_of it.contents) ≡ true =
+            grind_qf only (ok, call, recipe, shut_there) in
+          let slot : is_slot stubs at ≡ true = sym (ap (is_slot stubs) place) ∙ grind_qf only (slot_and_long) in
+          let long : 0 < size_of it.contents = grind_qf only (slot_and_long) in
+          let is_same : get_or defs k none ≡ it = same_default defs k objects_own ∙ same_it in
+          let there : address_in layout (symbol_of it) + size_of it.contents ≤ stub_address 0 =
+            subst (λ (one : Definition). address_in layout (symbol_of one) + size_of one.contents ≤ stub_address 0)
+              is_same
+              (ends_before_stubs k objects_own
+                (subst (λ (one : Definition). 0 < size_of one.contents) (sym is_same) long)
+                (subst (λ (one : Definition). text_start < address_in layout (symbol_of one) + size_of one.contents)
+                  (sym is_same) (omega only (address, long)))
+                (subst (λ (one : Definition). address_in layout (symbol_of one) < text_start + text_size)
+                  (sym is_same) (omega only (address, inside)))) in
+          let under : at + size_of it.contents ≤ stub_place 0 = omega only (there, address, first.1) in
+          let low : get_or stubs 4 0 ≤ at = grind_qf only (slot) in
+          absurd (omega only (low, first_is, under, long))
+
+  -- ## libSystem
+
+  -- Two stubs' words are the same only if their numbers are.
+  same_slot : (k m : ℕ) → k < 2 ^ 23 → m < 2 ^ 23 → stub_code k ≡ stub_code m → k ≡ m
+  unfolding little_endian
+  same_slot k m small_k small_m same =
+      let byte = λ (at : ℕ) (slot : ℕ). get_or (stub_code slot).bytes at 0 in
+      let one : (0xD2800011 + k * 0x100) / 256 % 256 ≡ (0xD2800011 + m * 0x100) / 256 % 256 =
+        ap (λ (code : Code). get_or code.bytes 21 0) same in
+      let two : (0xD2800011 + k * 0x100) / 256 / 256 % 256 ≡ (0xD2800011 + m * 0x100) / 256 / 256 % 256 =
+        ap (λ (code : Code). get_or code.bytes 22 0) same in
+      let three : (0xD2800011 + k * 0x100) / 256 / 256 / 256 % 256 ≡ (0xD2800011 + m * 0x100) / 256 / 256 / 256 % 256 =
+        ap (λ (code : Code). get_or code.bytes 23 0) same in
+      omega only (one, two, three, small_k, small_m)
+
+  few_others : {definitions : List Definition} → {others : List (RefValue Bytes-Name)}
+      → IsLayoutOf layout (definitions ++ stubs_from 0 others) → (k : ℕ) → k < length others → k < 2 ^ 23
+  few_others {definitions} {others} there k inside =
+      let spread = stubs_spread there none other k inside in
+      let listed : get_or (definitions ++ stubs_from 0 others) (length definitions + k) none
+          ≡ stub_for k (get_or others k other).now =
+        get_or-append-add definitions (stubs_from 0 others) k none ∙ take_zero others k inside none other in
+      let ends = item_is_in_section there (length definitions + k) none
+            (omega only (inside, length-append definitions (stubs_from 0 others), stubs_length others 0)) in
+      let bound = subst (λ (it : Definition). address_in layout (symbol_of it) + size_of it.contents
+              ≤ end_of layout.sizes (section_of it.contents)) listed ends.1 in
+      let first = item_is_in_section there (length definitions + 0) none
+            (omega only (inside, length-append definitions (stubs_from 0 others), stubs_length others 0)) in
+      let first_listed : get_or (definitions ++ stubs_from 0 others) (length definitions + 0) none
+          ≡ stub_for 0 (get_or others 0 other).now =
+        get_or-append-add definitions (stubs_from 0 others) 0 none
+        ∙ take_zero others 0 (omega only (inside)) none other in
+      let low = subst (λ (it : Definition). start_of layout.sizes (section_of it.contents)
+              ≤ address_in layout (symbol_of it)) first_listed first.0 in
+      omega only (spread, bound, low, linked_file.has_near_code)
+
+  -- The C function's stub is one of the protected ones, however the definitions are split before the stubs.
+  pub stub_of : (others : List (RefValue Bytes-Name)) → (definitions : List Definition)
+      → definitions_of written ≡ definitions ++ stubs_from 0 others → (c : Bytes-Name) → HasName others c
+      → (n : ℕ) × (n < count) × (stub_address n ≡ address_in layout (foreign c))
+  stub_of others definitions split c name =
+      let j = name.slot in
+      let whole_is : definitions ++ stubs_from 0 others ≡ defs ++ stubs_from 0 all_names = sym split ∙ written_is in
+      let lengths : length definitions + length others ≡ length defs + count =
+        sym (length-append definitions (stubs_from 0 others)
+            ∙ ap (λ (n : ℕ). length definitions + n) (stubs_length others 0))
+        ∙ ap (λ (it : List Definition). length it) whole_is
+        ∙ length-append defs (stubs_from 0 all_names)
+        ∙ ap (λ (n : ℕ). length defs + n) (stubs_length all_names 0) in
+      let theirs : (k : ℕ) → k < length others
+          → get_or (defs ++ stubs_from 0 all_names) (length definitions + k) none
+            ≡ stub_for k (get_or others k other).now =
+        λ k inside.
+          sym (ap (λ (it : List Definition). get_or it (length definitions + k) none) whole_is)
+          ∙ get_or-append-add definitions (stubs_from 0 others) k none
+          ∙ take_zero others k inside none other in
+      let ours : (n : ℕ) → n < count
+          → get_or (defs ++ stubs_from 0 all_names) (length defs + n) none
+            ≡ stub_for n (get_or all_names n other).now =
+        λ n inside. get_or-append-add defs (stubs_from 0 all_names) n none ∙ take_zero all_names n inside none other in
+      let split_layout : IsLayoutOf layout (definitions ++ stubs_from 0 others) =
+        subst (λ (it : List Definition). IsLayoutOf layout it) split linked_file.is_layout in
+      let longer : length definitions < length defs → ⊥ =
+        λ shorter.
+          let k = length defs - length definitions in
+          let k_inside : k < length others = omega only (shorter, lengths, has_names) in
+          let at : length definitions + k ≡ length defs + 0 = omega only (shorter) in
+          let same : stub_for k (get_or others k other).now ≡ stub_for 0 (get_or all_names 0 other).now =
+            sym (theirs k k_inside)
+            ∙ ap (λ (i : ℕ). get_or (defs ++ stubs_from 0 all_names) i none) at
+            ∙ ours 0 (omega only (has_names)) in
+          let code : Kinds.Code (stub_code k) ≡ Kinds.Code (stub_code 0) =
+            ap (λ (it : Definition). it.contents) same in
+          let slots = same_slot k 0 (few_others split_layout k k_inside) (omega only [])
+                (cc only code) in
+          absurd (omega only (slots, shorter)) in
+      let listed : get_or (defs ++ stubs_from 0 all_names) (length definitions + j) none
+          ≡ stub_for j (get_or others j name.other).now =
+        sym (ap (λ (it : List Definition). get_or it (length definitions + j) none) whole_is)
+        ∙ get_or-append-add definitions (stubs_from 0 others) j none
+        ∙ take_zero others j name.is_inside none name.other in
+      let n = length definitions + j - length defs in
+      let past : length defs ≤ length definitions = omega only (longer) in
+      let n_inside : n < count = omega only (past, lengths, name.is_inside) in
+      let at : length definitions + j ≡ length defs + n = omega only (past) in
+      let same : stub_for n (get_or all_names n other).now ≡ stub_for j (get_or others j name.other).now =
+        sym (ours n n_inside) ∙ ap (λ (i : ℕ). get_or (defs ++ stubs_from 0 all_names) i none) (sym at) ∙ listed in
+      (n, n_inside,
+        ap (λ (it : Definition). address_in layout (symbol_of it)) same
+        ∙ ap (λ (text : List ℕ). address_in layout (foreign text)) name.is_it)
+
+  -- From a stub, a jump may reach libSystem's function: the stub's own bytes are protected, so nothing is owed.
+  pub library_vacuous : (others : List (RefValue Bytes-Name)) → (definitions : List Definition)
+      → definitions_of written ≡ definitions ++ stubs_from 0 others → (c : Bytes-Name) → HasName others c
+      → (pc : ℕ) → base + address_in layout (foreign c) ≤ pc → pc < base + address_in layout (foreign c) + 36
+      → any (λ (place : ℕ). eqb pc place) places ≡ false → ⊥
+  library_vacuous others definitions split c name pc above below lands =
+      let (n, inside, at) = stub_of others definitions split c name in
+      let k = pc - (base + address_in layout (foreign c)) in
+      let few : k < 36 = omega only (above, below) in
+      let there = stub_protected n k inside few in
+      let low = (stub_is_in_text n inside).0 in
+      let pc_is : base + (text_start + (stub_place n + k)) ≡ pc = omega only (at, low, above) in
+      let shut = subst (λ (it : ℕ). any (λ (place : ℕ). eqb it place) places ≡ true) pc_is
+            (protected_in_text (stub_place n + k) there.0 there.1) in
+      absurd (cc only (sym lands, shut))
+
+  pub main_unshut : IsChecked written layout file (checked_calls names) → (symbol : Symbol)
+      → IsMainIn none layout defs symbol
+      → any (λ (place : ℕ). eqb (base + address_in layout symbol) place) places ≡ false
+  main_unshut checked symbol (i, few, is_text, long, at, plain) =
+      subst (λ (it : ℕ). any (λ (place : ℕ). eqb (base + it) place) places ≡ false) at
+        (code_unshut checked i few is_text long plain)

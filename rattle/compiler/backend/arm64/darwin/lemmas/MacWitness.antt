@@ -11,7 +11,7 @@
 -- of a failure isn't met only because nothing fails.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ◌-◌, suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Assumed use IsAssumedOfMacos
 from Rattle.arm64_darwin.specs.Behaves use Behaves, may_ask_row, row_named, row_of, service_of_row, symbol_of_row
@@ -31,7 +31,7 @@ from Rattle.arm64_darwin.specs.MacAssumed use
 from Rattle.arm64_darwin.specs.Lemmas.Behaved use serves_none
 from Rattle.arm64_darwin.specs.Lemmas.System use
     byte_is as holds_byte, is_byte, word_is
-from Rattle.arm64_darwin.specs.Spoken use GuardedAlone, IsSpoken, guarded, spoken_texts
+from Rattle.arm64_darwin.specs.Spoken use ExitAlone, GuardedAlone, IsSpoken, guarded, libc_exit, spoken_texts
 from Rattle.arm64_darwin.specs.System use break_word
 from Rattle.arm64_darwin.specs.Chip use created_place, mapped_place
 from RattleMacos.SystemCalls use same_name
@@ -408,6 +408,9 @@ spoken_names = map (λ (text : String). 95 ∷ codes text) spoken_texts
 guarded_apart : every (λ name. every (apart_addresses name) spoken_names) guarded ≡ true
 guarded_apart = refl
 
+exit_apart : every (apart_addresses libc_exit) spoken_names ≡ true
+exit_apart = refl
+
 among_texts : (text : String) (texts : List String) → any (λ it. same_name it text) texts ≡ true → text ∈ texts
 among_texts _ [] never = absurd (false≢true never)
 among_texts text (first ∷ rest) found =
@@ -446,6 +449,15 @@ guarded_alone = record {
       let one = every_in (apart_addresses name) other spoken_names (spoken_in other spoken) row in
       let equal : same_name_of name other ≡ true = grind_qf only (one, same) in
       sym (same_name_is name other equal);
+}
+
+-- What the theorem about threads assumes of `exit` holds of these addresses.
+pub exit_alone : ExitAlone address
+exit_alone = record {
+  exit_alone = λ other spoken same.
+      let one = every_in (apart_addresses libc_exit) other spoken_names (spoken_in other spoken) exit_apart in
+      let equal : same_name_of libc_exit other ≡ true = grind_qf only (one, same) in
+      sym (same_name_is libc_exit other equal);
 }
 
 -- ## What answers
@@ -877,7 +889,7 @@ mod _ (declared : List Called) (abi : the_abi declared) where
             | inr (inl (_, _, inl (_, which))) ↦ elim which [
                 | inl at ↦ silent asks_error at
                 | inr (inl (at, _)) ↦ silent adds_zero at
-                | inr (inr computes) ↦
+                | inr (inr (computes, _)) ↦
                     let (it, inside, at) = whose address declared cpu.registers.pc computes in
                     computed it inside at
               ]
@@ -888,7 +900,7 @@ mod _ (declared : List Called) (abi : the_abi declared) where
             | inr (inr (inr (_, inr (inl (at, _, _, _))))) ↦ silent opens_map at
             | inr (inr (inr (_, inr (inr (at, _))))) ↦ silent closes_map at
             ]
-            | inr (_, runs, _) ↦ in_code (code_at runs.0.has_word)
+            | inr (_, runs, _, _) ↦ in_code (code_at runs.0.has_word)
           ] in
       sorted _ (λ is. in_code cpu.registers is) (λ which at. at_silent cpu.registers which at)
         λ it inside at. at_declared cpu.registers away it inside at
@@ -1574,6 +1586,24 @@ nothing_tells (transfers _) = tt
 nothing_tells (reads_size _ _) = tt
 nothing_tells (claims_stack _) = tt
 
+-- A `write` of three bytes to standard output, and an `mmap` of 1 MiB with the arguments that the runtime passes, both
+-- with everything else zero: `write_succeeds` and `mmap_succeeds` answer them, so the assumptions above aren't met only
+-- by a kernel under which nothing is called.
+abbrev pub at_write : Registers
+at_write = record {
+  x = λ n. cond (eqb n 0) 1 (cond (eqb n 2) 3 0); sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 20;
+  pc = address (symbol_of writes_file); n = false; z = false; c = false; v = false; q = λ _. 0;
+}
+
+abbrev pub at_mmap : Registers
+at_mmap = record at_write {
+  x = λ n. cond (eqb n 1) (2 ^ 20) (cond (eqb n 2) 3 (cond (eqb n 3) 0x1002 (cond (eqb n 4) (2 ^ 32 - 1) 0)));
+  pc = address map_symbol;
+}
+
+abbrev pub written_three : Registers → Registers
+written_three registers = comes_with registers 3 0
+
 -- macOS's `EAGAIN`, as a result and as the number in X32.
 abbrev again : ℤ
 again = negsuc 34
@@ -1720,7 +1750,8 @@ mod _ (declared : List Called) (abi : the_abi declared)
         keeps_doubles = λ _ _ _. refl;
       })))
 
-  -- A thread at `read`, and one at `pwrite` by name, both with everything else zero.
+  -- A thread at `read` with everything else zero, and one at `pwrite` by name, whose buffer of no bytes is an empty slice's,
+  -- at address 1: `Behaves` covers no other empty buffer of a `pwrite`.
   abbrev pub at_read : Registers
   at_read = record {
     x = λ _. 0; sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 20; pc = address (symbol_of reads_file);
@@ -1728,7 +1759,7 @@ mod _ (declared : List Called) (abi : the_abi declared)
   }
 
   abbrev pub at_pwrite : Registers
-  at_pwrite = record at_read { pc = address (95 ∷ codes "pwrite"); }
+  at_pwrite = record at_read { pc = address (95 ∷ codes "pwrite"); x = λ n. cond (eqb n 1) 1 0; }
 
   abbrev pub failed_with : Registers → Registers
   failed_with registers = comes_with registers failed_long 35
@@ -1774,3 +1805,28 @@ mod _ (declared : List Called) (abi : the_abi declared)
         (λ there. absurd (apart _ _ pwrite_asked (own_in_asked mapping_place own_mapping_place) refl there)), found, refl, inr (refl, (found, refl, returns),
         λ _ never. absurd (cc only never),
           λ there. absurd (apart _ _ pwrite_asked report_asked refl there))))
+
+  pub write_succeeds : (witness_kernel declared abi).Resumes at_write (pos 3) (written_three at_write)
+  write_succeeds =
+      let found : Service = elim (service_for example_image writes_file (argument at_write)) [
+        | some one ↦ one
+        | none ↦ yields
+      ] in
+      let returns : Returns found at_write (pos 3) (written_three at_write) =
+        answered found at_write (pos 3) 3 0 refl tt in
+      inr (inr ((λ there. absurd (apart _ _ (call_asked writes_file) (own_in_asked create_symbol own_create_symbol)
+            refl there)),
+        (λ there. absurd (apart _ _ (call_asked writes_file) (own_in_asked mapping_place own_mapping_place)
+            refl there)),
+        found, refl,
+        inr (refl, (found, refl, (pos 3, returns, refl, λ is. absurd (false≢true is))),
+          λ k is. subst (λ (answer : ℤ). elim answer [ | pos n ↦ n < 2 ^ 63 | negsuc _ ↦ Unit ]) is (omega only []),
+          λ there. absurd (apart _ _ (call_asked writes_file) report_asked refl there))))
+
+  pub mmap_succeeds : (after : Registers) × (witness_kernel declared abi).Resumes at_mmap (pos (2 ^ 45)) after
+  mmap_succeeds =
+      let (not_create, not_mapping) =
+        not_the_two declared abi tt away places at_mmap map_symbol (own_in_asked map_symbol own_map_symbol) refl refl refl in
+      (comes_with at_mmap (2 ^ 45) 0,
+        inr (inr (not_create, not_mapping, maps (2 ^ 20), refl, inl (own_at_name declared abi tt away places at_mmap map_symbol own_map_symbol refl,
+          answered (maps (2 ^ 20)) at_mmap (pos (2 ^ 45)) (2 ^ 45) 0 (refl, refl) tt))))
