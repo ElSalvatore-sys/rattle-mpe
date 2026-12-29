@@ -95,18 +95,19 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   functions from six test libraries in one signed image. They cover arithmetic, bitwise operations,
   comparisons and [min/max branches](../tools/arm64-port/M7-validate/Select.antt)
   at four unsigned widths. In the [two-call example](../tools/arm64-port/M7-two-calls/),
-  the first call turns 40 into 41 and the second returns 42. The validator checks
+  the first call turns 40 into 41 and the second returns 42. The validator checked
   both [return addresses and the intermediate value on the stack](../tools/arm64-port/M7-validate-two/).
-  The [typed check](../tools/arm64-port/M7-validate/#native-mir-check) matches the
-  [retained proof files](../tools/arm64-port/M7-replay/), checks
-  [branch relocations](../tools/arm64-port/M7-rto-call/) and reproduces the signed file.
+  The [typed check](../tools/arm64-port/M7-validate/#native-mir-check) matched the
+  [retained proof files](../tools/arm64-port/M7-replay/), checked
+  [branch relocations](../tools/arm64-port/M7-rto-call/) and reproduced the signed file.
   A [fresh verdict replay](../tools/arm64-port/M7-verdict-replay/) reproduced
   the exact MIR and all 76 generated proof modules in the six-library build.
-  For supported direct calls, the validator exhibits a return and proves that
+  For supported direct calls, the validator exhibited a return and proved that
   [every successful MIR run](../tools/arm64-port/M7-unique-return/) returns
   the same byte without emitting events. The [startup proof](../tools/arm64-port/M7-validate/Final.antt)
   connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
   Stack exhaustion remains possible.
+  The validator that compared functions of the signed executable with that MIR (`--validate-*`) is gone since 28 December 2026: it read the older encoder's code, which can't link programs any more. What checks a build now is the end theorem over the verdict's MIR and the driver's proved file.
   A [proved ARM64 baseline](../compiler/backend/arm64/README.md), adapted from
   [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
   baseline generator's specification asks for: such code does on ARM64 what its MIR says, as one thread sees it. What
