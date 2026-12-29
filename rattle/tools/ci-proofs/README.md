@@ -168,6 +168,9 @@ lists, which adds `redundant`, ours. Start it with `-f parts=x86-library`. Its v
 - Its steps are [taken from earlier runs](#what-is-reused) as those of the other parts are. Their names are `x86 library CRATE theorem`, as part
   `x86` also proves `heap`, without those words.
 - The jobs are cut by [times.json](times.json), and by a guess from the files' sizes until a run is in it.
+- **Memory and time.** `core`'s and `std`'s theorems are large, so each gets one thread (`THEOREM_THREADS` has neither). On an M3 Pro, with a
+  compiler for the Mac built with -O3, those took 8.5 GB and 380 s, and 8.1 GB and 446 s, and no other step over 1.7 GB. All ten crates, one after
+  another, took 20 minutes. On GitHub's machines neither is measured.
 
 ## Before a push
 
