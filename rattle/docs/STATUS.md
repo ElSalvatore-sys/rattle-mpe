@@ -380,7 +380,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     starts a thread, takes a step or gives a thread its next access (excluded middle gives those, a hypothesis and no axiom).
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
-    Among those calls are opening files, `__fcntl` and `recvfrom`, and a thread may hold a lock there.
+    Among those calls are opening files and `recvfrom`, and a thread may hold a lock there.
     If `main` makes such a call before it starts threads, no other thread is covered. Not covered either: that `join` does what
     `std`'s `join` says; a thread's end. The memory model is our own rendering of Arm's rules, and is trusted.
     Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
@@ -905,8 +905,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       **And through `nanosleep`,** two words in the model: the first loads the time asked, the second stores the time left,
       and no other thread reads or writes that range between them. A program that passes a null pointer for the time left
       isn't covered by this sentence (`UNCHECKED.md`); `std` never does. Accepted locally; not yet from nothing on GitHub.
+      **And through `fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `ioctl`, `bind` and `connect`,** the row read from
+      the registers, the one buffer a word of the calling thread (`UNCHECKED.md`). Accepted locally; not yet from nothing on
+      GitHub.
       **What still cuts a run:** a thread is followed to the step before its first call of libSystem that has no stand-in,
-      among them opening files, `__fcntl`, `recvfrom` and the other calls that read or write memory,
+      among them opening files, `recvfrom` and the other calls that read or write memory,
       and `pthread_exit` at its end; if `main`
       makes such a call before it starts threads, no other thread is covered.
       **The ends:** from any point of every thread's run, a thread at `_exit`, or `main`'s at `exit`, has the followed
