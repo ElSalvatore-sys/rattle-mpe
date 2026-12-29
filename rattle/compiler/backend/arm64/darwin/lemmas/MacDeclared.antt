@@ -25,6 +25,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use code_is_loaded
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use symbol_stays
 from Rattle.arm64_darwin.specs.Lemmas.ImageLands use MacLands
+from Rattle.arm64_darwin.specs.Lemmas.Beside use HoldsBeside
 from Rattle.arm64_darwin.specs.Lemmas.NamedMade use from_any
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from Rattle.arm64_darwin.specs.Lemmas.MemorySide use at_index
@@ -252,8 +253,12 @@ use Rattle.arm64_darwin.specs.Lemmas.MacClosed as MacClosed
 
 -- The data layout that the source's meaning is given over: pointers of 8 bytes, little endian, and atomics up to 8
 -- bytes, as on arm64 macOS. The page size is Linux's 4096 (see `statement_of`).
-from Rattle.arm64_darwin.specs.Called use AreApart, Called
-from Rattle.arm64_darwin.specs.Declared use Declared, IsTrueOf, called_of, gives_declared, trees_of
+from Rattle.arm64_darwin.specs.Called use AreApart, Called, LaidFor
+from RattleLanguage.Types use Declarations
+from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid
+from Rattle.arm64_darwin.specs.Declared use
+    Declared, IsTrueOf, Parameter, any_takes_slice, byte_slice, called_of, gives_declared, reads_of, single, takes_slice, trees_of,
+    c_words
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredHolds use AreDeclared, declared_holds, either, trees_ask
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredImports use CCalls, IsNamed
@@ -297,7 +302,8 @@ AreBuilt own definitions (first ∷ rest) =
     ((code : DefinesCode own (Symbol.Function first.id))
       × HasHelpers definitions first.called first.call_c first.stub
       × Meets code.code
-          (adapter_of (Symbol.Function first.call_c) (Symbol.Function first.stub) first.parameters first.result))
+          (adapter_of (Symbol.Function first.call_c) (Symbol.Function first.stub) (c_words first.parameters)
+            first.result))
     × AreBuilt own definitions rest
 
 abbrev pub AreTrue : List Declared → Type 0
@@ -346,6 +352,35 @@ both_of own definitions (first ∷ rest) among (built, others) (true_of, rest_tr
     (record { code = code; helpers = built.1; is_adapter = built.2; is_true = true_of },
       both_of own definitions rest among others rest_true)
 
+-- A function that reads anything takes a slice.
+pub reading_takes : (x : ℕ → ℕ) (at : ℕ) (parameters : List Parameter)
+    → ¬ (reads_of x at parameters ≡ []) → takes_slice parameters ≡ true
+reading_takes _ _ [] reads = absurd (reads refl)
+reading_takes _ _ (byte_slice ∷ _) _ = refl
+reading_takes x at (single _ ∷ rest) reads = reading_takes x (suc at) rest reads
+
+-- What the declared functions ask of the declarations, from the fact about those that take a slice.
+pub laid_for : (declared : List Declared) → AreTrue declared → (declarations : Declarations)
+    → (any_takes_slice declared ≡ true → SliceIsLaid declarations)
+    → LaidFor (called_of declared) declarations
+laid_for [] _ _ _ = λ _ never. absurd never
+laid_for (first ∷ rest) (true_of, rest_true) declarations laid = λ it inside reads.
+    elim inside [
+      | inl same ↦
+          let takes = reading_takes (λ _. 0) 0 first.parameters (λ empty.
+                reads (subst⁻¹ (λ (that : Called). that.does.reads (λ _. 0) ≡ []) same
+                  (true_of.reads_are (λ _. 0) ∙ empty))) in
+          laid (ap (λ (one : Bool). one || any_takes_slice rest) takes)
+      | inr later ↦
+          laid_for rest rest_true declarations
+            (λ any. laid (ap (λ (more : Bool). takes_slice first.parameters || more) any ∙ or_true _))
+            it later reads
+    ]
+  where
+    or_true : (one : Bool) → (one || true) ≡ true
+    or_true true = refl
+    or_true false = refl
+
 pub in_front : {X : Type 0} (x : X) (first second : List X) → IsIn x first → IsIn x (first ++ second)
 in_front _ [] _ inside = elim inside [ ]
 in_front x (_ ∷ rest) second (inl same) = inl same
@@ -358,9 +393,11 @@ abbrev pub c_calls : (declared : List Declared) (address_of : Name → ℕ) (may
     → AreTrue declared
     → ((it : Called) → IsIn it (called_of declared) → IsNamed (runtime_names ++ rest) it)
     → AreApart address_of (called_of declared)
-    → CCalls false address_of may_call (runtime_names ++ rest) (definitions_of written)
+    → (declarations : Declarations)
+    → (any_takes_slice declared ≡ true → SliceIsLaid declarations)
+    → CCalls false address_of may_call (runtime_names ++ rest) (definitions_of written) declarations
 c_calls declared address_of may_call objects written rest written_is built
-    true_of named apart = record {
+    true_of named apart declarations slices_laid = record {
   code = trees_of declared;
   called = called_of declared;
   holds =
@@ -369,6 +406,7 @@ c_calls declared address_of may_call objects written rest written_is built
           (λ it inside. subst⁻¹ (λ all. IsIn it all) written_is
               (in_front it (definitions_of objects) (stubs_from 0 (runtime_names ++ rest)) inside))
           built true_of);
+  laid = laid_for declared true_of declarations slices_laid;
   named = named;
   apart = apart;
   asks = λ allows. trees_ask allows declared;
@@ -448,12 +486,17 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
     -- one address do the same.
     (declared_true : AreTrue declared)
     (apart : AreApart process.address_of (called_of declared))
+    -- Of the build, given by the builder's contract: in a program with a function that takes `&[u8]`, the compiler has
+    -- laid that type out as the pointer's word and then the length's.
+    (slices_laid : any_takes_slice declared ≡ true
+      → SliceIsLaid (link lp64_little_endian limits macos_calls (map code_of crates)).declarations)
     where
 
   abbrev pub calls : CCalls false process.address_of (threads_may_call process.stack stack_of) (runtime_names ++ rest)
       (definitions_of written)
+      (link lp64_little_endian limits macos_calls (map code_of crates)).declarations
   calls = c_calls declared process.address_of (threads_may_call process.stack stack_of) objects written rest
-      written_is declared_built declared_true is_named apart
+      written_is declared_built declared_true is_named apart _ slices_laid
 
   -- The two things that the verdict is used for: the linked program is closed, and the launched program is safe.
   abbrev pub closed_here : IsClosed (link lp64_little_endian limits macos_calls (map code_of crates))
@@ -540,7 +583,7 @@ mod _ {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate
   fills = MacClosed.fills false built no_input tables written_is linked_file unowed loaded program_is_low launch given arguments_given
       environment_given stack_of closed_here calls safe_here
 
-  abbrev pub foreign : HoldsForeign (suiting false address_of may_call called) source.program.foreign
+  abbrev pub foreign : HoldsBeside false address_of may_call called source.program
       (definitions_of written)
   foreign = MacClosed.foreign false built no_input tables written_is linked_file unowed loaded program_is_low launch given arguments_given
       environment_given stack_of closed_here calls safe_here

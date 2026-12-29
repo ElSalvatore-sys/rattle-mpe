@@ -6,7 +6,7 @@
 -- The C function takes nothing, and gives 32 bits that are the same each time: `Computes` in `Chip.antt`.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.arm64_darwin.specs.Chip use AllRead, Computes
 from Rattle.arm64_darwin.specs.Lemmas.CallingCore use CallsC, HasCalledC, IsOurs, MayCallC
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
 from Rattle.assembler.specs.Assembler use Fragment, Is, Meets, Placement, RefersToSymbol, ◌▹◌
@@ -293,8 +293,12 @@ same_frame frame rsp rbx rbp r12 r13 r14 r15 bytes = record {
 pub record IsAnswered (low : ℕ) (function : Computes) (first now : Core) : Type 0 where
   pub frame : InFrame low first now
   pub given : ℕ → ℕ
+  pub seen : ℕ → ℕ
+  pub seen_same : (address : ℕ)
+      → (address < low) ⊎ (first.register Rsp ≤ address)
+      → seen address ≡ first.bytes address
   pub is_answer :
-      load 8 (first.register Rsp - frame_size) now.bytes % 2 ^ function.bits ≡ function.gives given
+      load 8 (first.register Rsp - frame_size) now.bytes % 2 ^ function.bits ≡ function.gives given seen
 
 -- What the adapter leaves.
 pub record IsDone (low : ℕ) (function : Computes) (first : Core) (pc : ℕ) (last : Core)
@@ -311,7 +315,8 @@ pub record IsDone (low : ℕ) (function : Computes) (first : Core) (pc : ℕ) (l
       → (address < low) ⊎ (first.register Rsp ≤ address)
       → last.bytes address ≡ first.bytes address
   pub given : ℕ → ℕ
-  pub is_answer : last.register Rax % 2 ^ 32 ≡ function.gives given
+  pub seen : ℕ → ℕ
+  pub is_answer : last.register Rax % 2 ^ 32 ≡ function.gives given seen
 
 low_half : (address : ℕ) (bytes : ℕ → ℕ) → load 4 address bytes ≡ load 8 address bytes % 2 ^ 32
 unfolding load
@@ -393,6 +398,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                     r15 = frame.r15;
                     leaves = still.leaves;
                     given = answered.given;
+                    seen = answered.seen;
                     is_answer =
                         ap (λ it. sign_extend 32 it % 2 ^ 32) same
                         ∙ low_word word is_word_small
@@ -417,6 +423,11 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
     pub run_into : {rest : Fragment} {from to : ℕ} {now : Core}
         → calling_into call_c stub rest at from to
         → InFrame low first now
+        → ((x : ℕ → ℕ)
+          → ((number : ℕ) → number < 8
+              → x number % 2 ^ 64
+                  ≡ load 8 (first.register Rsp - frame_size + 8 * number) now.bytes)
+          → AllRead (may_read w) (function.reads x))
         → ((next : ℕ) (after : Core)
             → rest at next to
             → (answered : IsAnswered low function first after)
@@ -425,7 +436,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                     ≡ load 8 (first.register Rsp - frame_size + 8 * number) now.bytes)
             → From goal w next after)
         → From goal w from now
-    run_into {now = now} code frame then =
+    run_into {now = now} code frame may_read_them then =
         let R = now.register Rsp in
         let there = at.image.address stub in
         let is_stub_low = symbol_is_low at.image stub in
@@ -500,11 +511,24 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                                   (call_lands runner.setting.image runner.lands.code runner.has_code
                                     code.rest.rest.rest.rest.rest.first);
                           } in
+                        let block_same = λ (number : ℕ) (small : number < 8).
+                            let at = first.register Rsp - frame_size + 8 * number in
+                            ap (λ a. load 8 (a + 8 * number) s.bytes) frame.has_rsp
+                            ∙ load_unchanged 8 at pushed
+                                (inr (omega only (small, frame.has_rsp, frame.has_room)))
+                            ∙ load_unchanged 8 at
+                                (stored_writes 8 (wrap (R + 80)) 0 with_callee)
+                                (inl (omega only (small, in_80, frame.has_rsp, frame.has_room)))
+                            ∙ load_unchanged 8 at
+                                (stored_writes 8 (wrap (R + 72)) there now.bytes)
+                                (inl (omega only (small, in_72, frame.has_rsp, frame.has_room))) in
                         run_on_chip
                           (λ last.
                             HasCalledC function s (runner.chip.program_counter last.registers)
                               (core_of runner.chip last))
-                          (λ registers shows. calls (may_read w) allows registers s shows may)
+                          (λ registers shows. calls (may_read w) allows registers s shows may
+                              λ x words. may_read_them x λ number small.
+                                  words number small ∙ block_same number small)
                           λ last called.
                             let is_back : back ≡ runner.chip.program_counter last.registers = sym (
                               called.is_there
@@ -535,6 +559,14 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                                         ∙ two.leaves address apart;
                                   };
                                   given = called.given;
+                                  seen = called.seen;
+                                  seen_same = λ address apart.
+                                      called.seen_same address (λ ours.
+                                        let inside = is_below_top frame address ours in
+                                        omega only (inside, apart))
+                                      ∙ pushed.keeps address
+                                          (omega only (apart, frame.has_rsp, frame.has_room))
+                                      ∙ two.leaves address apart;
                                   is_answer =
                                       ap
                                         (λ a.
@@ -544,19 +576,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                                       ∙ called.is_answer;
                                 })
                                 λ number small.
-                                  let at = first.register Rsp - frame_size + 8 * number in
-                                  called.is_given number small
-                                  ∙ ap (λ a. load 8 (a + 8 * number) s.bytes) frame.has_rsp
-                                  ∙ load_unchanged 8 at pushed
-                                      (inr (omega only (small, frame.has_rsp, frame.has_room)))
-                                  ∙ load_unchanged 8 at
-                                      (stored_writes 8 (wrap (R + 80)) 0 with_callee)
-                                      (inl (omega only (small, in_80, frame.has_rsp,
-                                        frame.has_room)))
-                                  ∙ load_unchanged 8 at
-                                      (stored_writes 8 (wrap (R + 72)) there now.bytes)
-                                      (inl (omega only (small, in_72, frame.has_rsp,
-                                        frame.has_room))))))))))
+                                  called.is_given number small ∙ block_same number small)))))))
       where
         is_below_top : (inside_frame : InFrame low first now) (address : ℕ)
             → ((now.register Rsp - 8 - 96 ≤ address) × (address < now.register Rsp - 8 + 8))
@@ -574,13 +594,16 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
 
     pub run_call_c : {from to : ℕ} {now : Core}
         → function.bits ≡ 32
+        → ((x : ℕ → ℕ) → function.reads x ≡ [])
         → load 8 (first.register Rsp) first.bytes < 2 ^ 47
         → Lands runner.setting.image (load 8 (first.register Rsp) first.bytes)
         → calling_out call_c stub at from to
         → InFrame low first now
         → ((pc : ℕ) (last : Core) → IsDone low function first pc last → From goal w pc last)
         → From goal w from now
-    run_call_c is_word can_return returns_there code frame then =
-        run_into code frame λ _ _ answering_code answered _.
+    run_call_c is_word reads_nothing can_return returns_there code frame then =
+        run_into code frame
+          (λ x _. subst⁻¹ (λ (all : List (ℕ × ℕ)). AllRead (may_read w) all) (reads_nothing x) tt)
+          λ _ _ answering_code answered _.
           run_answer is_word can_return returns_there answering_code answered then
 
