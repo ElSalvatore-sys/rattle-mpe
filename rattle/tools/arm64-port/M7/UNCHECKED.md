@@ -146,7 +146,10 @@ what a call takes: macOS).
   the way or the address is settled, since the page table's entry that shows them is written after that. Nothing is said of when the bytes
   were written.
 - **Assumed of a size** that a call takes from a register, for which Arm has no rule: the kernel branches on it, or forms addresses from
-  it, before it stores. The same is assumed of the address of a call that touches no byte.
+  it, before it stores.
+- **Nothing is assumed of the address of an access that touches no byte,** such as that of a `write` or an `mmap` with a size of 0:
+  `Needs.by_address` and `Decides.an_address` ask that the access, as this run made it, has a size above 0. The proof that a run can't
+  go another way compares the runs only up to such an address, which nothing that the graph asks of a step sees.
 - **A compare-exchange** that finds another value may store nothing, and `Needs` doesn't follow that. Nothing more is assumed for it: the
   word after `CASAL` is `DMB ISHLD`, which orders every earlier load before all that is later.
 - **A run that keeps its barriers stays allowed** (`fenced_call_allowed` in `order/lemmas/Example.antt`), and so do runs in turns, whose
