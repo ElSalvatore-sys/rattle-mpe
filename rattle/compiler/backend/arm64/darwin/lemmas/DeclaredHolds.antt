@@ -7,15 +7,15 @@
 -- And that this premise can be met: by a function like `getpid`, and by one with a narrow signed and a narrow unsigned
 -- argument and a `bool` result, with arguments that MIR has.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Called use Called, suiting
 from Rattle.arm64_darwin.specs.Chip use Computes
 from Rattle.arm64_darwin.specs.Declared use
-    Agrees, Declared, Fit, IsTrueOf, Kind, Parameter, Size, all_bits, are_of, bit_of, bits_of, bound_of, byte_slice,
+    Agrees, Declared, Fit, IsTrueOf, Kind, Parameter, Size, all_bits, are_of, bit_of, bits_of, bound_of, counted, fixed, pointer,
     bytes_of, c_words, called_of, eight, flag, four, gives_declared, int_of, is_of, is_ty, number, numbers_in,
     one, ranges_of, mut_ranges_of, writes_of, read_at, reading, reads_of, single, trees_of, two, ty_back, ty_code, ty_of, value_back,
-    bytes_stored, is_apart, places, storing, run_at,
+    bytes_stored, is_allowed, is_apart, are_aligned, places, storing, run_at,
     value_of
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
 from Rattle.arm64_darwin.specs.Lemmas.AdapterDeclared use declared_runs, int_width
@@ -140,7 +140,7 @@ tree_asks : (allows : Allows) (parameters : List Parameter) (result : Option Kin
     → Keeps allows (gives_declared parameters result answer output arguments returned)
 tree_asks allows parameters result answer output arguments returned =
     split (are_of parameters arguments && is_ty (ty_back result) returned
-      && is_apart parameters (places (ranges_of parameters arguments)))
+      && is_allowed parameters (places (ranges_of parameters arguments)))
   where
     answering : List ℕ → Tree (Op ⊕ Call) Value
     answering read =
@@ -239,9 +239,18 @@ ranges_singles [] _ = refl
 ranges_singles (_ ∷ _) [] = refl
 ranges_singles (_ ∷ others) (_ ∷ rest) = ranges_singles others rest
 
+aligned_singles : (kinds : List Kind) (ranges : List (ℕ × ℕ)) → are_aligned (singles kinds) ranges ≡ true
+aligned_singles [] _ = refl
+aligned_singles (_ ∷ others) ranges = aligned_singles others ranges
+
 apart_singles : (kinds : List Kind) (ranges : List (ℕ × ℕ)) → is_apart (singles kinds) ranges ≡ true
 apart_singles [] _ = refl
 apart_singles (_ ∷ others) ranges = apart_singles others ranges
+
+allowed_singles : (kinds : List Kind) (ranges : List (ℕ × ℕ)) → is_allowed (singles kinds) ranges ≡ true
+allowed_singles kinds ranges =
+    ap (λ (it : Bool). it && is_apart (singles kinds) ranges) (aligned_singles kinds ranges)
+    ∙ apart_singles kinds ranges
 
 one_value : (kind : Kind) (bits : ℕ) → bits < bound_of kind
     → (is_of kind (value_of kind bits) ≡ true) × (bits_of (value_of kind bits) ≡ bits)
@@ -268,12 +277,12 @@ gives_real kinds result answer output args fit =
     let answering : List ℕ → Tree (Op ⊕ Call) Value =
       λ read. storing (mut_ranges_of (singles kinds) values) (output (all_bits values) read)
         (pure (value_back result (answer (all_bits values) read))) in
-    let apart = λ (ranges : List (ℕ × ℕ)). apart_singles kinds ranges in
+    let apart = λ (ranges : List (ℕ × ℕ)). allowed_singles kinds ranges in
     ap (λ (are : Bool). cond (are && is_ty (ty_back result) (scalar (ty_back result))
-            && is_apart (singles kinds) (places (ranges_of (singles kinds) values)))
+            && is_allowed (singles kinds) (places (ranges_of (singles kinds) values)))
           (reading (ranges_of (singles kinds) values) [] answering) (node fault))
       found.0
-    ∙ ap (λ (same : Bool). cond (same && is_apart (singles kinds) (places (ranges_of (singles kinds) values)))
+    ∙ ap (λ (same : Bool). cond (same && is_allowed (singles kinds) (places (ranges_of (singles kinds) values)))
           (reading (ranges_of (singles kinds) values) [] answering) (node fault))
         (same_ty result)
     ∙ ap (λ (off : Bool). cond off (reading (ranges_of (singles kinds) values) [] answering) (node fault))
@@ -484,7 +493,7 @@ sum_bytes = record {
 }
 
 pub sum_is_true :
-    IsTrueOf sum_bytes [ byte_slice false ] (some (number four false))
+    IsTrueOf sum_bytes [ pointer false (number one false) counted ] (some (number four false))
       (λ _ read. total read % 2 ^ 32) (λ _ _. [])
 sum_is_true =
     record {
@@ -509,7 +518,7 @@ reverse_bytes = record {
 }
 
 pub reverse_is_true :
-    IsTrueOf reverse_bytes [ byte_slice true ] none (λ _ _. 0) (λ _ read. reverse read)
+    IsTrueOf reverse_bytes [ pointer true (number one false) counted ] none (λ _ _. 0) (λ _ read. reverse read)
 reverse_is_true =
     record {
       at_most = omega;
@@ -518,6 +527,63 @@ reverse_is_true =
       writes_are = λ _. refl;
       fits = λ _ _. omega only tt;
       answers = λ _ _ _. omega only tt;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
+    }
+
+-- As `void next(uint32_t *)`: it adds one to the number that a `&mut u32` names. MIR has it in memory in four bytes,
+-- the least first.
+abbrev pub next_number : List ℕ → List ℕ
+next_number (first ∷ second ∷ third ∷ fourth ∷ _) =
+    let number = (first + 256 * second + 65536 * third + 16777216 * fourth + 1) % 4294967296 in
+    [ number % 256, number / 256 % 256, number / 65536 % 256, number / 16777216 ]
+next_number _ = []
+
+abbrev pub next_in_place : Computes
+next_in_place = record {
+  bits = 0;
+  reads = λ x. [ (x 0 % 2 ^ 64, 4) ];
+  gives = λ _ _. 0;
+  writes = λ x. [ (x 0 % 2 ^ 64, 4) ];
+  stores = λ x memory. next_number (read_at memory [ (x 0 % 2 ^ 64, 4) ]);
+}
+
+pub next_is_true :
+    IsTrueOf next_in_place [ pointer true (number four false) (fixed 1) ] none (λ _ _. 0) (λ _ read. next_number read)
+next_is_true =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      reads_are = λ _. refl;
+      writes_are = λ _. refl;
+      fits = λ _ _. omega only tt;
+      answers = λ _ _ _. omega only tt;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
+    }
+
+-- As `uint64_t all(const uint16_t *, size_t)`: the sum of the bytes of a `&[u16]`, of which C gets the number of
+-- elements, and reads twice as many bytes.
+abbrev pub sum_halves : Computes
+sum_halves = record {
+  bits = 64;
+  reads = λ x. [ (x 0 % 2 ^ 64, x 1 % 2 ^ 64 * 2) ];
+  gives = λ x memory. total (read_at memory [ (x 0 % 2 ^ 64, x 1 % 2 ^ 64 * 2) ]) % 2 ^ 64;
+  writes = λ _. [];
+  stores = λ _ _. [];
+}
+
+pub halves_is_true :
+    IsTrueOf sum_halves [ pointer false (number two false) counted ] (some (number eight false))
+      (λ _ read. total read % 2 ^ 64) (λ _ _. [])
+halves_is_true =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      reads_are = λ _. refl;
+      writes_are = λ _. refl;
+      fits = λ _ _. omega;
+      answers = λ _ _ _. omega;
       computes = λ _ _ _ _ _ _. refl;
       stores = λ _ _ _ _ _ _. refl;
     }
@@ -638,7 +704,7 @@ copy_count (room ∷ length ∷ _) _ = smaller room length
 copy_count _ _ = 0
 
 pub copy_is_true :
-    IsTrueOf copy_bytes [ byte_slice true, byte_slice false ] (some (number eight false)) copy_count copied
+    IsTrueOf copy_bytes [ pointer true (number one false) counted, pointer false (number one false) counted ] (some (number eight false)) copy_count copied
 copy_is_true =
     record {
       at_most = omega;
@@ -678,7 +744,7 @@ copy_is_true =
             subst⁻¹ (λ (it : Bool). (cond it length room ≤ room) × (cond it length room ≤ length)) is
               (omega only tt, omega only (over))
 
-    answered : (args read : List ℕ) → Fit [ byte_slice true, byte_slice false ] args
+    answered : (args read : List ℕ) → Fit [ pointer true (number one false) counted, pointer false (number one false) counted ] args
         → copy_count args read < 18446744073709551616
     answered (room ∷ length ∷ []) _ (room_small, _) = small room length room_small
     answered [] _ never = absurd never
@@ -686,22 +752,22 @@ copy_is_true =
     answered (_ ∷ _ ∷ _ ∷ _) _ (_ , (_ , never)) = absurd never
 
     gave : (x memory : ℕ → ℕ) (args : List ℕ)
-        → Fit [ byte_slice true, byte_slice false ] args
-        → Agrees x 0 [ byte_slice true, byte_slice false ] args
-        → is_apart [ byte_slice true, byte_slice false ] (reads_of x 0 [ byte_slice true, byte_slice false ]) ≡ true
+        → Fit [ pointer true (number one false) counted, pointer false (number one false) counted ] args
+        → Agrees x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ] args
+        → is_allowed [ pointer true (number one false) counted, pointer false (number one false) counted ] (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ]) ≡ true
         → smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)
-          ≡ copy_count args (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ]))
+          ≡ copy_count args (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ]))
     gave x _ (room ∷ length ∷ []) _ (first, (second, _)) _ = λ i. smaller (first i) (second i)
     gave _ _ [] never _ _ = absurd never
     gave _ _ (_ ∷ []) (_, never) _ _ = absurd never
     gave _ _ (_ ∷ _ ∷ _ ∷ _) (_ , (_ , never)) _ _ = absurd never
 
     stored_so : (x memory : ℕ → ℕ) (args : List ℕ)
-        → Fit [ byte_slice true, byte_slice false ] args
-        → Agrees x 0 [ byte_slice true, byte_slice false ] args
-        → is_apart [ byte_slice true, byte_slice false ] (reads_of x 0 [ byte_slice true, byte_slice false ]) ≡ true
+        → Fit [ pointer true (number one false) counted, pointer false (number one false) counted ] args
+        → Agrees x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ] args
+        → is_allowed [ pointer true (number one false) counted, pointer false (number one false) counted ] (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ]) ≡ true
         → copy_bytes.stores x memory
-          ≡ copied args (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ]))
+          ≡ copied args (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ]))
     stored_so x memory (room ∷ length ∷ []) _ (first, (second, _)) apart =
         let to = x 0 % 2 ^ 64 in
         let from = x 2 % 2 ^ 64 in
@@ -709,7 +775,7 @@ copy_is_true =
         let off : overlap (range to (x 1 % 2 ^ 64)) (range from (x 3 % 2 ^ 64)) ≡ false =
           grind_qf only (apart) in
         let bounds = at_most (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
-        let read = read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ]) in
+        let read = read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ]) in
         let same_count : smaller room length ≡ count = λ i. smaller (sym first i) (sym second i) in
         run_is (copy_loop to from count memory)
           (λ i. cond (ltb i (smaller room length)) (get_or read (room + i) 0) (get_or read i 0))
@@ -726,8 +792,8 @@ copy_is_true =
             → cond (in_range (range (x 0 % 2 ^ 64) (smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64))) (x 0 % 2 ^ 64 + i))
                 (memory (x 2 % 2 ^ 64 + (x 0 % 2 ^ 64 + i - x 0 % 2 ^ 64))) (memory (x 0 % 2 ^ 64 + i))
               ≡ cond (ltb (0 + i) (smaller room length))
-                  (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
-                  (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0)
+                  (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (room + (0 + i)) 0)
+                  (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (0 + i) 0)
         byte_is i inside same_count =
             let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
             let to = x 0 % 2 ^ 64 in
@@ -740,8 +806,8 @@ copy_is_true =
                 → cond (in_range (range (x 0 % 2 ^ 64) (smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64))) (x 0 % 2 ^ 64 + i))
                     (memory (x 2 % 2 ^ 64 + (x 0 % 2 ^ 64 + i - x 0 % 2 ^ 64))) (memory (x 0 % 2 ^ 64 + i))
                   ≡ cond (ltb (0 + i) (smaller room length))
-                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
-                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0)
+                      (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (room + (0 + i)) 0)
+                      (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (0 + i) 0)
             by_case true is =
                 let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
                 let to = x 0 % 2 ^ 64 in
@@ -755,18 +821,18 @@ copy_is_true =
                 let under_length : i < x 3 % 2 ^ 64 =
                   omega only (under, (at_most (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)).1) in
                 let place : room + (0 + i) ≡ x 1 % 2 ^ 64 + i = omega only (first) in
-                let got : get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0
+                let got : get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (room + (0 + i)) 0
                     ≡ memory (from + i) =
                   ap (λ (k : ℕ).
-                        get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) k 0) place
+                        get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) k 0) place
                   ∙ run_past memory to (x 1 % 2 ^ 64) (run_at memory from (x 3 % 2 ^ 64) ++ []) i
                   ∙ run_get memory from (x 3 % 2 ^ 64) [] i under_length in
                 ap (λ (it : Bool). cond it (memory (from + (to + i - to))) (memory (to + i))) inside_copy
                 ∙ ap memory back
                 ∙ sym got
                 ∙ ap (λ (it : Bool). cond it
-                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
-                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0))
+                      (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (room + (0 + i)) 0)
+                      (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (0 + i) 0))
                     (sym taken)
             by_case false is =
                 let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
@@ -777,17 +843,17 @@ copy_is_true =
                 let left : ltb (0 + i) (smaller room length) ≡ false =
                   ap (λ (k : ℕ). ltb k (smaller room length)) (omega only tt)
                   ∙ ap (ltb i) same_count ∙ is in
-                let got : get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0
+                let got : get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (0 + i) 0
                     ≡ memory (to + i) =
                   ap (λ (k : ℕ).
-                        get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) k 0)
+                        get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) k 0)
                     (omega only tt)
                   ∙ run_get memory to (x 1 % 2 ^ 64) (run_at memory from (x 3 % 2 ^ 64) ++ []) i inside in
                 ap (λ (it : Bool). cond it (memory (from + (to + i - to))) (memory (to + i))) outside_copy
                 ∙ sym got
                 ∙ ap (λ (it : Bool). cond it
-                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
-                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0))
+                      (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (room + (0 + i)) 0)
+                      (get_or (read_at memory (reads_of x 0 [ pointer true (number one false) counted, pointer false (number one false) counted ])) (0 + i) 0))
                     (sym left)
     stored_so _ _ [] never _ _ = absurd never
     stored_so _ _ (_ ∷ []) (_, never) _ _ = absurd never

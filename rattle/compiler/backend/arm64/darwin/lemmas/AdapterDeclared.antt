@@ -13,14 +13,14 @@ from Rattle.arm64_darwin.specs.Lemmas.Adapted use
 from Rattle.arm64_darwin.specs.Lemmas.Adapting use InFrame, IsFree
 from Rattle.arm64_darwin.specs.Lemmas.Marshalling use
     IsAnswer, Passed, adapter_of, callers_word, extended_low, run_marshalled
-from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid, laid_as, slice_ty, slice_value
+from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid, slice_ty, slice_value
 from Rattle.arm64_darwin.specs.Declared use
     Fit, IsTrueOf, Kind, Size, all_bits, are_of, bit_of, bits_of, bound_back, bound_of, bytes_back, bytes_of, eight, extended,
     flag, four, gives_declared, int_of, is_of, is_ty, number, one, two, ty_back, ty_code, ty_of, value_back, value_of
-from Rattle.arm64_darwin.specs.Declared use bytes_stored, is_apart, mut_ranges_of, places, storing, writes_of
+from Rattle.arm64_darwin.specs.Declared use bytes_stored, is_allowed, mut_ranges_of, places, storing, writes_of
 from Rattle.arm64_darwin.specs.Declared use
-    Parameter, byte_slice, c_words, is_given, ranges_of, read_at, reading,
-    reads_of, single, takes_slice, Agrees
+    Extent, Parameter, c_words, counted, fixed, is_given, pointer, ranges_of, read_at, reading,
+    reads_of, scaled, single, takes_pointer, Agrees
 from Rattle.arm64_darwin.specs.Chip use AllRead, written
 from Rattle.arm64_darwin.specs.Lemmas.Filled use all_covered, covered, written_outside
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredSlices use
@@ -51,10 +51,10 @@ from Rattle.x64_refinement.specs.Convention use
     HasArgument, HasArguments, Holds, Passing, Signature, next_slot, slot_word, type_of, Taken, after_argument, after_arguments, arguments_end, none_taken, direct_passing, direct_returning, direct_signature, in_two_words, in_word, not_passed, result_bytes,
     word_bytes
 from Rattle.x64_refinement.specs.Host use Host, StartsCall, runner_of
-from Rattle.x64_refinement.specs.Lemmas.Values use holds_int, holds_of_represents, holds_moves, holds_unit, on_x86, represents_of_holds
+from Rattle.x64_refinement.specs.Lemmas.Values use held_number, holds_int, holds_of_represents, holds_moves, holds_unit, is_encoded, on_x86, represents_of_holds
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, reserve
 use RattleDenotation.Program
-from RattleFunction.Agreement use Encodes, IsWellFormed, has_byte, is_private
+from RattleFunction.Agreement use Encodes, IsPublic, IsWellFormed, has_byte, is_private
 from RattleFunction.Cache use no_updates
 from RattleFunction.Function use BothMoved, CallSite, CallsThen, ImplementsOwn, IsExit, Simulation
 from RattleFunction.Operations use HasFaulted, IsShared, is_readable, is_writable
@@ -386,18 +386,37 @@ plus_one_back _ = omega
 plus_two : (n : ℕ) → n + 2 ≡ suc (suc n)
 plus_two _ = omega
 
--- The value of a `&[u8]` or a `&mut [u8]`.
-is_slice : (is_mut : Bool) (value : Value) → is_given (byte_slice is_mut) value ≡ true
+-- The value of a slice.
+is_slice : (is_mut : Bool) (element : Kind) (value : Value)
+    → is_given (pointer is_mut element counted) value ≡ true
     → (start : Pointer) × (count : ℕ)
-      × (count < 18446744073709551616) × (value ≡ slice_value (slice_ty is_mut) start count)
-is_slice is_mut value passes =
-    let (start, count, same, does_fit) = slice_shape is_mut value passes in
+      × (count < 18446744073709551616) × (value ≡ slice_value (slice_ty is_mut (ty_of element)) start count)
+is_slice is_mut element value passes =
+    let (start, count, same, does_fit) = slice_shape is_mut element value passes in
     (start, to_bits u64 count, to_bits-lt u64 count,
       same
       ∙ ap
-          (λ (z : ℤ). aggregate (slice_ty is_mut) 0
+          (λ (z : ℤ). aggregate (slice_ty is_mut (ty_of element)) 0
               (next_value (Value.ptr start) (next_value (int u64 z) no_values)))
           (sym (from_bits-to_bits u64 count does_fit)))
+
+-- The value of any other reference.
+is_reference : (is_mut : Bool) (element : Kind) (elements : ℕ) (value : Value)
+    → is_given (pointer is_mut element (fixed elements)) value ≡ true
+    → (start : Pointer) × (value ≡ Value.ptr start)
+is_reference _ _ _ (Value.ptr start) _ = (start, refl)
+is_reference _ _ _ Value.unit never = absurd (cc only never)
+is_reference _ _ _ (Value.bool _) never = absurd (cc only never)
+is_reference _ _ _ (int _ _) never = absurd (cc only never)
+is_reference _ _ _ (Value.float _ _) never = absurd (cc only never)
+is_reference _ _ _ (Value.maybe_nan _ _) never = absurd (cc only never)
+is_reference _ _ _ (Value.any_bytes _ _) never = absurd (cc only never)
+is_reference _ _ _ (Value.aggregate _ _ _) never = absurd (cc only never)
+
+-- A range of a `&mut`, and none of a `&`.
+abbrev one_mut : {A : Type 0} → (is_mut : Bool) → A → List A → List A
+one_mut false _ rest = rest
+one_mut true first rest = first ∷ rest
 
 are_fit : (parameters : List Parameter) (values : List Value)
     → are_of parameters values ≡ true
@@ -406,13 +425,18 @@ are_fit [] [] _ = tt
 are_fit (single kind ∷ others) (value ∷ rest) passes =
     let found = both_of (is_of kind value) (are_of others rest) passes in
     ((kind_fits kind value found.0).0, are_fit others rest found.1)
-are_fit (byte_slice is_mut ∷ others) (value ∷ rest) passes =
-    let found = both_of (is_given (byte_slice is_mut) value) (are_of others rest) passes in
-    let (start, count, small, same) = is_slice is_mut value found.0 in
+are_fit (pointer is_mut element counted ∷ others) (value ∷ rest) passes =
+    let found = both_of (is_given (pointer is_mut element counted) value) (are_of others rest) passes in
+    let (start, count, small, same) = is_slice is_mut element value found.0 in
     (subst⁻¹ (λ (it : Value). bits_of it < 18446744073709551616) same
         (subst⁻¹ (λ (n : ℕ). n < 18446744073709551616)
           (to_bits-from_bits u64 count small) small),
       are_fit others rest found.1)
+are_fit (pointer is_mut element (fixed elements) ∷ others) (value ∷ rest) passes =
+    let found = both_of (is_given (pointer is_mut element (fixed elements)) value) (are_of others rest)
+        passes in
+    let (start, same) = is_reference is_mut element elements value found.0 in
+    (subst⁻¹ (λ (it : Value). bits_of it < 1) same (omega only tt), are_fit others rest found.1)
 are_fit [] (_ ∷ _) never = absurd (cc only never)
 are_fit (_ ∷ _) [] never = absurd (cc only never)
 
@@ -481,6 +505,17 @@ value_passed declarations is_x86 kind value passes =
     ∙ ap (direct_passing declarations) (value_type kind (bits_of value))
     ∙ kind_passed declarations is_x86 kind
 
+-- A reference that isn't a slice is one word, as any pointer.
+reference_passed : (declarations : Declarations)
+    → declarations.target ≡ x86_64
+    → (value : Value) (start : Pointer)
+    → value ≡ Value.ptr start
+    → passing_of declarations value ≡ in_word
+reference_passed declarations is_x86 value start same =
+    ap (passing_of declarations) same
+    ∙ ap (λ target. direct_passing (record declarations { target = target }) (scalar Ty.raw_pointer))
+        is_x86
+
 -- What is taken after `n` words.
 abbrev pub taken_at : ℕ → Taken
 taken_at n = record { words = cond (ltb n 6) n 6; floats = 0; stack = n - 6 }
@@ -507,26 +542,27 @@ slice_taken n few =
     ∙ taken_after (suc n) few
 
 two_passed : (declarations : Declarations) → SliceIsLaid declarations
-    → (is_mut : Bool) (value : Value) (start : Pointer) (count : ℕ)
-    → value ≡ slice_value (slice_ty is_mut) start count
+    → (is_mut : Bool) (element : Ty) (value : Value) (start : Pointer) (count : ℕ)
+    → value ≡ slice_value (slice_ty is_mut element) start count
     → passing_of declarations value ≡ in_two_words
-two_passed declarations laid is_mut value start count same =
-    ap (passing_of declarations) same ∙ slice_passed declarations is_mut (laid_as laid is_mut)
+two_passed declarations laid is_mut element value start count same =
+    ap (passing_of declarations) same
+    ∙ slice_passed declarations is_mut element (laid.laid_as is_mut element)
 
 all_taken : (declarations : Declarations)
     → declarations.target ≡ x86_64
     → (parameters : List Parameter) (values : List Value) (n : ℕ)
-    → (takes_slice parameters ≡ true → SliceIsLaid declarations)
+    → (takes_pointer parameters ≡ true → SliceIsLaid declarations)
     → are_of parameters values ≡ true
     → n + length (c_words parameters) ≤ 8
     → after_arguments (passings declarations values) (taken_at n)
       ≡ taken_at (n + length (c_words parameters))
 all_taken _ _ [] [] n _ _ _ = ap taken_at (sym (plus_none n))
-all_taken declarations is_x86 (byte_slice is_mut ∷ others) (value ∷ rest) n laid passes few =
-    let found = both_of (is_given (byte_slice is_mut) value) (are_of others rest) passes in
-    let (start, count, _, same) = is_slice is_mut value found.0 in
+all_taken declarations is_x86 (pointer is_mut element counted ∷ others) (value ∷ rest) n laid passes few =
+    let found = both_of (is_given (pointer is_mut element counted) value) (are_of others rest) passes in
+    let (start, count, _, same) = is_slice is_mut element value found.0 in
     let small : suc n < 8 = omega only few in
-    let word = two_passed declarations (laid refl) is_mut value start count same in
+    let word = two_passed declarations (laid refl) is_mut (ty_of element) value start count same in
     ap (λ (p : Passing). after_arguments (passings declarations rest) (after_argument p (taken_at n)))
       word
     ∙ ap (after_arguments (passings declarations rest)) (slice_taken n small)
@@ -534,6 +570,19 @@ all_taken declarations is_x86 (byte_slice is_mut ∷ others) (value ∷ rest) n 
         (omega only few)
     ∙ ap taken_at (plus_one (suc n) (length (c_words others))
         ∙ plus_one n (suc (length (c_words others))))
+all_taken declarations is_x86 (pointer is_mut element (fixed elements) ∷ others) (value ∷ rest) n laid
+    passes few =
+    let found = both_of (is_given (pointer is_mut element (fixed elements)) value) (are_of others rest)
+        passes in
+    let (start, same) = is_reference is_mut element elements value found.0 in
+    let small : n < 8 = omega only few in
+    let word = reference_passed declarations is_x86 value start same in
+    ap (λ (p : Passing).
+          after_arguments (passings declarations rest) (after_argument p (taken_at n)))
+      word
+    ∙ ap (after_arguments (passings declarations rest)) (taken_after n small)
+    ∙ all_taken declarations is_x86 others rest (suc n) (λ _. laid refl) found.1 (omega only few)
+    ∙ ap taken_at (plus_one n (length (c_words others)))
 all_taken declarations is_x86 (single kind ∷ others) (value ∷ rest) n laid passes few =
     let found = both_of (is_of kind value) (are_of others rest) passes in
     let small : n < 8 = omega only few in
@@ -668,7 +717,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
   mod _ (function : Computes) (parameters : List Parameter) (result_kind : Option Kind)
       (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ)
       (is_true : IsTrueOf function parameters result_kind answer output)
-      (laid : takes_slice parameters ≡ true → SliceIsLaid host.setting.program.declarations)
+      (laid : takes_pointer parameters ≡ true → SliceIsLaid host.setting.program.declarations)
       (are_right : are_of parameters arguments ≡ true)
       (is_right : result ≡ scalar (ty_back result_kind))
       (was_valid : IsWellFormed host.setting start.memory start.cpu.bytes) where
@@ -752,6 +801,29 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
     slot_is (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
     slot_is (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) never = absurd (omega only never)
 
+    pointer_word : (start_of : Pointer) (word : ℕ)
+        → Holds host.setting.program.declarations Stands (Value.ptr start_of) (word_bytes word)
+        → (word % 18446744073709551616 ≡ start_of.address % 18446744073709551616)
+          × IsPublic
+              ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
+                start.tables)
+              start.memory start_of.provenance
+    pointer_word start_of word holds =
+        let declarations = host.setting.program.declarations in
+        let is_x86 = host.is_linked.is_for_x86 in
+        let described =
+          (Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
+            start.tables in
+        let has_layout =
+          on_x86 declarations is_x86 described start.memory Ty.raw_pointer in
+        let (_, same, is_public) =
+          held_number declarations is_x86 described start.memory word (Value.ptr start_of) _ has_layout
+            holds start_of.address start_of.provenance
+            (leb 0 start_of.address && ltb start_of.address (256 ^ 8))
+            (is_encoded declarations is_x86 described start.memory word (Value.ptr start_of) _
+              has_layout holds) in
+        (omega only (same), is_public omega)
+
     further : (x : ℕ → ℕ) (n : ℕ) (kind : Kind) (others : List Kind)
         → ((i : ℕ) → i < suc (length others)
           → x (n + i) % 18446744073709551616
@@ -767,47 +839,60 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
           (plus_one n i)
           (has (suc i) (omega only inside))
 
-    -- A `&mut [u8]` is one more range that is written, and a `&[u8]` none.
-    mut_range : (value : Value) (rest : List Value) (others : List Parameter)
-        (start_of : Pointer) (length_of : ℕ)
+    -- A `&mut` is one more range that is written, and a `&` none.
+    counted_muts : (is_mut : Bool) (element : Kind) (value : Value) (rest : List Value)
+        (others : List Parameter) (start_of : Pointer) (length_of : ℕ)
         → length_of < 18446744073709551616
-        → value ≡ slice_value (slice_ty true) start_of length_of
-        → mut_ranges_of (byte_slice true ∷ others) (value ∷ rest)
-          ≡ (start_of, length_of) ∷ mut_ranges_of others rest
-    mut_range value rest others start_of length_of short same =
-        ap (λ (v : Value). mut_ranges_of (byte_slice true ∷ others) (v ∷ rest)) same
-        ∙ λ i. (start_of, to_bits-from_bits u64 length_of short i) ∷ mut_ranges_of others rest
+        → value ≡ slice_value (slice_ty is_mut (ty_of element)) start_of length_of
+        → mut_ranges_of (pointer is_mut element counted ∷ others) (value ∷ rest)
+          ≡ one_mut is_mut (start_of, scaled element length_of) (mut_ranges_of others rest)
+    counted_muts false _ _ _ _ _ _ _ _ = refl
+    counted_muts true element value rest others start_of length_of short same =
+        ap (λ (v : Value). mut_ranges_of (pointer true element counted ∷ others) (v ∷ rest)) same
+        ∙ λ i. (start_of, scaled element (to_bits-from_bits u64 length_of short i))
+            ∷ mut_ranges_of others rest
 
-    mut_shared : (is_mut : Bool) (value : Value) (rest : List Value) (others : List Parameter)
-        (start_of : Pointer) (length_of : ℕ)
-        → length_of < 18446744073709551616
-        → value ≡ slice_value (slice_ty is_mut) start_of length_of
+    fixed_muts : (is_mut : Bool) (element : Kind) (elements : ℕ) (value : Value) (rest : List Value)
+        (others : List Parameter) (start_of : Pointer)
+        → value ≡ Value.ptr start_of
+        → mut_ranges_of (pointer is_mut element (fixed elements) ∷ others) (value ∷ rest)
+          ≡ one_mut is_mut (start_of, scaled element elements) (mut_ranges_of others rest)
+    fixed_muts false _ _ _ _ _ _ _ = refl
+    fixed_muts true element elements value rest others start_of same =
+        ap (λ (v : Value). mut_ranges_of (pointer true element (fixed elements) ∷ others) (v ∷ rest))
+          same
+
+    one_shared : (is_mut : Bool) (start_of : Pointer) (size : ℕ) (ranges : List (Pointer × ℕ))
         → IsShared start.memory start_of
-        → AllShared start.memory (mut_ranges_of others rest)
-        → AllShared start.memory (mut_ranges_of (byte_slice is_mut ∷ others) (value ∷ rest))
-    mut_shared false _ _ _ _ _ _ _ _ after = after
-    mut_shared true value rest others start_of length_of short same shared after =
-        subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all)
-          (mut_range value rest others start_of length_of short same)
-          (shared, after)
+        → AllShared start.memory ranges
+        → AllShared start.memory (one_mut is_mut (start_of, size) ranges)
+    one_shared false _ _ _ _ after = after
+    one_shared true _ _ _ shared after = (shared, after)
 
-    mut_written : (is_mut : Bool) (value : Value) (rest : List Value) (others : List Parameter)
-        (start_of : Pointer) (length_of : ℕ)
-        → length_of < 18446744073709551616
-        → value ≡ slice_value (slice_ty is_mut) start_of length_of
-        → (x : ℕ → ℕ) (n : ℕ)
-        → x n % 18446744073709551616 ≡ start_of.address % 18446744073709551616
-        → x (suc n) % 18446744073709551616 ≡ length_of
-        → writes_of x (n + 2) others ≡ places (mut_ranges_of others rest)
-        → writes_of x n (byte_slice is_mut ∷ others)
-          ≡ places (mut_ranges_of (byte_slice is_mut ∷ others) (value ∷ rest))
-    mut_written false _ _ _ _ _ _ _ _ _ _ _ tail = tail
-    mut_written true value rest others start_of length_of short same x n first_word second_word tail =
-        (λ i. (first_word i, second_word i) ∷ tail i)
-        ∙ sym (ap places (mut_range value rest others start_of length_of short same))
+    one_place : (is_mut : Bool) (start_of : Pointer) (size : ℕ) (ranges : List (Pointer × ℕ))
+        → places (one_mut is_mut (start_of, size) ranges)
+          ≡ one_mut is_mut (start_of.address % 18446744073709551616, size) (places ranges)
+    one_place false _ _ _ = refl
+    one_place true _ _ _ = refl
+
+    counted_writes : (is_mut : Bool) (element : Kind) (others : List Parameter) (x : ℕ → ℕ) (n : ℕ)
+        → writes_of x n (pointer is_mut element counted ∷ others)
+          ≡ one_mut is_mut
+              (x n % 18446744073709551616, scaled element (x (suc n) % 18446744073709551616))
+              (writes_of x (n + 2) others)
+    counted_writes false _ _ _ _ = refl
+    counted_writes true _ _ _ _ = refl
+
+    fixed_writes : (is_mut : Bool) (element : Kind) (elements : ℕ) (others : List Parameter)
+        (x : ℕ → ℕ) (n : ℕ)
+        → writes_of x n (pointer is_mut element (fixed elements) ∷ others)
+          ≡ one_mut is_mut (x n % 18446744073709551616, scaled element elements)
+              (writes_of x (suc n) others)
+    fixed_writes false _ _ _ _ _ = refl
+    fixed_writes true _ _ _ _ _ = refl
 
     each_word : (kinds : List Parameter) (values : List Value) (n : ℕ)
-        → (takes_slice kinds ≡ true → SliceIsLaid host.setting.program.declarations)
+        → (takes_pointer kinds ≡ true → SliceIsLaid host.setting.program.declarations)
         → are_of kinds values ≡ true
         → n + length (c_words kinds) ≤ 8
         → HasArguments host.setting the_signature first Stands
@@ -859,11 +944,11 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
               later.0),
               (later.1.0,
                 later.1.1))))
-    each_word (byte_slice is_mut ∷ others) (value ∷ rest) n sliced passes few given =
+    each_word (pointer is_mut element counted ∷ others) (value ∷ rest) n sliced passes few given =
         let declarations = host.setting.program.declarations in
         let is_x86 = host.is_linked.is_for_x86 in
-        let found = both_of (is_given (byte_slice is_mut) value) (are_of others rest) passes in
-        let (start_of, length_of, short, same) = is_slice is_mut value found.0 in
+        let found = both_of (is_given (pointer is_mut element counted) value) (are_of others rest) passes in
+        let (start_of, length_of, short, same) = is_slice is_mut element value found.0 in
         let laid_here = sliced refl in
         let small : suc n < 8 = omega only few in
         let both =
@@ -874,8 +959,8 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
               × HasArguments host.setting the_signature first Stands
                   (is_private host.setting start.memory)
                   (passings declarations rest) rest (after_argument p (taken_at n)))
-            (two_passed declarations laid_here is_mut value start_of length_of same) given in
-        let holds : Holds declarations Stands (slice_value (slice_ty is_mut) start_of length_of)
+            (two_passed declarations laid_here is_mut (ty_of element) value start_of length_of same) given in
+        let holds : Holds declarations Stands (slice_value (slice_ty is_mut (ty_of element)) start_of length_of)
             (word_bytes (callers_word first n + 18446744073709551616 * callers_word first (suc n))) =
           subst
             (λ (v : Value). Holds declarations Stands v
@@ -892,7 +977,8 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                       ∙ slot_is (suc n) small) i)
               both.0) in
         let (low_is, high_is, is_public) =
-          slice_words declarations (slice_ty is_mut) (laid_as laid_here is_mut)
+          slice_words declarations (slice_ty is_mut (ty_of element))
+            (laid_here.laid_as is_mut (ty_of element))
             ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
               start.tables)
             start.memory start_of length_of (callers_word first n) (callers_word first (suc n))
@@ -905,10 +991,11 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                   (is_private host.setting start.memory)
                   (passings declarations rest) rest taken)
               (slice_taken n small) both.1) in
-        let same_ranges : ranges_of (byte_slice is_mut ∷ others) (value ∷ rest)
-            ≡ (start_of, length_of) ∷ ranges_of others rest =
-          ap (λ (v : Value). ranges_of (byte_slice is_mut ∷ others) (v ∷ rest)) same
-          ∙ λ i. (start_of, to_bits-from_bits u64 length_of short i) ∷ ranges_of others rest in
+        let same_ranges : ranges_of (pointer is_mut element counted ∷ others) (value ∷ rest)
+            ≡ (start_of, scaled element length_of) ∷ ranges_of others rest =
+          ap (λ (v : Value). ranges_of (pointer is_mut element counted ∷ others) (v ∷ rest)) same
+          ∙ λ i. (start_of, scaled element (to_bits-from_bits u64 length_of short i))
+              ∷ ranges_of others rest in
         let is_length : bits_of value ≡ length_of =
           ap bits_of same ∙ to_bits-from_bits u64 length_of short in
         let shared_here : IsShared start.memory start_of =
@@ -916,9 +1003,12 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
               start.tables)
             start.memory start_of is_public in
+        let muts_here = counted_muts is_mut element value rest others start_of length_of short same in
         (subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all) same_ranges
             (shared_here, after.0),
-          (mut_shared is_mut value rest others start_of length_of short same shared_here after.1.0,
+          (subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all) muts_here
+              (one_shared is_mut start_of (scaled element length_of) (mut_ranges_of others rest)
+                shared_here after.1.0),
           λ x has.
             let later =
               after.1.1 x
@@ -944,10 +1034,77 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
               ap (λ (k : ℕ). writes_of x k others) (plus_two n) ∙ later.1.1 in
             ((second_word ∙ sym is_length,
                 subst⁻¹ (λ (k : ℕ). Agrees x k others (all_bits rest)) (plus_two n) later.0),
-              ((λ i. (first_word i, second_word i) ∷ tail i)
+              ((λ i. (first_word i, scaled element (second_word i)) ∷ tail i)
                 ∙ sym (ap places same_ranges),
-              mut_written is_mut value rest others start_of length_of short same x n first_word
-                second_word tail_written))))
+              counted_writes is_mut element others x n
+              ∙ (λ i. one_mut is_mut (first_word i, scaled element (second_word i)) (tail_written i))
+              ∙ sym (one_place is_mut start_of (scaled element length_of) (mut_ranges_of others rest))
+              ∙ sym (ap places muts_here)))))
+    each_word (pointer is_mut element (fixed elements) ∷ others) (value ∷ rest) n sliced passes few
+        given =
+        let declarations = host.setting.program.declarations in
+        let is_x86 = host.is_linked.is_for_x86 in
+        let found = both_of (is_given (pointer is_mut element (fixed elements)) value)
+            (are_of others rest) passes in
+        let (start_of, same) = is_reference is_mut element elements value found.0 in
+        let small : n < 8 = omega only few in
+        let word = reference_passed declarations is_x86 value start_of same in
+        let both =
+          subst
+            (λ (p : Passing).
+              HasArgument host.setting the_signature first Stands
+                (is_private host.setting start.memory) p value (taken_at n)
+              × HasArguments host.setting the_signature first Stands
+                  (is_private host.setting start.memory)
+                  (passings declarations rest) rest (after_argument p (taken_at n)))
+            word given in
+        let holds : Holds declarations Stands (Value.ptr start_of) (word_bytes (callers_word first n)) =
+          subst
+            (λ (v : Value). Holds declarations Stands v (word_bytes (callers_word first n)))
+            same
+            (subst
+              (λ (w : ℕ). Holds declarations Stands value (word_bytes w))
+              (slot_is n small) both.0) in
+        let (address_is, is_public) = pointer_word start_of (callers_word first n) holds in
+        let after =
+          each_word others rest (suc n) (λ _. sliced refl) found.1 (omega only few)
+            (subst
+              (λ (taken : Taken).
+                HasArguments host.setting the_signature first Stands
+                  (is_private host.setting start.memory)
+                  (passings declarations rest) rest taken)
+              (taken_after n small) both.1) in
+        let same_ranges : ranges_of (pointer is_mut element (fixed elements) ∷ others) (value ∷ rest)
+            ≡ (start_of, scaled element elements) ∷ ranges_of others rest =
+          ap (λ (v : Value). ranges_of (pointer is_mut element (fixed elements) ∷ others) (v ∷ rest))
+            same in
+        let shared_here : IsShared start.memory start_of =
+          public_is_shared
+            ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
+              start.tables)
+            start.memory start_of is_public in
+        let muts_here = fixed_muts is_mut element elements value rest others start_of same in
+        (subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all) same_ranges
+            (shared_here, after.0),
+          (subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all) muts_here
+              (one_shared is_mut start_of (scaled element elements) (mut_ranges_of others rest)
+                shared_here after.1.0),
+          λ x has.
+            let later = after.1.1 x (further x n (number eight false) (c_words others) has) in
+            let first_word : x n % 18446744073709551616 ≡ start_of.address % 18446744073709551616 =
+              ap (λ (k : ℕ). x k % 18446744073709551616) (plus_none_back n)
+              ∙ has 0 (omega only)
+              ∙ ap (λ (k : ℕ). callers_word first k % 18446744073709551616
+                      % 18446744073709551616)
+                  (plus_none n)
+              ∙ omega only (address_is) in
+            (later.0,
+              ((λ i. (first_word i, scaled element elements) ∷ later.1.0 i)
+                ∙ sym (ap places same_ranges),
+              fixed_writes is_mut element elements others x n
+              ∙ (λ i. one_mut is_mut (first_word i, scaled element elements) (later.1.1 i))
+              ∙ sym (one_place is_mut start_of (scaled element elements) (mut_ranges_of others rest))
+              ∙ sym (ap places muts_here)))))
     each_word [] (_ ∷ _) _ _ never _ _ = absurd (cc only never)
     each_word (_ ∷ _) [] _ _ never _ _ = absurd (cc only never)
 
@@ -982,7 +1139,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
         × Stored host.setting Describes start.memory touched start.cpu.bytes (places muts) given_bytes
             changed now
 
-    gives_back : is_apart parameters (places ranges) ≡ true
+    gives_back : is_allowed parameters (places ranges) ≡ true
         → (changed : Memory) (after : List Access) (stored : Written changed after)
         → AllRead (λ (a : ℕ). any (has_byte a) start.memory) (places ranges)
         → (pc : ℕ) (last : Core)
@@ -1006,8 +1163,8 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
               (places ranges) mapped
               (λ a has. still_in_sync first.bytes (record first { bytes = done.seen }) was_valid
                   done.seen_same a has) in
-          let apart_given : is_apart parameters (reads_of done.given 0 parameters) ≡ true =
-            ap (is_apart parameters) said.1.0 ∙ apart_here in
+          let apart_given : is_allowed parameters (reads_of done.given 0 parameters) ≡ true =
+            ap (is_allowed parameters) said.1.0 ∙ apart_here in
           let gives : function.gives done.given done.seen ≡ answer bits read_bytes =
             is_true.computes done.given done.seen bits fit said.0 apart_given
             ∙ ap (λ (all : List (ℕ × ℕ)). answer bits (read_at done.seen all)) said.1.0
@@ -1168,7 +1325,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             λ lacks. is_none (host.setting.image.bytes address) lacks
 
       runs_adapter : {to : ℕ}
-          → is_apart parameters (places ranges) ≡ true
+          → is_allowed parameters (places ranges) ≡ true
           → adapter_of call_c stub (c_words parameters) result_kind at base to
           → Lands host.setting.image (linked.address call_c)
           → From the_goal
@@ -1326,7 +1483,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
   abbrev takes : List Parameter → Option Kind → Bool
   takes parameters result_kind =
       are_of parameters arguments && is_ty (ty_back result_kind) result
-      && is_apart parameters (places (ranges_of parameters arguments))
+      && is_allowed parameters (places (ranges_of parameters arguments))
 
   abbrev stored_then : List Parameter → Option Kind → (List ℕ → List ℕ → ℕ) → (List ℕ → List ℕ → List ℕ)
       → List ℕ → Computation
@@ -1352,7 +1509,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
   simulates : (function : Computes) (parameters : List Parameter) (result_kind : Option Kind)
       (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ) (call_c stub : Symbol) (code : Code)
       → IsTrueOf function parameters result_kind answer output
-      → (takes_slice parameters ≡ true → SliceIsLaid host.setting.program.declarations)
+      → (takes_pointer parameters ≡ true → SliceIsLaid host.setting.program.declarations)
       → host.setting.program.functions id ≡ none
       → host.setting.program.foreign id ≡ gives_declared parameters result_kind answer output
       → Meets code (adapter_of call_c stub (c_words parameters) result_kind)
@@ -1397,7 +1554,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                 (faults (subst⁻¹ (λ it. HasFaulted (at_node it callers)) (root-node fault) tt)))
         | inl passes ↦
             let first_two = both_of (are_of parameters arguments && is_ty (ty_back result_kind) result)
-                (is_apart parameters (places (ranges_of parameters arguments))) passes in
+                (is_allowed parameters (places (ranges_of parameters arguments))) passes in
             let found = both_of (are_of parameters arguments)
                 (is_ty (ty_back result_kind) result) first_two.0 in
             let is_right = ty_is result_kind result found.1 in
@@ -1452,7 +1609,7 @@ implements_declared :
     (parameters : List Parameter) (result_kind : Option Kind) (answer : List ℕ → List ℕ → ℕ)
     (output : List ℕ → List ℕ → List ℕ) (call_c stub : Symbol) (code : Code)
     → IsTrueOf function parameters result_kind answer output
-    → (takes_slice parameters ≡ true → SliceIsLaid host.setting.program.declarations)
+    → (takes_pointer parameters ≡ true → SliceIsLaid host.setting.program.declarations)
     → host.setting.program.functions id ≡ none
     → host.setting.program.foreign id ≡ gives_declared parameters result_kind answer output
     → ¬ (host.linking.has_thunk id ≡ true)
@@ -1498,12 +1655,13 @@ implements_declared {linked} host id function parameters result_kind answer outp
           ∙ entered.is_call.is_at))
     by_way (suc (suc _)) _ never _ = absurd (omega only never)
 
--- A function that takes a slice reads something.
-slice_reads : (x : ℕ → ℕ) (at : ℕ) (parameters : List Parameter)
-    → takes_slice parameters ≡ true → ¬ (reads_of x at parameters ≡ [])
-slice_reads _ _ [] takes = absurd (cc only takes)
-slice_reads _ _ (byte_slice _ ∷ _) _ = λ same. cc only same
-slice_reads x at (single _ ∷ rest) takes = slice_reads x (suc at) rest takes
+-- A function that takes a pointer reads something.
+pointer_reads : (x : ℕ → ℕ) (at : ℕ) (parameters : List Parameter)
+    → takes_pointer parameters ≡ true → ¬ (reads_of x at parameters ≡ [])
+pointer_reads _ _ [] takes = absurd (cc only takes)
+pointer_reads _ _ (pointer _ _ counted ∷ _) _ = λ same. cc only same
+pointer_reads _ _ (pointer _ _ (fixed _) ∷ _) _ = λ same. cc only same
+pointer_reads x at (single _ ∷ rest) takes = pointer_reads x (suc at) rest takes
 
 -- The result: called from the program, the adapter does what `gives_declared` says, wherever `dyld` put the function.
 pub declared_runs :
@@ -1533,7 +1691,7 @@ declared_runs address_of may_call called foreign definitions it id call_c stub c
           implements_declared host id it.does parameters result_kind answer output (Symbol.Function call_c)
             (Symbol.Function stub) code is_true
             (λ takes. has_program it inside (λ empty.
-              slice_reads (λ _. 0) 0 parameters takes (sym (is_true.reads_are (λ _. 0)) ∙ empty))) is_absent (ap (λ (all : Foreign). all id) same_foreign ∙ has_tree) no_thunk
+              pointer_reads (λ _. 0) 0 parameters takes (sym (is_true.reads_are (λ _. 0)) ∙ empty))) is_absent (ap (λ (all : Foreign). all id) same_foreign ∙ has_tree) no_thunk
             no_needs meets is_loaded
             (subst⁻¹
               (λ (extended : Extended).
