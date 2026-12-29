@@ -641,9 +641,12 @@ following.
     | `kevent` without changes | X4's low half, the events | 195 and 196, `Kind.output (Extent.items 4 32) true` |
 
     `read` and `write` are in 14. No other call by name that is followed bounds its answer by a buffer
-    (`getattrlistbulk`'s row counts no buffer). Apart from these counts, a stand-in keeps a success within its row's
-    `Result` (0, below 2^31, below 2^32, or below 2^63 for `lseek`, the most that C's `off_t` holds) and tells an answer
-    outside it as 0 (`count_of`, `../order/lemmas/ByShape.antt`).
+    (`getattrlistbulk`'s row counts no buffer). Apart from these counts, a stand-in tells an answer outside the C type
+    as 0 (`count_of`, `../order/lemmas/ByShape.antt`): 0 alone, below 2^31 or below 2^32, as the row's `Result` also has
+    it. **One limit isn't the row's**: below 2^63 for a `long` (`lseek`, and a counted answer where 2^63 bytes or more
+    were asked). The row's `Result.wide` allows any word (`limit_of` gives none). That macOS answers below 2^63 is the
+    assumption under "A success is below 2^31 for an `int` function and below 2^63 for a `long` one" above, with its
+    doubt about `lseek` on a device that can't seek.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
