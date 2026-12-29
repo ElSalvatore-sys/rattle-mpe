@@ -10,7 +10,9 @@ import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
+FILLED = "FilledByCall"
 STARTING = "Starting"
+BYSHAPE = "ByShape"
 GRANTING = "Granting"
 GATED_RUN = "GatedRun"
 PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
@@ -197,6 +199,11 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "→ (g.by_system (d.store t j a) ≡ g.by_system (d.store t j a)) ⊎ (Walled t j ×", "from_a_write"),
     ("what was loaded is another store's value", PASSING, "source = row 0 0 0 2 0 0 0 0;", "source = row 0 0 0 0 0 0 0 0;", "is_a_run"),
     ("the store is said not to need what was loaded", PASSING, "Wants (suc zero) zero (suc zero) = Unit", "Wants (suc zero) zero (suc zero) = ⊥", "follows"),
+    ("a filled buffer is read without the flag having been found", FILLED, "not waits ||", "true ||", "no_races"),
+    ("a buffer that a call fills is said to be one byte longer", FILLED, "accesses_of (answers c_getentropy) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_getentropy) s ≡ some (writes 64 2)", "the_call"),
+    ("`pread` is said to store one byte past its buffer", FILLED, "accesses_of (answers c_pread) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_pread) s ≡ some (writes 64 2)", "the_pread"),
     # The accesses of the ARM64 model.
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),
@@ -357,6 +364,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a thread starts at a CASAL without its barrier", "NeverPast", "pub entry_fenced : is_fenced_at word_at entry ≡ true", "pub entry_fenced : entry ≡ entry", "starts_open"),
     ("something comes to a protected place that isn't a barred call, without the create's barrier", "NeverRun", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands word_at place", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true\n      → (is_for_call (word_at place) ≡ true) ⊎ ((op_of (word_at place) ≡ none) ⊎ ((n : ℕ) × (decode (word_at place) ≡ some (richer (Richer.call n)))))", "checked"),
     ("a BR may stand at a protected place", "NeverRun", "    ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n))))\n", "    ⊎ (((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n)))) ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (br n))))\n", "br_open"),
+    ("a buffer that a call fills is only read by its thread", CALLS, "filled_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "filled_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "loads_keep"),
+    ("a filled buffer is one byte longer than its register says", BYSHAPE, "(some (s.x 0, s.x 1))", "(some (s.x 0, s.x 1 + 1))", "same_access"),
 ]
 
 

@@ -236,9 +236,9 @@ WRONG += [
     ("a call that leaves out that its return address may be gone to", Q + "emission/lemmas/Calls/Handing.antt",
      """subst⁻¹ (λ (to : ℕ). Lands it.x86.setting.image to)
                 (shown_return_address (processor it) shown last_fits.2) lands;""", "tt;", "flat_emission/Handing"),
-    # A jump to a symbol is said to go there, with no premise about the place: the linker's words have to give it.
-    ("a jump into a protected place is said to run", WITNESS, "protected = λ _. false;", "protected = λ address. eqb address 0;",
-     "Witness"),
+    # A jump to a symbol is said to run with no premise about the place, so the claim has to be the right place.
+    ("a jump to a symbol goes 4 bytes past it", LINES, "effect (jump_to it) _ core = jumping false (place it) core",
+     "effect (jump_to it) _ core = jumping false (place it + 4) core", "Witness"),
 ]
 
 

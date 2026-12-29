@@ -27,10 +27,11 @@ EXPLAINED = {
     "__ulock_wait2": "a private call that libc++ also uses, from macOS 11 by XNU's sources",
     "__ulock_wake": "a private call that libc++ also uses",
     "fdatasync": "a call that Apple's headers leave out",
+    "pread$NOCANCEL": "libSystem's name for `pread` where it is no cancellation point, which no header declares",
 }
 
-# `_exit`, `sigaction`, `read`, `write` and `pread` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
-PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32", "pread"}
+# `_exit`, `sigaction`, `read`, `write` and `pread$NOCANCEL` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
+PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32", "pread$NOCANCEL"}
 # Those for threads and pages (LIBRARY in compiler/backend/runtime/src/macos_arm64/pushed.rt). The last two are declared for
 # every version. XNU's published sources have both from macOS 11 to 14, where `mach_vm_map` calls the first itself.
 PROVED |= {"munmap", "mmap", "mprotect", "__ulock_wait2", "__ulock_wake", "sched_yield", "pthread_create", "pthread_self",
