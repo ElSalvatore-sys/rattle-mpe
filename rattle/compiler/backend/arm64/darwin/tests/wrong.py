@@ -677,7 +677,9 @@ premises = {*solved, "a first thread's room that nothing promises",
             "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame",
             "what `_end_thread_here` calls may write the way back", "what `_end_thread_here` calls may change R12",
             "a thread that ends before the key is made", "`pthread_setspecific` may fail",
-            "`_run_thread` may write the frame", "a new thread's stack where C's frame is"}
+            "`_run_thread` may write the frame", "a new thread's stack where C's frame is",
+            "the closure of a new thread may write the way back", "the closure of a new thread may leave a call open",
+            "a new thread's stack that begins in the frame", "a stack of C's that is longer than its end is high"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"
