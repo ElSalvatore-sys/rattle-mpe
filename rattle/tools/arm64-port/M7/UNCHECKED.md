@@ -617,17 +617,17 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 
 ## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
 
-- **The theorem still assumes one thing of our own code, of the run of the words, in both halves (finite and endless):**
-  that nobody jumps in between a `DMB ISH` and a call that maps or unmaps memory (`mmap`, `munmap`, the mapping call), or
-  back in after it. These are `is_fenced_before` and `is_fenced_after`, two fields of the premise `has : HasEvents`
-  (`order/lemmas/OfRun.antt`): between each access of a thread and such a call of the same thread, earlier or later, the
-  run has a full barrier. The words as linked have these barriers (`ThreadBarriers`). What isn't shown is that each run
-  goes through them. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has` for the guard's
-  schedules, and the theorem doesn't use it to get `has`.
-- **What it assumes instead of the way to a start of a thread** (`to_call`, `to_link`, both proved since 29 December):
-  `HasProcessorCrossing` and `HasSystemCrossing` of each run (above), and `is_clear`: the memory at the start has nothing
-  where the model's memory ends. That is said of the first state only, at addresses from 2^47 up, which the premises
-  leave to whoever takes the theorem.
+- **The theorem assumes nothing of our own code about a run (29 December).** Two things that it took of each run, in both
+  halves, are proved of the words of a build that passed the check of its text (`darwin/lemmas/NeverBad.antt`, "no run makes a
+  bad step"): the way to a start of a thread (`to_call`, `to_link`), and the barriers around the calls that map and unmap
+  (`is_fenced_before`, `is_fenced_after` of `HasEvents` in `order/lemmas/OfRun.antt`: between each access of a thread and such a
+  call of the same thread, earlier or later, a full barrier, unless the access is the call's own). Of a run the theorem takes
+  `HasUnfenced`, all the rest of `HasEvents`. The calls meant are the places of the model's words that map and unmap, which are
+  calls of our code; what libSystem, `dyld` or the kernel map by themselves is no step of the run.
+- **What it assumes instead, of the processor and macOS:** `HasProcessorCrossing` and `HasSystemCrossing` of each run (above),
+  besides `HasUnfenced` and the words' dependencies; and `is_clear`: the memory at the start has nothing where the model's
+  memory ends. That is said of the first state only, at addresses from 2^47 up, which the premises leave to whoever takes the
+  theorem.
 - **The writer checks the linked image, and the theorem about threads rests on the answer.** `macho_image`
   reads every word of the text, every definition, reference and static's pointer, and `write_guarded` is proved to answer
   yes only where `IsChecked` holds (`macho/image/specs/Guarded.antt`). The stubs of libSystem's functions are one run of
