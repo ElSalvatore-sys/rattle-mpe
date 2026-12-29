@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py OUT [CRATE or THEOREM...]")
 names = sys.argv[2:]; del sys.argv[2:]
 os.environ.setdefault("THREADS", "2")  # the outputs have the same bytes with any number
-import layers, prove
+import layers, parts, prove
 # With rattle-store.py in RATTLE the keys would have the sum of that file, and not of the compiler that it runs.
 if os.path.basename(prove.RATTLE) == "rattle-store.py": prove.RATTLE = os.path.realpath(os.environ["RATTLE_REAL"])
 spec = importlib.util.spec_from_file_location("rattle_store", prove.REPO + "/rattle/tools/rattle-store/rattle-store.py")
@@ -177,7 +177,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     if in_part: print(f"ACCEPTED IN PART: {', '.join(in_part)}. The modules left out are listed above.")
     print(f"ACCEPTED, BUT THIS IS NO FULL CHECK: {', '.join(crates or prove.THEOREMS)}. Results came from a store, and no wrong "
-          "variant was tried. Run check.sh in a new folder before a push to main or a release.")
+          "variant was tried. Run check.sh in a new folder before a push to main or a release." + parts.development())
     print(not_run(found, crates or list(prove.THEOREMS)))
     sys.exit(ACCEPTED)
 

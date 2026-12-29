@@ -44,6 +44,38 @@ def lay(root):
     write(root + "/out/core.contracts.cache/x", "only saves time\n")
 
 
+def development(work, words, expect, env, count):
+    """A development compiler's results are kept under its identity, and its hits are checked. A stand-in for identity.py
+    reads the identity from a line of the stand-in compiler."""
+    at, store = work + "/dev", work + "/dev/store"
+    os.makedirs(at + "/tool"); shutil.copy(HERE + "/rattle-store.py", at + "/tool/")
+    write(at + "/tool/identity.py", "import re\ndef name_of(path):\n    found = re.search(r'^# identity (\\w+)$', open(path).read(), re.M)\n    return found and found[1]\n")
+    for name, more in (("release", ""), ("a", "# identity devaaa\n"), ("b", "# identity devaaa\n# other code\n"),
+                       ("wrong", "# identity devaaa\nimport atexit, os, sys\natexit.register(lambda: open(sys.argv[sys.argv.index('--output') + 1], 'a').write('other'))\n")):
+        write(f"{at}/{name}", FAKE.replace("import os, sys\n", "import os, sys\n" + more, 1)); os.chmod(f"{at}/{name}", 0o755)
+    tree = at + "/tree"; lay(tree)
+
+    def runs(compiler, **more):
+        for f in glob.glob(tree + "/out/a.contracts*"): shutil.rmtree(f) if os.path.isdir(f) else os.remove(f)
+        before = os.path.getsize(count)
+        r = subprocess.run([sys.executable, at + "/tool/rattle-store.py", *words(tree)], cwd=tree, capture_output=True, text=True,
+                           env={**env, "RATTLE_REAL": f"{at}/{compiler}", "RATTLE_STORE": store, **more})
+        return os.path.getsize(count) - before, r.returncode, r.stderr
+    never = {"RATTLE_STORE_SAMPLE": "20"}
+    n, code, said = runs("a")
+    expect("a development compiler runs, and says what it is", (n, code, "accepted with dev identity devaaa" in said), (1, 0, True))
+    expect("another with its identity is checked against it: the same", runs("b", RATTLE_STORE_SAMPLE="1")[:2], (1, 0))
+    hits = [runs("b", **never)[0] for _ in range(150)]
+    expect("and otherwise takes it, about one in twenty being run", 0 < sum(hits) < 30, True)
+    expect("a release's compiler shares nothing with it", runs("release")[:2], (1, 0))
+    expect("and has its own result", runs("release")[0], 0)
+    n, code, said = runs("wrong", RATTLE_STORE_SAMPLE="1")
+    expect("another output fails loudly", (n, code, "FAILED" in said), (1, 1, True))
+    expect("the development part of the store is emptied", os.path.exists(store + "/dev-entries"), False)
+    expect("and nothing is taken for that identity again", [runs("a")[0], runs("a")[0]], [1, 1])
+    expect("while a release's results stay", runs("release")[0], 0)
+
+
 def main():
     work = os.path.realpath(tempfile.mkdtemp()); fails = []
     real, count, store = work + "/rattle", work + "/count", work + "/store"
@@ -248,6 +280,7 @@ def main():
     open(work + "/many-store/files.db", "w").write("no database" * 100)
     for f in glob.glob(many + "/files.db-*"): os.remove(f)
     expect("a damaged file of hashes doesn't stop a step", at_once(), True)
+    development(work, words, expect, env, count)
     shutil.rmtree(work)
     print(f"{len(fails)} failed"); sys.exit(bool(fails))
 

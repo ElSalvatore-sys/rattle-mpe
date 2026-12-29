@@ -1843,7 +1843,7 @@ def main():
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
     whole = [c for c in crates if not found[c][1]]
-    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in with_theorem if c in whole)}", flush=True)
+    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in with_theorem if c in whole)}{parts.development()}", flush=True)
     for c in crates:
         if c not in whole: print(f"{parts.verdict(c, found)}", flush=True)
     if tries_wrong: wrong(tree, proof)

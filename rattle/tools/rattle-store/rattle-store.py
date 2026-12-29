@@ -6,7 +6,12 @@
 
 It takes the compiler's own arguments. `rattle-store.py why CRATE STEP`, or `why KEY KEY`, says what differs between two
 results. See README.md for what a result's key covers, and when not to use it."""
-import fcntl, glob, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+import fcntl, glob, hashlib, json, os, random, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path += [_HERE, os.path.join(os.path.dirname(_HERE), "self-optimized")]
+try: import identity  # development compilers; without it, every compiler is its own bytes
+except ImportError: identity = None
 
 VERSION = "4"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
@@ -19,6 +24,12 @@ IGNORED = {"--threads"}  # changes the time only
 OUTPUTS = {"--output", "--codegen-output"}
 WAIT = float(os.environ.get("RATTLE_STORE_WAIT", "30"))  # seconds, for another run that has a lock, as it may be paused
 LIMIT = float(os.environ.get("RATTLE_STORE_GB", "80")) * 1e9
+# With a development compiler, one hit in this many is run all the same, and the whole output compared. It can only be made smaller.
+SAMPLE = min(20, max(1, int(os.environ.get("RATTLE_STORE_SAMPLE") or 20)))
+# Settings of this script, which change no result.
+OWN = ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_WAIT", "RATTLE_STORE_COMPARE", "RATTLE_STORE_SAMPLE")
+# What a step says when it stopped for want of steps, memory or stack: no difference between two compilers.
+LIMITS = re.compile(rb"step[- ]limit|memory[- ]limit|out[- ]of[- ](memory|stack|room)|arena is full|deep recursion|stopped after|past 512 MiB|ResourceLimit|TacticRefused|broke off", re.I)
 
 
 class Unknown(Exception):
@@ -193,12 +204,13 @@ def fits(kept, lines):
     return not any(kept["said"]) or kept["key"][-1] == lines[-1]
 
 
-def key_of(real, words, hashes, started=None):
-    """The key, the lines that it is the hash of, and one line more: the hash of what the key leaves out, the comments."""
+def key_of(real, words, hashes, started=None, dev=None):
+    """The key, the lines that it is the hash of, and one line more: the hash of what the key leaves out, the comments.
+    With `dev`, a development compiler's identity stands in the place of the hash of its bytes."""
     inputs, outputs, root = read(words)
-    lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
+    lines = [f"rattle-store {VERSION}", f"compiler dev {dev}" if dev else f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
-              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_WAIT", "RATTLE_STORE_COMPARE")]
+              if k.startswith(("RATTLE_", "ANTT_")) and k not in OWN]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
     lines.append(started or started_from(words, outputs, hashes))
     exact = []
@@ -251,6 +263,12 @@ def results(outputs):
     return found
 
 
+def fits_at(entry, lines):
+    """Whether the result at `entry` may be used for these lines; only then is it worth comparing with a run."""
+    try: return fits(json.load(open(entry + "/entry.json")), lines)
+    except (OSError, ValueError, KeyError): return False
+
+
 def take(entry, outputs, lines, hashes):
     """Puts a stored result in place, if each of its files still has its hash."""
     try: kept = json.load(open(entry + "/entry.json"))
@@ -287,7 +305,7 @@ def keep(store, entry, outputs, said, lines, seconds, hashes):
     finally: shutil.rmtree(work, ignore_errors=True)
 
 
-def compare(real, words, entry, outputs, hashes):
+def compare(real, words, entry, outputs, hashes, fail_quietly=False):
     """Runs a step although it is in the store, over nothing, and says how the two results differ."""
     kept = json.load(open(entry + "/entry.json"))
     for to in outputs.values():
@@ -295,10 +313,31 @@ def compare(real, words, entry, outputs, hashes):
         remove(to); remove(to + ".cache")
     code, out, err = through(real, words, capture=True)
     sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
+    # For a sampled hit, a run that was stopped or ran out of something says nothing about the two compilers.
+    if fail_quietly and (code < 0 or code and LIMITS.search(out + err)): return code, "not compared: the run was stopped"
     if code: return code, "DIFFERS: refused now"
     now = {name: hashes.any(path) for name, path in results(outputs).items()}
     wrong = sorted(n for n in now.keys() | kept["files"].keys() if now.get(n) != kept["files"].get(n))
     return 0, "DIFFERS: " + " ".join(wrong) if wrong else f"same, {len(now)} outputs"
+
+
+def differ(store, dev, key, entry, outputs, found):
+    """A development compiler's step gave other output than the store has for its identity: the identity doesn't cover
+    something that it should. Keeps both for a look, empties the development part of the store, and stops the identity."""
+    kept = f"{store}/dev-differs/{time.strftime('%Y%m%d-%H%M%S')}-{key[:16]}"
+    os.makedirs(kept + "/now")
+    for name in os.listdir(os.path.dirname(os.path.abspath(outputs["--output"]))):
+        for flag, to in outputs.items():
+            base = os.path.basename(to)
+            if (name == base or name.startswith(base + ".")) and not name.endswith(".cache"):
+                clone(os.path.dirname(os.path.abspath(to)) + "/" + name, f"{kept}/now/{name}")
+    try: os.rename(entry, kept + "/stored")
+    except OSError: pass
+    shutil.rmtree(store + "/dev-entries", ignore_errors=True)
+    with open(f"{store}/dev-differs/STOP-{dev}", "a") as f: f.write(f"{key} {found} {kept} {os.getcwd()}\n")
+    sys.stderr.write(f"\nrattle-store: FAILED. The development identity {dev} does not hold: {found}.\n"
+                     f"rattle-store: the development part of the store is emptied, and this identity is not used again. See {kept}.\n"
+                     f"rattle-store: nothing that was accepted with it counts. Tell main.\n")
 
 
 def size_of(folder): return sum(os.path.getsize(os.path.join(at, n)) for at, _, ns in os.walk(folder) for n in ns)
@@ -307,9 +346,9 @@ def size_of(folder): return sum(os.path.getsize(os.path.join(at, n)) for at, _, 
 def prune(store):
     """Drops what was used longest ago, over the limit. Shared blocks count in full, so it errs towards less."""
     entries = []
-    for two in os.listdir(store + "/entries"):
-        for e in os.listdir(f"{store}/entries/{two}"):
-            p = f"{store}/entries/{two}/{e}"
+    for two in glob.glob(store + "/entries/*") + glob.glob(store + "/dev-entries/*"):
+        for e in os.listdir(two):
+            p = f"{two}/{e}"
             try: entries.append((os.path.getmtime(p + "/entry.json"), size_of(p), p))
             except OSError: pass
     total = sum(s for _, s, _ in entries)
@@ -336,7 +375,7 @@ def why(store, one, two):
     """Prints the lines that differ between the keys of two results. They are named by the start of their keys, as in
     the log, or as the newest two of a crate and a step."""
     found, by_key = [], all(re.fullmatch("[0-9a-f]{8,64}", w) for w in (one, two))
-    for path in glob.glob(f"{store}/entries/*/*/entry.json"):
+    for path in glob.glob(f"{store}/entries/*/*/entry.json") + glob.glob(f"{store}/dev-entries/*/*/entry.json"):
         key = path.split("/")[-2]
         try:
             lines = json.load(open(path))["key"]
@@ -367,14 +406,35 @@ def main():
     try: hashes = Hashes(store)
     except (Held, OSError, sqlite3.Error) as e:
         note("no-lock" if isinstance(e, Held) else "no-store", more=f"{e}; ran without the store"); leave(through(real, words)[0])
-    try: key, lines, outputs = key_of(real, words, hashes)
+    dev = None
+    if identity:
+        dev = hashes.remembered("dev identity " + hashes.file(real), lambda: identity.name_of(real) or "") or None
+    if dev and os.path.exists(f"{store}/dev-differs/STOP-{dev}"):
+        sys.stderr.write(f"rattle-store: the development identity {dev} was found not to hold; this step runs without the store.\n")
+        note("dev-stopped"); leave(through(real, words)[0])
+    accepted = lambda: dev and sys.stderr.write(f"rattle-store: accepted with dev identity {dev}, a development compiler: "
+                                                "for work and daily runs only, never for a tick or a release.\n")
+    try: key, lines, outputs = key_of(real, words, hashes, dev=dev)
     except (Unknown, OSError, sqlite3.Error) as e:
         note("no-key", more=str(e)); leave(through(real, words)[0])
-    entry = f"{store}/entries/{key[:2]}/{key}"
+    entry = f"{store}/{'dev-entries' if dev else 'entries'}/{key[:2]}/{key}"
     started = next(l for l in lines if l.startswith("started from "))
     if os.environ.get("RATTLE_STORE_COMPARE") and started == "started from nothing" and os.path.exists(entry + "/entry.json"):
         code, found = compare(real, words, entry, outputs, hashes)
-        note("compared", key, found); leave(code)
+        note("compared", key, found)
+        if dev and found.startswith("DIFFERS"): differ(store, dev, key, entry, outputs, found); leave(1)
+        if not code: accepted()
+        leave(code)
+    # A development compiler's hits are checked: the run is taken only if all that it writes is what the store has.
+    if (dev and started == "started from nothing" and os.path.exists(entry + "/entry.json")
+            and random.SystemRandom().randrange(SAMPLE) == 0 and fits_at(entry, lines)):
+        try: code, found = compare(real, words, entry, outputs, hashes, fail_quietly=True)
+        except (Unknown, OSError, ValueError, KeyError, subprocess.CalledProcessError, sqlite3.Error) as e:
+            note("not-compared", key, str(e)); leave(1)
+        note("compared", key, found)
+        if found.startswith("DIFFERS"): differ(store, dev, key, entry, outputs, found); leave(1)
+        if not code: accepted()
+        leave(code)
     try: kept = take(entry, outputs, lines, hashes)
     except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e:
         # Another run may have dropped the entry meanwhile. Nothing half placed may stay, as a step could trust it.
@@ -384,7 +444,7 @@ def main():
         note("not-taken", key, str(e)); leave(through(real, words)[0])
     if kept:
         sys.stdout.write(kept["said"][0]); sys.stderr.write(kept["said"][1])
-        note("hit", key, f"saved {kept['seconds']:.0f}"); return
+        accepted(); note("hit", key, f"saved {kept['seconds']:.0f}"); return
     warm = is_warm(outputs)
     ran = time.time()
     code, out, err = through(real, words, capture=True)
@@ -393,10 +453,11 @@ def main():
     used = f"ran {seconds:.1f}, processor {used.ru_utime + used.ru_stime:.1f}"
     sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
     if code: note("refused", key, used); leave(code)
+    accepted()
     if warm: note("warm", key, used); return
     try:
         # What it read may have changed while it ran.
-        if key_of(real, words, hashes, started)[1] != lines: note("changed", key); return
+        if key_of(real, words, hashes, started, dev)[1] != lines: note("changed", key); return
         keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
         note("stored", key, used)
         if int(key[:2], 16) % 16 == 0: prune(store)

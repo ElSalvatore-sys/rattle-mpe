@@ -30,7 +30,9 @@ def graph(path):
 
 
 def sources(root):
-    return sorted(os.path.join(d, f) for d, _, files in os.walk(os.path.dirname(root), followlinks=True) for f in files if f.endswith(".rt"))
+    # .rs too: a module may be one (std's os.rs, which says cfg(target_os) and can't be a .rt file).
+    return sorted(os.path.join(d, f) for d, _, files in os.walk(os.path.dirname(root), followlinks=True)
+                  for f in files if f.endswith((".rt", ".rs")))
 
 
 def reached(crates):
@@ -106,6 +108,25 @@ def of(path):
     at = _uuid_at(head)
     if at is None or head[at + 6] >> 4 != 0xd: return None
     return head[at:at + 16].hex()
+
+
+def name_of(path):
+    """A development compiler's identity as its files have it ("dev" and 13 hex digits), or None. The executable says it itself:
+    the one such text in it that its UUID was made from."""
+    uuid = of(path)
+    if uuid is None: return None
+    with open(path, "rb") as f: data = f.read()
+    for found in re.finditer(rb"dev[0-9a-f]{13}", data):
+        if uuid_of(found[0].decode()).hex() == uuid: return found[0].decode()
+    return None
+
+
+def note():
+    """The line that a script adds to what it says is accepted, or "" for a release's compiler. $RATTLE_REAL, or $RATTLE, is it."""
+    path = os.environ.get("RATTLE_REAL") or os.environ.get("RATTLE")
+    name = path and name_of(path)
+    if not name: return ""
+    return f"\nWith dev identity {name}, a development compiler: for work and daily runs only, never for a tick or a release."
 
 
 if __name__ == "__main__":
