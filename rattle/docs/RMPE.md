@@ -230,10 +230,11 @@ plans to prove some of its kernels.
 | `merge_check.py`: can two changes be combined? | On `main` |
 | Store of proofs and compiled crates by hash | In use in development, per crate and step |
 | State that moves between versions and back, proved in AnTT | On `main`, as a [model with a small demo](../../hotswap/README.md) |
-| From an element in a running program to its code, edit, compare, swap, undo | Works for an example program on macOS, not on `main` yet |
+| From an element in a running program to its code, edit, compare, swap, undo | Works on macOS for programs written with the `traceable` crate: [`rattle-trace`](../tools/trace-back/README.md), experimental |
 | Several agents that change one running program | Tried with the example; a shared trial version is being tested |
 | Rebuilding single functions | Measured and planned, not built |
-| macOS and Linux from one compiler | Planned, right after M7 |
+| Hot swap where the proof is about the code that swaps | Planned, first after M7 |
+| macOS and Linux from one compiler | Planned, after M7 |
 | Two-way sync with named conflicts, inside one MPEDB database | In MPEDB |
 | Adapters from other languages to a shared core tree | Early experiments with small functions, not published |
 | Whole programs from other languages, or translation from one to another | **Not built** |
