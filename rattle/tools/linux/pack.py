@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""pack.py: lays out Rattle for x86-64 Linux, and packs it as a .deb and as a tar.gz. The same input gives the same bytes.
+"""pack.py: lays out Rattle for x86-64 Linux, and packs it as two .deb files and two tar.gz files: rattle-mpe (compiler,
+library, sources, commands) and rattle-mpe-proofs (the shipped proof results). The same input gives the same bytes.
 
     pack.py version RELEASE                       the version of a release name
     pack.py stage FOLDER PARTS..                  writes the package's folder, what lies in /usr/lib/rattle-mpe, to FOLDER
-    pack.py pack OUT RELEASE EPOCH PARTS..        writes OUT/rattle-mpe_VERSION_amd64.deb and
-                                                  OUT/rattle-mpe-VERSION-x86_64-linux.tar.gz, with a .sha256 beside each
+    pack.py pack OUT RELEASE EPOCH PARTS..        writes OUT/NAME_VERSION_amd64.deb and OUT/NAME-VERSION-x86_64-linux.tar.gz
+                                                  for NAME rattle-mpe and rattle-mpe-proofs, with a .sha256 beside each.
+                                                  Both archives unpack below rattle-mpe-VERSION/. Needs --store
 
 PARTS:
     --rattle FILE    the compiler (required)
@@ -17,17 +19,18 @@ PARTS:
     pack.py collect USED KEYSOURCE FOLDER         copies the proof results that the file USED names (RATTLE_PROVE_USED) to
                                                   FOLDER, without what only proves a crate again (*.cache, objects)
 
-Sources are taken from the checkout that this file is in, as git lists them. Layout of the package's folder:
+Sources are taken from the checkout that this file is in, as git lists them. Layout of the installed folder:
     bin/        rattle, rattle-linux, rattle-prove   (/usr/bin links to these)
     compiler/   the executable
     lib/        the standard library, built, for `rattle build --unproved`
-    store/      proof results of the standard library, read only
+    store/      proof results of the standard library, read only: all of rattle-mpe-proofs, and only that
     rattle/ antt/ x86-model/    the sources that the prover reads, placed as in the repository
 """
 import gzip, hashlib, io, lzma, os, re, shutil, subprocess, sys, tarfile, tempfile
 
 ROOT = os.path.realpath(os.path.dirname(os.path.realpath(__file__)) + "/../../..")
 PACKAGE = "rattle-mpe"
+PROOFS = "rattle-mpe-proofs"
 PREFIX = "usr/lib/rattle-mpe"
 COMMANDS = ("rattle", "rattle-linux", "rattle-prove")
 # What the installed tools read, as the repository has it. A later tool (rattle/tools/trace-back) goes at its own path.
@@ -42,6 +45,10 @@ DESCRIPTION = """Rust-like language with contracts checked by a prover (research
  .
  This is a research preview. See /usr/share/doc/rattle-mpe/LINUX.md for what
  is proved and what is trusted."""
+PROOFS_DESCRIPTION = """proof results of the standard library for rattle-mpe (research preview)
+ The results of proving Rattle MPE's standard library, made by the build of the
+ rattle-mpe package of the same version. rattle-prove trusts them and doesn't
+ check them again. Without this package it proves the library itself first."""
 
 
 def version(release):
@@ -80,14 +87,24 @@ def sources():
 
 
 def tree(parts):
-    """The package's folder. Paths are relative to it."""
+    """The folder of the package rattle-mpe. Paths are relative to it."""
     yield from sources()
     here = os.path.join(ROOT, "rattle/tools/linux")
     for name in (*COMMANDS, "common.sh"):
         yield file(f"bin/{name}", f"{here}/bin/{name}", 0o755 if name in COMMANDS else 0o644)
     yield file("compiler/rattle", parts["rattle"], 0o755)
     if "library" in parts: yield from below(parts["library"], "lib")
-    if "store" in parts: yield from below(parts["store"], "store")
+    if "buildinfo" in parts: yield file("BUILDINFO", parts["buildinfo"], 0o644)
+
+
+def proofs_tree(parts):
+    """What rattle-mpe-proofs adds to that folder."""
+    yield from below(parts["store"], "store")
+
+
+def proofs_docs(parts):
+    for name in ("LICENSE", "NOTICE"): yield file(name, f"{ROOT}/{name}", 0o644)
+    yield file("copyright", f"{ROOT}/LICENSE", 0o644)
     if "buildinfo" in parts: yield file("BUILDINFO", parts["buildinfo"], 0o644)
 
 
@@ -170,16 +187,13 @@ def ar_member(out, name, size, epoch):
     out.write(f"{name:<16}{epoch:<12}{0:<6}{0:<6}{'100644':<8}{size:<10}`\n".encode())
 
 
-def deb(out, parts, release, epoch):
-    doc = "usr/share/doc/rattle-mpe/"
-    data = [(f"{PREFIX}/{p}", k, v, m) for p, k, v, m in tree(parts)]
-    data += [(doc + p, k, v, m) for p, k, v, m in docs(parts)]
-    data += [link(f"usr/bin/{name}", f"../lib/rattle-mpe/bin/{name}") for name in COMMANDS]
+def deb(out, package, data, fields, description, version_, epoch):
+    """A .deb of the entries `data`, whose paths are from /."""
     check_links(data)
     installed = sum((size_of(v) if k == "file" else 0) // 1024 + 1 for _, k, v, _ in data)
-    control = (f"Package: {PACKAGE}\nVersion: {version(release)}\nArchitecture: amd64\nMaintainer: {MAINTAINER}\n"
-               f"Installed-Size: {installed}\nDepends: mawk | gawk\nSection: devel\nPriority: optional\n"
-               f"Homepage: https://github.com/punnerud/rattle-mpe\nDescription: {DESCRIPTION}\n").encode()
+    control = (f"Package: {package}\nVersion: {version_}\nArchitecture: amd64\nMaintainer: {MAINTAINER}\n"
+               f"Installed-Size: {installed}\n{fields}Section: devel\nPriority: optional\n"
+               f"Homepage: https://github.com/punnerud/rattle-mpe\nDescription: {description}\n").encode()
     with tempfile.TemporaryDirectory(dir=os.path.dirname(out)) as work:
         sums = []
         xz_tar(f"{work}/data.tar.xz", data, epoch, sums)
@@ -196,13 +210,29 @@ def deb(out, parts, release, epoch):
                 if size % 2: to.write(b"\n")
 
 
-def tarball(out, parts, release, epoch):
-    top = f"{PACKAGE}-{version(release)}/"
-    entries = list(tree(parts)) + [("doc/" + p, k, v, m) for p, k, v, m in docs(parts)]
+def tarball(out, entries, top, epoch):
     check_links(entries)
     with open(out, "wb") as to, gzip.GzipFile(fileobj=to, mode="wb", compresslevel=6, mtime=0, filename="") as zipped:
         with tarfile.open(fileobj=zipped, mode="w|", format=tarfile.GNU_FORMAT) as tar:
             add(tar, entries, top, epoch)
+
+
+def packages(parts, release):
+    """For each of the two packages: its name, the .deb's entries, control fields and description, and the tar.gz's
+    entries. rattle-mpe only recommends the proofs, so `apt install --no-install-recommends` gets the small one."""
+    same = version(release)
+
+    def installed(entries, doc, its_docs):
+        return [(f"{PREFIX}/{p}", k, v, m) for p, k, v, m in entries] + [(doc + p, k, v, m) for p, k, v, m in its_docs]
+
+    main_tree = list(tree(parts))
+    data = installed(main_tree, f"usr/share/doc/{PACKAGE}/", docs(parts))
+    data += [link(f"usr/bin/{name}", f"../lib/rattle-mpe/bin/{name}") for name in COMMANDS]
+    yield (PACKAGE, data, f"Depends: mawk | gawk\nRecommends: {PROOFS} (= {same})\n", DESCRIPTION,
+           main_tree + [("doc/" + p, k, v, m) for p, k, v, m in docs(parts)])
+    proofs = list(proofs_tree(parts))
+    yield (PROOFS, installed(proofs, f"usr/share/doc/{PROOFS}/", proofs_docs(parts)), f"Depends: {PACKAGE} (= {same})\n",
+           PROOFS_DESCRIPTION, proofs + [("doc/proofs/" + p, k, v, m) for p, k, v, m in proofs_docs(parts)])
 
 
 def beside(path):
@@ -213,15 +243,19 @@ def beside(path):
 
 def pack(out, release, epoch, parts):
     os.makedirs(out, exist_ok=True)
-    name = version(release)
-    for path, make in ((f"{out}/{PACKAGE}_{name}_amd64.deb", deb), (f"{out}/{PACKAGE}-{name}-x86_64-linux.tar.gz", tarball)):
-        make(path, parts, release, int(epoch))
+    name, epoch = version(release), int(epoch)
+    for package, data, fields, description, entries in packages(parts, release):
+        path = f"{out}/{package}_{name}_amd64.deb"
+        deb(path, package, data, fields, description, name, epoch)
+        beside(path)
+        path = f"{out}/{package}-{name}-x86_64-linux.tar.gz"
+        tarball(path, entries, f"{PACKAGE}-{name}/", epoch)
         beside(path)
 
 
 def stage(folder, parts):
     if os.path.lexists(folder): raise SystemExit(f"{folder} is there already")
-    entries = list(tree(parts))
+    entries = list(tree(parts)) + (list(proofs_tree(parts)) if "store" in parts else [])
     check_links(entries)
     for path, kind, value, mode in entries:
         at = os.path.join(folder, path)
@@ -258,7 +292,7 @@ def main(words):
     match rest:
         case ["version", release]: print(version(release))
         case ["stage", folder] if "rattle" in parts: stage(os.path.abspath(folder), parts)
-        case ["pack", out, release, epoch] if "rattle" in parts: pack(os.path.abspath(out), release, epoch, parts)
+        case ["pack", out, release, epoch] if "rattle" in parts and "store" in parts: pack(os.path.abspath(out), release, epoch, parts)
         case ["collect", used, key_source, folder]: collect(used, key_source, folder)
         case _: raise SystemExit(__doc__)
 

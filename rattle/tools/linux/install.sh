@@ -5,8 +5,9 @@
 #     curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
 #
 # Read it first if you like: all it does is below, and nothing runs before the last line, so a download that was cut
-# short does nothing. It fetches one archive from the project's GitHub release over https, checks its sha256 against
-# the one written here, and unpacks it into PREFIX (default ~/.local). It uses no sudo and edits no shell file.
+# short does nothing. It fetches two archives from the project's GitHub release over https (one with --without-proofs),
+# checks each sha256 against the one written here, and unpacks them into PREFIX (default ~/.local). It uses no sudo
+# and edits no shell file.
 
 set -eu
 
@@ -24,7 +25,7 @@ release_of() {
 
 usage() {
   cat << 'END'
-usage: install.sh [--version V] [--prefix DIR] [--force]
+usage: install.sh [--version V] [--prefix DIR] [--without-proofs] [--force]
        install.sh --uninstall [--version V] [--prefix DIR]
        install.sh --help
 
@@ -32,6 +33,9 @@ Installs Rattle MPE into DIR/share/rattle-mpe/V, with the commands rattle, rattl
 DIR is ~/.local, or $RATTLE_MPE_PREFIX. Piped: curl -fsSL URL | sh -s -- --prefix DIR
 
   --version V   install (or remove) version V, not the latest
+  --without-proofs
+                leave out the proof results of the standard library (rattle-mpe-proofs, about 3 GB unpacked).
+                The first --prove then proves the library itself: about 45 minutes on 4 processors
   --force       replace a program of one of these names that this script didn't install
   --uninstall   remove it. Your proof cache (~/.cache/rattle-prove) stays
 END
@@ -85,6 +89,14 @@ fetch() {
   esac
 }
 
+# get ARCHIVE SHA256: fetches it from the release into $work, and checks it.
+get() {
+  say "fetching $1"
+  fetch "$RELEASES/$tag/$1" "$work/$1" || die "the download failed. Nothing was changed"
+  found=$(sha256_of "$work/$1")
+  [ "$found" = "$2" ] || die "the sha256 of $1 is $found, and it has to be $2. Nothing was changed"
+}
+
 # Whether DIR/bin/NAME is a link that this script made.
 is_ours() { [ -L "$1" ] && case $(readlink "$1") in ../share/rattle-mpe/*) true ;; *) false ;; esac; }
 
@@ -114,7 +126,7 @@ install_version() {
   [ -n "$version" ] || version=$LATEST
   [ -n "$version" ] || die "no release for Linux is written into this script yet"
   case $version in *[!0-9.]*) die "not a version: $version" ;; esac
-  tag= sha256=
+  tag= sha256= proofs_sha256=
   release_of "$version" || die "this script doesn't know version $version, so it can't check it"
   for tool in tar gzip mktemp readlink; do have "$tool" || die "$tool is needed"; done
 
@@ -134,16 +146,16 @@ install_version() {
   trap 'exit 1' HUP INT TERM
 
   archive=rattle-mpe-$version-x86_64-linux.tar.gz
-  say "fetching $archive"
-  fetch "$RELEASES/$tag/$archive" "$work/$archive" || die "the download failed. Nothing was changed"
-  found=$(sha256_of "$work/$archive")
-  [ "$found" = "$sha256" ] ||
-    die "the download's sha256 is $found, and it has to be $sha256. Nothing was changed"
+  proofs_archive=rattle-mpe-proofs-$version-x86_64-linux.tar.gz
+  get "$archive" "$sha256"
+  [ -z "$proofs" ] || get "$proofs_archive" "$proofs_sha256"
   say "sha256 as expected; unpacking"
   mkdir "$work/in"
   tar -xzf "$work/$archive" -C "$work/in" || die "unpacking failed. Nothing was changed"
+  [ -z "$proofs" ] || tar -xzf "$work/$proofs_archive" -C "$work/in" || die "unpacking failed. Nothing was changed"
   new=$work/in/rattle-mpe-$version
   [ -x "$new/compiler/rattle" ] && [ -x "$new/bin/rattle" ] || die "the archive isn't laid out as expected"
+  [ -z "$proofs" ] || [ -f "$new/store/key-source" ] || die "the archive of the proof results isn't laid out as expected"
 
   [ ! -e "$home/$version" ] || mv "$home/$version" "$work/old"
   if ! mv "$new" "$home/$version"; then
@@ -158,6 +170,7 @@ install_version() {
   trap - EXIT HUP INT TERM
 
   say "Rattle MPE $version is installed in $home/$version"
+  [ -n "$proofs" ] || say "without the proof results: the first --prove proves the standard library itself (about 45 minutes)"
   # What `--prove` uses besides the package.
   missing=
   for tool in bash awk find xargs sha256sum; do have "$tool" || missing="$missing $tool"; done
@@ -171,7 +184,7 @@ install_version() {
 }
 
 main() {
-  version= force= removing=
+  version= force= removing= proofs=yes
   prefix=${RATTLE_MPE_PREFIX:-}
   while [ $# -gt 0 ]; do
     case $1 in
@@ -179,6 +192,7 @@ main() {
       --version) [ $# -ge 2 ] || die "--version needs a value"; version=$2; shift ;;
       --prefix) [ $# -ge 2 ] || die "--prefix needs a folder"; prefix=$2; shift ;;
       --force) force=yes ;;
+      --without-proofs) proofs= ;;
       --uninstall) removing=yes ;;
       *) die "unknown option $1 (see --help)" ;;
     esac
