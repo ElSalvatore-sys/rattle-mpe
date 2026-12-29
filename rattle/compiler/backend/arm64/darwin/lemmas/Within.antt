@@ -7,8 +7,9 @@ from Arm64.Decode use Instr, decode
 from Arm64.Execute use Access, access_of, execute, reads, updates, writes
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Filled use all_covered, covered, written_outside
 from Rattle.arm64_darwin.specs.Chip use
-    AllRead, MayCallOnItself, MayCallQuietly, MayMap, Quiet, Silent, adds_zero, asks_error, closes_map, darwin_chip,
+    AllRead, Fills, MayCallOnItself, MayCallQuietly, MayMap, Quiet, Silent, adds_zero, asks_error, closes_map, darwin_chip,
     detaches_itself, gets_task, gives_start, goes_to_ask, opens_map, place_of, tells_id, tells_self, tells_task
 from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
 from Rattle.arm64_darwin.specs.Lemmas.Promise use sp_stays
@@ -59,16 +60,23 @@ mod _ {readable writable readable' writable' : (address : ℕ) → Bool}
   all_read_more (_ ∷ rest) (here , there) =
       ((λ a inside. reads_more a (here a inside)), all_read_more rest there)
 
+  all_write_more : (places : List (ℕ × ℕ)) → AllRead writable places → AllRead writable' places
+  all_write_more [] _ = tt
+  all_write_more (_ ∷ rest) (here , there) =
+      ((λ a inside. writes_more a (here a inside)), all_write_more rest there)
+
   which_more : {quiet : Quiet} {now : Cpu Registers}
-      → MayCallQuietly quiet.has_room quiet readable now.registers
+      → MayCallQuietly quiet.has_room quiet (plain readable writable) now.registers
         ⊎ MayCallOnItself quiet now.registers
-      → MayCallQuietly quiet.has_room quiet readable' now.registers
+      → MayCallQuietly quiet.has_room quiet (plain readable' writable') now.registers
         ⊎ MayCallOnItself quiet now.registers
   which_more {now = now} (inl (has_room, inl there)) = inl (has_room, inl there)
   which_more {now = now} (inl (has_room, inr (inl asks))) = inl (has_room, inr (inl asks))
   which_more {now = now} (inl (has_room, inr (inr (computes, may)))) =
       inl (has_room, inr (inr (computes,
-        λ function found. all_read_more (function.reads now.registers.x) (may function found))))
+        λ function found.
+          (all_read_more (function.reads now.registers.x) (may function found).0,
+            all_write_more (function.writes now.registers.x) (may function found).1))))
   which_more {now = now} (inr own) = inr own
 
   may_with_more : {quiet : Quiet} {image : Image} {now : Cpu Registers}
@@ -115,11 +123,11 @@ mod _ {readable writable : (address : ℕ) → Bool} where
       go true is = absurd (false≢true (sym isnt ∙ may a is))
 
   -- A quiet call isn't where a write is.
-  isnt_quiet : (quiet : Quiet) (readable : ℕ → Bool) (now : Registers) (place : ℕ)
+  isnt_quiet : (quiet : Quiet) (rights : Rights) (now : Registers) (place : ℕ)
       → ((silent : Silent) → is_writer silent ≡ false → ¬ (place ≡ place_of quiet silent))
       → quiet.computes place ≡ none
       → now.pc ≡ place
-      → MayCallQuietly quiet.has_room quiet readable now ⊎ MayCallOnItself quiet now
+      → MayCallQuietly quiet.has_room quiet rights now ⊎ MayCallOnItself quiet now
       → ⊥
   isnt_quiet _ _ _ _ other _ is (inl (_, inl there)) = other asks_error refl (sym is ∙ there)
   isnt_quiet _ _ _ _ other _ is (inl (_, inr (inl (there, _)))) = other adds_zero refl (sym is ∙ there)
@@ -127,6 +135,25 @@ mod _ {readable writable : (address : ℕ) → Bool} where
       false≢true (sym (ap (λ at. is_some (quiet.computes at)) is ∙ ap is_some nothing) ∙ computes)
   isnt_quiet _ _ _ _ other _ is (inr (_, inl there)) = other tells_self refl (sym is ∙ there)
   isnt_quiet _ _ _ _ other _ is (inr (_, inr (there, _))) = other detaches_itself refl (sym is ∙ there)
+
+  -- Where the step is one that writes, the places that it writes are among those that may be written.
+  writes_it : (quiet : Quiet) (before after : Cpu Registers) (fills : Fills quiet before after)
+      → MayCallQuietly quiet.has_room quiet (plain readable writable) before.registers
+        ⊎ MayCallOnItself quiet before.registers
+      → AllRead writable (fills.function.writes before.registers.x)
+  writes_it _ _ _ fills (inl (_, inl there)) = absurd (fills.differs asks_error there)
+  writes_it _ _ _ fills (inl (_, inr (inl (there, _)))) = absurd (fills.differs adds_zero there)
+  writes_it _ _ _ fills (inl (_, inr (inr (_, may)))) = (may fills.function fills.found).1
+  writes_it _ _ _ fills (inr (_, inl there)) = absurd (fills.differs tells_self there)
+  writes_it _ _ _ fills (inr (_, inr (there, _))) = absurd (fills.differs detaches_itself there)
+
+  not_writable : (a : ℕ) → writable a ≡ false → (places : List (ℕ × ℕ)) → AllRead writable places
+      → covered places a ≡ false
+  not_writable a isnt places all = go (covered places a) refl
+    where
+      go : (b : Bool) → covered places a ≡ b → covered places a ≡ false
+      go false is = is
+      go true is = absurd (false≢true (sym isnt ∙ all_covered writable places all a is))
 
   pub step_leaves : {quiet : Quiet} {image : Image} (before after : Cpu Registers)
       → WritesApart quiet
@@ -143,7 +170,9 @@ mod _ {readable writable : (address : ℕ) → Bool} where
       absurd (no_function quiet image next.has_word outside)
   step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _), _)) (inr (inr (inl (outside, _)))) _ _ =
       absurd (no_function quiet image next.has_word outside)
-  step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _), _)) (inr (inr (inr (outside, _)))) _ _ =
+  step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _), _)) (inr (inr (inr (inl (outside, _))))) _ _ =
+      absurd (no_function quiet image next.has_word outside)
+  step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _), _)) (inr (inr (inr (inr (outside, _))))) _ _ =
       absurd (no_function quiet image next.has_word outside)
   step_leaves {quiet} {image} _ _ _ (inr (inl (_, outside, _))) (inl (_, seen, _)) _ _ =
       absurd (no_function quiet image seen.has_word outside)
@@ -162,18 +191,32 @@ mod _ {readable writable : (address : ℕ) → Bool} where
         | inr (inl (there, _, _, _)) ↦ apart.id_isnt opens_map refl (sym wrote.is_there ∙ there)
         | inr (inr (there, _)) ↦ apart.are_two (sym wrote.is_there ∙ there)
       ])
-  step_leaves _ _ _ (inr _) (inr (inr (inr (_, gets_task _ same _ _ _)))) a _ = ap (λ (bytes : ℕ → ℕ). bytes a) same
-  step_leaves _ _ _ (inr _) (inr (inr (inr (_, goes_to_ask _ is)))) a _ = ap (λ (cpu : Cpu Registers). cpu.bytes a) is
-  step_leaves {quiet} before _ apart (inr (inl (_, _, which))) (inr (inr (inr (_, gives_start wrote)))) _ _ =
+  step_leaves _ _ _ (inr _) (inr (inr (inr (inl (_, gets_task _ same _ _ _))))) a _ = ap (λ (bytes : ℕ → ℕ). bytes a) same
+  step_leaves _ _ _ (inr _) (inr (inr (inr (inl (_, goes_to_ask _ is))))) a _ = ap (λ (cpu : Cpu Registers). cpu.bytes a) is
+  step_leaves {quiet} before _ apart (inr (inl (_, _, which))) (inr (inr (inr (inl (_, gives_start wrote))))) _ _ =
       absurd (isnt_quiet quiet _ before.registers _ apart.start_isnt apart.start_computes_nothing wrote.is_there which)
-  step_leaves _ _ apart (inr (inr (inl (_, there, _)))) (inr (inr (inr (_, gives_start wrote)))) _ _ =
+  step_leaves _ _ apart (inr (inr (inl (_, there, _)))) (inr (inr (inr (inl (_, gives_start wrote))))) _ _ =
       absurd (apart.are_two (sym there ∙ wrote.is_there))
-  step_leaves _ _ apart (inr (inr (inr (_, may)))) (inr (inr (inr (_, gives_start wrote)))) a isnt =
+  step_leaves _ _ apart (inr (inr (inr (_, may)))) (inr (inr (inr (inl (_, gives_start wrote))))) a isnt =
       elim may [
         | inl (there, _, _) ↦ absurd (apart.start_isnt tells_task refl (sym wrote.is_there ∙ there))
         | inr (inl (there, _, _, _)) ↦ absurd (apart.start_isnt opens_map refl (sym wrote.is_there ∙ there))
         | inr (inr (_, writes_there)) ↦ wrote.others a (outside_of _ a writes_there isnt)
       ]
+  step_leaves {quiet} before after _ (inr (inl (_, _, which))) (inr (inr (inr (inr (_, fills))))) a isnt =
+      ap (λ (bytes : ℕ → ℕ). bytes a) fills.bytes
+      ∙ written_outside (fills.function.writes before.registers.x)
+          (fills.function.stores before.registers.x before.bytes) before.bytes a
+          (not_writable a isnt (fills.function.writes before.registers.x)
+            (writes_it quiet before after fills which))
+  step_leaves before _ _ (inr (inr (inl (_, there, _)))) (inr (inr (inr (inr (_, fills))))) _ _ =
+      absurd (fills.differs tells_id there)
+  step_leaves before _ _ (inr (inr (inr (_, may)))) (inr (inr (inr (inr (_, fills))))) _ _ =
+      absurd (elim may [
+        | inl (there, _, _) ↦ fills.differs tells_task there
+        | inr (inl (there, _, _, _)) ↦ fills.differs opens_map there
+        | inr (inr (there, _)) ↦ fills.differs closes_map there
+      ])
 
 -- ## A whole run
 
