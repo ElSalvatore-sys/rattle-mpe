@@ -254,8 +254,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("munmap doesn't keep X19", CALLS, "ltb 18 n && ltb n 30", "ltb 19 n && ltb n 30", "left_b6"),
     ("munmap touches nothing", CALLS, "page_access spoils s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (answer s 0) 0) (pages_in (size_asked s) * (page_bytes its)) 0))", "page_access spoils s = none", "b3"),
     ("how much a call frees needn't be the same", NEEDS, "→ Feels (size_in (word step) bytes) (place_of from)", "→ Feels (address_in (word step) bytes) (place_of from)", "acts_alike"),
-    ("a size that is 0 in this run needn't be settled, so an address is excused by a size that another run needn't have", NEEDS,
-     "→ Feels (size_in (word step) bytes) (place_of from)\n", "→ Feels (size_in (word step) bytes) (place_of from)\n          → 0 < sizes step\n", "acts_alike"),
+    # An address is excused only where the size is 0, which holds for both runs because each size is settled by its own rule.
+    ("a size that a call takes from X1 isn't settled", NEEDS,
+     "→ Feels (size_in (word step) bytes) (place_of from)", "→ Feels (size_in (word step) bytes) (cond (eqb (place_of from) 1) 71 (place_of from))", "acts_alike"),
+    ("the address of an access of 1 byte is excused too", NEEDS, "→ 0 < sizes step\n", "→ 1 < sizes step\n", "acts_alike"),
     ("the barrier before a call may come too early", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n ≤ m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "parted_by"),
     ("the barrier after a call may come too late", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n < m) × (m ≤ later) × (steps.orders (r.before t m) ≡ some fence)", "parted_by"),
     ("DMB ISHLD around a call is enough", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some load_fence)", "parted_by"),
