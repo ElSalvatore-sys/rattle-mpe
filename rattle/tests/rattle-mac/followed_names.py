@@ -20,8 +20,12 @@ def listed(path, start, pattern):
 covered = set(listed("backend/build/mac/src/lib.rt", "const COVERED:", r'b"([^"]+)"'))
 not_followed = set(listed("cli/src/steps.rt", "const NOT_FOLLOWED:", r'"([^"]+)"'))
 places = (compiler / "backend/arm64/darwin/lemmas/CallPlaces.antt").read_text()
-# A call by name. `__fcntl` is a row of the list there, and `is_called` gives it no word.
-named = set(re.findall(r'^call_text c_\w+ = codes "([^"]+)"$', places, re.M))
+# A call by name. A function written `codes "__" ++ codes "x"` is the one that C declares with `...`.
+functions = set("".join(it) for it in re.findall(r'^call_text c_\w+ = codes "([^"]+)"(?: \+\+ codes "([^"]+)")?$', places, re.M))
+# One function has a row for each of several names, which share the start of the name.
+shared = {"__fcntl": "fcntl_", "setsockopt": "setsockopt_", "getsockopt": "getsockopt_", "__ioctl": "ioctl_"}
+named = {name for name in covered for function in functions
+         if name == function or (function in shared and name.startswith(shared[function]))}
 # `write`, `read` and the report have stand-ins of their own, and `exit` ends the program.
 own = {"write": "write", "read": "read", "report": "write$NOCANCEL"}
 wrong = [f"no stand-in for `{name}` in CallPlaces.antt" for name, c in own.items() if f'(codes "{c}")' not in places]
@@ -32,4 +36,4 @@ wrong += [f"`{name}` of NOT_FOLLOWED isn't in COVERED" for name in sorted(not_fo
 for line in wrong:
     print(line)
 print(f"{len(covered)} covered, {len(followed & covered)} followed, {len(not_followed)} not followed")
-sys.exit(1 if wrong or len(named) < 19 else 0)
+sys.exit(1 if wrong or len(functions) < 19 else 0)
