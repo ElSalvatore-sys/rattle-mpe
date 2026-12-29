@@ -270,10 +270,10 @@ WRONG += [
     note_input(crates, covered);""", """*covered = Ok(());
     note_input(crates, covered);""", "mac_objects/Lib"),
     ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
-     """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
+     """((quick.program.stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
                 written_is_safe operation one reached)""", "reached", "Quick"),
     ("a quick build's program taken to be safe because the source is, though nothing carries that over", QUICK,
-     """((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
+     """(quick.program.stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
       written_is_safe""", "written_is_safe", "Quick"),
 ]
 
