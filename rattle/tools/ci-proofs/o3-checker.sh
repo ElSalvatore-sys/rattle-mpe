@@ -12,6 +12,8 @@ checkout=$(realpath "$1"); seed=$(realpath "$2"); mkdir -p "$3"; out=$(realpath 
 "$checkout/rattle/tools/ci-proofs/build.sh" "$seed" "$out"
 sha256sum "$out/rattle" | cut -d ' ' -f 1 > "$out/stage2"
 cp "$out/rattle" "$out/rattle-stage2"
+# With $STAGE2_SHA256, stage 2 has to be that program: the long step after this has no use otherwise.
+[ -z "${STAGE2_SHA256:-}" ] || [ "$(cat "$out/stage2")" = "$STAGE2_SHA256" ] || { echo "::error::stage 2 isn't the accepted checker" >&2; exit 1; }
 
 cd "$checkout/rattle"
 source bootstrap/steps.sh
