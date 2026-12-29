@@ -99,9 +99,11 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Quick.mac_quick_program_follows",
                           "specs.Lemmas.Quick.mac_quick_fair_program_follows",
                           "specs.Lemmas.QuickTogether.quick_holds_together",
-                         "specs.Lemmas.ThreadedOptimized.mac_optimized_threads_follow",
-                         "specs.Lemmas.Said.shown_of_source",
-                         "specs.Lemmas.ThreadedApplies.mac_optimized_threads_applies"]}
+                          "specs.Lemmas.ThreadedOptimized.mac_optimized_threads_follow",
+                          "specs.Lemmas.QuickThreaded.mac_quick_threads_follow",
+                          "specs.Lemmas.Said.shown_of_source",
+                          "specs.Lemmas.ThreadedApplies.mac_optimized_threads_applies",
+                          "specs.Lemmas.QuickThreadedApplies.mac_quick_threads_applies"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -270,10 +272,10 @@ WRONG += [
     note_input(crates, covered);""", """*covered = Ok(());
     note_input(crates, covered);""", "mac_objects/Lib"),
     ("a source's covered calls taken for the objects', without `stands.needs`", QUICK,
-     """(((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
+     """((quick.program.stands (ProgramSide.launched_source limits config crates main_id launch).config).needs
                 written_is_safe operation one reached)""", "reached", "Quick"),
     ("a quick build's program taken to be safe because the source is, though nothing carries that over", QUICK,
-     """((chosen {written = written} verified quick written_is).stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
+     """(quick.program.stands (ProgramSide.launched_source limits config crates main_id launch).config).is_safe
       written_is_safe""", "written_is_safe", "Quick"),
 ]
 
@@ -287,6 +289,21 @@ WRONG += [
     ("what the program that the passes made shows, passed off as what the verified source shows", THREADED,
      "source_shows = λ page seen shown. shows_old (stands page) (safe_old page) seen shown;",
      "source_shows = λ page seen shown. ∣ shown ∣₁;", "Threaded"),
+]
+# The end theorem of a `--dev` build's program with threads, and the one program that the build holds.
+QUICK_THREADED = "compiler/backend/build/mac/followed/lemmas/QuickThreaded.antt"
+HELD_PROGRAM = "compiler/backend/build/specializing/lemmas/Held.antt"
+WRONG += [
+    ("the program that is held is said to be, as it stands, the one that the objects at hand pick", HELD_PROGRAM,
+     """            λ i id. (new_is other id
+              ∙ ap (λ found. or_else (chosen_in found) ((source scene).functions id)) (choice_is other id)
+              ∙ ap (λ (found : Option Function). or_else found ((source scene).functions id))
+                  (same_pick shares (made_of started.starts.declared declared_part) (made_of compiled has_declared)
+                      (λ _ _ _ _. refl) id)
+              ∙ sym (ap (λ found. or_else (chosen_in found) ((source scene).functions id)) (choice_is scene id))
+              ∙ sym (new_is scene id)) i in""", "            refl in", "specializing/Held"),
+    ("a --dev build's threads with no protected places", QUICK_THREADED, "true no_calls held", "false no_calls held",
+     "QuickThreaded"),
 ]
 WRONG += [
     ("a check of threads that drops a statement's refusal", THREADS_CHECK,
