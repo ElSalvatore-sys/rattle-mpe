@@ -247,14 +247,30 @@ as `write`'s does, and that load is an access of the calling thread: a thread th
 is in a race. It stores nothing. The trace has the call and those bytes, and a success is a count of at most `count`.
 `CallExample.antt` runs one. No example with two threads has been made for a buffer that is only read.
 
-**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto` and `nanosleep`.**
-A call's word has at most one access. `recvfrom` as `std` passes it fills the buffer and the address and reads and writes
-the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct and may fill another. Nothing
-is said of a thread that calls one of them by name. The theorem about programs without threads covers the three as before.
+**A call by name that reads two buffers of the caller's: `sendto`.** A word has at most one access, so in the model the call
+is two words. The first loads the buffer, the second the address (nothing where the pointer is null). Each load is an access
+of the calling thread: a thread that writes a byte of one of them meanwhile is in a race. The kernel holds both ranges from
+the first word on. The call's two events are told at the first word, with the arguments and the bytes of both ranges.
+
+- **A `sendto` that a run cuts between its two words.** The trace has it, but the bytes of the second range on it are
+  claimed of nobody: they are some bytes (those in memory at that turn), and nothing says that the thread loaded them. Its
+  reply on the trace is claimed of nobody too. A `sendto` whose thread has a next step is said from the run's loads alone
+  (`said_of_loads`, `darwin/lemmas/Sourced.antt`).
+- **Silent stretches and threads that aren't named.** That they ask for nothing speaks of the first buffer. A finished
+  `sendto` with an empty first buffer also sends nothing of the second (`finished_silent`). A cut one with an empty first
+  buffer and a non-empty address may be passed over.
+- No order inside the kernel is claimed.
+
+**Calls with a buffer that the thread theorem doesn't follow: `recvfrom` and `nanosleep`.**
+`recvfrom` as `std` passes it fills the buffer and the address and reads and writes the address's size; `nanosleep` reads
+one struct and may fill another. Nothing is said of a thread that calls one of them by name. The theorem about programs
+without threads covers them as before.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
-such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`).
+such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
+buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes with a pointer that is neither null nor 1
+(`lends_sendto`, `darwin/lemmas/NamedServing.antt`).
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
   nothing of what comes after it.
@@ -269,7 +285,7 @@ the build:
 
 - **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread` and `pwrite`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite` and `sendto`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).

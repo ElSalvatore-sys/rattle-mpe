@@ -745,7 +745,10 @@ def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor
 # About several threads: what `arm64_theorems` says of accesses, pages and turns. Each names the module that has to refuse it.
 WRONG_RACES = [
     # Several accesses in one instruction.
-    ("a `pwrite`'s bytes aren't on the trace", [('sent = call_filled (sends_of c s); unshown = 0;', 'sent = []; unshown = 0;')], "InProcess"),
+    ("a `pwrite`'s bytes aren't on the trace", [('++ call_filled (sends_of c s); unshown = 0;', '; unshown = 0;')], "InProcess"),
+    ("between the two words of a `sendto` the kernel holds the first buffer only", [
+        ("move_transfer (by_part c _ _) s = called_of c s",
+         "move_transfer (by_part c _ _) s = record (called_of c s) { sent = call_filled (part_of c 0 s) }")], "InProcess"),
     ("the report's message isn't on the trace", [('name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [ buffer_of s ];', 'name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [];')], "InProcess"),
     ("an atomic access in several pieces", [("    → ¬ Orders i\n    → (action", "    → ¬ ⊥\n    → (action")], "Acting"),
     ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
@@ -817,8 +820,8 @@ WRONG_RACES = [
     ("a system may add an atomic access of its own", [("    → arm64_chip.MayRun image (Processor.atomic access) cpu\n\nmod", "    → cpu ≡ cpu\n\nmod")], "InCode"),
     # A call by name that touches no memory, past which a run is followed.
     ("a call by name is told another result than the run has", [("result_for (by_call c) s = result_for_call c s", "result_for (by_call c) s = pos 0")], "InProcess"),
-    ("a call by name isn't on the trace", [("(cond (eqb word to_report) (some by_report)\n      (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) none)))",
-                                          "(cond (eqb word to_report) (some by_report)\n      (cond (is_answered word) none none)))")], "InProcess"),
+    ("a call by name isn't on the trace", [("(some by_report)\n      (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))",
+                                          "(some by_report)\n      (cond (is_answered word) none (part_move word))))")], "InProcess"),
 ]
 
 
@@ -1002,8 +1005,8 @@ WRONG_SYSTEM = [
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
     # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
     ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_pwrite))) (some c_pwrite)\n      none))))))))))))))))))",
-       "(cond (eqb a (stub_of (call_text c_pwrite))) (some c_pwrite)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))))))")], "CallPlaces"),
+     [("(cond (eqb a (stub_of (call_text c_sendto))) (some c_sendto)\n      none)))))))))))))))))))",
+       "(cond (eqb a (stub_of (call_text c_sendto))) (some c_sendto)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none))))))))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
@@ -1489,13 +1492,13 @@ WRONG_MACOS = [
         ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×")], "Loosest"),
     ("a place of another function is a start of a thread", "darwin/lemmas/Chosen.antt", [
         ("(cond (is_other a) call_of_others (", "(cond (is_other a) to_create ("), ("others_here : chosen a ≡ call_of_others", "others_here : chosen a ≡ to_create"),
-        ("isn't call_of_others is refl second", "isn't to_create is refl second")], "Chosen"),
+        ("isn't call_of_others is refl (omega only) second", "isn't to_create is refl (omega only) second")], "Chosen"),
     ("a place of `mmap` is a start of a thread", "darwin/lemmas/Chosen.antt", [
         ("cond (is_map a) to_take (", "cond (is_map a) to_create ("), ("maps_here : chosen a ≡ to_take", "maps_here : chosen a ≡ to_create"),
-        ("isn't to_take is refl second", "isn't to_create is refl second")], "Chosen"),
+        ("isn't to_take is refl (omega only) second", "isn't to_create is refl (omega only) second")], "Chosen"),
     ("a place of the mapping call is a closing of pages", "darwin/lemmas/Chosen.antt", [
         ("(cond (is_mapping a) to_map\n", "(cond (is_mapping a) to_close\n"), ("mapping_here : chosen a ≡ to_map", "mapping_here : chosen a ≡ to_close"),
-        ("isn't to_map is refl second", "isn't to_close is refl second")], "Chosen"),
+        ("isn't to_map is refl (omega only) second", "isn't to_close is refl (omega only) second")], "Chosen"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear (", "to_give (cond (eqb first to_take) to_give (")], "Chosen"),
     ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(called_word (is_called a) (said_quiet (gave_at a) (cond (has_code a) (word_there a % 2 ^ 32) 0)", "(called_word (is_called a) (said_quiet (gave_at a) (cond (has_code a) (word_there a % 2 ^ 32) 0xD503201F)")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
@@ -1526,16 +1529,16 @@ WRONG_MACOS = [
     ("a step past those that ran is counted", "darwin/lemmas/Sourced.antt", [
         ("((n : ℕ) → n < count → r.ran t n)", "((n : ℕ) → n ≤ count → r.ran t n)")], "Sourced"),
     ("a thread is told one step more than is counted", "darwin/lemmas/Sourced.antt", [
-        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (suc count))")], "Sourced"),
+        ("++ run_says word_at the_graph the_run rest t i count)", "++ run_says word_at the_graph the_run rest t i (suc count))")], "Sourced"),
     ("the process ends with another status than it was given", "darwin/lemmas/Sourced.antt", [
         ("× (seen.status ≡ exited code)", "× (seen.status ≡ exited (suc code))")], "Sourced"),
     ("a thread's last call past its last access is left off the trace", "darwin/lemmas/Sourced.antt", [
-        ("origin.trace ++ run_says word_at the_graph the_run t i (count t))",
-         "origin.trace ++ run_says word_at the_graph the_run t i (count t - 1))")], "Sourced"),
+        ("origin.trace ++ run_says word_at the_graph the_run rest t i (count t))",
+         "origin.trace ++ run_says word_at the_graph the_run rest t i (count t - 1))")], "Sourced"),
     ("a step with an access is counted one too many", "darwin/lemmas/Sourced.antt", [
         ("× (m < (thread_heard t i named).0)", "× (suc m < (thread_heard t i named).0)")], "Sourced"),
     ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
-        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
+        ("++ run_says word_at the_graph the_run rest t i count)", "++ run_says word_at the_graph the_run rest 0 i count)")], "Sourced"),
     ("a thread that has had no turn stays where it was", "darwin/lemmas/Sourced.antt", [
         ("× ((i : ℕ) → ((t : ℕ) → name t ≡ some i → ⊥)",
          "× ((i : ℕ) → ((t : ℕ) → name t ≡ some i → 0 < (run its_words ram turns).slot t → ⊥)")], "Sourced"),
@@ -1548,12 +1551,12 @@ WRONG_MACOS = [
     ("a thread's call is left out", "darwin/lemmas/RunSaid.antt", [
         ("upto said (suc n) = upto said n ++ said n", "upto said (suc n) = upto said n")], "RunSaid"),
     ("the two threads of the schedule wrote each other's bytes", "darwin/lemmas/Written.antt", [
-        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4 ]"),
-        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 24, 4 ]")], "Written"),
+        ("run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 4 ]"),
+        ("run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 24, 4 ]")], "Written"),
     ("the bytes of a write are in the wrong order", "darwin/lemmas/Written.antt", [
-        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4, 24 ]")], "Written"),
+        ("run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 4, 24 ]")], "Written"),
     ("a write in part wrote its whole buffer", "darwin/lemmas/Written.antt", [
-        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 4, 0 ]")], "Written"),
+        ("run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 4, 0 ]")], "Written"),
     ("the example's new thread begins with SP off 16 bytes", "order/lemmas/Handed.antt", [
         ("start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }",
          "start (suc zero) = record blank { pc = 20; sp = 8; x = λ n. cond (eqb n 0) 64 0; }")], "HandedStarts"),
