@@ -1690,6 +1690,14 @@ WRONG_MACOS = [
     ("filling call: a `proc_pidpath` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
         ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s))",
          "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s))")], "Strict"),
+    ("filling call: a `getattrlistbulk` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name getattrlistbulk_symbol) (may_ask_row (plain_row c_getattrlistbulk s) (argument s) && has_room c_getattrlistbulk (argument s)) (",
+         "cond (same name getattrlistbulk_symbol) (may_ask_row (plain_row c_getattrlistbulk s) (argument s)) (")], "Strict"),
+    ("call by name: `getattrlistbulk`'s row sends one byte less of the attribute list than is loaded", "darwin/lemmas/CalledByRow.antt", [
+        ('name = "getattrlistbulk"; symbol = "getattrlistbulk"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.fixed 24) false,",
+         'name = "getattrlistbulk"; symbol = "getattrlistbulk"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.fixed 23) false,")], "CalledByRow"),
     ("call by name: a `fcopyfile` with other flags than the row's is a right call", "darwin/lemmas/Strict.antt", [
         ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s))",
          "cond (same name fcopyfile_symbol) (true)")], "Strict"),

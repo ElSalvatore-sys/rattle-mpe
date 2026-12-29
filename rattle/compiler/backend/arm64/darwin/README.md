@@ -177,8 +177,9 @@ for a large block: every other program is to look in `Sourced.antt`.
   (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
   those that compute from their arguments, and from the bytes that these name, a number and what to write into the places
   that they are handed (`Computes`): they come back, call nothing of the program's, change no other byte of its memory and
-  may change `errno`. A declared function takes integers, `bool`s, `&[u8]`s and `&mut [u8]`s (`Declared.antt`); of one
-  with a `&mut [u8]` and another slice, nothing is assumed about a call where the two share a byte. **Only one call has such
+  may change `errno`. A declared function takes integers, `bool`s, references to integers (`&T`,
+  `&[T; N]`, `&[T]` and their `&mut`), `&bool` and `&[bool; N]` (`Declared.antt`); nothing is assumed about a call where
+  a range is misaligned or a `&mut` shares a byte with another reference. **Only one call has such
   a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is

@@ -10,13 +10,14 @@ rattle=${2:?usage: declared-words.sh OUT RATTLE}
 here=$(cd "$(dirname "$0")" && pwd)
 failed=0
 mkdir -p "$out/ordinary" || exit 2
-for name in group eight bool-argument bool-result long words slice slices writes kinds; do
+for name in group eight bool-argument bool-result long words slice slices writes array refs kinds; do
   [ "$name" = kinds ] && [ ! -e "$out/$name" ] && continue
   # `getppid` returns nothing in the program `words`, and `getegid` in `writes`. So does `bzero`, the one function of
-  # `zeroed`, which isn't in the list.
+  # `zeroed` and `zero-array`, which aren't in the list.
   skip=
   [ "$name" != words ] || skip=getppid
   [ "$name" != writes ] || skip=getegid
+  [ "$name" != refs ] || skip=getppid
   echo "main $out/$name.rt std" > "$out/ordinary/$name.crates"
   if RATTLE_BIN=$rattle bash "$here/../../tools/rattle-mac/build.sh" "$out/ordinary/$name.crates" -o "$out/ordinary/$name" \
       --work "$out/ordinary/$name.build" --store "$out/ordinary/store" > "$out/ordinary/$name.log" 2>&1 &&

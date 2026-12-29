@@ -111,16 +111,16 @@ The latest check, of 2026-12-25, covers the baseline, Quick and O3 generators to
 ### Compared with the original
 
 **On proofs, the original is still ahead.** Anthropic's Rattle proves the way from source to a running program on x86-64 Linux.
-We have that on a Mac for programs that the baseline builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one. The first goal is to match the original.
+We have that on a Mac for programs that the baseline, Quick or O3 builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one. The first goal is to match the original.
 
 | What is proved | The original, on x86-64 Linux | Rattle MPE, on ARM64 macOS |
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
-| The machine code does what the source says | Yes | Programs that the baseline builds, with limits |
-| Quick and O3 | Yes | Each function, not whole programs |
-| Threads | Yes, with x86's order of memory | With ARM64's order, for the baseline's builds, each thread to its first call that the proof has no words for |
-| Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library, which is one more step to describe |
-| Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Not yet. We need it, since every Mac program calls Apple's library |
+| The machine code does what the source says | Yes | Programs that the baseline, Quick or O3 builds, with limits |
+| Quick and O3 | Yes | Whole programs too, with one thread or several, with the same limits |
+| Threads | Yes, with x86's order of memory | Yes, with ARM64's weaker order, each thread up to its first call of macOS that isn't covered yet |
+| Calls to the system | Yes, straight to Linux's kernel | Partly. They go through Apple's library, which is one more step to describe, and some of the calls aren't covered yet |
+| Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Partly. A program with one thread may call C functions that it declares, with integers, `bool`s and byte slices. What the C does is assumed, and linking in C isn't covered |
 
 **We think that proofs should reach further than that**, and that is where this project is heading: threads under ARM64's weaker
 order of memory, programs that call C, and more than one system from the same compiler. Neither project proves
