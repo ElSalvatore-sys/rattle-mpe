@@ -14,7 +14,7 @@ ghost { from RattleLemmas.Text use codes };
 use crate::c::{children_of, head_of};
 use base::{IdVec, ItemId, Name};
 use mir::PackedFunction;
-use types::{Head, Implementation, Item, ItemKind, Items, LangItem};
+use types::{Access, Head, Implementation, Item, ItemKind, Items, LangItem, Scalar};
 
 /// A function that calls foreign code, or that foreign code can call.
 #[derive(Drop)]
@@ -25,6 +25,7 @@ pub struct Crossing {
     symbol: Option<Name>,
     header: PackedFunction,
     slices: IdVec<(), bool>,
+    references: IdVec<(), u8>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,7 @@ pub enum Role {
 /// All that follows the function's id.
 type Rest = (
     (Name, u8),
-    (Option<Name>, (PackedFunction, IdVec<(), bool>)),
+    (Option<Name>, (PackedFunction, (IdVec<(), bool>, IdVec<(), u8>))),
 );
 
 impl Crossing {
@@ -82,9 +83,10 @@ impl Crossing {
             _ => return None,
         };
 
-        let (parts, mut slices) = (children_of(item, function.ty()), IdVec::new());
+        let (parts, mut slices, mut references) = (children_of(item, function.ty()), IdVec::new(), IdVec::new());
         for index in 1..parts.len() {
             slices.push(is_slice(items, head_of(item, parts[index])));
+            references.push(reference_words(items, item, parts[index]));
         }
         Some(Crossing {
             function: item.id(),
@@ -93,6 +95,7 @@ impl Crossing {
             symbol,
             header,
             slices,
+            references,
         })
     }
 
@@ -113,8 +116,9 @@ impl Crossing {
             symbol,
             header,
             slices,
+            references,
         } = self;
-        let rest: Rest = ((name, role as u8), (symbol, (header, slices)));
+        let rest: Rest = ((name, role as u8), (symbol, (header, (slices, references))));
 
         let mut bytes = function.to_bits().to_le_bytes().to_vec();
         bytes.append(&mut encoding::to_bytes(&rest));
@@ -133,7 +137,7 @@ impl Crossing {
     #[total]
     pub fn from_bytes(bytes: &[u8]) -> Option<Crossing> {
         let (function, rest) = split(bytes)?;
-        let ((name, number), (symbol, (header, slices))) = encoding::from_bytes::<Rest>(rest).ok()?;
+        let ((name, number), (symbol, (header, (slices, references)))) = encoding::from_bytes::<Rest>(rest).ok()?;
 
         // An author's static can pass for a crossing, and a zero would end its entry in the image's table.
         if matches!(&symbol, Some(it) if it.as_str().as_bytes().contains(&0)) {
@@ -155,6 +159,7 @@ impl Crossing {
             symbol,
             header,
             slices,
+            references,
         })
     }
 
@@ -189,6 +194,15 @@ impl Crossing {
     pub fn is_slice(&self, parameter: usize) -> bool {
         matches!(self.slices.as_slice().get(parameter), Some(&true))
     }
+
+    /// The words that C gets for the parameter if it is a reference that a declared C function may take in a proved
+    /// build for macOS: 1 to an integer, a `bool` or an array of them, 2 to a slice of integers. 0 otherwise, also
+    /// for a `&mut` of `bool`s. MIR's header has only `NonNull` for a reference, and `u32` for `char`, so the
+    /// source's types are read here.
+    #[total]
+    pub fn reference_words(&self, parameter: usize) -> u8 {
+        self.references.as_slice().get(parameter).copied().unwrap_or(0)
+    }
 }
 
 #[total]
@@ -198,6 +212,42 @@ fn split(bytes: &[u8]) -> Option<(ItemId, &[u8])> {
         bits = bits.wrapping_mul(256).wrapping_add(*byte as u64);
     }
     Some((ItemId::from_bits(bits), bytes.get(8..)?))
+}
+
+fn reference_words(items: &Items, item: &Item, ty: types::Ty) -> u8 {
+    let head = head_of(item, ty);
+    let &[inner, ..] = children_of(item, ty) else {
+        return 0;
+    };
+    if let Head::Named(id) = head {
+        // C could write another byte than 0 or 1 into a `bool`.
+        return match items.find(id).and_then(|it| it.lang()) {
+            Some(LangItem::RefSlice | LangItem::MutSlice) if is_integer(head_of(item, inner)) => 2,
+            _ => 0,
+        };
+    }
+    let is_mut = match head {
+        Head::Reference(Access::Shared) => false,
+        Head::Reference(Access::Unique) => true,
+        _ => return 0,
+    };
+    let element = match (head_of(item, inner), children_of(item, inner)) {
+        (Head::Array, &[element, ..]) => head_of(item, element),
+        (it, _) => it,
+    };
+    if is_integer(element) || (!is_mut && matches!(element, Head::Scalar(Scalar::Bool))) {
+        1
+    } else {
+        0
+    }
+}
+
+/// An integer of one word or less. `char` isn't one here.
+fn is_integer(head: Head) -> bool {
+    let Head::Scalar(Scalar::Int(it)) = head else {
+        return false;
+    };
+    !matches!(it, types::IntTy::U128 | types::IntTy::I128)
 }
 
 fn is_slice(items: &Items, head: Head) -> bool {
