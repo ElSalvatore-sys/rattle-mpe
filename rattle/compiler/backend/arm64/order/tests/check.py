@@ -15,6 +15,7 @@ PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted"
 CLEARED = "Cleared"
 JOINED = "Joined"
 MODEL = os.path.realpath(HERE + "/../../model")
+LISTS = os.path.realpath(HERE + "/../../../../base/lists")  # for `NeverRun`
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
     ("no barrier stands before the call that starts a thread", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "pub has_barrier : word_at at ≡ 0xD503201F\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "barrier_before_call"),
@@ -345,7 +346,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
     ("an ordinary stub is entered by a B", "WitnessReturn", "branch = 0x94000002", "branch = 0x14000002", "by_bl_is_good"),
     # What the image's check gives (`IsImageChecked`), made weaker.
-    ("a direct branch may go into a protected place", "NeverRun", "→ is_indirect i ≡ false → protected (next_pc i s) ≡ true → comes", "→ is_indirect i ≡ true → protected (next_pc i s) ≡ true → comes", "arrives_well"),
+    ("a direct branch may go into a protected place", "NeverRun", "→ is_indirect i ≡ false → protected (next_pc i s) ≡ true → (protected s.pc", "→ is_indirect i ≡ true → protected (next_pc i s) ≡ true → (protected s.pc", "arrives_well"),
     ("a mapping call returns to a CASAL without its barrier", "NeverRun", "× ((is_fenced_at word_at (at + 12) ≡ true) × (at % 4 ≡ 0))", "× ((at % 4 ≡ 0) × (at % 4 ≡ 0))", "arrived"),
     ("a thread starts at a CASAL without its barrier", "NeverPast", "pub entry_fenced : is_fenced_at word_at entry ≡ true", "pub entry_fenced : entry ≡ entry", "starts_open"),
     ("something comes to a protected place that isn't a barred call, without the create's barrier", "NeverRun", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true → Stands word_at place", "pub comes_stands : (origin place : ℕ) → comes origin place ≡ true → protected place ≡ true\n      → (is_for_call (word_at place) ≡ true) ⊎ ((op_of (word_at place) ≡ none) ⊎ ((n : ℕ) × (decode (word_at place) ≡ some (richer (Richer.call n)))))", "checked"),
@@ -358,6 +359,7 @@ def project(root):
     config = json.load(open(CACHE + "/antt-project.json"))
     mounts = {k: os.path.realpath(f"{CACHE}/{v}") for k, v in config["mounts"].items()}
     mounts["Arm64"] = MODEL
+    mounts["RattleLists"] = LISTS
     more = [*mounts.values()]
     while more:  # what those use in turn
         at = more.pop()
@@ -379,6 +381,8 @@ def main():
         files = project(root)
         texts = {n: open(f"{CRATE}/specs/Graph.antt" if n == GRAPH else f"{CRATE}/lemmas/{n}.antt").read() for n in files}
         for n, path in files.items(): open(path, "w").write(texts[n])
+        gone = [f"{name}: {what}" for what, name, old, *_ in WRONG if old not in texts[name]]
+        if gone: sys.exit("these rows' texts are gone from their files, so nothing would be shown:\n" + "\n".join(gone))
         def check():
             r = subprocess.run([os.environ["ANTT"], "check", "-j", "1", "--no-cache", "src"], cwd=root, capture_output=True, text=True)
             return r.returncode, r.stdout + r.stderr
