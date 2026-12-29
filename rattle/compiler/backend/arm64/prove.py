@@ -1004,8 +1004,20 @@ WRONG_SYSTEM = [
      [("(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      none))))))))))))))",
        "(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
+    # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
+    # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
+    ("the check lets a mapping call through without the barrier after it", "../../../macho/image/specs/Guarded",
+     [("      || eqb (word_of text (plus at 4)) DMB\n", "      || true\n")], "ImageChecked"),
+    ("the check takes a mapping call without the barrier before it", "../../../macho/image/specs/Guarded",
+     [("leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB\n",
+       "leb 4 at && is_bl (word_of text at)\n      && (eqb (word_of text (at - 4)) DMB || not (eqb (plus at (distance_of (word_of text at) 67108864)) (get_or stubs 3 0)))\n")], "ImageChecked"),
     ("a `DMB ISH` alone at a protected place counts as a place to stand", "ImageChecked",
-     [("(eqb (W a) DMB && calls (decode (W (a + 4))))", "eqb (W a) DMB")], "ImageChecked"),
+     [("(eqb (W a) DMB && calls (decode (W (a + 4))))", "eqb (W a) DMB"),
+      # The proof that the test is the record's follows: of what may stand there, a lone barrier could only be a call.
+      ("""          | inr both_ ↦
+                let parts = both _ _ both_ in
+                inr (inr (inl (same_of _ _ parts.0, call_of _ parts.1)))
+""", "          | inr both_ ↦ inl both_\n")], "ImageChecked"),
     ("the quiet functions answered at libSystem's own addresses", "CallPlaces",
      [("with_stops (gave_at (at_stubs quiet) a)", "with_stops (gave_at quiet a)")], "CallPlaces"),
     ("the other called stubs left without a stand-in", "CallPlaces",
@@ -1112,6 +1124,10 @@ def wrong_in(tree, proof, crate, variants):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at = changed(tree, file, edits)
+        # The text check's specs are another crate's, whose contracts have to be of the changed text.
+        if file.startswith("../macho/"):
+            code, said = Proof(tree, keep).contracts("macho_image")
+            if code: raise Surprise(f"{name}: refused already in macho_image:\n{said[:3000]}")
         code, said = Proof(tree, keep).contracts(crate)
         shown = module and code and shows_in(module, said, text_in(tree))
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
@@ -1600,6 +1616,12 @@ WRONG_MACOS = [
         apart = apart;""", """        one_task = start.is_new.one_task;
         no_others = λ n. start.is_new.no_others (suc n);
         apart = apart;""")], "Kept"),
+    # What T no longer asks of a run, the way to a start over the barrier, comes from the image's facts, and the memory
+    # that shows T's premises can hold has nothing where the model's memory ends.
+    ("threads at main: the image's facts put the barrier at the BL", "darwin/lemmas/MacHeldThreads.antt", [
+        ("            dmb = spawn_base + 4 * 68;\n", "            dmb = spawn_base + 4 * 69;\n")], "MacHeldThreads"),
+    ("threads at main: the memory that shows the premises has a byte where the model's memory ends", "darwin/lemmas/AtMainThreads.antt", [
+        ("(cond (ltb a limit) 1 0)", "1")], "AtMainThreads"),
     ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
         ("""        → ThreadsChain first last labels steps
     threads_chain_from_dyld loaded_low room_low fresh steps""", """        → {others : List Label}
@@ -1820,11 +1842,17 @@ WRONG_ORDER = wrong_order()
 
 
 def order(tree=None, proof=None):
-    """The wrong variants of order/, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the tree nor its proofs."""
-    r = subprocess.run([sys.executable, "-B", HERE + "/order/tests/check.py"], capture_output=True, text=True, env={**os.environ, "ANTT": ANTT})
-    if r.returncode: raise Surprise("order/: " + (r.stdout + r.stderr)[-3000:])
-    print(r.stdout, end="", flush=True)
-    return r.stdout.count("\nrefused in ")
+    """The wrong variants of order/ that are in WRONG_ORDER, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the
+    tree nor its proofs. What the script says is printed as it comes, so that each variant is seen when it is done."""
+    if not WRONG_ORDER: return 0  # without a name the script would try them all
+    words = [sys.executable, "-u", "-B", HERE + "/order/tests/check.py", *(name for name, *_ in WRONG_ORDER)]
+    said = []
+    with subprocess.Popen(words, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "ANTT": ANTT}) as p:
+        for line in p.stdout: print(line, end="", flush=True); said.append(line)
+    if p.returncode:
+        control = any(line.startswith("the crate is refused") for line in said)
+        raise Surprise(("the control of order/: " if control else "order/: ") + "".join(said)[-3000:])
+    return sum(line.startswith("refused in ") for line in said)
 
 
 def main():

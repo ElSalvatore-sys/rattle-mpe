@@ -35,8 +35,8 @@ prover, which the usual run doesn't have (`parts=x86-all` does).
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 and 2 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
-| `arm64-wrong` 1 to 6 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
-| `darwin-wrong` 1 to 5 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
+| `arm64-wrong` 1 to 14 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are among them, run by its own script. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
+| `darwin-wrong` 1 to 7 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
@@ -44,7 +44,7 @@ prover, which the usual run doesn't have (`parts=x86-all` does).
 | `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
-| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
+| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 12, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `x86-long` 1 and 2 | The theorems of [the two crates of `shared` that take longest](#how-the-jobs-are-cut), after the logic and the contracts below them | `build` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
@@ -71,11 +71,15 @@ round ends early if the longest chains start early and no job is much longer tha
 - **[times.json](times.json) has what each theorem and each wrong variant took in a run.** The jobs are cut by it, the longest first.
   `times.py FOLDER` takes a run's results into it: `gh run download RUN -p 'result-*' -D FOLDER`. Take an accepted run. A name that it lacks has
   a guess. It decides only the order and which job runs what, so a wrong or missing time can't keep anything from running. The times in it
-  now are those of run 52133686750, with those of the wrong variants read from the times of its log's lines.
+  now are those of run 52133686750, with those of the wrong variants from run 52381535864.
   The file is in the key of every row of wrong variants, so after a new one no row is taken from an earlier run, once.
 - **A function of `prove.py` that runs its wrong variants one after another gives each variant as a row of its own** (`LISTS` in
-  `ci_proofs.py`), so that they can be in different jobs. `wrong_steps` changes many functions at once, and `order/` is one script, which
-  took 45 minutes. Those two are still whole.
+  `ci_proofs.py`), so that they can be in different jobs. So does `order/`'s script, which took 51 minutes as one row in run 52381535864: it
+  takes the names of the variants to try. `wrong_steps` changes many functions at once, and is still whole.
+- **The wrong variants are in as many jobs as keep each at about 30 minutes.** In that run the four kinds took 876 minutes, so more jobs
+  only help while the kinds don't all run at once: `max-parallel` leaves machines for the jobs that wait for a ground. What the variants
+  share is what their ground job proved: each copies it, and makes again only the crates from a changed one up.
+- **An upload that fails is tried once more after a minute,** for the tools, what a job hands on and its result.
 - **The two longest theorems of `shared`, `proof_terms` and `simplify`, have a job each, `x86-long`.** It doesn't wait for `x86-ground`,
   which took 44 minutes: it makes the logic and the contracts below its crate itself, which `x86-ground` also does, and notes only its
   theorem and typing. So a crate's theorem is still in one job.

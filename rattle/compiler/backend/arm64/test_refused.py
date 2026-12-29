@@ -4,7 +4,7 @@
 only do so together."""
 import itertools, sys
 sys.dont_write_bytecode = True
-from refused import in_signature, judge, named_at
+from refused import in_signature, is_part, judge, named_at
 
 # What the checker says of "a store of a 16-bit constant writes 32". The first error is only about how a lemma spells it.
 STORE = """error: as printed, the two types first differ where one has `changed_with` (expected), right after `Sound false (plain_op (AluImm op (Rm.Mem place) (I16 number))) (`, and the other has `changed` (found)
@@ -90,6 +90,16 @@ assert not of(error(4) + error(1), None).shown  # a statement, of which no claim
 # A later clause belongs to the lemma, and not to the helper that stands before it. A helper keeps its own.
 assert [named_at(LEMMAS, n) for n in range(1, 11)] == ["first"] * 2 + ["first", "second", "second", "by_hand", "by_hand", "second", "third", "third"]
 assert not in_signature(LEMMAS, 8, "second") and in_signature(LEMMAS, 4, "second")
+
+# A function's claim takes the goals of its loops, and no other function's, whatever its name starts with.
+assert all(is_part(name, "guard-check") for name in ("guard-check", "guard-check-loop-len-preserved",
+                                                     "guard-check-loop-len-preserved-2", "guard-check-loop-at-entry"))
+assert not any(is_part(name, "guard-check") for name in ("guard-checked", "guard-check_all", "guard-check-all",
+                                                         "guard-checked-loop-at-preserved", "guard-check_all-loop-at-preserved"))
+# A goal that nothing proves stands at its function in the .rt file, and is named in the error.
+unproved = "error: `guard-new` has goals that its tactic doesn't prove\n   --> x/src/guard.rt:2:1\n\n"
+assert judge(unproved, lambda at: "mod a {\n    pub fn new() {}\n}\n", "guard-new").shown
+assert not judge(unproved, lambda at: "mod a {\n    pub fn new() {}\n}\n", "guard-ne").shown
 
 assert not judge("").shown and not judge("out of memory").shown
 print("ok: a refusal is judged error by error, in any order")

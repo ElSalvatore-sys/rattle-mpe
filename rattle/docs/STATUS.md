@@ -95,18 +95,19 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   functions from six test libraries in one signed image. They cover arithmetic, bitwise operations,
   comparisons and [min/max branches](../tools/arm64-port/M7-validate/Select.antt)
   at four unsigned widths. In the [two-call example](../tools/arm64-port/M7-two-calls/),
-  the first call turns 40 into 41 and the second returns 42. The validator checks
+  the first call turns 40 into 41 and the second returns 42. The validator checked
   both [return addresses and the intermediate value on the stack](../tools/arm64-port/M7-validate-two/).
-  The [typed check](../tools/arm64-port/M7-validate/#native-mir-check) matches the
-  [retained proof files](../tools/arm64-port/M7-replay/), checks
-  [branch relocations](../tools/arm64-port/M7-rto-call/) and reproduces the signed file.
+  The [typed check](../tools/arm64-port/M7-validate/#native-mir-check) matched the
+  [retained proof files](../tools/arm64-port/M7-replay/), checked
+  [branch relocations](../tools/arm64-port/M7-rto-call/) and reproduced the signed file.
   A [fresh verdict replay](../tools/arm64-port/M7-verdict-replay/) reproduced
   the exact MIR and all 76 generated proof modules in the six-library build.
-  For supported direct calls, the validator exhibits a return and proves that
+  For supported direct calls, the validator exhibited a return and proved that
   [every successful MIR run](../tools/arm64-port/M7-unique-return/) returns
   the same byte without emitting events. The [startup proof](../tools/arm64-port/M7-validate/Final.antt)
   connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
   Stack exhaustion remains possible.
+  The validator that compared functions of the signed executable with that MIR (`--validate-*`) is gone since 28 December 2026: it read the older encoder's code, which can't link programs any more. What checks a build now is the end theorem over the verdict's MIR and the driver's proved file.
   A [proved ARM64 baseline](../compiler/backend/arm64/README.md), adapted from
   [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
   baseline generator's specification asks for: such code does on ARM64 what its MIR says, as one thread sees it. What
@@ -347,9 +348,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913) too. It takes
     the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
-    the theorem assumes of our own code, of the run of the words and in both halves, that each run goes through the barriers
-    around the runtime's calls: at the start of a thread (`to_call`, `to_link`), and before and after `mmap`, `munmap` and
-    the mapping call (`is_fenced_before` and `is_fenced_after` in the premise `HasEvents`); a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
+    the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
+    and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
     that, and that the thread is gone isn't said; of what is written, it says each followed thread's own calls of `write` and `read`
     (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access (from its start, for a thread that has made none), `goes_to` takes each thread
@@ -411,18 +411,21 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
       `order` from the words as linked). `order`'s premise on a run (`IsCompiled.calls` in [`Fenced.antt`](../compiler/backend/arm64/order/lemmas/Fenced.antt)) is
       asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
-      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). `mac_threads_follow` doesn't get its events
-      from that: it takes `HasEvents` as a premise, whose `is_fenced_before` and `is_fenced_after` assume of the run that
-      there is a barrier on both sides of each such call. Accepted
+      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). `mac_threads_follow` takes of a run only
+      `HasUnfenced`: the barriers on both sides of each such call are proved (the box two below). Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902). What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
-    - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
-      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
-      start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
-      `from_run_built` in [`SpawnWords.antt`](../compiler/backend/arm64/darwin/lemmas/SpawnWords.antt) gives `barrier_at` and `is_form`
-      from two words of the routine as linked, and `spawn_barred` and `spawn_from_run` in
-      [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt) apply it to every built program.
-      `to_call` and `to_link`, that no jump leads in between the two, stay assumed.
+    - [x] **A start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
+      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). For the words of a build that passed the check of its
+      text, `mac_threads_follow` no longer asks any of them of a run: [`NeverBad.antt`](../compiler/backend/arm64/darwin/lemmas/NeverBad.antt)
+      proves that no run jumps past the barrier. In their place it takes what Arm's processor and macOS order across a call
+      (`HasProcessorCrossing`, `HasSystemCrossing` in [`Crossing.antt`](../compiler/backend/arm64/order/lemmas/Crossing.antt)).
+      Accepted on the development machine with stored results, not yet from nothing.
+    - [x] **A call that maps or unmaps has its barriers.** `HasEvents.is_fenced_before` and `is_fenced_after` are assumed of no
+      run: for the words of a build that passed the check of its text,
+      [`NeverBad.antt`](../compiler/backend/arm64/darwin/lemmas/NeverBad.antt) proves both (`barred_of_run`,
+      `barred_of_endless`), and the theorem takes `HasUnfenced` of a run. Accepted on the development machine with stored
+      results, not yet from nothing.
     - [x] **Pages that a call has closed.** What memory holds there is what was there before, and the turns have what the words of the
       closing store. The theorems say nothing of the bytes out of use (`IsOut` in [`Landed.antt`](../compiler/backend/arm64/theorems/lemmas/Landed.antt):
       not loaded, not mapped, no thread has them), so no premise says what `mprotect` stores. No thread sees the difference: a new grant,

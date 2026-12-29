@@ -35,10 +35,11 @@ may spend several minutes checking core and std.
 
 The same program runs in a separate empty directory for each build. It checks
 file contents and missing-file errors, a process ID and EOF on a closed pipe,
-a worker result and a rejected oversized stack, and loopback TCP bind and
-nonblocking accept. The driver checks both transcripts against expected output
-and uses the shim log to distinguish their stdout paths. It does not cover
-launching a child process or exchanging data over a network.
+a worker result and a rejected oversized stack, and loopback TCP. The driver
+checks both transcripts against expected output. It checks that both programs
+call macOS by name: each file imports the functions from libSystem, and neither
+logs a call through the runtime's shim. It does not cover launching a child
+process or exchanging data with another machine.
 
 For an existing unstripped object from that direct build, run
 `python3 -B tools/arm64-port/M7-darwin/native.py PATH/parity.linked.o --prove`.
@@ -68,7 +69,7 @@ The [Darwin workflow](../../../../.github/workflows/arm64-darwin.yml)
 builds a baseline compiler on macOS 15 and 26 from a checksum-pinned
 bootstrap. It starts with an empty proof cache on each runner. The
 [parity test](../../../tests/rattle-mac/darwin/check.sh) compares direct
-and proved executions, checks the exit code and the expected syscall log,
+and proved executions, checks the exit code and how the calls are made,
 and exercises EOF after thread cleanup and TCP data transfer.
 The [linked execution test](../M7-path/) then uses the same compiler and
 proof cache. A successful run covers those programs on the runner.

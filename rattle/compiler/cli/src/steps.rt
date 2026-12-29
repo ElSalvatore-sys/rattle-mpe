@@ -406,12 +406,13 @@ pub fn write_mach_program(
     let mut other_reason = String::from("it is linked with other objects, or has another entry");
     if arguments.writes_executable && arguments.native_objects.is_empty() && arguments.entry.is_none() {
         let mut ordering = Ok(());
-        match write_mach_image(arguments, objects, is_verified, &mut ordering, pool)? {
+        let mut has_few_stubs = false;
+        match write_mach_image(arguments, objects, is_verified, &mut ordering, &mut has_few_stubs, pool)? {
             Some((others, reason)) => {
                 objects = others;
                 other_reason = reason;
             }
-            None => return note_written(arguments, covered, threads, &ordering),
+            None => return note_written(arguments, covered, threads, &ordering, has_few_stubs),
         }
     } else {
         // Both writers want every import met. `image` does this for the first.
@@ -458,13 +459,15 @@ fn refuse_runtime_names(objects: &[Object]) -> Result<(), String> {
 const THREADS_THEOREM_ACCEPTED: bool = false;
 
 /// What the line says of a program by the theorem for threads, once that may be said: yes where `threads_for` and the
-/// check of the file's text say yes, else the first of these that says no. That the program has its `main` the build
+/// check of the file's text say yes and there are at most 512 stubs (`image::is_stubbed`), else the first of these that
+/// says no. That the program has its `main` the build
 /// has checked. It is of the baseline build alone: the theorem takes no other.
 #[never_panics]
 fn threads_answer<'a>(
     arguments: &Arguments<'_>,
     threads: Option<&'a Result<(), Vec<u8>>>,
     ordering: &'a Result<(), Vec<u8>>,
+    has_few_stubs: bool,
 ) -> Option<Result<(), &'a [u8]>> {
     if !THREADS_THEOREM_ACCEPTED || !matches!(arguments.level(), Level::Baseline) {
         return None;
@@ -472,7 +475,8 @@ fn threads_answer<'a>(
     match (threads?, ordering) {
         (Err(why), _) => Some(Err(why.as_slice())),
         (Ok(()), Err(why)) => Some(Err(why.as_slice())),
-        (Ok(()), Ok(())) => Some(Ok(())),
+        (Ok(()), Ok(())) if has_few_stubs => Some(Ok(())),
+        (Ok(()), Ok(())) => Some(Err(b"the program uses more than 512 functions of libSystem, the runtime's among them")),
     }
 }
 
@@ -484,6 +488,7 @@ fn note_written(
     covered: Option<&Result<(), Vec<u8>>>,
     threads: Option<&Result<(), Vec<u8>>>,
     ordering: &Result<(), Vec<u8>>,
+    has_few_stubs: bool,
 ) -> Result<(), String> {
     let written = "macho_image, the writer with a theorem, wrote the executable";
     let Some(covered) = covered else {
@@ -502,7 +507,7 @@ fn note_written(
             line.push_str(theorem);
             line.push(')');
         }
-        Err(why) => match threads_answer(arguments, threads, ordering) {
+        Err(why) => match threads_answer(arguments, threads, ordering, has_few_stubs) {
             Some(Ok(())) => line.push_str("yes (mac_threads_follow)"),
             Some(Err(why)) => {
                 line.push_str("no: ");
@@ -538,6 +543,7 @@ fn write_mach_image(
     objects: Vec<Object>,
     is_verified: bool,
     ordering: &mut Result<(), Vec<u8>>,
+    has_few_stubs: &mut bool,
     pool: &Pool,
 ) -> Result<Option<(Vec<Object>, String)>, String> {
     refuse_runtime_names(objects.as_slice())?;
@@ -547,8 +553,9 @@ fn write_mach_image(
             return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
         }
     };
-    let image::Made { mut objects, names, file: written, barriers } = made;
+    let image::Made { mut objects, names, file: written, barriers, stubbed } = made;
     *ordering = barriers;
+    *has_few_stubs = stubbed;
     let mut wanted = Vec::with_capacity(names.len());
     for name in names.iter() {
         wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
@@ -608,7 +615,7 @@ pub fn write_declared_mach_program(
             return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed, stubs::MOST - stubs::RUNTIME_NAMES.len()));
         }
     };
-    let image::Made { objects, names, file: written, barriers } = made;
+    let image::Made { objects, names, file: written, barriers, stubbed: _ } = made;
     if !image::is_stubbed(declared, names.as_slice()) {
         return Err(String::from(
             "error: with declared C functions, a proved build covers at most 512 functions of libSystem, the runtime's among them",

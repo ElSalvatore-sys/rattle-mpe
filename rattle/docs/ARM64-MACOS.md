@@ -25,13 +25,8 @@ Mac into a native arm64 compiler, and that compiler reproduces itself exactly.**
 The [native CLI](../tools/release/GETTING-STARTED.md) builds and runs on Apple Silicon.
 The baseline generator emits ARM64; a verdict with `-O3` takes each function from O3, from Quick, or from the
 baseline. The prover checks MIR, including core and std.
-A proved build relies on the ARM64 backend, linker and Darwin shim. The
-[experimental validator](../tools/arm64-port/M7-validate/) additionally
-compares supported functions in the signed executable with MIR. It can
-check a direct call from the entry function through both returns, including
-the two stack checks. With [`--validate-typed`](../tools/arm64-port/M7-validate/#native-mir-check)
-it also uses Rattle's generated parser and compares the verdict with
-the proof units retained by the build. A general end-to-end proof remains open.
+A proved build relies on the ARM64 backend, linker and Darwin shim.
+The validator that compared functions of the signed executable with that MIR (`--validate-*`) is gone since 28 December 2026: it read the older encoder's code, which can't link programs any more. What checks a build now is the end theorem over the verdict's MIR and the driver's proved file.
 Unproved programs can use [Darwin std](MACOS-STD.md) directly.
 
 ## Using the macOS port
@@ -158,7 +153,7 @@ The rules:
 | M4 | native full CLI and proof driver | Native CLI runs with AnTT. The 210-crate build, proof driver and baseline executable work. Keep the full CLI reproducibility test separate from the M3 bootstrap fixpoint. |
 | M5 | quick ARM64 development builds | [Local comparisons passed](../tools/arm64-port/M5-quick/README.md#m5-checkpoint) with no reported fallback across the current fixtures. Quick remains experimental and opt-in. |
 | M6 | optimized ARM64 code | [Native O3 and baseline comparisons passed](../tools/arm64-port/M6-native/#regression-checkpoint) on the opt-in compiler. Unsupported functions use baseline. O3 remains experimental. |
-| M7 | ARM64 proofs | Partial. [Selected functions and direct calls](../tools/arm64-port/M7-validate/) have signed-image checks. See [proofs and remaining work](../tools/arm64-port/M7/). |
+| M7 | ARM64 proofs | Partial. [Selected functions and direct calls](../tools/arm64-port/M7-validate/) had signed-image checks. See [proofs and remaining work](../tools/arm64-port/M7/). |
 
 ## Quick regression results
 

@@ -26,18 +26,7 @@ layout, so review any changed instructions before updating its expectations.
 
 ## Validate code from a build
 
-The [translation validator](../M7-validate/) checks named functions in a
-signed baseline executable against the packed MIR from that build.
-Use `--validate-entry` to check a supported call from the MIR entry,
-`--validate-leaf mylib::medium` for one function or
-[`--validate-crate mylib`](../M7-validate/#whole-libraries) to check every
-function of a library in the verdict.
-Use [`--validate-sequence`](../M7-validate/#a-sequence-of-calls) for a `main`
-that compares the results of many direct calls. Each requires an AnTT
-proof before the build publishes its output. Each requested function must match a
-supported instruction sequence and the proof must cover all allowed inputs.
-See the [model of linked functions](../M7-validate-leaf/) and the
-[symbol table lookup](../M7-symbols/) for the scope of this check.
+The validator that compared functions of the signed executable with that MIR (`--validate-*`) is gone since 28 December 2026: it read the older encoder's code, which can't link programs any more. What checks a build now is the end theorem over the verdict's MIR and the driver's proved file. The [translation validator](../M7-validate/) is kept as a record, since other checks here import its code. The rest of this section describes what it showed.
 
 The [entry proof](../M7-validate/Exit.antt) connects the [Mach-O startup
 wrapper](../M7-startup/) to the caller and callee. It follows X6 into

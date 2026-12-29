@@ -1,5 +1,7 @@
 # Validate linked ARM64 functions against proved MIR
 
+**Not run any more.** The validator that compared functions of the signed executable with that MIR (`--validate-*`) is gone since 28 December 2026: it read the older encoder's code, which can't link programs any more. What checks a build now is the end theorem over the verdict's MIR and the driver's proved file. What follows describes it as it was.
+
 Does a function in the signed Mac executable do what Rattle proved?
 This experimental validator compares its instructions with the **MIR
 file written by the verdict**. It reads the code of the

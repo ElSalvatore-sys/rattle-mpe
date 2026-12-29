@@ -8,6 +8,8 @@
 #   calls      calls the six functions that it has, mostly in ways that fail. This Mac prints the same.
 #   missing    a call of any other function stops it, and it names that function. For x86_64-linux it has none of the six.
 #   constant   a constant that calls one of the six is refused, by the same message for both targets and for MIR.
+#   agree      whole programs on std: the interpreter prints and ends as the program does, built by the baseline, as a
+#              dev build (--quick, which needs a compiler with the proved Quick beside its BUILDINFO) and with -O3.
 set -euo pipefail
 work=$(mkdir -p "${1:?usage: interpret.sh WORK}" && cd "$1" && pwd)
 rattle=${RATTLE_BIN:?the compiler}
@@ -76,5 +78,21 @@ for target in aarch64-macos x86_64-linux; do
     ! compile $step $target constant "$here/constant.rt" "$work/constant.out" core std 2> "$work/constant-$target-$step" || fail "a constant calls write ($step, $target)"
     grep -qF 'only a `const fn` can be called here' "$work/constant-$target-$step" || fail "constant: $(cat "$work/constant-$target-$step")"
   done
+done
+# --- agree
+for name in numbers collections generic; do
+  echo "$name $name.rt std" > "$work/$name.crates"; cp "$here/$name.rt" "$work/$name.rt"
+  interpret $name aarch64-macos
+  said=$(head -1 "$work/$name-aarch64-macos.outcome")
+  [ -s "$work/$name-aarch64-macos.stdout" ] || fail "$name: the interpreter printed nothing: $said"
+  for build in baseline quick native-o3; do
+    flag=(); [ $build = baseline ] || flag=("--$build")
+    "$tree/tools/rattle-mac/build.sh" "$work/$name.crates" -o "$work/$name-$build" ${flag[@]+"${flag[@]}"} \
+      --store "$work/store" > "$work/$name-$build.log" 2>&1 || { tail -20 "$work/$name-$build.log"; fail "$name doesn't build ($build)"; }
+    status=0; "$work/$name-$build" < /dev/null > "$work/$name-$build.stdout" || status=$?
+    [ "$said" = "returned $status" ] || fail "$name ($build) ended with $status; the interpreter: $said"
+    cmp "$work/$name-$build.stdout" "$work/$name-aarch64-macos.stdout" || fail "$name ($build) prints otherwise than the interpreter"
+  done
+  echo "interpret: agree $name"
 done
 echo "interpret: PASS"

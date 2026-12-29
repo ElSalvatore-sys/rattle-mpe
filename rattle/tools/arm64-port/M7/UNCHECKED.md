@@ -45,6 +45,18 @@ of the program that the passes made, not of the source that was verified. Of the
 moment at which something is shown of the process, some run of the verified source shows the same (`shown_of_source`).
 The CLI still refuses a program with threads.
 
+## The atomic words and thread starts of a program that Quick builds
+
+`M5-quick/compare-std.py --atomic` checks that each atomic function of `atomic.rt` has the word of its operation, which lemmas of
+`compiler/backend/arm64` are about for one thread (named there). A `--dev` program without threads is covered by
+`mac_quick_program_follows`; the thread runs of such a program aren't yet. Until 28 December 2026 `--prove-atomics` also matched an
+object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-events`. Those are the words of the older encoder,
+which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
+
+- the slices of a thread's start and of a callback that `M7-arm-events` read (`try_start`, `_spawn` of `threads.c`, the thunk), and
+  its events for one built program; the compiler still writes such words
+- the run of the words of `M7-rmw-sync`'s relay as a native test
+
 ## Passes on MIR. These come first, as they change every program
 
 | Crate | What isn't known |
@@ -131,8 +143,10 @@ the words carry a load to a plain store, also through the thread's own memory.
 
 ## Assumed of the processor and of macOS: dependencies across a call (added 28 December)
 
-`HasCrossingDependencies` in `arm64/order/lemmas/Crossing.antt`, asked of the graph beside `HasWordsDependencies`. No theorem takes it
-yet: the one that no run jumps past our barriers will.
+`HasCrossingDependencies` in `arm64/order/lemmas/Crossing.antt`, asked of the graph beside `HasWordsDependencies`. The theorem about
+threads takes it of each run as two premises, by who promises it: `HasProcessorCrossing` (what is decided and the store are both the
+program's instructions: Arm's dependency-ordered-before) and `HasSystemCrossing` (the store is the kernel's, or what is decided is
+what a call takes: macOS).
 
 - **Old:** the graph has a dependency from a load to a later plain store of its thread where the words carry it there, and no call that
   maps or unmaps lies between the two (`ByWords`). Across such a call the program's barriers order them.
@@ -165,11 +179,9 @@ barriers is the glue's to show.
 
 - **Assumed of the processor and of xnu:** `HasCrossingDependencies` (above), `HasWordsDependencies`, the model's rules, and for runs
   that go on `FinitelyBefore` (above). The kernel's barriers around calls are asked of no more than steps after no bad step.
-- **Left to the glue, so not yet shown of our code:** `never` (no run in turns makes the bad step; it needs a theorem about control
-  flow in turns, which `NoRaces` and `KeepsBarriers` don't give), `quiet_runs`, `bad_after_barrier`, `to_call`, `to_link`,
-  `fenced`, and what its `bad` holds of: every arrival at a call's stub but by its `BL` with `DMB ISH` before and after, and an
-  arrival at the create stub whose X2 is a protected place (X2 has to land, so every call's stub must be protected). Never of a
-  call's own step, nor of the step from a call to the barrier behind it.
+- **Shown of our code since 29 December** (`darwin/lemmas/NeverBad.antt`, of the words of a build that passed the check of its
+  text): no run makes the bad step, so a thread comes to the start of a thread over the `DMB ISH` and `BL` of `spawn`
+  (`to_call`, `to_link`).
 - **`quiet_runs` and `never` are asked of turns in the order of the starts** (`Starts`, `order/lemmas/Dropped.antt`), over pieces
   with one empty one more at each start, and two more premises say what starts a thread (`start_asked`, `all_started`). Before 28
   December they were asked of all turns, where a new thread loads before its parent has stored, so both theorems said nothing of a
@@ -624,18 +636,18 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 
 ## What the theorem about threads (`MacFollows.mac_threads_follow`) doesn't say (27 December)
 
-- **The theorem assumes two things of our own code, of the run of the words, in both halves (finite and endless).**
-  Both say that nobody jumps in between a `DMB ISH` and a call of libSystem, or back in after the call:
-  - **The start of a thread (`spawn`):** `to_call` (a thread at the stub of `pthread_create` came from the BL of
-    `spawn`) and `to_link` (a thread at that BL came from the `DMB ISH` before it).
-  - **The calls that map or unmap memory** (`mmap`, `munmap`, the mapping call): `is_fenced_before` and
-    `is_fenced_after`, two fields of the premise `has : HasEvents` (`order/lemmas/OfRun.antt`). Between each access of a
-    thread and such a call of the same thread, earlier or later, the run has a full barrier.
-
-  The words as linked have these barriers (`ThreadBarriers`, and `spawn_barred` in `MacFollows.antt`). What isn't shown
-  is that each run goes through them. `came_by_call` (`order/lemmas/Fenced.antt`) leaves that open too: it makes `has`
-  for the guard's schedules, and the theorem doesn't use it to get `has`.
-- **The writer checks the linked image, but the theorem about threads doesn't use the answer yet.** `macho_image`
+- **The theorem assumes nothing of our own code about a run (29 December).** Two things that it took of each run, in both
+  halves, are proved of the words of a build that passed the check of its text (`darwin/lemmas/NeverBad.antt`, "no run makes a
+  bad step"): the way to a start of a thread (`to_call`, `to_link`), and the barriers around the calls that map and unmap
+  (`is_fenced_before`, `is_fenced_after` of `HasEvents` in `order/lemmas/OfRun.antt`: between each access of a thread and such a
+  call of the same thread, earlier or later, a full barrier, unless the access is the call's own). Of a run the theorem takes
+  `HasUnfenced`, all the rest of `HasEvents`. The calls meant are the places of the model's words that map and unmap, which are
+  calls of our code; what libSystem, `dyld` or the kernel map by themselves is no step of the run.
+- **What it assumes instead, of the processor and macOS:** `HasProcessorCrossing` and `HasSystemCrossing` of each run (above),
+  besides `HasUnfenced` and the words' dependencies; and `is_clear`: the memory at the start has nothing where the model's
+  memory ends. That is said of the first state only, at addresses from 2^47 up, which the premises leave to whoever takes the
+  theorem.
+- **The writer checks the linked image, and the theorem about threads rests on the answer.** `macho_image`
   reads every word of the text, every definition, reference and static's pointer, and `write_guarded` is proved to answer
   yes only where `IsChecked` holds (`macho/image/specs/Guarded.antt`). The stubs of libSystem's functions are one run of
   48 bytes apart (36 of stub, 12 of the linker's padding), and each is the runtime's words. No direct branch, far form, reference or definition of a function of
@@ -650,8 +662,9 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   refused (p-file, large-io and empty-receive in the trial of 28 Dec) until the tables are written otherwise. Behind each barred call that maps or unmaps, after its `DMB ISH`, and at `begin`, a `CASAL` has `DMB ISHLD` after
   it; no other word is asked that. It says nothing of where `BR`, `BLR` and `RET` go. A verified build prints the answer as "calls that order memory: checked" (or why
   not) after the covered line; an unverified build says nothing of it. **A program with declared C functions isn't
-  covered by the check**: its adapters take the address of a stub, so its line says that. `mac_threads_follow` takes
-  `IsChecked` as a premise, which `cli`'s `image` gives, and doesn't use it yet.
+  covered by the check**: its adapters take the address of a stub, so its line says that. `mac_threads_follow` asks that
+  the answer is yes (`guards ≡ true`) and that the file has stubs for at most 512 names (`few_stubs`), which `cli`'s
+  `image` gives.
 - A thread is followed to the step before its first call of libSystem that has no stand-in. The others go on. A failed
   call doesn't end that: the routine's two calls that read `errno`, `__error` and `OSAtomicAdd32`, have stand-ins
   (`silent_gave`), so a run goes on past it. Of `pthread_exit` that means: a thread is followed to the step before its exit call, and

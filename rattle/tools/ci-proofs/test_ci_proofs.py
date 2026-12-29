@@ -206,6 +206,29 @@ def play(what, out):
     print(json.dumps([seen, lines]))
 
 
+def shared_of(kind, out, mode):
+    """In a process of its own: what the ground job's `share` gives each job of a list, as that job reads it. `full` is a run from nothing, and
+    `daily` one where every third row can't be taken from an earlier run and the others can."""
+    part = kind.split("-")[0]
+    prove = ci_proofs.load(out)
+    its = ci_proofs.load_script(part, out) if part in ci_proofs.SCRIPTS else None
+    if its: ci_proofs.load_script = lambda *_: its
+    of = ci_proofs.Rows(kind, its.prove if its else prove, its)
+    names = of.names()
+    os.environ["RUN"], os.environ["EARLIER_ROWS"] = "7", out + "/earlier.json"
+    put(out + "/earlier.json", json.dumps({kind: {"entries": {n: {} for n in names}, "times": {n: 1 + i % 500 for i, n in enumerate(names)}}}))
+    # A ground job may share out two lists, so this goes by each row's own name.
+    if mode == "daily": ci_proofs.Rows.refuses = lambda self, row, entry: "changed" if sum(row.encode()) % 3 == 0 else None
+    os.makedirs(out + "/proved", exist_ok=True)
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        ci_proofs.share(ci_proofs.ROWS[kind], its.prove if its else prove, None)
+        jobs = [ci_proofs.shared_out(of, f"{kind}-{i + 1}", out) for i in range(ci_proofs.GROUPS[kind])]
+    if "::warning::" in said.getvalue(): raise SystemExit(said.getvalue())
+    with open(ci_proofs.rows_file(kind, out)) as f: assert len(json.load(f)["assign"]) == ci_proofs.GROUPS[kind]
+    print(json.dumps({"names": names, "comment": ci_proofs.COMMENT, "jobs": [mine for mine, *_ in jobs], "sample": [s for *_, s in jobs],
+                      "steps": {n: of.steps(n) for n in names}}))
+
+
 def played(what, out, **more):
     r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), "play", what, out], capture_output=True, text=True, env={**os.environ, **more})
     if r.returncode: raise AssertionError(f"{what}: {r.stdout[-2000:]}{r.stderr[-6000:]}")
@@ -1568,6 +1591,55 @@ class Layout(unittest.TestCase):
         rows = ci_proofs.Rows("arm64-wrong", prove)
         self.assertEqual(sorted(s for n in rows.names() for s in rows.steps(n)), sorted(set(steps)))
 
+    def test_every_variant_runs_once_in_a_daily_and_in_a_full_run(self):
+        """The split that the ground job makes, and the one that the verdict's list of jobs is made from, each against the full list."""
+        workflow = text_of(ci_proofs.REPO + "/.github/workflows/ci-proofs.yml")
+        wanted = ci_proofs.jobs(["arm64", "darwin", "o3", "quick"])
+        def of(kind, mode):
+            with tempfile.TemporaryDirectory() as at:
+                env = {**os.environ, **({"FROM_NOTHING": "yes"} if mode == "full" else {"DAILY": "yes"})}
+                r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), "shared", kind, os.path.realpath(at), mode], capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-6000:])
+                return json.loads(r.stdout.splitlines()[-1])
+        cases = [(kind, mode) for kind in ci_proofs.ROWS for mode in ("full", "daily")]
+        with concurrent.futures.ThreadPoolExecutor(2) as pool: found = list(pool.map(lambda it: of(*it), cases))
+        for (kind, mode), its in zip(cases, found):
+            with self.subTest(kind=kind, mode=mode):
+                count = ci_proofs.GROUPS[kind]
+                self.assertEqual([j for j in wanted if ci_proofs.kind_of(j) == kind], [f"{kind}-{i + 1}" for i in range(count)])
+                self.assertIn(f"group: ${{{{ fromJSON(needs.plan.outputs.{kind}) }}}}", workflow)
+                run = collections.Counter(n for job in its["jobs"] for n in job if n != its["comment"])
+                self.assertEqual(run, collections.Counter(n for n in its["names"] if n != its["comment"]))
+                if its["comment"] in its["names"]: self.assertTrue(any(its["comment"] in job for job in its["jobs"]))
+                self.assertEqual(any(its["sample"]), mode == "daily")
+                # The verdict's list: the steps that the jobs of the kind are to have between them.
+                listed = {s for i in range(count) for s in ci_proofs.fresh("steps", f"{kind}-{i + 1}").splitlines()}
+                self.assertEqual(listed, {s for n in its["names"] for s in its["steps"][n]})
+                want = {f"{kind}-{i + 1}": [s for n in job for s in its["steps"][n]] for i, job in enumerate(its["jobs"])}
+                ran = {job: {"steps": dict.fromkeys(steps, "accepted")} for job, steps in want.items()}
+                self.assertEqual(ci_proofs.pooled(want, ran), [])
+                lost = next(s for s in want[f"{kind}-{count}"] if not s.endswith("only a comment"))
+                del ran[f"{kind}-{count}"]["steps"][lost]
+                self.assertEqual(ci_proofs.pooled(want, ran), [f"{lost} ({kind}): missing"])
+
+    def test_order_runs_the_rows_that_it_is_given(self):
+        """order/'s script is given the names that are left in WRONG_ORDER, and what it prints is seen line by line."""
+        prove = ci_proofs.load()
+        rows = ci_proofs.Rows("arm64-wrong", prove)
+        names = [n for n in rows.names() if n.startswith("order ")]
+        self.assertEqual(names, [f"order {row[0]}" for row in prove.WRONG_ORDER])
+        self.assertGreater(len(names), 200)
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/antt", "#!/bin/sh\necho ' 1 declaration(s) admitted, 0 not, in 0.1 s'\n"); os.chmod(at + "/antt", 0o755)
+            first = re.escape(prove.WRONG_ORDER[5][0])
+            # AnTT here accepts all, so the first variant that is asked for isn't refused, and no other one is tried.
+            with unittest.mock.patch.object(prove, "ANTT", at + "/antt"), unittest.mock.patch.object(prove, "WRONG_ORDER", prove.WRONG_ORDER[5:7]), \
+                 contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(prove.Surprise, "(?s)^order/: .*NOT REFUSED in .*: " + first):
+                prove.order()
+            put(at + "/antt", "#!/bin/sh\necho refused\nexit 1\n")
+            with unittest.mock.patch.object(prove, "ANTT", at + "/antt"), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(prove.Surprise, "^the control of order/: "):
+                prove.order()
+
     def test_a_job_runs_only_its_own_variants_of_a_function(self):
         with tempfile.TemporaryDirectory() as at:
             at = os.path.realpath(at)
@@ -1964,7 +2036,7 @@ class Rows(unittest.TestCase):
         for name in ("group", "split", "jobs", "times", "timed", "guess", "size_of", "weight_of", "darwin_weight", "script_weight",
                      "script_wrong", "earlier", "earlier_rows", "earlier_library", "result_names"):
             self.assertEqual(codes(edited(name)), same, name)
-        for old, new in (('"o3-wrong": 10', '"o3-wrong": 12'), ('LONG = ("proof_terms", "simplify")', 'LONG = ("proof_terms",)')):
+        for old, new in (('"o3-wrong": 12', '"o3-wrong": 10'), ('LONG = ("proof_terms", "simplify")', 'LONG = ("proof_terms",)')):
             self.assertIn(old, text)
             self.assertEqual(codes(text.replace(old, new)), same, old)
         for path in ("rattle/tools/ci-proofs/times.json", "rattle/tools/ci-proofs/times.py"): self.assertTrue(rows.LEFT_OUT.search(path), path)
@@ -2142,10 +2214,11 @@ class RowsOfThisTree(unittest.TestCase):
 
     def test_the_order_row_has_orders_files(self):
         """order/'s own script has AnTT read them, and no command of the compiler names the crate."""
+        row = f"order {self.prove.WRONG_ORDER[0][0]}"
         def key(changed=None):
             listing = self.listing | ({changed: "file another"} if changed else {})
             with unittest.mock.patch.object(ci_proofs.rows, "listing", lambda root: listing):
-                return self.of.key("several order", sorted(map(list, self.of.declared("several order"))))
+                return self.of.key(row, sorted(map(list, self.of.declared(row))))
         first = key()
         for name in ("specs/Graph.antt", "lemmas/Calls.antt", "tests/check.py"):
             path = "rattle/compiler/backend/arm64/order/" + name
@@ -2218,6 +2291,7 @@ def side_by_side(at_once):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["play"]: play(*sys.argv[2:])
+    elif sys.argv[1:2] == ["shared"]: shared_of(*sys.argv[2:])
     elif sys.argv[1:]: unittest.main()
     # A Mac that is used for other things too gets two processes, and a runner all its processors.
     else: side_by_side(int(os.environ.get("TEST_JOBS") or (2 if sys.platform == "darwin" else os.cpu_count())))

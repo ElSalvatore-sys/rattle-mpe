@@ -281,7 +281,10 @@ wrong |= {
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall quiet may_call child.sp", "→ MayCall quiet may_call parent.sp", "keeps_good"),
     "the words without pthread_create's": ("lemmas/Chosen.antt", "cond (is_create a) to_create", "cond (is_create a) 0", "creates_at"),
-    "no word for a function that shows nothing": ("lemmas/Chosen.antt", "quiet_word (some gave) = silent_word (gave % 256)", "quiet_word (some gave) = 0", "shows_nothing_at"),
+    # What is said to be at the address is `said_quiet`'s word; `quiet_word` serves only the guards' schedules.
+    "the stand-in of the next function that shows nothing": ("lemmas/Chosen.antt",
+        "cond (eqb gave 256) to_stop (silent_word (gave % 256))\n",
+        "cond (eqb gave 256) to_stop (silent_word ((gave + 1) % 256))\n", "shows_nothing_at"),
     "a new thread that calls past `pthread_self`'s stub": ("lemmas/SpawnInline.antt", "fixed 0x94000046", "fixed 0x9400004D", "asks_who_it_is"),
     "a first thread's room that nothing promises": (LC1, "of_call = λ call. gives (symbol_for_call call);",
         "of_call = λ call. grind_qf only stack_is_known;", "has_room_first"),
