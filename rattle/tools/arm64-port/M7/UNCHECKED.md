@@ -261,10 +261,27 @@ the first word on. The call's two events are told at the first word, with the ar
   buffer and a non-empty address may be passed over.
 - No order inside the kernel is claimed.
 
-**Calls with a buffer that the thread theorem doesn't follow: `recvfrom` and `nanosleep`.**
-`recvfrom` as `std` passes it fills the buffer and the address and reads and writes the address's size; `nanosleep` reads
-one struct and may fill another. Nothing is said of a thread that calls one of them by name. The theorem about programs
-without threads covers them as before.
+**A call by name that reads one buffer and fills another: `nanosleep`.** Two words in the model too. The first loads the
+16 bytes of the time asked (x0), the second stores 16 bytes of time left (x1). The kernel holds both ranges from the first
+word on, so no other thread reads or writes the range that it fills while the call is halfway. The bytes of the reply on
+the trace are what the store writes. No order inside the kernel is claimed, and nothing is claimed of the reply of a call that
+is cut between the two words.
+
+- **Where macOS leaves x1's 16 bytes unwritten** (a sleep that isn't interrupted), the model has them as a write of any 16
+  bytes, among them the ones that were there. That is no weaker: the range is held for the whole call, so no other thread
+  can tell.
+- **x1 = null.** The table has `nanosleep`'s x1 as a buffer that the call fills, never as null (`gives_struct`), so the
+  model fills 16 bytes at address 0, where macOS writes nothing. A kernel call's bytes that are being filled have to be
+  loaded as writable or mapped in every run of the original program (`IsSound.fills`,
+  `compiler/backend/refinement/threads/src/Runs.antt`), and the theorems ask that of every run. Where address 0 is neither,
+  a program that passes null doesn't meet that premise and nothing is concluded of it. No lemma that was found says that
+  address 0 is never mapped (the comment at `user_end` in `darwin/specs/Dyld.antt` says that the first page of user space
+  isn't), and what the source's semantics does with such a call wasn't traced further. `library/std/macos` always passes a
+  non-null x1.
+
+**A call with a buffer that the thread theorem doesn't follow: `recvfrom`.** As `std` passes it, it fills the buffer and the
+address and reads and writes the address's size. Nothing is said of a thread that calls it by name. The theorem about
+programs without threads covers it as before.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
@@ -283,9 +300,9 @@ buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty-two functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite` and `sendto`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto` and `nanosleep`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
@@ -753,7 +770,7 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   seen on macOS 26.7.2 and no promise; its row is Linux's `report` (`IsReporting`, `specs/Reporting.antt`). That the
   descriptor is 2 comes from the safety of the source under the stricter kernel (`Strict.right_for`), as the room does.
   The end theorem about threads takes no premise for it that it didn't take before.
-- Among the calls without a stand-in are sleep (`nanosleep`), the clock, opening files and `__fcntl`, and a thread may
+- Among the calls without a stand-in are opening files and `__fcntl`, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - **A call by name that a thread makes after its last access to memory is on the trace only of `goes_to`'s process**
   (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that the
