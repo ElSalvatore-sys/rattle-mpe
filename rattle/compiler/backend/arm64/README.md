@@ -179,8 +179,12 @@ program of them, and `build/mac/quick` gives a Mac's dev build its objects; `qui
 program's run. `backend` isn't checked for ARM64.
 
 The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
-compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them
-together. There is none for the compiler on ARM64, so here they are assumed.
+compiler's own library types, each proved in the theorem of the crate that owns the type, and premises about their imports
+(`CrateIsProved`). [`verdict.py`](verdict.py) meets both with the original's verdict over an empty program that depends on the
+crates of the three scripts: first those below `mac_objects`, then those below `mac_followed` and `chosen`. The verdict checks that
+every premise is met. Its own statement is about that empty `main`, and the crate theorems keep their premises, as with the
+original's. The compiler as a whole (`cli/rattle`) has no verdict here: `backend/build` needs the modules that `NOT_CHECKED` names,
+and the front end, prover and driver crates are in none of the scripts.
 
 ### What O3 leaves out
 

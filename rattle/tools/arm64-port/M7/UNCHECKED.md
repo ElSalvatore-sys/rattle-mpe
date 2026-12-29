@@ -8,11 +8,22 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 ## Premises that the checked theorems take
 
-The theorems of the compiler's crates that are checked here, `mac_objects`' among them, take premises about hidden fields of the
-compiler's own library types: the reader of a type's private fields, and proofs that it agrees with what the type owns. They are
-about the compiler, not about the program that it compiles. Each is proved in the theorem of the crate that owns the type, and
-nobody has put these parts together on ARM64 yet: the original's verdict for the compiler does, and none is made for ARM64.
-It is M7.8's work.
+The theorems of the compiler's crates that are checked here, `mac_objects`' among them, take two kinds of premises. One is
+about hidden fields of library types: the reader of a type's private fields, and proofs that it agrees with what the type owns.
+The other is about imports: each says that its functions meet their contracts where the functions that it uses from other
+crates meet theirs (`CrateIsProved contents imports exports`). Until 29 December 2026 only the first was named here. Both are about
+the compiler, not about the program that it compiles.
+
+[`verdict.py`](../../../compiler/backend/arm64/verdict.py) meets them for the crates below `mac_objects`, and for all crates that
+the three ARM64 scripts prove (`mac_followed` and `chosen`, so `mac_quick`, `mac_optimized` and
+`arm64_darwin` are among them), with the original's verdict over an empty program that depends on them.
+**What that says is limited, as the original's is:** the verdict checks that every premise of every crate theorem below its root
+is met; its own statement is about an empty `main`, it names no export, and the crate theorems keep their premises.
+Modules left out stay left out.
+
+Still not discharged: the premises for the compiler as a whole, `cli/rattle`. Its `backend/build` needs modules of
+`specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
+prover and driver crates are in no ARM64 script.
 
 ## Threads and Quick's and O3's code: no step of its own is missing
 

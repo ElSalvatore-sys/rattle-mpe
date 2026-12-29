@@ -46,6 +46,7 @@ prover, which the usual run doesn't have (`parts=x86-all` does).
 | `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 12, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
+| `verdicts-ground`, `verdicts-builds` | [The original's verdict over crates of the compiler](#the-part-verdicts) as checked for ARM64, first over `mac_objects` with the wrong variants, then over the two builds above it, only if the part `verdicts` is named | `build`, then `verdicts-ground` |
 | `x86-long` 1 and 2 | The theorems of [the two crates of `shared` that take longest](#how-the-jobs-are-cut), after the logic and the contracts below them | `build` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor, and the memory that AnTT gets from macOS: its numbers for `mmap` and its own tests of them. It checks no proof, and Linux can't do it | |
@@ -103,9 +104,28 @@ variant that breaks `flat`'s code goes through its whole theorem, so those are s
 ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
 stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
 
+## The part `verdicts`
+
+The theorems of the compiler's crates, as checked for ARM64, take premises about hidden fields of library types and about what
+they import. [`arm64/verdict.py`](../../compiler/backend/arm64/verdict.py) meets them as the original does, with a verdict over the
+compiler: its root is an empty program that depends on `mac_objects`, or on `mac_followed` (which brings `mac_quick`,
+`mac_optimized` and `arm64_darwin`) and `chosen`. **The verdict's own statement is about that empty `main`.** It checks that every premise of
+every crate theorem below the root is met, and states nothing of the compiler's functions; their theorems keep their premises.
+The compiler's commands (`cli/rattle`) aren't a root: `specializing`'s modules that write a Linux executable are left out on
+ARM64, so `backend/build` doesn't compile over this tree.
+
+A job runs every step from nothing and takes no step from another run. `verdicts-builds` starts from what `verdicts-ground`
+proved, so no theorem is made twice.
+
+**What it takes**, on an M3 Pro with two threads, one step at a time, with a store that had part of the steps: 24 minutes for
+`mac_objects` and about 37 for the two builds, of which the verdicts themselves are 15 s (2.9 GB) and under a minute (5.1 GB). The
+wrong variants take under 3 minutes more. The largest theorem, `simplify`'s, took 7.5 GB. From nothing, by the single steps'
+times in the store's log, each job's part is about 1.5 to 2 hours there. **The jobs haven't run on GitHub**, so their times there
+aren't known; each may take 350 minutes.
+
 ## The parts of a round, and the part `shared`
 
-We prove macOS only. A round is `all o3 quick shared library`. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
+We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
 `x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
 
 `shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change

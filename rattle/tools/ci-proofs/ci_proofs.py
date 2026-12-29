@@ -11,10 +11,11 @@
     ci_proofs.py earlier JOB FOLDER             fetches what an earlier run of this job left, if the same compiler ran in it
     ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
-PARTS is some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared library. `all` is the first three, and `all o3` adds one. We prove macOS only, so
+PARTS is some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared library verdicts. `all` is the first three, and `all o3` adds one. We prove macOS only, so
 the parts about x86-64 are a run of their own.
 `shared` and `library` are in our rounds too: `shared` is the crates that the Mac compiler ships with the original's files, whose theorem
-no ARM64 part proves, and `library` the standard library for aarch64-macos. The steps are prove.py's own functions, so an edit to that
+no ARM64 part proves, `library` the standard library for aarch64-macos, and `verdicts` the original's verdict over
+crates of the compiler as checked for ARM64 (arm64/verdict.py). The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
 takes those that a run from nothing ran, by the checker that pin.json names."""
@@ -30,7 +31,9 @@ FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get
 DAILY = os.environ.get("DAILY") == "yes"  # the ordinary mode, with pin.json's daily checker in the place of the commit's own
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
-MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared", "library")
+MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared", "library", "verdicts")
+# The jobs of part `verdicts`, each with the root of arm64/verdict.py that it is about. The first hands on what it proved to the second.
+VERDICT_JOBS = {"verdicts-ground": "objects", "verdicts-builds": "builds"}
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
 SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "theorems_needed", "one_wrong")),
            "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
@@ -573,7 +576,7 @@ def jobs(parts):
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
            "darwin": ["arm64-ground", *(f"darwin-wrong-{i + 1}" for i in range(GROUPS["darwin-wrong"]))],
-           "recheck": ["recheck"], "hardware": ["hardware"], "library": ["library"]}
+           "recheck": ["recheck"], "hardware": ["hardware"], "library": ["library"], "verdicts": list(VERDICT_JOBS)}
     return list(dict.fromkeys(j for p in parts for j in own[p]))
 
 
@@ -581,6 +584,7 @@ def steps_of(job):
     """What the job has to have accepted, or seen refused."""
     if job in own_checks.JOBS: return own_checks.steps(job)
     if job == "library": return library_steps()
+    if job in VERDICT_JOBS: return verdict_steps(job)
     if job.split("-")[0] in SCRIPTS: return script_steps(job)
     if job.startswith("darwin-wrong-"): return [darwin_step(n) for n in group(None, job)]
     prove = load()
@@ -613,6 +617,28 @@ def script_steps(job):
     if job.endswith("-recheck"): return [f"{part} recheck statements"]
     if "-theorems" in job: return [f"{part} {c} {s}" for c in script_theorems(its, job) for s in ("theorem", "typing")]
     return [variant_name(part, variant, getattr(its, "UNORDERED", ())) for variant in script_wrong(its, job)]
+
+
+def load_verdicts(out="/none"):
+    """arm64/verdict.py as a module, and quick/prove.py as it loads it."""
+    load(out)
+    import verdict as script  # beside prove.py
+    return script, script.load(out)
+
+
+def from_ground(script, prove, job):
+    """The crates whose steps `verdicts-ground` ran before this job."""
+    return [] if VERDICT_JOBS[job] == "objects" else script.crates(prove, "objects")[:-1]
+
+
+def verdict_steps(job):
+    script, its = load_verdicts()
+    prove, layers, root = its.prove, its.layers, VERDICT_JOBS[job]
+    order, done = script.crates(prove, root), from_ground(script, prove, job)
+    found = [f"verdicts {l} logic" for l in layers.LAYERS] if root == "objects" else []
+    found += [f"verdicts {c} {s}" for c in order if c not in done for s in script.steps_of(prove, c)]
+    found += [f"verdicts accepted over {root}"]
+    return found + [f"verdicts wrong one refused: {variant[0]}" for variant in script.WRONG if variant[1] == root]
 
 
 def variant_name(part, variant, unordered=()):
@@ -873,7 +899,8 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
 
 def may_keep(job):
     """Jobs whose steps a later run may take. The wrong variants are taken row by row (`run_rows`), and `recheck` always reads
-    all terms."""
+    all terms, and so do the verdicts."""
+    if job in VERDICT_JOBS: return False
     return re.search(r"-(ground|theorems|all|shared|long)(-|$)|^x86-tests-", job) is not None
 
 
@@ -1678,6 +1705,30 @@ def recheck(prove, result, part=""):
     if not part: result.step("recheck wrong ones refused")
 
 
+def run_verdicts(job, out, result):
+    """A job of part `verdicts`: the crates below a root that no job before it proved, the verdict over them, and its wrong variants."""
+    script, its = load_verdicts(out)
+    prove, layers, root = its.prove, its.layers, VERDICT_JOBS[job]
+    tree, at = prove.OUT + "/tree", prove.OUT + "/proved"
+    script.lay_out(its, tree, list(script.ROOTS))
+    if root == "objects" and os.path.exists(at): raise prove.Surprise("there are results here already")
+    proof = prove.Proof(tree, at)
+    order, done = script.crates(prove, root), from_ground(script, prove, job)
+    found = prove.parts.left_out(proof, prove.CRATES, order, order)
+    result.has["left_out"] = found
+    def note(crate, step, code):
+        if step != "logic": result.step(f"verdicts {crate} {step}", "refused" if code else outcome(prove, crate, step, found))
+    prove.run = measured(result, note)
+    if root == "objects": logic(prove, proof, "verdicts", result)
+    script.accept(proof, prove, layers, root, done, result.command)
+    result.step(f"verdicts accepted over {root}")
+    prove.run = measured(result)  # a wrong variant's steps are no results
+    for variant in script.WRONG:
+        if variant[1] != root: continue
+        script.one_wrong(tree, proof, prove, layers, variant, at)
+        result.step(f"verdicts wrong one refused: {variant[0]}")
+
+
 def run(job, out):
     for name in ("RATTLE_STORE", "RATTLE_REAL", "COPY_LAYERS"):
         if name in os.environ: raise SystemExit(f"{name} is set, and this check uses no store")
@@ -1702,6 +1753,7 @@ def run(job, out):
         elif job == "recheck": recheck(prove, result)
         elif job == "x86-original": own_checks.run_original(result)
         elif job == "library": run_library(result, out)
+        elif job in VERDICT_JOBS: run_verdicts(job, out, result)
         elif job == "antt-tests": own_checks.run_tests(result); own_checks.run_numbers(result)
         else:
             Proof = prove.Proof
