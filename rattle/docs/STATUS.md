@@ -365,8 +365,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
     inside the conclusion, and no run of one is shown with a page unmapped. A guard (`guard_turns`) shows that the premises
     of the finite part can be met: by each schedule of turns that meets its conditions, two of them over the runtime's words
-    as data. No schedule of a built program with at least one step is shown to meet them. **The guard covers finite runs
-    only:** the premises of the endless part have none.
+    as data. For every program that the theorem takes, and for any chooser of threads, there are turns that meet them, with a
+    named reason for each proposed thread that takes none (`ThreadsTurns.antt`; not computed for any program, and `main`'s
+    first turn takes a premise on one word of the file). **This covers finite runs only:** the premises of the endless part
+    have no guard.
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
     Among those calls are opening files and `__fcntl`, and a thread may hold a lock there.
@@ -401,8 +403,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       race. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750).
     - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
       ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). For threads that are started as the run goes, see "Thread starts" below:
-      `guard_turns` meets every premise inside the finite part of the theorem about threads, for schedules over words as data, and no run
-      of a built program is shown to meet them.
+      `guard_turns` meets every premise inside the finite part of the theorem about threads, and `TurnsMeet.antt` does so for turns of
+      every built program that the theorem takes, which aren't computed. Computing a schedule for a
+      program that starts its thread with `std` would take 753,688 turns of `main` to the start ([UNCHECKED](../tools/arm64-port/M7/UNCHECKED.md),
+      29 December); no such schedule was made.
     - [ ] **Calls of the system.** For `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, the waits, wakes and yield and the
       mapping call, `calls_reach` in [`Reached.antt`](../compiler/backend/arm64/darwin/lemmas/Reached.antt) shows that the import's words reach
       the function with the same request (`to_system`), from the import's stubs and an assumption about macOS (`GuardedAlone`: `dyld` gives ten
@@ -746,13 +750,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     says which of the two wrote it, and **the step through `link_macho_executable` isn't proved.**
     - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
       drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
-      yet: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
+      yet of a whole program: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
       A fault showed the gap. None of the four saved v8 to v15, and every proof was accepted. The baseline never uses
       those registers, but the new Quick does, and `beside-c` then failed. They are saved now, and
       [`float-callbacks`](../tests/rattle-mac/float-callbacks/src/main.rt) tests it.
       - [ ] The frame: its exact words, run on the processor's model, give those registers back if the frame's memory and
-        x22 are untouched in between.
-      - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
+        x22 are untouched in between (`frame_gives_back` in `arm64/darwin/lemmas/Framed.antt`).
+        Accepted with stored results on 29 December; the box waits for the next full run from nothing.
+      - [ ] The whole way in: what runs in between leaves both alone, for each of the four. A callback and the drop of a thread's
+        locals have it on premises (`enter_gives_back`, `from_c_gives_back`): the routines that they call come back with SP and the
+        frame as they were. A new thread doesn't have it yet, nor does the start of the encoder that doesn't push. The other
+        start leaves by `exit`, so it gives nothing back to C.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior.
     **Done for `-O3`, on one thread** (the box stays open): `mac_optimized_program_follows`, accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072) on
