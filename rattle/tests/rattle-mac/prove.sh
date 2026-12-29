@@ -139,11 +139,11 @@ END
     a=$(run "$d/app-O3") b=$(run "$d/app--baseline")
     [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
     # Each build has a theorem about its program's run, and the line names the one that takes it.
-    after='; calls that order memory: checked; macho_image, the writer with a theorem, wrote the executable'
-    yes="macOS calls covered by the theorem: yes (mac_optimized_program_follows)$after"
+    ending='; calls that order memory: checked; macho_image, the writer with a theorem, wrote the executable'
+    yes="macOS calls covered by the theorem: yes (mac_optimized_program_follows)$ending"
     grep -qF "$yes" "$d/-O3.log"
     check o3/covered $? "$(grep -o 'covered by the theorem: .*' "$d/-O3.log")"
-    grep -qF "macOS calls covered by the theorem: yes (mac_program_follows)$after" "$d/--baseline.log"
+    grep -qF "macOS calls covered by the theorem: yes (mac_program_follows)$ending" "$d/--baseline.log"
     check o3/covered-plain $? "$(grep -o 'covered by the theorem: .*' "$d/--baseline.log")"
     grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
     check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
@@ -225,17 +225,19 @@ fn main() -> u8
     there + 2
 }
 END
+    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/joined.Lib.antt"
     python3 -I "$here/followed_names.py" > "$d/followed.log" 2>&1
     check o3/followed-names $? "$(cat "$d/followed.log")"
     for case in -O3:mac_optimized_threads_follow --baseline:mac_threads_follow --dev:mac_quick_threads_follow; do
       way=${case%%:*} theorem=${case#*:}
       for name in threads sleeps opens joined; do
+        proof=(); [ $name != joined ] || proof=(--proof app/Lib.antt="$d/joined.Lib.antt")
         "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work-$name$way" ${RATTLE_PROVE_ARGS:-} \
-          --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
+          ${proof[@]+"${proof[@]}"} --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
         st=$?
-        want="covered by the theorem: yes ($theorem)$after"
+        want="covered by the theorem: yes ($theorem)$ending"
         [ $name != opens ] ||
-          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`openat\`$after"
+          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`openat\`$ending"
         [ $st = 0 ] && [ "$(run "$d/$name$way")" = 42 ] && grep -qF "$want" "$d/$name$way.log"
         check o3/covered-$name$way $? "$(grep -o 'covered by the theorem: .*' "$d/$name$way.log") ($d/$name$way.log)"
       done
