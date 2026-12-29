@@ -39,6 +39,7 @@ FD, FC, FB = "lemmas/Framed.antt", "lemmas/EndedFromC.antt", "lemmas/BegunFromC.
 ET = "lemmas/EndingThread.antt"
 OS = "lemmas/OnOurStack.antt"
 RN = "lemmas/RunningThread.antt"
+SW = "lemmas/SwitchedToC.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -284,8 +285,17 @@ wrong |= {
     "the closure of a new thread may leave a call open": (RN,
         ("(λ _ last. Keeps dropped last × (field 40 last ≡ 0))", "gave.0 gave.1\n"),
         ("(λ _ last. Keeps dropped last × (field 40 last ≤ 1))", "gave.0 (omega only gave.1)\n"), "runs_closure"),
-    "a new thread's stack that begins in the frame": (RN, "(top + 224 ≤ region - 136)", "(top + 216 ≤ region - 136)", "above_off"),
+    "a new thread's stack that begins in the frame": (RN, "(top + 224 ≤ region - 360)", "(top + 216 ≤ region - 360)", "above_off"),
     "a stack of C's that is longer than its end is high": (RN, "(c_size ≤ c_high) ×", "(c_size ≤ c_high + 8) ×", "makes_record"),
+    # The switch by which our code calls C.
+    "the switch gives C our second argument as its first": (SW, "0xAA0703E0", "0xAA0603E0", "opens"),
+    "the switch saves two registers where the last two are": (SW, "0xA936348C", "0xA937348C", "opens"),
+    "the switch keeps our stack in X17, which C may change": (SW, "0xAA0403F3", "0xAA0403F1", "opens"),
+    "the switch takes R14 and R15 from the place of R12 and R13": (SW, "0xA9773C8E", "0xA9763C8E", "closes"),
+    "the switch goes back without taking the way back off our stack": (SW, "0xF8408490", "0xF9400090", "closes"),
+    "C may change X19": (SW, "keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ was", "keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ last", "comes_from_c"),
+    "C may write what the switch saved first": (SW, "keeps_saved : (a : ℕ) → low - 224 ≤ a", "keeps_saved : (a : ℕ) → low - 208 ≤ a", "comes_from_c"),
+    "C may write the way back to our code": (SW, "low - 224 ≤ a → a < low + 8 → last.bytes a ≡ was", "low - 224 ≤ a → a < low → last.bytes a ≡ was", "comes_from_c"),
     # The start of a new thread.
     "a new thread's start keeps SP in X21": (FB, "0x910003F6", "0x910003F5", "after"),
     "a new thread's start asks to come back a word later": (FB, "0x10000070", "0x10000090", "goes_in"),
@@ -679,7 +689,8 @@ premises = {*solved, "a first thread's room that nothing promises",
             "a thread that ends before the key is made", "`pthread_setspecific` may fail",
             "`_run_thread` may write the frame", "a new thread's stack where C's frame is",
             "the closure of a new thread may write the way back", "the closure of a new thread may leave a call open",
-            "a new thread's stack that begins in the frame", "a stack of C's that is longer than its end is high"}
+            "a new thread's stack that begins in the frame", "a stack of C's that is longer than its end is high",
+            "C may change X19", "C may write what the switch saved first", "C may write the way back to our code"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"

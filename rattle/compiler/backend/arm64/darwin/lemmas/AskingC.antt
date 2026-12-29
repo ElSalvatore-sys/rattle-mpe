@@ -1,0 +1,379 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The routines by which a thread calls C, in `_end_thread_here` and `_run_thread`: what `EndingThread.antt` and `RunningThread.antt`
+-- ask of them, from what C itself does (`CDoes`). The words between are those of the switch, which `SwitchedToC.antt` follows. So of
+-- these calls only C's part is a premise, and `_borrowed_size`, `UnmapPages` and the closure are left as they were.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way
+use Rattle.arm64_darwin.specs.Lemmas.EndingThread
+use Rattle.arm64_darwin.specs.Lemmas.OnOurStack
+from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use
+    ComesTo, Frame, FreesDo, HasKey, Keeps, Known, Stage, Stands, Thread, begun, dropped, forgotten, is_out, marked, own
+use Rattle.arm64_darwin.specs.Lemmas.RunningThread
+from Rattle.arm64_darwin.specs.Lemmas.SwitchedToC use
+    CDoes, HasSwitch, KeepsMost, MaySwitch, comes_from_c, has_switch, is_what_calling_writes, saves
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart
+from Rattle.arm64_darwin.specs.Turning use turning_chip
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Lands
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.assembler.specs.Machine use load
+from Rattle.assembler.types use R10, R14, R15, Rax, Rdi, Rsi, instruction-Register as Register
+from Rattle.hosted.specs.Entry use drops, key, libc_routine
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use calling_pushed
+from Rattle.runtime.specs.Written use code_in, named_by
+from Rattle.runtime.types use macos_arm64-words-Target as Target
+from Rattle.runtime_theory.specs.Lemmas.Runs use Site
+from RattleFunction.Processor use Cpu
+from RattleLanguage.Bytes use range
+from RattleLemmas.Text use codes
+from std.Bool use Bool, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What is asked, and answered
+
+-- `pthread_setspecific`: the key is one less than its word in memory.
+abbrev pub SetsKey : (value : ℕ) (word opened first second : ℕ) → Type 0
+SetsKey value word _ first second = (first ≡ word - 1) × (second ≡ value)
+
+-- And when no call is open.
+abbrev pub ClearsKey : (word opened first second : ℕ) → Type 0
+ClearsKey word opened first second = (opened ≡ 0) × (first ≡ word - 1) × (second ≡ 0)
+
+abbrev pub NoneOpen : (word opened first second : ℕ) → Type 0
+NoneOpen _ opened _ _ = opened ≡ 0
+
+abbrev pub IsZero : (result : ℕ) → Type 0
+IsZero result = result % 2 ^ 32 ≡ 0
+
+abbrev pub Any : (result : ℕ) → Type 0
+Any _ = ◌≡◌ {A = ℕ} 0 0
+
+-- ## With the thread's record
+
+-- Where our caller of a function of C lies, and where its `BL` goes.
+pub record IsCaller {quiet : Quiet} (thread : Thread quiet) (routine : ℕ) : Type 0 where
+  pub to : ℕ
+  pub words : HasSwitch thread.site.image routine to
+  pub may_enter : Lands thread.site.image routine
+  pub may_come_back : Lands thread.site.image (routine + 68)
+
+-- So it is for a routine that the runtime's `calling_pushed` writes, in a linked program.
+pub is_caller : {quiet : Quiet} (thread : Thread quiet) {linked : Linked} {base : ℕ} (target : Target) (main : Symbol)
+    → HasCode thread.site.image linked
+    → IsLoaded linked base (code_in (calling_pushed target) main)
+    → Lands thread.site.image base
+    → Lands thread.site.image (base + 68)
+    → IsCaller thread base
+is_caller thread {linked} {base} target main code loaded may_enter may_come_back = record {
+  to = linked.address (named_by main target);
+  words = has_switch (named_by main target) code (subst (IsLoaded linked base) (is_what_calling_writes target main) loaded);
+  may_enter = may_enter;
+  may_come_back = may_come_back;
+}
+
+mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) (known : Known) where
+  abbrev address : Symbol → ℕ
+  address = thread.site.at.image.address
+
+  -- What C is asked where the record is known, and what it answers. `More` is about the key's word, the word of the open calls and the
+  -- two arguments.
+  abbrev pub Asks : (stage : Stage) (More : (word opened first second : ℕ) → Type 0)
+      → (readable : ℕ → Bool) (ram : ℕ → ℕ) (first second : ℕ) → Type 0
+  Asks stage More readable ram first second =
+      (AllPass readable (range known.record_at 48) × known.Knows stage ram)
+      × More (load 8 (address key) ram) (load 8 (known.record_at + 40) ram) first second
+
+  abbrev pub Answers : (stage : Stage) (Good : (result : ℕ) → Type 0)
+      → (readable : ℕ → Bool) (ram : ℕ → ℕ) (result : ℕ) → Type 0
+  Answers stage Good readable ram result =
+      (AllPass readable (range known.record_at 48) × known.Knows stage ram) × Good result
+
+  -- The place of the switch's 224 bytes in the thread's stack.
+  pub record HasPlace : Type 0 where
+    pub has_space : 224 ≤ frame.low
+    pub placed : OnOurStack.IsPlaced thread (saves thread frame)
+    pub ours_off : (a : ℕ) → frame.Ours a → (a < frame.low - 224) ⊎ (frame.low ≤ a)
+    pub kept : (old new : Register → ℕ) → KeepsMost old new → frame.Kept old new
+
+  pub record HasRecord : Type 0 where
+    pub place : HasPlace
+    pub record_off : OnOurStack.IsOff thread (saves thread frame) known.record_at 48
+    pub spares : (stage : Stage) (old new : ℕ → ℕ)
+        → ((a : ℕ) → own thread (saves thread frame) a ≡ false → new a ≡ old a)
+        → known.Knows stage old
+        → known.Knows stage new
+
+  same_word : {old new : ℕ → ℕ} (at : ℕ) → OnOurStack.IsOff thread (saves thread frame) at 8
+      → ((a : ℕ) → own thread (saves thread frame) a ≡ false → new a ≡ old a)
+      → load 8 at old ≡ load 8 at new
+  same_word {old} {new} at off same =
+      sym (load_cong 8 at at old new λ i few.
+        ap (λ b. b % 256) (same (at + i) (is_out thread (saves thread frame) (at + i) (elim off [
+          | inl below ↦ inl (omega only (below, few))
+          | inr above ↦ inr (omega only above)
+        ]))))
+
+  may_ask : {stage : Stage} (More : (word opened first second : ℕ) → Type 0) → HasRecord → MaySwitch thread frame (Asks stage More)
+  may_ask {stage} More has = record {
+    has_space = has.place.has_space;
+    placed = has.place.placed;
+    ours_off = has.place.ours_off;
+    kept = has.place.kept;
+    spares = λ readable old new first second same asks.
+        ((asks.0.0, has.spares stage old new same asks.0.1),
+          subst (λ word. More word (load 8 (known.record_at + 40) new) first second)
+            (same_word (address key) has.place.placed.key_off same)
+            (subst (λ opened. More (load 8 (address key) old) opened first second)
+              (same_word (known.record_at + 40) (elim has.record_off [
+                | inl below ↦ inl (omega only below)
+                | inr above ↦ inr (omega only above)
+              ]) same)
+              asks.1));
+  }
+
+  pub asks_with_record : {routine : ℕ} {before after : Stage} {More : (word opened first second : ℕ) → Type 0}
+      {Good : (result : ℕ) → Type 0} {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+      → HasRecord
+      → (caller : IsCaller thread routine)
+      → CDoes thread frame caller.to (Asks before More) (Answers after Good)
+      → ((now : Cpu Registers) → Given now
+          → Keeps thread known before now
+            × More (load 8 (address key) now.bytes) (load 8 (known.record_at + 40) now.bytes) (OnOurStack.reg thread now Rdi)
+              (OnOurStack.reg thread now Rsi))
+      → ((was last : Cpu Registers) → Keeps thread known after last → Good (OnOurStack.reg thread last Rax) → Gives was last)
+      → ComesTo thread frame routine Given Gives
+  asks_with_record {More = More} has caller does enters gives =
+      comes_from_c thread frame (may_ask More has) caller.words caller.may_enter caller.may_come_back does
+        (λ now given.
+          let is = enters now given in
+          (is.0.stands, ((is.0.reads_record, is.0.knows), is.1)))
+        λ was last stands answers.
+          gives was last (record { stands = stands; reads_record = answers.0.0; knows = answers.0.1 }) answers.1
+
+mod _ {quiet : Quiet} (may_move : (from to : ℕ) → Bool) (apart : WritesApart quiet) (site : Site)
+    (way : Way (turning_chip may_move quiet) site.image) where
+  abbrev setter : ℕ
+  setter = site.at.image.address (libc_routine (codes "pthread_setspecific"))
+
+  -- ## `_end_thread_here`
+
+  mod _ (base top record_at : ℕ) (Knows : Stage → (ram : ℕ → ℕ) → Type 0) where
+    abbrev ends : Thread quiet
+    ends = EndingThread.thread may_move apart site way base top
+
+    abbrev ends_frame : Frame
+    ends_frame = EndingThread.frame may_move apart site way base top
+
+    abbrev ends_known : Known
+    ends_known = EndingThread.known may_move apart site way base top record_at Knows
+
+    -- C's `pthread_setspecific`, called twice, and the destructors of the thread's locals.
+    pub record CEnds : Type 0 where
+      pub calls_setter : IsCaller ends setter
+      pub calls_drops : IsCaller ends (site.at.image.address drops)
+      pub sets : CDoes ends ends_frame calls_setter.to
+          (Asks ends ends_frame ends_known begun (SetsKey record_at))
+          (Answers ends ends_frame ends_known marked IsZero)
+      pub clears : CDoes ends ends_frame calls_setter.to
+          (Asks ends ends_frame ends_known dropped ClearsKey)
+          (Answers ends ends_frame ends_known forgotten IsZero)
+      pub drops_locals : CDoes ends ends_frame calls_drops.to
+          (Asks ends ends_frame ends_known marked NoneOpen)
+          (Answers ends ends_frame ends_known dropped Any)
+
+    abbrev IsOff : (low size : ℕ) → Type 0
+    IsOff = EndingThread.IsOff may_move apart site way base top
+
+    saves_off : {at long : ℕ} → EndingThread.IsPlaced may_move apart site way base top → IsOff at long
+        → OnOurStack.IsOff ends (saves ends ends_frame) at long
+    saves_off placed off = elim off [
+      | inl below ↦ inl (omega only below)
+      | inr above ↦ inr (omega only (above, placed.is_top))
+    ]
+
+    pub ending_calls_do : EndingThread.IsPlaced may_move apart site way base top
+        → IsOff record_at 48
+        → EndingThread.SparesStack may_move apart site way base top record_at Knows
+        → CEnds
+        → FreesDo ends ends_frame ends_known
+        → EndingThread.CallsDo may_move apart site way base top record_at Knows
+    ending_calls_do placed record_off spares does frees =
+        let has : HasRecord ends ends_frame ends_known = record {
+          place = record {
+            has_space = omega only placed.is_top;
+            placed = record {
+              is_low = omega only placed.is_top;
+              are_bytes = placed.are_bytes;
+              off_stack = λ a n found. saves_off placed (placed.off_stack a n found);
+              key_off = saves_off placed placed.key_off;
+              gives = λ owns. record {
+                each = λ a above below. owns.each a (omega only above) (omega only (below, placed.is_top));
+                is_user = omega only (owns.is_user, placed.is_top);
+              };
+            };
+            ours_off = λ a is. inr (omega only is.0);
+            kept = λ _ _ keeps. keeps.keeps_r12;
+          };
+          record_off = saves_off placed record_off;
+          spares = λ stage old new same. spares stage old new λ a off.
+              same a (is_out ends (saves ends ends_frame) a (saves_off placed off));
+        } in
+        record {
+          sets = asks_with_record ends ends_frame ends_known {More = SetsKey record_at} has does.calls_setter does.sets
+            (λ _ given. (given.0, (given.1, given.2))) (λ _ _ keeps zero. (keeps, zero));
+          clears = asks_with_record ends ends_frame ends_known {More = ClearsKey} has does.calls_setter does.clears
+            (λ _ given. (given.0, (given.1, given.2, given.3))) (λ _ _ keeps zero. (keeps, zero));
+          drops_locals = asks_with_record ends ends_frame ends_known {More = NoneOpen} has does.calls_drops does.drops_locals
+            (λ _ given. given) (λ _ _ keeps _. keeps);
+          frees = frees;
+        }
+
+  -- ## `_run_thread`
+
+  mod _ (base top region argument entry locals limit : ℕ) (Knows : Stage → (ram : ℕ → ℕ) → Type 0) where
+    abbrev runs : Thread quiet
+    runs = RunningThread.thread may_move apart site way base top region argument entry locals limit
+
+    abbrev early : Frame
+    early = RunningThread.early may_move apart site way base top region argument entry locals limit
+
+    abbrev late : Frame
+    late = RunningThread.late may_move apart site way base top region argument entry locals limit
+
+    abbrev ending : Frame
+    ending = RunningThread.ending may_move apart site way base top region argument entry locals limit
+
+    abbrev runs_known : Known
+    runs_known = RunningThread.known may_move apart site way base top region argument entry locals limit Knows
+
+    abbrev caller_of : Symbol → ℕ
+    caller_of = site.at.image.address
+
+    -- The three questions about C's own stack, before there is a record.
+    abbrev pub AsksOne : (is : ℕ → Type 0) → (readable : ℕ → Bool) (ram : ℕ → ℕ) (first second : ℕ) → Type 0
+    AsksOne is _ ram first _ = Knows begun ram × is first
+
+    abbrev pub Tells : (answer : ℕ) → (readable : ℕ → Bool) (ram : ℕ → ℕ) (result : ℕ) → Type 0
+    Tells answer _ ram result = Knows begun ram × (result ≡ answer)
+
+    pub record CRuns : Type 0 where
+      pub self : ℕ
+      pub c_high : ℕ
+      pub c_size : ℕ
+      pub are_words : (c_size ≤ c_high) × (c_high < 2 ^ 64)
+      pub calls_self : IsCaller runs (caller_of (libc_routine (codes "pthread_self")))
+      pub calls_high : IsCaller runs (caller_of (libc_routine (codes "pthread_get_stackaddr_np")))
+      pub calls_size : IsCaller runs (caller_of (libc_routine (codes "pthread_get_stacksize_np")))
+      pub calls_setter : IsCaller runs setter
+      pub says_self : CDoes runs early calls_self.to (AsksOne λ _. ◌≡◌ {A = ℕ} 0 0) (Tells self)
+      pub says_high : CDoes runs early calls_high.to (AsksOne λ first. first ≡ self) (Tells c_high)
+      pub says_size : CDoes runs early calls_size.to (AsksOne λ first. first ≡ self) (Tells c_size)
+      pub sets : CDoes runs late calls_setter.to
+          (Asks runs late runs_known begun (SetsKey (region - 127))) (Answers runs late runs_known marked IsZero)
+      pub clears : CDoes runs ending calls_setter.to
+          (Asks runs ending runs_known dropped ClearsKey) (Answers runs ending runs_known forgotten IsZero)
+
+    mod _ (placed : RunningThread.IsPlaced may_move apart site way base top region argument entry locals limit)
+        (spares : RunningThread.SparesStack may_move apart site way base top region argument entry locals limit Knows) where
+      abbrev frame_at : (low size start : ℕ) (Kept : (old new : Register → ℕ) → Type 0) → Frame
+      frame_at = RunningThread.frame_at may_move apart site way base top region argument entry locals limit
+
+      has_place : {low start : ℕ} {Kept : (old new : Register → ℕ) → Type 0}
+          → (region - 136 ≤ low) × (low + 8 ≤ region - 8) × (low ≤ start)
+          → ((old new : Register → ℕ) → KeepsMost old new → Kept old new)
+          → HasPlace runs (frame_at low 8 start Kept) runs_known
+      has_place {low} {start} {Kept} is_in kept = record {
+        has_space = omega only (is_in, placed.is_region);
+        placed = RunningThread.on may_move apart site way base top region argument entry locals limit Knows placed
+            {low = low - 224} {size = 232} {start = start} {Kept = Kept}
+            (omega only (is_in, placed.is_region), omega only (is_in, placed.is_region));
+        ours_off = λ a is. elim is [
+            | inl ours ↦ inr (omega only (ours, is_in))
+            | inr frame ↦ elim placed.off_frame [
+                | inl under ↦ inr (omega only (frame, under, is_in, placed.is_region))
+                | inr over ↦ inl (omega only (frame, over, is_in, placed.is_region))
+              ]
+          ];
+        kept = kept;
+      }
+
+      keeps_four : (old new : Register → ℕ) → KeepsMost old new
+          → RunningThread.KeepsFour may_move apart site way base top region argument entry locals limit old new
+      keeps_four _ _ keeps = (keeps.keeps_r12, keeps.keeps_rbx, keeps.keeps_r14, keeps.keeps_r15)
+
+      at_early : HasPlace runs early runs_known
+      at_early = has_place (omega only placed.is_region, omega only placed.is_region, omega only placed.is_region) keeps_four
+
+      with_record : {Kept : (old new : Register → ℕ) → Type 0}
+          → ((old new : Register → ℕ) → KeepsMost old new → Kept old new)
+          → HasRecord runs (frame_at (region - 136) 8 (region - 128) Kept) runs_known
+      with_record {Kept} kept = record {
+        place = has_place (omega only tt, omega only placed.is_region, omega only placed.is_region) kept;
+        record_off = inr (omega only placed.is_region);
+        spares = λ stage old new same. spares.then_ stage old new λ a off.
+            same a (is_out runs (saves runs (frame_at (region - 136) 8 (region - 128) Kept)) a (elim off [
+              | inl below ↦ inl (omega only below)
+              | inr above ↦ inr (omega only (above, placed.is_region))
+            ]));
+      }
+
+      asks_one : {routine answer : ℕ} {Is : ℕ → Type 0}
+          → (caller : IsCaller runs routine)
+          → CDoes runs early caller.to (AsksOne Is) (Tells answer)
+          → ComesTo runs early routine
+            (λ now. Stands runs now × Knows begun now.bytes × Is (OnOurStack.reg runs now Rdi))
+            (λ _ last. Stands runs last × Knows begun last.bytes × (OnOurStack.reg runs last Rax ≡ answer))
+      asks_one {Is = Is} caller does =
+          comes_from_c runs early {Asks = AsksOne Is}
+            (record {
+              has_space = at_early.has_space;
+              placed = at_early.placed;
+              ours_off = at_early.ours_off;
+              kept = at_early.kept;
+              spares = λ _ old new _ _ same asks.
+                  (spares.first old new (λ a off. same a (is_out runs (saves runs early) a (elim off.0 [
+                    | inl below ↦ inl (omega only (below, placed.is_region))
+                    | inr above ↦ inr (omega only (above, placed.is_region))
+                  ]))) asks.0, asks.1);
+            })
+            caller.words caller.may_enter caller.may_come_back does
+            (λ _ given. (given.0, (given.1, given.2)))
+            λ _ _ stands answers. (stands, answers.0, answers.1)
+
+      pub running_calls_do : (does : CRuns)
+          -- The closure, and what frees a pair of stacks.
+          → (thunk : ℕ) → thunk < 2 ^ 47
+          → ((ram : ℕ → ℕ) → Knows marked ram → load 8 (entry - 8) ram ≡ thunk)
+          → ComesTo runs (RunningThread.free may_move apart site way base top region argument entry locals limit) thunk
+            (λ now. Keeps runs runs_known marked now
+              × RunningThread.HasRecord may_move apart site way base top region argument entry locals limit Knows
+                (does.c_high - does.c_size) does.c_high now.bytes
+              × (OnOurStack.reg runs now Rdi ≡ argument) × (OnOurStack.reg runs now R10 ≡ entry)
+              × (OnOurStack.reg runs now R14 ≡ locals) × (OnOurStack.reg runs now R15 ≡ limit))
+            (λ _ last. Keeps runs runs_known dropped last × (OnOurStack.field runs runs_known 40 last ≡ 0))
+          → FreesDo runs ending runs_known
+          → RunningThread.CallsDo may_move apart site way base top region argument entry locals limit Knows
+      running_calls_do does thunk is_low finds closure frees = record {
+        self = does.self;
+        c_high = does.c_high;
+        c_size = does.c_size;
+        are_words = does.are_words;
+        says_self = asks_one does.calls_self does.says_self;
+        says_high = asks_one does.calls_high does.says_high;
+        says_size = asks_one does.calls_size does.says_size;
+        sets = asks_with_record runs late runs_known {More = SetsKey (region - 127)} (with_record keeps_four) does.calls_setter does.sets
+            (λ _ given. (given.0, (given.1, given.2))) (λ _ _ keeps zero. (keeps, zero));
+        clears = asks_with_record runs ending runs_known {More = ClearsKey} (with_record λ _ _ keeps. keeps.keeps_r12) does.calls_setter does.clears
+            (λ _ given. (given.0, (given.1, given.2, given.3))) (λ _ _ keeps zero. (keeps, zero));
+        thunk = thunk;
+        is_low = is_low;
+        finds = finds;
+        runs = closure;
+        frees = frees;
+      }
