@@ -1003,10 +1003,12 @@ WRONG_SYSTEM = [
     ("a `pwritev` that writes at the file's position", "../specs/Listed", listed_words("pwritev", "find_vectored (false, at_cursor) word", False), "NamedListed"),
     ("a `recvmsg` that stores nothing into the listed buffers", "../specs/Listed", listed_words("recvmsg", "find_message false word", False), "NamedListed"),
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
-    # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
-    ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_nanosleep))) (some c_nanosleep)\n      none))))))))))))))))))))",
-       "(cond (eqb a (stub_of (call_text c_nanosleep))) (some c_nanosleep)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))))))))")], "CallPlaces"),
+    # `__fcntl`'s stub serves commands that write memory too (`F_GETPATH` writes 1024 bytes).
+    ("`__fcntl`'s stub answered as a call that touches no memory", "CallPlaces",
+     [("(cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none",
+       "(cond (eqb a (stub_of (call_text c_fcntl))) (some c_getuid)\n      none")], "CallPlaces"),
+    ("an `F_GETPATH` that fills a byte less than it may", "CalledByRow",
+     [("filled = [ range (s.x 2 % 2 ^ 64) (1024 % 2 ^ 64) ]; lent = none;", "filled = [ range (s.x 2 % 2 ^ 64) (1023 % 2 ^ 64) ]; lent = none;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
