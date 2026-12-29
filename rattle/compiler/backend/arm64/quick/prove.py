@@ -449,7 +449,7 @@ def tell(proved, only_stated, originals, found):
     for c in both + originals:
         if found[c][1]: print(parts.verdict(c, found))
     print(f"only contracts, as nothing of ours reaches them or ../prove.py has their theorem: {', '.join(originals) or 'none'}")
-    print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
+    print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/{parts.development()}", flush=True)
 
 
 def main():
