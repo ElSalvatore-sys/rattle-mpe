@@ -3,7 +3,9 @@
 """check.py: checks this crate's files with $ANTT alone, sees wrong variants refused, and runs litmus.c on this Mac.
 
 ../../prove.py proves the crate. This shows that its rules are needed: each variant breaks one rule or one statement,
-and has to be refused in the declaration that is named beside it."""
+and has to be refused in the declaration that is named beside it.
+
+With names of variants as words, only those are tried, after the same check of the crate as it is."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
@@ -377,6 +379,8 @@ def project(root):
 
 
 def main():
+    asked = set(sys.argv[1:])
+    if unknown := asked - {what for what, *_ in WRONG}: sys.exit(f"no such variant: {', '.join(sorted(unknown))}")
     with tempfile.TemporaryDirectory() as root:
         files = project(root)
         texts = {n: open(f"{CRATE}/specs/Graph.antt" if n == GRAPH else f"{CRATE}/lemmas/{n}.antt").read() for n in files}
@@ -390,6 +394,7 @@ def main():
         if code or not re.search(r"\b0 not, in [\d.]+ s\s*$", said): sys.exit("the crate is refused:\n" + said[-3000:])
         print(said.strip().split("\n")[-1])
         for what, name, old, new, where in WRONG:
+            if asked and what not in asked: continue
             if texts[name].count(old) < 1: sys.exit(f"{name} has no {old!r}")
             open(files[name], "w").write(texts[name].replace(old, new))
             code, said = check()
