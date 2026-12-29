@@ -55,13 +55,21 @@ long_at s number = s.x number % 2 ^ 64
 
 pub data NamedCall : Type 0 where
   c_close c_lseek c_fsync c_ftruncate c_flock c_dup2 c_fchmod c_fchown c_fchdir c_fcntl c_socket c_listen c_shutdown
-    c_kqueue c_getpid c_getuid c_getentropy c_clock_gettime c_pread c_pwrite c_sendto c_nanosleep c_setsockopt c_futimens c_sigprocmask c_ioctl c_bind c_connect c_fstat c_pipe c_socketpair c_proc_pidpath c_fcopyfile c_getattrlistbulk : NamedCall
+    c_kqueue c_getpid c_getuid c_getentropy c_clock_gettime c_pread c_pwrite c_sendto c_nanosleep c_setsockopt c_futimens c_sigprocmask c_ioctl c_bind c_connect c_fstat c_pipe c_socketpair c_proc_pidpath c_fcopyfile c_getattrlistbulk c_kevent : NamedCall
 
 -- `fcntl`'s command, as the row's test sees it.
 abbrev pub command_of : Registers → ℕ
 command_of s = s.x 1 % 2 ^ 64 % 2 ^ 32
 
 -- `F_GETFD`, `F_GETFL` and `F_DUPFD_CLOEXEC` answer a number; the other commands 0.
+-- At most `room` events, as an `int` that is -1 where the call failed.
+abbrev pub events_shape : (room : ℕ) → Shape
+events_shape room =
+    record { gives = as_int; limit = cond (ltb room (2 ^ 31)) (room + 1) (2 ^ 31); errors = 4095 }
+
+abbrev pub kevent_shape : (changes room : ℕ) → Shape
+kevent_shape changes room = cond (eqb changes 0) (events_shape room) zero_shape
+
 abbrev pub fcntl_shape : (command : ℕ) → Shape
 fcntl_shape command =
     cond (eqb command 1 || eqb command 3 || eqb command 67) small_shape zero_shape
@@ -83,6 +91,7 @@ shape_of c_fchmod _ = zero_shape
 shape_of c_fchown _ = zero_shape
 shape_of c_fcopyfile _ = zero_shape
 shape_of c_getattrlistbulk _ = small_shape
+shape_of c_kevent s = kevent_shape (s.x 2 % 2 ^ 64 % 2 ^ 32) (s.x 4 % 2 ^ 64 % 2 ^ 32)
 shape_of c_fchdir _ = zero_shape
 shape_of c_fcntl s = fcntl_shape (command_of s)
 shape_of c_socket _ = small_shape
@@ -243,6 +252,9 @@ is_option level option size =
 abbrev pub ioctl_known : (command : ℕ) → Bool
 ioctl_known command = eqb command 0x4048_7413 || eqb command 0x8004_667e
 
+-- `kevent` is one function for two rows: `kevent`, where the number of changes is 0, and `kevent_change`.
+abbrev pub kevent_name : (changes : ℕ) → String
+kevent_name changes = cond (eqb changes 0) "kevent" "kevent_change"
 abbrev pub ioctl_name : (command : ℕ) → String
 ioctl_name command = cond (eqb command 0x4048_7413) "ioctl_tiocgeta" "ioctl_fionbio"
 
@@ -281,12 +293,29 @@ name_of c_socketpair _ = "socketpair"
 name_of c_proc_pidpath _ = "proc_pidpath"
 name_of c_fcopyfile _ = "fcopyfile_data"
 name_of c_getattrlistbulk _ = "getattrlistbulk"
+name_of c_kevent s = kevent_name (int_at s 2)
 
 abbrev pub fcntl_arguments : Registers → (command : ℕ) → List ℕ
 fcntl_arguments s command =
     cond (eqb command 1 || eqb command 3 || eqb command 50 || eqb command 51) [ int_at s 0, int_at s 1 ]
       [ int_at s 0, int_at s 1, int_at s 2 ]
 
+abbrev pub kevent_arguments : Registers → (changes : ℕ) → List ℕ
+kevent_arguments s changes =
+    cond (eqb changes 0)
+      [ int_at s 0, cond (eqb (long_at s 1) 0) (long_at s 1) 1, int_at s 2, int_at s 4, cond (eqb (long_at s 5) 0) (long_at s 5) 1 ]
+      [ int_at s 0, cond (eqb (long_at s 1) 0) (long_at s 1) 1, int_at s 2, long_at s 3, int_at s 4, long_at s 5 ]
+
+-- The events are filled by the call's own word, where no change is given.
+abbrev pub kevent_fills : Registers → (changes : ℕ) → Option (ℕ × ℕ)
+kevent_fills s changes = cond (eqb changes 0) (some (s.x 3, int_at s 4 * 32)) none
+
+-- What the call's first word loads: the time limit, or else the changes.
+abbrev pub kevent_part : Registers → (changes : ℕ) → Option (ℕ × ℕ)
+kevent_part s changes =
+    cond (eqb changes 0)
+      (cond (eqb (long_at s 5) 0) none (some (s.x 5, 16)))
+      (cond (eqb (long_at s 1) 0) none (some (s.x 1, int_at s 2 * 32)))
 abbrev pub ioctl_arguments : Registers → (command : ℕ) → List ℕ
 ioctl_arguments s command =
     cond (eqb command 0x4048_7413) [ int_at s 0, long_at s 1 ]
@@ -327,6 +356,7 @@ arguments_of_call c_pipe _ = []
 arguments_of_call c_socketpair s = [ int_at s 0, int_at s 1, int_at s 2 ]
 arguments_of_call c_proc_pidpath s = [ int_at s 0, int_at s 2 ]
 arguments_of_call c_fcopyfile s = [ int_at s 0, int_at s 1, long_at s 2, int_at s 3 ]
+arguments_of_call c_kevent s = kevent_arguments s (int_at s 2)
 arguments_of_call c_getattrlistbulk s =
     [ int_at s 0, cond (eqb (long_at s 1) 0) (long_at s 1) 1, cond (eqb (long_at s 2) 0) (long_at s 2) 1, long_at s 3, long_at s 4 ]
 
@@ -349,6 +379,7 @@ fills_of c_pipe s = some (s.x 0, 8)
 fills_of c_socketpair s = some (s.x 3, 8)
 fills_of c_proc_pidpath s = some (s.x 1, int_at s 2)
 fills_of c_getattrlistbulk s = cond (eqb (long_at s 2) 0) none (some (s.x 2, s.x 3))
+fills_of c_kevent s = kevent_fills s (int_at s 2)
 fills_of _ _ = none
 
 -- **The buffer that the kernel only reads**, where the call has one, as `fills_of` says the other: the word loads all of
@@ -375,12 +406,14 @@ abbrev pub parts_of : NamedCall → ℕ
 parts_of c_sendto = 1
 parts_of c_nanosleep = 1
 parts_of c_getattrlistbulk = 1
+parts_of c_kevent = 1
 parts_of _ = 0
 
 abbrev pub part_of : NamedCall → (part : ℕ) → Registers → Option (ℕ × ℕ)
 part_of c_sendto _ s = some (s.x 1, s.x 2)
 part_of c_nanosleep _ s = some (s.x 0, 16)
 part_of c_getattrlistbulk _ s = cond (eqb (long_at s 1) 0) none (some (s.x 1, 24))
+part_of c_kevent _ s = kevent_part s (int_at s 2)
 part_of _ _ _ = none
 
 -- The calls with a buffer that a null pointer, or a command, leaves out.
