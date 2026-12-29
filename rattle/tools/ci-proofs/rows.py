@@ -186,11 +186,15 @@ def environment():
 def image(): return [os.environ.get("ImageOS", ""), os.environ.get("ImageVersion", "")]
 
 
-def key(parts):
-    def plain(it):
-        if isinstance(it, (set, frozenset)): return sorted(it)
-        return repr(it)  # an address in it matches nothing, so the row runs
-    return text_sum(json.dumps([VERSION, image(), environment(), parts], default=plain, sort_keys=True))
+def plain(it):
+    if isinstance(it, (set, frozenset)): return sorted(it)
+    return repr(it)  # an address in it matches nothing, so the row runs
+
+
+def key(parts): return text_sum(json.dumps([VERSION, image(), environment(), parts], default=plain, sort_keys=True))
+
+
+def part(it): return text_sum(json.dumps(it, default=plain, sort_keys=True))[:12]
 
 
 def age(entry, now=None): return (now or time.time()) - entry["date"]

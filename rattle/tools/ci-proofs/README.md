@@ -210,6 +210,10 @@ that left the tree changed. A missing or unreadable entry means that the row run
 run's number. If verdict, claim or place differ from what was stored, the job fails and names the row, and later runs don't take it. The
 verdict says how many rows were taken, how old the oldest is and from which run, and a run with one is no full check.
 
+**What stopped the others.** Each stored row has a short sum of each part of its key and of the files of each folder. The verdict says
+for each list how many rows were taken and what stopped the rest, the most frequent first: the changed folders with the first files of
+each, the files that every key has, the checker, the code, the row itself, or that there was no earlier result.
+
 **The jobs' shares.** The ground job reads the earlier results, and gives each job its rows by what each took last time, a row that will
 be taken counting as next to nothing. A job checks each key itself, so the shares decide only who does what. The verdict asks that each
 row is in some job of its list.

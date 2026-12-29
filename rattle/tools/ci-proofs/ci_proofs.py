@@ -1100,6 +1100,7 @@ RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows")
 # runs no row again.
 CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
        r"|script_wrong|earlier|earlier_rows|earlier_library|result_names|CRATE_JOBS")
+KEY_DIFFERS = "the row, a file that it rests on, the checker or the code that judges it has changed"
 COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
 
 
@@ -1208,11 +1209,35 @@ class Rows:
             self.written = sorted((os.path.relpath(p, self.tree), rows.file_sum(p)) for p in found if not os.path.islink(p))
         return self.written
 
-    def key(self, row, folders):
-        code = self.code()
-        read = hashlib.sha256("".join(f"{path}\0{what}\n" for path, what in self.read(folders)).encode())
+    def inputs(self, row, folders):
+        """What a key is made of: the checker, the code, the row's value, the written files, and the files of the repository."""
         tools = [rows.file_sum(os.environ[t]) for t in ("RATTLE", "ANTT", "ANTT_CORE") if os.path.isfile(os.environ.get(t, ""))]
-        return rows.key([self.kind, row, tools, code, self.value(row), self.made(), read.hexdigest()])
+        return tools, self.code(), self.value(row), self.made(), self.read(folders)
+
+    @staticmethod
+    def listed(files): return rows.text_sum("".join(f"{path}\0{what}\n" for path, what in files))
+
+    def key(self, row, folders):
+        tools, code, value, made, files = self.inputs(row, folders)
+        return rows.key([self.kind, row, tools, code, value, made, self.listed(files)])
+
+    def parts(self, row, folders):
+        """A short sum of each part of the key, and of the files of each folder, so that a later run can say which of them
+        stopped the row. Nothing is taken or refused by these."""
+        tools, code, value, made, files = self.inputs(row, folders)
+        owners, by = self.owners(), {}
+        for it in files: by.setdefault(owners[it[0]], []).append(it)
+        return {"checker": rows.part(tools), "code": rows.part(code), "row": rows.part([row, value]), "made": rows.part(made),
+                "runner": rows.part([rows.VERSION, rows.image(), rows.environment()]), "other files": rows.part(self.listed(by.get(None, []))),
+                "folders": [rows.part(self.listed(by.get(path, []))) for _, path in folders]}
+
+    def stopped(self, row, entry):
+        """The parts of the key that differ from the stored entry's: names of parts, and folders."""
+        try:
+            now, then = self.parts(row, entry["folders"]), entry["parts"]
+            found = [n for n in now if n != "folders" and now[n] != then[n]]
+            return found + [path for (_, path), a, b in zip(entry["folders"], now["folders"], then["folders"]) if a != b]
+        except Exception: return []
 
     def unneeded(self, crate):
         """The files that a command about this crate is run without, or about none."""
@@ -1226,7 +1251,7 @@ class Rows:
         try:
             if not rows.usable(entry) or set(entry["steps"]) != set(self.steps(row)): return "the earlier result is too old, not whole, or of another version"
             if TOGETHER and not counts(entry): return "the earlier result doesn't count as proved from nothing"
-            if entry["key"] != self.key(row, entry["folders"]): return "the row, a file that it rests on, the checker or the code that judges it has changed"
+            if entry["key"] != self.key(row, entry["folders"]): return KEY_DIFFERS
         except Exception as e: return f"the earlier result can't be read: {type(e).__name__}: {e}"
         return None
 
@@ -1331,12 +1356,15 @@ def shared_out(of, job, out):
 def run_rows(of, job, result):
     """Takes each of the job's rows whose earlier result still stands, runs the others, and notes what a later run may take."""
     mine, entries, sample = shared_out(of, job, of.prove.OUT)
-    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": []}
+    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": [], "stopped": {}}
     todo = []
     for name in mine:
         entry = entries.get(name)
         why = of.refuses(name, entry) or name in sample and "it could be taken, and runs as the check on that"
-        if why: said["ran"][name] = why; todo.append(name); continue
+        if why:
+            said["ran"][name] = why; todo.append(name)
+            if why == KEY_DIFFERS: said["stopped"][name] = {"commit": entry.get("commit"), "parts": of.stopped(name, entry)}
+            continue
         said["taken"][name] = {"run": entry["run"], "date": entry["date"]}
         said["kept"][name] = entry
         print(f"  {name}: from run {entry['run']}", flush=True)
@@ -1375,7 +1403,7 @@ def run_rows(of, job, result):
         if not new or not clean or not recorder.aside or not all(v.startswith("accepted") for v in got.values()): continue
         if it["unread"]: print(f"  {name}: no command read the crate of {', '.join(os.path.relpath(p, of.tree) for p in it['unread'])}, so the row isn't stored", flush=True); continue
         if not it["folders"] and not of.declared(name): print(f"  {name}: nothing says what it reads, so the row isn't stored", flush=True); continue
-        try: said["kept"][name] = new | {"key": of.key(name, folders)}
+        try: said["kept"][name] = new | {"key": of.key(name, folders), "parts": of.parts(name, folders)}
         except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
     result.write()
     if said["stale"]: raise of.prove.Surprise(f"an earlier run's stored result no longer holds, though its key is the same: {'; '.join(said['stale'])}" + (f"\n{fault}" if fault else ""))
@@ -1577,6 +1605,59 @@ def pooled(want, by_job):
                 if step in steps and got != "accepted": found.append(f"{step} ({job}): {got}")
         found += [f"{step} ({kind}): missing" for step in steps if step not in seen]
     return found
+
+
+def changed_since(commit):
+    """The files that changed from an earlier run's commit to this one's, as far as git can say."""
+    try:
+        pin.have(commit)
+        return pin.names(commit, os.environ.get("COMMIT") or "HEAD")
+    except (OSError, TypeError, subprocess.SubprocessError): return []
+
+
+def stopped_by(results, changed=changed_since):
+    """Of each list, the rows that had an earlier result and weren't taken, or had none: how many each cause stopped, the one
+    that stopped most first. A row with several causes counts under each."""
+    said = [r["rows"] for r in results if "rows" in r]
+    if not said: return []
+    changed, found = functools.cache(changed), []
+    ownerless = None
+    for kind in dict.fromkeys(r["kind"] for r in said):
+        its = [r for r in said if r["kind"] == kind]
+        taken = {n for r in its for n in r["taken"]}
+        ran = {n: why for r in its for n, why in r["ran"].items() if n not in taken}
+        stopped = {n: it for r in its for n, it in r.get("stopped", {}).items()}
+        causes = {}
+        for name, why in ran.items():
+            if why != KEY_DIFFERS: causes.setdefault((why, None), set()).add(name); continue
+            it = stopped.get(name, {})
+            for part in it.get("parts") or ["a part that the earlier result doesn't name"]: causes.setdefault((part, it.get("commit")), set()).add(name)
+        found.append(f"- `{kind}`: {len(taken)} of {len(taken | set(ran))} taken" + (". Not taken, by cause:" if ran else "."))
+        merged = {}
+        for (part, commit), names in causes.items():
+            files = []
+            if commit and ("/" in part or part == "other files"):
+                every = changed(commit)
+                if part == "other files":
+                    if ownerless is None: ownerless = outside_crates()
+                    files = [p for p in every if ownerless(p)]
+                else:
+                    over = "rattle/compiler/backend/arm64/over/"
+                    files = [p for p in every if (("rattle/" + p.removeprefix(over)) if p.startswith(over) else p).startswith(part + "/")]
+            names_, files_ = merged.setdefault(part, (set(), set()))
+            names_ |= names; files_ |= set(files)
+        for part, (names, files) in sorted(merged.items(), key=lambda it: (-len(it[1][0]), it[0]))[:8]:
+            short = sorted(p.removeprefix("rattle/") for p in files)
+            found.append(f"  - {len(names)}: {part.removeprefix('rattle/')}" + (f" ({', '.join(short[:3])}{f' and {len(short) - 3} more' if len(short) > 3 else ''})" if short else ""))
+        if len(merged) > 8: found.append(f"  - and {len(merged) - 8} causes that stopped fewer")
+    return found
+
+
+def outside_crates():
+    """Whether a path is a file that the key of every row has, leaving the scripts aside: keyed, and in no crate's folder."""
+    keyed = set(rows.keyed(REPO))
+    crates = rows.crate_folders(keyed)
+    return lambda p: p in keyed and rows.owner(p, crates) is None
 
 
 def rows_told(results, now=None):
@@ -2053,6 +2134,7 @@ def verdict(parts, folder, needs):
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
     of_rows, more = rows_told(results)
     found += more
+    if of_rows and (causes := stopped_by(results)): of_rows += "\n\n" + "\n".join(causes)
     taken = len({(r["rows"]["kind"], n) for r in results if "rows" in r for n in r["rows"]["taken"]})
     whole = [r["whole"]["run"] for r in results if r.get("whole", {}).get("taken")]
     old = ([f"{taken} WRONG VARIANTS TAKEN from earlier runs"] if taken else []) + [f"THE LIBRARY'S PROOFS TAKEN WHOLE from run {run}" for run in whole]
