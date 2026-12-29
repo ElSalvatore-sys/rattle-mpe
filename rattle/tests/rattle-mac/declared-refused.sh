@@ -44,8 +44,10 @@ check stub-link-name 'a function of libSystem that std already uses' '#[link_nam
 check signature 'has a signature that isn'"'"'t covered yet' 'safe fn getgid() -> u128;' 'println!("{}", getgid() < 100);'
 # The verdict itself refuses a program that names `extern "C" fn` pointers at all, so this message doesn't name the
 # function, and `codegen::check_only_called` is never reached with one.
-# A `&[u8]` is covered (below); no other slice or reference to an array is yet, and a slice is two of the 8 words.
-check slice-mut 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &mut [u8]) -> u32;' 'let mut b = [1u8]; println!("{}", getgid(&mut b) < 100);'
+# A `&[u8]` and a `&mut [u8]` are covered (below); no other slice or reference to an array is yet, and a slice is two of
+# the 8 words.
+check slice-mut-u32 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &mut [u32]) -> u32;' 'let mut b = [1u32]; println!("{}", getgid(&mut b) < 100);'
+check array-mut 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &mut [u8; 2]) -> u32;' 'let mut b = [1u8, 2]; println!("{}", getgid(&mut b) < 100);'
 check slice-u32 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &[u32]) -> u32;' 'println!("{}", getgid(&[1]) < 100);'
 check array-ref 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: &[u8; 2]) -> u32;' 'println!("{}", getgid(&[1, 2]) < 100);'
 check slice-ninth 'has a signature that isn'"'"'t covered yet' 'safe fn getgid(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, s: &[u8]) -> u32;' 'println!("{}", getgid(1, 2, 3, 4, 5, 6, 7, &[8]) < 100);'
@@ -168,6 +170,19 @@ if cc -dynamiclib -O2 -o "$out/slices.dylib" "$here/slices.c" &&
   echo "ok slices"
 else
   echo "FAILED slices: see $out/slices.log (got '$got', wanted 10203070405)"
+  failed=1
+fi
+# `&mut [u8]`: C writes the bytes, and the program reads them afterwards. `bzero` is libSystem's own. The two of
+# `writes.c` are given parts of arrays, whose other bytes must stay; `copy` reads one slice while it writes another.
+runs zeroed bzero 'safe fn bzero(s: &mut [u8]);' 'let mut a = [7u8, 8, 9]; bzero(&mut a[1..]); println!("{} {} {}", a[0], a[1], a[2]);' '7 0 0'
+printf '#![dialect(Rust)]\n\nunsafe extern "C" {\n    #[total]\n    safe fn getegid(s: &mut [u8]);\n    #[total]\n    safe fn getppid(to: &mut [u8], from: &[u8]) -> usize;\n}\n\nfn main() {\n    let mut a = [1u8, 2, 3, 4, 5];\n    getegid(&mut a[1..4]);\n    let mut b = [9u8; 5];\n    let n = getppid(&mut b[1..], &a[..3]);\n    println!("{}{}{}{}{} {} {}{}{}{}{}", a[0], a[1], a[2], a[3], a[4], n, b[0], b[1], b[2], b[3], b[4]);\n}\n' > "$out/writes.rt"
+if cc -dynamiclib -O2 -o "$out/writes.dylib" "$here/writes.c" &&
+  "$prove" "${options[@]}" --target aarch64-macos --axiom main --output "$out/writes" "main=$out/writes.rt,std" > "$out/writes.log" 2>&1 &&
+  grep -qF 'covered by the theorem: yes (mac_declared_program_follows)' "$out/writes.log" &&
+  got=$(DYLD_INSERT_LIBRARIES="$out/writes.dylib" "$out/writes") && [ "$got" = '14325 3 91439' ]; then
+  echo "ok writes"
+else
+  echo "FAILED writes: see $out/writes.log (got '$got', wanted '14325 3 91439')"
   failed=1
 fi
 # The adapters in these executables, word for word against what the theorem says.

@@ -10,7 +10,7 @@ rattle=${2:?usage: declared-words.sh OUT RATTLE}
 here=$(cd "$(dirname "$0")" && pwd)
 failed=0
 mkdir -p "$out/ordinary" || exit 2
-for name in group eight bool-argument bool-result long words slice slices kinds; do
+for name in group eight bool-argument bool-result long words slice slices zeroed writes kinds; do
   [ "$name" = kinds ] && [ ! -e "$out/$name" ] && continue
   # `getppid` returns nothing in the program `words`.
   skip=
