@@ -3,12 +3,17 @@
 
 -- The workers' shares, the checks and the start's code give what any objects with that code and what every runtime has
 -- hold, without a link: `items_are_built_fast` for a system with a runtime of its own.
+--
+-- The program that is held is one, whatever the objects are (`HeldFast`): it is read from what the code declares
+-- (`StartsListed.declared`), and what any objects hold is shown of the same program.
 
 from Prim.Native.Nat use ℕ
 from Rattle.codegen.specs.Closed use IsClosed
 from Rattle.codegen.specs.Crate use Crate
 from Rattle.codegen.specs.Files use Origin, Piece
 from Rattle.codegen.specs.Internal.Code use Known
+from Rattle.codegen.specs.Program use code_of, program_of
+from std.List use map
 from Rattle.codegen.specs.Internal.Definitions use HasEach, IsPartOf, flattened
 from Rattle.codegen.specs.Internal.Index use Every, declarations_of
 from Rattle.codegen.specs.Internal.Objects use IsComplete
@@ -18,6 +23,17 @@ from Rattle.codegen.specs.Lemmas.Parts.Items.Adding use part_of_prefix
 from Rattle.codegen.specs.Lemmas.Parts.Items.ThreadLocals use declares_locals
 from Rattle.codegen.specs.Lemmas.Parts.Starting use startup_of
 from Rattle.codegen.specs.Lemmas.Theorem use in_objects, still_has_routines
+from Rattle.codegen.specs.Internal.Copies use IsDescribed
+from Rattle.codegen.specs.Internal.Definitions use HasRecipe
+from Rattle.codegen.specs.Internal.Objects use HoldsItems
+from Rattle.codegen.specs.Internal.Parts use CopyPart, Startup
+from Rattle.codegen.specs.Lemmas.Parts.Starting use IsCheckedCopy
+from Rattle.codegen.specs.Lemmas.Lists use not_some
+from Rattle.specialized.specs.Lemmas.Items.Holding use AreChecked
+from Rattle.specialized.specs.Lemmas.Items.Picking use AreMade, IsMade, IsMissing, Picked, find_version, pick
+from Rattle.x64_linking.specs.Objects use Defines
+from Rattle.recipes.types use writer-Written as Written
+from Rattle.specializing.specs.Internal.Joined use HeldFast, IsHeldBy
 from Rattle.codegen.types use unlinked-Unlinked as Unlinked
 from Rattle.link.specs.Link use definitions_of
 from Rattle.object.specs.Object use Definition, Object
@@ -33,9 +49,10 @@ use Rattle.specialized.specs.Lemmas.Items.Holding as Holding
 from Rattle.specialized.specs.Lemmas.Items.Specializing use
     Choice, Scene, by_choice, declares_among, new, source, specializes, versions
 from Rattle.specialized.specs.Lemmas.Pruning use kept_stands_in
-from Rattle.specializing.specs.Internal.Joined use HoldsFast, IsHeldFast, mac_program
+from Rattle.specializing.specs.Internal.Joined use HoldsFast, held_program, mac_program
 from Rattle.specializing.specs.Internal.Parts use AreCodeOf
-from Rattle.specializing.specs.Lemmas.Joining use all_still_have
+from Rattle.specializing.specs.Lemmas.Joining use all_still_have, part_of_part
+from Rattle.codegen.specs.Lemmas.Lists use same_value
 from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
 from Rattle.x64_linking.specs.Objects use DefinesCode
 from RattleLanguage.Syntax use Function, FunctionId
@@ -106,20 +123,175 @@ has_kept : (kept : Bool) (one other : Option Function)
 has_kept true _ _ carried has = carried has
 has_kept false _ _ _ has = has
 
+-- ## One program for all objects
+--
+-- Two scenes that differ in the list that the shares' definitions were found in pick the same functions.
+
+chosen_in : {source : Program} {whole : List Definition} {shares : List Share} {id : ℕ}
+    → IsMissing (versions_of shares) id ⊎ Picked source whole shares id → Option Function
+chosen_in found = elim found [ inl _ ↦ none | inr it ↦ some it.item.f ]
+
+weakened : {source : Program} {one other : List Definition} (shares : List Share)
+    → IsPartOf one other → AreMade source one shares → AreMade source other shares
+weakened [] _ _ = tt
+weakened (_ ∷ rest) part (own, others) =
+    (record {
+        definitions = own.definitions;
+        are_linked = part_of_part own.are_linked part;
+        versions = own.versions;
+      }, weakened rest part others)
+
+same_pick : {source : Program} {one other : List Definition} (shares : List Share)
+    (all : Every (IsMade source one) shares) (more : Every (IsMade source other) shares)
+    → ((share : Share) → (listed : IsIn share shares) → (it : Version) → (in_share : IsIn it share.versions)
+        → ((more.each share listed).versions.each it in_share).f
+          ≡ ((all.each share listed).versions.each it in_share).f)
+    → (id : ℕ)
+    → chosen_in (pick source other shares (are_made source other shares more) id)
+      ≡ chosen_in (pick source one shares (are_made source one shares all) id)
+unfolding pick, are_made, chosen_in
+same_pick [] _ _ _ _ = refl
+same_pick (first ∷ rest) all more same id = elim (find_version first.versions id) [
+  | inr (it, listed, _) ↦ ap some (same first (inl refl) it listed)
+  | inl _ ↦
+      same_pick rest
+          (record { each = λ it later. all.each it (inr later) })
+          (record { each = λ it later. more.each it (inr later) })
+          (λ share listed. same share (inr listed)) id
+]
+
+or_else : Option Function → Option Function → Option Function
+or_else found other = elim found [ none ↦ other | some f ↦ some f ]
+
+new_is : (scene : Scene) (id : ℕ)
+    → new scene id ≡ or_else (chosen_in (choice scene id)) ((source scene).functions id)
+unfolding chosen_in, or_else
+new_is scene id = elim (by_choice scene id) [
+  | inl (_, is) ↦
+      ap (chosen_of scene id) is
+      ∙ sym (ap (λ found. or_else (chosen_in found) ((source scene).functions id)) is)
+  | inr (_, is) ↦
+      ap (chosen_of scene id) is
+      ∙ sym (ap (λ found. or_else (chosen_in found) ((source scene).functions id)) is)
+]
+
+new_exists : (scene : Scene) (id : ℕ)
+    → is_some ((source scene).functions id) ≡ true
+    → is_some (new scene id) ≡ true
+unfolding chosen_of
+new_exists scene id there = elim (by_choice scene id) [
+  | inl (_, is) ↦ ap is_some (ap (chosen_of scene id) is) ∙ there
+  | inr (_, is) ↦ ap is_some (ap (chosen_of scene id) is)
+]
+
+-- ## The copies' recipes, in a longer list
+
+in_front_of : (it : Definition) (part after : List Definition) → IsIn it part → IsIn it (part ++ after)
+in_front_of _ [] _ inside = elim inside [ ]
+in_front_of _ (_ ∷ _) _ (inl same) = inl same
+in_front_of it (_ ∷ part) after (inr inside) = inr (in_front_of it part after inside)
+
+behind : (it : Definition) (before after : List Definition) → IsIn it after → IsIn it (before ++ after)
+behind _ [] _ inside = inside
+behind it (_ ∷ before) after inside = inr (behind it before after inside)
+
+defined_more : {part whole : List Definition} {symbol : Symbol} {contents : Contents}
+    → IsPartOf part whole → Defines part symbol contents → Defines whole symbol contents
+defined_more {part} more it = record {
+  it = it.it;
+  is_listed =
+      subst⁻¹ (λ (all : List Definition). IsIn it.it all) more.is_whole
+          (behind it.it more.before _ (in_front_of it.it part more.after it.is_listed));
+  has_symbol = it.has_symbol;
+  has_contents = it.has_contents;
+}
+
+recipe_more : {part whole : List Definition} {id : ℕ} {written : Written} {has_globals : Bool}
+    → IsPartOf part whole → HasRecipe id written has_globals part → HasRecipe id written has_globals whole
+recipe_more more it = record {
+  is_defined = defined_more more it.is_defined;
+  globals = λ has. ((it.globals has).0, defined_more more (it.globals has).1);
+}
+
+part_more : {program other : Program} {part whole : List Definition} {copies : Instances} {id : ℕ}
+    → program.declarations ≡ other.declarations
+    → IsPartOf part whole → CopyPart program part copies id → CopyPart other whole copies id
+part_more : {source : Program} (one other : Functions) {part whole : List Definition} {copies : Instances} {id : ℕ}
+    → IsPartOf part whole
+    → CopyPart (with_functions source one) part copies id → CopyPart (with_functions source other) whole copies id
+part_more _ _ more it = record {
+  generics = it.generics;
+  callee = it.callee;
+  terms = it.terms;
+  copy = it.copy;
+  written = it.written;
+  writes = it.writes;
+  is_defined = recipe_more more it.is_defined;
+  is_declared = it.is_declared;
+}
+
+parts_more : {source : Program} (one other : Functions) {part whole : List Definition} {copies : Instances} {id : ℕ}
+    → IsPartOf part whole
+    → Option (CopyPart (with_functions source one) part copies id)
+    → Option (CopyPart (with_functions source other) whole copies id)
+parts_more _ _ _ none = none
+parts_more one other more (some it) = some (part_more one other more it)
+
+startup_more : {source : Program} (one other : Functions) {part whole : List Definition}
+    → IsPartOf part whole
+    → Startup (with_functions source one) part → Startup (with_functions source other) whole
+startup_more one other more it = record {
+  copies = it.copies;
+  ids = it.ids;
+  part_at = λ id. parts_more one other more (it.part_at id);
+  has_each = λ id listed.
+      let had = it.has_each id listed in
+      kept (it.part_at id) had;
+}
+  where
+    kept : {id : ℕ} (found : Option (CopyPart _ _ it.copies id))
+        → is_some found ≡ true → is_some (parts_more one other more found) ≡ true
+    kept (some _) _ = refl
+    kept none never = never
+
+checked_more : (one other : Scene) (more : IsPartOf one.whole other.whole)
+    → versions one ≡ versions other
+    → (startup : Startup (linked_in one) one.whole)
+    → AreChecked one startup
+    → AreChecked other (startup_more (only_kept one.keeps (new one)) (only_kept other.keeps (new other)) more startup)
+checked_more one other more same startup checked id part is_it =
+    of_found (startup.part_at id) refl is_it
+  where
+    of_found : (found : Option (CopyPart (linked_in one) one.whole startup.copies id))
+        → startup.part_at id ≡ found
+        → parts_more (only_kept one.keeps (new one)) (only_kept other.keeps (new other)) more found ≡ some part
+        → IsCheckedCopy IsDescribed (copies_in (versions other)) part
+    of_found none _ never = absurd (not_some (sym (ap is_some never)))
+    of_found (some had) was is_part =
+        let before = checked id had was in
+        subst (λ (it : CopyPart (linked_in other) other.whole startup.copies id).
+              IsCheckedCopy IsDescribed (copies_in (versions other)) it)
+            (same_value is_part)
+            (record {
+              copy = before.copy;
+              is_listed = subst (λ (listed : List Version). IsIn before.copy (copies_in listed)) same
+                  before.is_listed;
+              is_this = before.is_this;
+              fits = before.fits;
+              values = before.values;
+            })
+
 pub held_fast :
     (limits : CompilationConfig) (crates : List Crate) (main : ℕ) (shares : List Share)
     (origins : List Origin) (known : Known) (keeps is_whole : ℕ → Bool) (direct : List Definition)
     (pieces : List Piece) (code : Unlinked)
     → Fit limits crates main shares origins known keeps is_whole
+    → is_some ((program_of limits (map code_of crates)).functions main) ≡ true
     → AreCodeOf shares pieces direct
     → IsStarted limits pieces direct (copies_in (versions_of shares)) main origins
         (flattened code.batches) code.entry.symbol code.copies
     → HoldsFast limits crates main code
-held_fast limits crates main shares origins known keeps is_whole direct pieces code fit parts started
-      ids holes objects complete =
-    let has_own : IsPartOf started.own (definitions_of objects) =
-          rw started.is_code at complete.has_own in
-    let (by_thunk, compiled, has_declared, is_entry, enters) = entered started.starts has_own in
+held_fast limits crates main shares origins known keeps is_whole direct pieces code fit there parts started =
     let origins_of : (compiled : List Definition) → IsPartOf started.starts.declared compiled
             → HasEach (HasPlainOrigin limits) origins compiled =
           λ compiled has_declared.
@@ -173,65 +345,94 @@ held_fast limits crates main shares origins known keeps is_whole direct pieces c
             });
           }
     in
-    let scene = scene_of compiled has_declared in
-    let has_origins : HasEach (HasPlainOrigin limits) origins compiled = origins_of compiled has_declared in
+    -- What the program that is held is read from: what the code declares, of no objects.
+    let declared_part = part_of_itself started.starts.declared in
+    let scene = scene_of started.starts.declared declared_part in
     let (startup, same_ids, are_listed, are_checked, _) =
-      startup_of (linked_in scene) refl (started.starts.adds.within compiled has_declared).1 no_instances λ _ _ never. absurd never in
+      startup_of (linked_in scene) refl
+        (started.starts.adds.within started.starts.declared declared_part).1 no_instances
+        λ _ _ never. absurd never in
     let can = can_declare scene startup.copies are_listed in
     let among = declares_among scene startup.copies can in
     let reached = keeps_declared scene startup.copies can in
-    record {
-      new = new scene;
-      declared = startup.copies;
-      keeps = keeps;
-      stands = λ at.
-          stands_in_twice
-            (kept_stands_in at (mac_program limits crates) (new scene) startup.copies main keeps
-              no_code_is_tame reached)
-            (declaring_stands_in at (mac_program limits crates) (new scene) startup.copies
-              (main_call main) (specializes scene).functions among (λ _. refl) macos_ignores_ids);
-      is_held = λ config closed.
-          let copy = complete.byte_routines in
-          let tables = complete.tables in
-          let had =
-            was_compiled scene.main (copies_in (versions_of shares)) startup.ids compiled
-              (definitions_of objects) by_thunk (rw same_ids enters) in
-          let (statics, chosen, chosen_code, has_entry, same, holds_fills) =
-            holds scene has_origins closed startup are_checked
-              (still_has_routines (λ it listed. had it (in_objects objects copy.0 copy.1 it listed))
-                copy.2)
-              ((tables.0).definitions, tables.2,
-                λ it listed. had it (in_objects objects tables.0 tables.1 it listed))
-              (definitions_of objects) by_thunk (rw same_ids enters)
-              ((tables.0).definitions, tables.2, in_objects objects tables.0 tables.1) in
-          record {
-            fits = record { is_for_x86 = refl; depth_fits = complete.depth_fits; has_calls = refl };
-            choices = chosen;
-            code = chosen_code;
-            has_copies = same;
-            statics = statics;
-            fills = holds_fills complete.holders objects ids holes complete.locals.has_holders
-                (rw (started.are_ids, ← same_ids) at complete.fills);
-            locals =
-                declares_locals (linked_in scene) _ objects
-                  (lists scene has_origins closed startup are_checked) complete.locals.has_locals;
-            foreign = holds_no_foreign (definitions_of objects);
-            by_thunk = by_thunk;
-            is_entry = is_entry;
-            has_entry = has_entry;
-          };
-      bodies = λ closed id has.
-          let (by_thunk, compiled, has_declared, _, enters) =
-            entered started.starts (part_of_itself started.own) in
-          let has_there =
-            has_kept (keeps id) (new scene id) (new (scene_of compiled has_declared) id)
-              (has_body scene (scene_of compiled has_declared) id refl refl) has in
-          let (startup, _, _, are_checked, _) =
-            startup_of (linked_in (scene_of compiled has_declared)) refl
-              (started.starts.adds.within compiled has_declared).1 no_instances
-              λ _ _ never. absurd never in
-          subst⁻¹ (λ all. DefinesCode all (Symbol.Function id)) started.is_code
-            (among_own by_thunk enters
-              (Holding.bodies (scene_of compiled has_declared) (origins_of compiled has_declared) closed startup
-                are_checked id has_there));
-    }
+    let held : HeldFast limits crates main = record {
+          new = new scene;
+          declared = startup.copies;
+          keeps = keeps;
+          has_main =
+              rw fit.keeps_main (new_exists scene main there);
+          stands = λ at.
+              stands_in_twice
+                (kept_stands_in at (mac_program limits crates) (new scene) startup.copies main keeps
+                  no_code_is_tame reached)
+                (declaring_stands_in at (mac_program limits crates) (new scene) startup.copies
+                  (main_call main) (specializes scene).functions among (λ _. refl) macos_ignores_ids);
+        } in
+    (held, λ ids holes objects complete.
+      let has_own : IsPartOf started.own (definitions_of objects) =
+            rw started.is_code at complete.has_own in
+      let (by_thunk, compiled, has_declared, is_entry, enters) = entered started.starts has_own in
+      let other = scene_of compiled has_declared in
+      let same : new other ≡ new scene =
+            λ i id. (new_is other id
+              ∙ ap (λ (found : Option Function). or_else found ((source scene).functions id))
+                  (same_pick shares _ _ (λ _ _ _ _. refl) id)
+              ∙ sym (new_is scene id)) i in
+      let there_too = startup_more (only_kept keeps (new scene)) (only_kept keeps (new other))
+            has_declared startup in
+      let has_origins : HasEach (HasPlainOrigin limits) origins compiled = origins_of compiled has_declared in
+      record {
+        is_held = λ config closed.
+            let copy = complete.byte_routines in
+            let tables = complete.tables in
+            let had =
+              was_compiled other.main (copies_in (versions_of shares)) startup.ids compiled
+                (definitions_of objects) by_thunk (rw same_ids enters) in
+            let checked = checked_more scene other has_declared refl startup are_checked in
+            let (statics, chosen, chosen_code, has_entry, same_copies, holds_fills) =
+              holds other has_origins closed there_too checked
+                (still_has_routines (λ it listed. had it (in_objects objects copy.0 copy.1 it listed))
+                  copy.2)
+                ((tables.0).definitions, tables.2,
+                  λ it listed. had it (in_objects objects tables.0 tables.1 it listed))
+                (definitions_of objects) by_thunk (rw same_ids enters)
+                ((tables.0).definitions, tables.2, in_objects objects tables.0 tables.1) in
+            subst (λ (functions : Functions).
+                  HoldsItems macos_calls config
+                    (record {
+                      program = held_program limits crates functions keeps;
+                      main = main_call main;
+                      config = config;
+                    })
+                    startup.copies main code.entry.symbol ids holes objects)
+              same
+              (record {
+                fits = record { is_for_x86 = refl; depth_fits = complete.depth_fits; has_calls = refl };
+                choices = chosen;
+                code = chosen_code;
+                has_copies = same_copies;
+                statics = statics;
+                fills = holds_fills complete.holders objects ids holes complete.locals.has_holders
+                    (rw (started.are_ids, ← same_ids) at complete.fills);
+                locals =
+                    declares_locals (linked_in other) _ objects
+                      (lists other has_origins closed there_too checked) complete.locals.has_locals;
+                foreign = holds_no_foreign (definitions_of objects);
+                by_thunk = by_thunk;
+                is_entry = is_entry;
+                has_entry = has_entry;
+              });
+        bodies = λ closed id has.
+            let (by_thunk, compiled, has_declared, _, enters) =
+              entered started.starts (part_of_itself started.own) in
+            let own = scene_of compiled has_declared in
+            let has_there =
+              has_kept (keeps id) (new scene id) (new own id) (has_body scene own id refl refl) has in
+            let (startup, _, _, are_checked, _) =
+              startup_of (linked_in own) refl
+                (started.starts.adds.within compiled has_declared).1 no_instances
+                λ _ _ never. absurd never in
+            subst⁻¹ (λ all. DefinesCode all (Symbol.Function id)) started.is_code
+              (among_own by_thunk enters
+                (Holding.bodies own (origins_of compiled has_declared) closed startup are_checked id has_there));
+      })
