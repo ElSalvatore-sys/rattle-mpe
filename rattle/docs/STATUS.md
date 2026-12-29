@@ -375,7 +375,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     only:** the premises of the endless part have none.
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
-    Among those calls are sleep (`nanosleep`), opening files, `sendto` and `recvfrom`, and a thread may hold a lock there.
+    Among those calls are sleep (`nanosleep`), opening files and `recvfrom`, and a thread may hold a lock there.
     If `main` makes such a call before it starts threads, no other thread is covered. Not covered either: that `join` does what
     `std`'s `join` says; a thread's end. The memory model is our own rendering of Arm's rules, and is trusted.
     Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
