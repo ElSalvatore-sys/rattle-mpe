@@ -264,7 +264,7 @@ wrong |= {
     "`from_c` doesn't lower SP for C": (FC, "0xD13FC3FF", "0xD10003FF", "goes_in"),
     "`from_c` asks to come back a word later": (FC, "0x10000070", "0x10000090", "goes_in"),
     "`_end_thread_here` may write the frame": (FC, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
-    # `_end_thread_here` itself. `prove.py` changes its instructions, in WRONG_MACOS.
+    # `_end_thread_here` itself. The variants that change its instructions are in `../../variants.py`.
     "what `_end_thread_here` calls may write the way back": (ET,
         ("keeps_frame : Same (top - 8) 232 was.bytes last.bytes", "back.keeps_frame a above below"),
         ("keeps_frame : Same top 224 was.bytes last.bytes", "back.keeps_frame a (omega only (above, placed.is_top)) (omega only (below, placed.is_top))"), "calls_out"),
