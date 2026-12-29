@@ -13,12 +13,15 @@
 -- caller's own and hold 0. The last writes them, so they are outside the new pages: the bytes that a thread may write of its
 -- own don't grow by a request that is still under way.
 -- So is a call of a C function that only computes a number, such as `getpid`. It comes back, calls nothing of the
--- program's, and writes none of the program's memory. What it gives depends on its arguments, and on the bytes that it
--- reads: the places that it says of its arguments, which must be readable for the call to run. Nothing is said of
--- `errno`, which it may change.
+-- program's, and writes none of the program's memory but the places that it says of its arguments. What it gives depends
+-- on its arguments, and on the bytes that it reads: the places that it says of them, which must be readable for the call
+-- to run. The places that it writes must be writable for it to run, and what it writes there depends on the arguments and
+-- on the memory as it was when the call was made. Nothing is said of `errno`, which it may change.
+--
+-- Of no other byte does such a step say anything else than that it stays as it was, C's own stack below SP among them.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.LastError use error_number, error_place
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_theory.specs.Chip use arm64_chip
@@ -28,7 +31,8 @@ from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use is_some
 from native.Bool use leb, ltb
-from std.Bool use Bool, false, true, ◌&&◌
+from native.List use drop, get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
@@ -39,6 +43,17 @@ pub record Computes : Type 0 where
   pub bits : ℕ
   pub reads : (x : ℕ → ℕ) → List (ℕ × ℕ)  -- each a place and a length, of X0 to X7
   pub gives : (x : ℕ → ℕ) → (memory : ℕ → ℕ) → ℕ  -- of X0 to X7 and the bytes there
+  pub writes : (x : ℕ → ℕ) → List (ℕ × ℕ)  -- the places that it writes
+  pub stores : (x : ℕ → ℕ) → (memory : ℕ → ℕ) → List ℕ  -- what it writes there, one place after the other
+
+-- The memory once these places hold these bytes: the first place the first ones, and so on, a later place over an
+-- earlier one. A byte that the list doesn't have is 0, and a number is taken in its low byte.
+abbrev pub written : List (ℕ × ℕ) → (values : List ℕ) → (memory : ℕ → ℕ) → (address : ℕ) → ℕ
+written [] _ memory address = memory address
+written ((place, size) ∷ rest) values memory address =
+    written rest (drop size values)
+      (λ at. cond (in_range (range place size) at) (get_or values (at - place) 0 % 256) (memory at))
+      address
 
 -- Each of these places may be read.
 abbrev pub AllRead : (readable : ℕ → Bool) → List (ℕ × ℕ) → Type 0
@@ -209,22 +224,9 @@ pub data Calls (quiet : Quiet) (before : Registers) (memory : ℕ → ℕ) : (af
       → quiet.computes before.pc ≡ some function
       → KeepsForC before after
       → after.x 0 % 2 ^ function.bits ≡ function.gives before.x memory
+      → function.writes before.x ≡ []
       → Calls quiet before memory after
 
--- Whether a function that computes at this place may read what it says.
-abbrev pub MayCompute : Quiet → (readable : ℕ → Bool) → Registers → Type 0
-MayCompute quiet readable before =
-    (is_some (quiet.computes before.pc) ≡ true)
-    × ((function : Computes) → quiet.computes before.pc ≡ some function
-        → AllRead readable (function.reads before.x))
-
-abbrev pub MayCallQuietly : (has_room : (sp : ℕ) → Bool) → Quiet → (readable : ℕ → Bool)
-    → Registers → Type 0
-MayCallQuietly has_room quiet readable before =
-    (has_room before.sp ≡ true)
-    × ((before.pc ≡ quiet.finds_error)
-        ⊎ ((before.pc ≡ quiet.adds) × Reads before)
-        ⊎ MayCompute quiet readable before)
 
 -- A thread may only detach itself.
 abbrev pub MayCallOnItself : Quiet → Registers → Type 0
@@ -240,6 +242,26 @@ IsPlain (atomic _) = ⊥
 abbrev pub readable_of : Rights → (address : ℕ) → Bool
 readable_of (plain readable _) = readable
 readable_of (atomic _) = λ _. false
+
+abbrev pub writable_of : Rights → (address : ℕ) → Bool
+writable_of (plain _ writable) = writable
+writable_of (atomic _) = λ _. false
+
+-- Whether a function that computes at this place may read and write what it says. `AllRead` of the writable bytes says
+-- that each of the places may be written.
+abbrev pub MayCompute : Quiet → Rights → Registers → Type 0
+MayCompute quiet rights before =
+    (is_some (quiet.computes before.pc) ≡ true)
+    × ((function : Computes) → quiet.computes before.pc ≡ some function
+        → AllRead (readable_of rights) (function.reads before.x)
+          × AllRead (writable_of rights) (function.writes before.x))
+
+abbrev pub MayCallQuietly : (has_room : (sp : ℕ) → Bool) → Quiet → Rights → Registers → Type 0
+MayCallQuietly has_room quiet rights before =
+    (has_room before.sp ≡ true)
+    × ((before.pc ≡ quiet.finds_error)
+        ⊎ ((before.pc ≡ quiet.adds) × Reads before)
+        ⊎ MayCompute quiet rights before)
 
 -- It may write those 8 bytes, whatever they become. The answer stays in X0.
 abbrev pub MayWriteId : Rights → (place : ℕ) → Type 0
@@ -311,6 +333,19 @@ pub data Maps (quiet : Quiet) (before : Cpu Registers) : (after : Cpu Registers)
       → Maps quiet before after
   gives_start : {after : Cpu Registers} → WritesStart quiet before after → Maps quiet before after
 
+-- A C function that computes, seen with what it writes: the answer as above, and the bytes of the places that it says are
+-- what it stores there. No other byte changes. It isn't one of the calls that the other places above are for.
+pub record Fills (quiet : Quiet) (before after : Cpu Registers) : Type 0 where
+  pub function : Computes
+  pub found : quiet.computes before.registers.pc ≡ some function
+  pub differs : (silent : Silent) → before.registers.pc ≡ place_of quiet silent → ⊥
+  pub keeps : KeepsForC before.registers after.registers
+  pub answer : after.registers.x 0 % 2 ^ function.bits
+      ≡ function.gives before.registers.x before.bytes
+  pub bytes : after.bytes
+      ≡ written (function.writes before.registers.x)
+          (function.stores before.registers.x before.bytes) before.bytes
+
 -- `has_room` says when SP has room for a call that shows nothing.
 abbrev pub chip_with : (has_room : (sp : ℕ) → Bool) → Quiet → Chip
 chip_with has_room quiet = record arm64_chip {
@@ -318,7 +353,7 @@ chip_with has_room quiet = record arm64_chip {
       arm64_chip.MayRun image rights cpu
       ⊎ (IsPlain rights
           × (image.bytes cpu.registers.pc ≡ none)
-          × (MayCallQuietly has_room quiet (readable_of rights) cpu.registers
+          × (MayCallQuietly has_room quiet rights cpu.registers
               ⊎ MayCallOnItself quiet cpu.registers))
       ⊎ ((image.bytes cpu.registers.pc ≡ none)
           × (cpu.registers.pc ≡ quiet.writes_id)
@@ -330,7 +365,8 @@ chip_with has_room quiet = record arm64_chip {
           × Calls quiet before.registers before.bytes after.registers
           × (after.bytes ≡ before.bytes))
       ⊎ ((image.bytes before.registers.pc ≡ none) × WritesId quiet before after)
-      ⊎ ((image.bytes before.registers.pc ≡ none) × Maps quiet before after);
+      ⊎ ((image.bytes before.registers.pc ≡ none) × Maps quiet before after)
+      ⊎ ((image.bytes before.registers.pc ≡ none) × Fills quiet before after);
 }
 
 abbrev pub darwin_chip : Quiet → Chip
