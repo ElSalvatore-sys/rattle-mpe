@@ -30,6 +30,8 @@ ONLY_BUILDS = tuple("compiler/cli/" + p for p in ("rattle/src/build.rt", "rattle
 # compiler holds those of compiler_logic and stated_logic to the hashes that it was built with (compiler/proving/known-logic), and
 # refuses others, so a change there stops the run before it starts.
 STOPS = ("antt/", "x86-model/", "rattle/bootstrap/", "rattle/bazel/", "rattle/compiler/antt-facade/")
+# Below STOPS, and no part of the checker: it only copies license texts beside what is shipped, and no build or check runs it.
+NO_STOP = ("rattle/bootstrap/notices.sh",)
 # A daily checker's run has these green, so that it is a compiler that the whole round accepted.
 GROUNDS = {"arm64-ground", "o3-ground", "quick-ground", "x86-ground"}
 PINNING = "Put the pinned checker in the place of what was built"  # the step of the job `build` that only a run with a pinned checker takes
@@ -58,7 +60,7 @@ def built_in_logic():
 
 def stops(old, new):
     logic = built_in_logic()
-    def is_its(n): return n.startswith(STOPS) or n.startswith(logic) and n.endswith(".antt")
+    def is_its(n): return n not in NO_STOP and (n.startswith(STOPS) or n.startswith(logic) and n.endswith(".antt"))
     # Many of the logic's sources are links to third_party, where git's list of changes has only the file itself.
     behind = {os.path.relpath(os.path.realpath(f"{REPO}/{p}"), REPO) for p in tools.tracked() if is_its(p) and os.path.islink(f"{REPO}/{p}")}
     return [n for n in names(old, new) if is_its(n) or any(n == t or n.startswith(t + "/") for t in behind)]

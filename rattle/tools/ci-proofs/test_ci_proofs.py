@@ -998,6 +998,19 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 self.assertEqual("pin.py guard" in text_of(at + "/said"), guarded, name + r.stdout)
                 self.assertEqual(r.returncode != 0, guarded, name + r.stdout)
 
+    def test_the_notices_script_stops_no_daily_run(self):
+        """notices.sh copies license texts and makes nothing of the checker. It alone is left out: nothing runs it in a build or a
+        check, and the files beside it still stop a run."""
+        pin, out = ci_proofs.pin, "rattle/bootstrap/notices.sh"
+        beside = ["rattle/bootstrap/notices.sh.in", "rattle/bootstrap/notices.md", "rattle/bootstrap/steps.sh", "rattle/bootstrap/image/Cargo.toml"]
+        with unittest.mock.patch.object(pin, "names", lambda *_: [out, *beside]): self.assertEqual(pin.stops("a", "b"), beside)
+        # A run that is put together didn't count it either, and no key of a proof step's parts had it: the tools don't read it.
+        self.assertFalse(pin.is_guarded(out, set(), set()))
+        for part in ci_proofs.tools.PARTS: self.assertFalse(ci_proofs.tools.is_read(out, part), part)
+        for path in ci_proofs.tools.tracked():
+            if path != out and path.endswith((".sh", ".bzl", ".bazel")) and path.startswith(("rattle/bootstrap/", "rattle/bazel/", "rattle/tools/ci-proofs/")):
+                self.assertNotIn("notices.sh", text_of(os.path.join(ci_proofs.REPO, path)), path)
+
     def test_a_link_of_what_stops_a_daily_run(self):
         """Many of the logic's sources are links to third_party, and git's list of changes has only the file there."""
         behind = "rattle/third_party/nola/logic/ownership/src/Stored/World.antt"
