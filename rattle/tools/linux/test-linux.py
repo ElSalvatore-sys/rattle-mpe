@@ -95,6 +95,22 @@ def main(work):
     ran, _ = prove(user, f"{work}/cache-compiler", "fifth", f"{user}/store")
     check("another compiler takes nothing", "theorem core" in ran and "logic core" in ran)
 
+    # rattle-linux without --prove, on a list of crates: the words that the compiler gets.
+    small = f"{work}/small"
+    os.makedirs(f"{small}/lib"), os.makedirs(f"{small}/compiler")
+    shutil.copytree(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin"), f"{small}/bin")
+    with open(f"{small}/lib/crates", "w") as f: f.write("core\nalloc core\nstd core alloc\n")
+    with open(f"{small}/compiler/rattle", "w") as f: f.write('#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\necho "$@" > "$2"\n')
+    os.chmod(f"{small}/compiler/rattle", 0o755)
+    for name, file in (("mylib", "lib"), ("app", "main")):
+        os.makedirs(f"{small}/{name}/src")
+        with open(f"{small}/{name}/src/{file}.rt", "w") as f: f.write("")
+    with open(f"{small}/app.crates", "w") as f: f.write("# a comment\nmylib mylib std\napp app std mylib\n")
+    must(["bash", f"{small}/bin/rattle-linux", f"{small}/app.crates", "-o", f"{small}/out"], env={"RATTLE_CPUINFO": f"{work}/none/cpuinfo"})
+    with open(f"{small}/out") as f: said = f.read()
+    check("a list of crates builds without --prove, with the library that comes built",
+          f"std={os.path.realpath(small)}/lib/std.rti,core,alloc" in said and "/mylib/src/lib.rt,core,std" in said and "/app/src/main.rt,core,std,mylib" in said)
+
     # Packing.
     parts = ["--rattle", fake, "--store", f"{work}/store"]
     for out in ("one", "two"): must([*pack, "pack", f"{work}/{out}", "linux-2026-12-29", "1798500000", *parts])
