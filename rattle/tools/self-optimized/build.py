@@ -7,11 +7,17 @@
 `object -O3` (or with Quick, `--level dev`) and links them with the same runtime halves and Rust library. No compiler
 code is changed, and what comes out is covered by no theorem: it's a tool for development, not for a release.
 
-usage: build.py --crates tree.crates --rattle COMPILER --parts DIR --work DIR [--level o3|dev] [--jobs N]
+usage: build.py --crates tree.crates --rattle COMPILER --parts DIR --work DIR [--level o3|dev|baseline] [--dev-identity] [--jobs N]
 DIR of --parts has shim.o, threads.o and librattle_image.a of a release build of the same sources.
 Each crate has its own objects in --work, and a step whose output is there is not run again. A crate that the level
-refuses gets the baseline's object, and is listed at the end."""
-import argparse, concurrent.futures as futures, json, os, subprocess, sys, threading, time
+refuses gets the baseline's object, and is listed at the end.
+--dev-identity gives the compiler a development identity (identity.py) in the place of the hash of all its sources and
+of ld's UUID. It rewrites the source-hash crate of the tree: give it a tree that nothing else builds from. No proof by
+such a compiler is evidence for a tick or a release."""
+import argparse, concurrent.futures as futures, hashlib, os, subprocess, sys, threading, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import identity
 
 LIBRARY = "core,os,access,heap,global,alloc,std"
 
@@ -19,7 +25,8 @@ LIBRARY = "core,os,access,heap,global,alloc,std"
 def main():
     p = argparse.ArgumentParser()
     for name in ("--crates", "--rattle", "--parts", "--work"): p.add_argument(name, required=True)
-    p.add_argument("--level", choices=("o3", "dev"), default="o3")
+    p.add_argument("--level", choices=("o3", "dev", "baseline"), default="o3")
+    p.add_argument("--dev-identity", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
     crates = {}
@@ -36,6 +43,19 @@ def main():
     for n in crates: visit(n)
     below = {}
     for n in order: below[n] = sorted({x for d in crates[n][1] for x in below[d] + [d]}, key=order.index)
+
+    def sum_of(path):
+        with open(path, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+
+    name = None
+    if a.dev_identity:
+        # The level is no part of it: it changes how fast the compiler is, and the optimizer is the bootstrap's.
+        extra = [("target", "aarch64-macos"), ("compiled by", sum_of(a.rattle))] + [
+            (p, sum_of(f"{a.parts}/{p}")) for p in ("librattle_image.a", "shim.o", "threads.o")]
+        name = identity.identity(identity.graph(a.crates), extra)
+        with open(crates["compiler_source"][0], "w") as f:
+            f.write(f'#![dialect(Rust)]\npub const HASH: &[u8] = b"{name}";\n')
+        print(f"dev identity {name}; compiled by {sum_of(a.rattle)}", flush=True)
 
     work = os.path.abspath(a.work)
     base, level = work + "/base", f"{work}/{a.level}"
@@ -73,9 +93,9 @@ def main():
         ext = "rtb" if a.level == "o3" else "rtg"
         words = common(n, "object", f"{level}/{n}.object") + [f"{base}/{n}.rtb"] + [f"{base}/{d}.{ext}" for d in below[n]]
         words += ["-O3"] if a.level == "o3" else []
-        if run(n, a.level, words + ["--threads", "1"], f"{level}/{n}.object"): return True
+        if a.level != "baseline" and run(n, a.level, words + ["--threads", "1"], f"{level}/{n}.object"): return True
         words = common(n, "object", f"{level}/{n}.object") + ["--baseline"] + deps_of(n) + [crates[n][0]]
-        return run(n, a.level + "-fallback", words, f"{level}/{n}.object")
+        return run(n, a.level if a.level == "baseline" else a.level + "-fallback", words, f"{level}/{n}.object")
 
     def dag(step):
         """Every crate, each after its dependencies."""
@@ -106,6 +126,9 @@ def main():
     subprocess.run(["cc", "-arch", "arm64", "-mmacosx-version-min=13.0", "-o", out, program, parts + "/shim.o",
                     parts + "/threads.o", parts + "/librattle_image.a", "-liconv", "-lc", "-lm", "-Wl,-dead_strip",
                     "-Wl,-S"], check=True)
+    if name:
+        identity.set_uuid(out, name)
+        subprocess.run(["codesign", "-f", "-s", "-", out], check=True)
     print(out, flush=True)
 
 
