@@ -108,8 +108,8 @@ stand-in for the compiler, and not their order: a job proves theorems after all 
 
 The theorems of the compiler's crates, as checked for ARM64, take premises about hidden fields of library types and about what
 they import. [`arm64/verdict.py`](../../compiler/backend/arm64/verdict.py) meets them as the original does, with a verdict over the
-compiler: its root is an empty program that depends on `mac_objects`, or on `mac_followed`, which brings `mac_quick`,
-`mac_optimized` and `arm64_darwin`. **The verdict's own statement is about that empty `main`.** It checks that every premise of
+compiler: its root is an empty program that depends on `mac_objects`, or on `mac_followed` (which brings `mac_quick`,
+`mac_optimized` and `arm64_darwin`) and `chosen`. **The verdict's own statement is about that empty `main`.** It checks that every premise of
 every crate theorem below the root is met, and states nothing of the compiler's functions; their theorems keep their premises.
 The compiler's commands (`cli/rattle`) aren't a root: `specializing`'s modules that write a Linux executable are left out on
 ARM64, so `backend/build` doesn't compile over this tree.
