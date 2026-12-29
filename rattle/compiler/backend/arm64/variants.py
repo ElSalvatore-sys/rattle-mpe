@@ -36,7 +36,9 @@ REFUSED = [
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
     ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
-         "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))")]),
+         "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))"),
+        # The run that shows the order theorem's premises follows, or its own computation is refused first.
+        ("order/lemmas/WitnessCalls.antt", "≡ Does.loads false 262144 8", "≡ Does.loads false 262144 7")]),
     ("a call of `read` that stores one byte past its buffer", "moves_touches", TO_MOVES, [
         (CALLS, "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
          "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 + 1))")]),
