@@ -332,13 +332,19 @@ only the row's arguments (no state, `COPYFILE_DATA`) as a right call. No program
 `sysconf(58)`, so it is common in programs with threads. The start asks `sysconf(200)` at the same function, and the stricter
 kernel's `right_for` can't both let that pass and give a stand-in's word the row's own condition, 58.
 
+**`getattrlistbulk`.** Its stand-in has two words in the model, as `nanosleep`'s has: the first loads the 24 bytes of the
+attribute list at X1, and the call's own stores all of the X3 bytes at X2, with any bytes. A null pointer has no access.
+No program that calls it was run for this.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
 buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes with a pointer that is neither null nor 1
 (`lends_sendto`, `darwin/lemmas/NamedServing.antt`). And for a `bind` or a `connect` whose address is of 0 bytes with a
 pointer that is neither null nor 1 (`lends_bind`, `lends_connect`); `std` never makes one (`Socket::bind` and `try_connect`
-refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`).
+refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`). And for a `getattrlistbulk` with a
+buffer of no bytes at a pointer that is neither null nor 1 (`lends_getattrlistbulk`): a program with threads is followed only
+up to a call of `getattrlistbulk` with an empty buffer at another address than 1 or null.
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
   nothing of what comes after it.
@@ -351,9 +357,9 @@ refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-four functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-five functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile` and `getattrlistbulk`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
