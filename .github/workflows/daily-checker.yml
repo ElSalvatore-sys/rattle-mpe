@@ -22,13 +22,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
+      # The checker's sources have to lie where ci-proofs.yml has them, in the workspace itself: AnTT's binary holds paths of its
+      # sources, and so has another sum when it's built elsewhere. So this commit's tools move out of the way.
       - uses: actions/checkout@v4
-        with: { path: tool, persist-credentials: false }
+        with: { persist-credentials: false }
+      - name: Put this commit's tools aside
+        run: cp -R rattle/tools/ci-proofs "$RUNNER_TEMP/tool"
       - name: The commit of the daily checker
         id: pin
-        run: python3 -c 'import json; d = json.load(open("tool/rattle/tools/ci-proofs/pin.json"))["daily"]; print("commit=" + d["commit"])' >> "$GITHUB_OUTPUT"
+        run: python3 -c 'import json; d = json.load(open("rattle/tools/ci-proofs/pin.json"))["daily"]; print("commit=" + d["commit"])' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        with: { ref: "${{ steps.pin.outputs.commit }}", path: src, persist-credentials: false }
+        with: { ref: "${{ steps.pin.outputs.commit }}", persist-credentials: false }
       - name: Fetch the seed and check its sha256
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,20 +42,20 @@ jobs:
           chmod +x "$RUNNER_TEMP/$SEED"
       - name: Rust, as antt/rust-toolchain.toml names it
         run: |
-          cd src/antt
+          cd antt
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           rustup target add x86_64-unknown-linux-musl
           rustc -V; nproc; free -m; df -h /
       - name: Build the checker, then once more with its -O3
-        run: tool/rattle/tools/ci-proofs/o3-checker.sh src "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
+        run: bash "$RUNNER_TEMP/tool/o3-checker.sh" . "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
       - name: The stage that -O3 was built by has to be the accepted checker, byte for byte
         id: sums
         run: |
           set -euo pipefail
-          python3 - "$RUNNER_TEMP/tools" >> "$GITHUB_OUTPUT" <<'END'
+          python3 - "$RUNNER_TEMP/tools" "$RUNNER_TEMP/tool/pin.json" >> "$GITHUB_OUTPUT" <<'END'
           import hashlib, json, sys
           at = sys.argv[1]
-          daily = json.load(open("tool/rattle/tools/ci-proofs/pin.json"))["daily"]
+          daily = json.load(open(sys.argv[2]))["daily"]
           sum = lambda p: hashlib.sha256(open(f"{at}/{p}", "rb").read()).hexdigest()
           wrong = [n for n, got in (("rattle", open(at + "/stage2").read().strip()), ("antt", sum("antt")), ("antt_core", sum("antt-core"))) if got != daily[n]]
           if wrong: sys.exit(f"::error::not the daily checker of pin.json: {', '.join(wrong)} differ")
@@ -62,14 +66,14 @@ jobs:
           THREADS: '4'
         run: |
           set -euo pipefail
-          tools=$RUNNER_TEMP/tools twin=$RUNNER_TEMP/twin o3=tool/rattle/tools/ci-proofs/o3-twin.py
+          tools=$RUNNER_TEMP/tools twin=$RUNNER_TEMP/twin o3=$RUNNER_TEMP/tool/o3-twin.py
           mkdir "$twin"; cp "$tools/rattle-stage2" "$twin/rattle"
           # The same sources give the same headers; AnTT seals with the build id, so the twin takes the -O3 one's.
           python3 -I "$o3" id "$tools/rattle" "$twin/rattle"
           for side in o3 twin; do
             rattle=$tools/rattle; [ $side = o3 ] || rattle=$twin/rattle
             status=0; start=$SECONDS
-            RATTLE=$rattle ANTT=$tools/antt python3 -B src/rattle/compiler/backend/arm64/quick.py "$RUNNER_TEMP/out-$side" arm64_darwin || status=$?
+            RATTLE=$rattle ANTT=$tools/antt python3 -B rattle/compiler/backend/arm64/quick.py "$RUNNER_TEMP/out-$side" arm64_darwin || status=$?
             [ $status = 10 ] || { echo "::error::arm64_darwin wasn't accepted with the $side checker: quick.py ended with $status"; exit 1; }
             echo "arm64_darwin and all below from nothing, $side: $((SECONDS - start)) s" | tee -a "$GITHUB_STEP_SUMMARY"
             python3 -I "$o3" sums "$RUNNER_TEMP/out-$side/quick" > "$RUNNER_TEMP/$side.sums"
