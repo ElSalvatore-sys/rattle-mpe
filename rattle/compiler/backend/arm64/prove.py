@@ -1004,9 +1004,9 @@ WRONG_SYSTEM = [
     ("a `recvmsg` that stores nothing into the listed buffers", "../specs/Listed", listed_words("recvmsg", "find_message false word", False), "NamedListed"),
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
     # `__fcntl`'s stub serves commands that write memory too (`F_GETPATH` writes 1024 bytes).
-    ("`__fcntl`'s stub answered as a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none",
-       "(cond (eqb a (stub_of (call_text c_fcntl))) (some c_getuid)\n      none")], "CallPlaces"),
+    ("a stub of the list answered as another call", "CallPlaces",
+     [("cond (eqb a (stub_of (call_text c))) (some c) (called_in rest a)",
+       "cond (eqb a (stub_of (call_text c))) (some c_getuid) (called_in rest a)")], "CallPlaces"),
     ("an `F_GETPATH` that fills a byte less than it may", "CalledByRow",
      [("filled = [ range (s.x 2 % 2 ^ 64) (1024 % 2 ^ 64) ]; lent = none;", "filled = [ range (s.x 2 % 2 ^ 64) (1023 % 2 ^ 64) ]; lent = none;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
