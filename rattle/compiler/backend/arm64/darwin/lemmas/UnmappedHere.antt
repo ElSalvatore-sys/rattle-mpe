@@ -1,0 +1,225 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `UnmapPages` on macOS where a thread frees its memory, from the words that `Unmapping.antt` has for the theorem about programs. There
+-- the kernel's part comes from the model of a whole program. Here the routine runs on the processor's model for any thread, and what
+-- C's `munmap` does is a premise.
+
+from Arm64.Decode use Instr, bits64, branch_if, decode, decode_more, ldr, post, richer, subs, sum
+from Arm64.Execute use execute, holds, runs, wrap
+use Arm64.Execute
+from Arm64.Richer use barrier, branch_zero, decode_richer, return
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Freed use inner_end, inner_start
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use flags_of
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to, may_read, registers_at, set, sets, steps
+from Rattle.arm64_darwin.specs.Lemmas.Turned use goes_one_way
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use is_above, isn't_above, unmap_words, up_to
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord, IsNext, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.assembler.specs.Follows use Lands, Runs, advances
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, plain
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- The registers after the first words: seven of ours are in registers that C keeps.
+abbrev pub when_kept : (x : ℕ → ℕ) → ℕ → ℕ
+when_kept x =
+    set 27 (x 15 % 2 ^ 64) (set 26 (x 14 % 2 ^ 64) (set 25 (x 13 % 2 ^ 64) (set 24 (x 12 % 2 ^ 64) (set 23 (x 5 % 2 ^ 64) (set 20 (x 3 % 2 ^ 64) (set 19 (x 4 % 2 ^ 64) (x)))))))
+
+-- And before the return: they are back.
+abbrev pub when_back : (stack : ℕ) (y ram : ℕ → ℕ) → ℕ → ℕ
+when_back stack y ram =
+    set 16 (load 8 stack ram) (set 4 (stack + 8) (set 15 (y 27 % 2 ^ 64) (set 14 (y 26 % 2 ^ 64) (set 13 (y 25 % 2 ^ 64) (set 12 (y 24 % 2 ^ 64) (set 5 (y 23 % 2 ^ 64) (set 3 (y 20 % 2 ^ 64) (set 4 (stack) (y)))))))))
+
+-- The seven, as numbers, and what C is asked to unmap.
+pub record AsksUnmap (x : ℕ → ℕ) (start size : ℕ) (y : ℕ → ℕ) : Type 0 where
+  pub gives_first : y 0 ≡ inner_start start
+  pub gives_size : y 1 ≡ inner_end start size - inner_start start
+  pub has_seven :
+      (y 19 ≡ x 4 % 2 ^ 64) × (y 20 ≡ x 3 % 2 ^ 64) × (y 23 ≡ x 5 % 2 ^ 64) × (y 24 ≡ x 12 % 2 ^ 64) × (y 25 ≡ x 13 % 2 ^ 64)
+      × (y 26 ≡ x 14 % 2 ^ 64) × (y 27 ≡ x 15 % 2 ^ 64)
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) (base : ℕ)
+    (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47)
+    (word : (k : ℕ) → k < 40 → ¬ (k ≡ 29) → HasWord image (base + 4 * k) (get_or unmap_words k 0)) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+
+  abbrev Here : (flags : Flags) (k sp : ℕ) (x q ram : ℕ → ℕ) → Type 0
+  Here flags k sp x q ram = Goes (at flags (base + 4 * k) sp x q ram)
+
+  -- `CMP`, which leaves other flags.
+  compares : (flags : Flags) {word n m : ℕ} (k sp : ℕ) (x q ram : ℕ → ℕ)
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (sum subs 31 n m)
+      → Goes (cpu_of (execute (sum subs 31 n m) (machine_of (at flags (base + 4 * k) sp x q ram))))
+      → Here flags k sp x q ram
+  compares flags {n = n} {m = m} k sp x q ram word means rest =
+      let next : IsNext image (registers_at flags (base + 4 * k) sp x q) (sum subs 31 n m) = record {
+        word = _;
+        is_aligned = omega only is_aligned;
+        has_word = word;
+        means = means;
+        runs = refl;
+      } in
+      advances (inl (inl (sum subs 31 n m, record { leaves = refl }, (next, tt, tt), tt))) λ after step.
+        subst⁻¹ Goes (goes_one_way has_room may_move quiet image {rights = plain readable writable} next step) rest
+
+  -- From the 30th word on: the seven are put back, and the way back is taken.
+  mod _ (stack : ℕ) (is_user : stack + 8 < 2 ^ 47) (reads : Owns {readable = readable} {writable = writable} stack 8) where
+    pub goes_back : {sp : ℕ} {y q ram : ℕ → ℕ} (flags : Flags)
+        → y 19 % 2 ^ 64 ≡ stack
+        → Lands image (load 8 stack ram)
+        → Goes (at flags (load 8 stack ram) sp (when_back stack y ram) q ram)
+        → Here flags 31 sp y q ram
+    unfolding decode decode_more decode_richer load RicherRuns.load_bytes Arm64.Execute.load
+    goes_back {sp = sp} {y = y} {q = q} {ram = ram} flags is_stack lands rest =
+      let first : stack % 2 ^ 64 ≡ stack = omega only is_user in
+      let past : (stack % 2 ^ 64 + 8) % 2 ^ 64 ≡ stack + 8 = omega only is_user in
+      let after = (base + 4 * 38 + 4) % 2 ^ 64 in
+      let one = RicherRuns.load_bytes 8 (stack % 2 ^ 64) ram in
+      let still = set 15 (y 27 % 2 ^ 64) (set 14 (y 26 % 2 ^ 64) (set 13 (y 25 % 2 ^ 64) (set 12 (y 24 % 2 ^ 64) (set 5 (y 23 % 2 ^ 64) (set 3 (y 20 % 2 ^ 64) (set 4 (stack) (y))))))) in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 31 4 (word 31 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only is_stack)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 32 3 (word 32 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 33 5 (word 33 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 34 12 (word 34 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 35 13 (word 35 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 36 14 (word 36 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 37 15 (word 37 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (steps has_room may_move quiet Goal flags base is_aligned is_low {i = ldr bits64 post 16 4 8} 38 (word 38 omega omega) omega refl refl refl tt tt
+        (may_read reads stack 8 first (omega only tt) (omega only tt))
+        (ap (λ to. at flags after sp (set 16 one (set 4 to still)) q ram) past
+          ∙ ap (λ it. at flags after sp (set 16 it (set 4 (stack + 8) still)) q ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) first))
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (return 16)} 39 (word 39 omega omega) refl refl refl tt
+        (subst⁻¹ (Lands image) (omega only (load-lt 8 stack ram)) lands) tt
+        (ap (λ to. at flags to sp (when_back stack y ram) q ram) (omega only (load-lt 8 stack ram)))
+      rest)))))))))
+
+  mod _ (start size : ℕ) {sp : ℕ} {x q ram : ℕ → ℕ} (is_start : x 7 % 2 ^ 64 ≡ start) (is_size : x 6 % 2 ^ 64 ≡ size) (flags : Flags) where
+    abbrev first : ℕ
+    first = inner_start start
+
+    abbrev last : ℕ
+    last = inner_end start size
+
+    -- With a size of 0 there is nothing to ask.
+    pub asks_nothing : size ≡ 0
+        → Here flags 31 sp (when_kept x) q ram
+        → Here flags 0 sp x q ram
+    unfolding decode decode_more decode_richer
+    asks_nothing is_zero rest =
+      let none_given : x 6 % 2 ^ 64 % 2 ^ 64 ≡ 0 = omega only (is_size, is_zero) in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 0 19 (word 0 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 1 20 (word 1 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 2 23 (word 2 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 3 24 (word 3 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 4 25 (word 4 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 5 26 (word 5 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 6 27 (word 6 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (branch_zero true 24 6)} 7 (word 7 omega omega) refl refl refl tt tt tt
+        (ap (λ (none : Bool). at flags (cond none ((base + 4 * 7 + 96) % 2 ^ 64) ((base + 4 * 7 + 4) % 2 ^ 64)) sp (when_kept x) q ram)
+            (ap (λ it. eqb it 0) none_given)
+          ∙ ap (λ pc. at flags pc sp (when_kept x) q ram) (omega only is_low))
+      rest))))))))
+
+    abbrev HasEnds : (top : ℕ) (y : ℕ → ℕ) → Type 0
+    HasEnds top y =
+        (y 0 ≡ first) × (y 1 ≡ top)
+        × ((y 19 ≡ x 4 % 2 ^ 64) × (y 20 ≡ x 3 % 2 ^ 64) × (y 23 ≡ x 5 % 2 ^ 64) × (y 24 ≡ x 12 % 2 ^ 64) × (y 25 ≡ x 13 % 2 ^ 64)
+          × (y 26 ≡ x 14 % 2 ^ 64) × (y 27 ≡ x 15 % 2 ^ 64))
+
+    sizes : (flags : Flags) (y : ℕ → ℕ) (top : ℕ)
+        → start + size < 2 ^ 47
+        → HasEnds top y
+        → (first ≤ top) × (top < 2 ^ 48) × (top - first ≡ last - first)
+        → ((flags : Flags) (y : ℕ → ℕ) → AsksUnmap x start size y → Here flags 29 sp y q ram)
+        → Here flags 27 sp y q ram
+    unfolding decode decode_more decode_richer
+    sizes flags y top few has above rest =
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = last - first} 27 1 (word 27 omega omega) omega refl refl refl tt tt tt refl (omega only (has.0, has.1, above, few))
+      (steps has_room may_move quiet Goal flags base is_aligned is_low {i = richer barrier} 28 (word 28 omega omega) omega refl refl refl tt tt tt refl
+      (rest flags _ (record { gives_first = has.0; gives_size = refl; has_seven = has.2 }))))
+
+    compared : (flags : Flags) (y : ℕ → ℕ)
+        → start + size < 2 ^ 47
+        → HasEnds last y
+        → ((flags : Flags) (y : ℕ → ℕ) → AsksUnmap x start size y → Here flags 29 sp y q ram)
+        → Here flags 24 sp y q ram
+    unfolding decode decode_more decode_richer
+    compared flags y few has rest =
+      let before = at flags (base + 4 * 24) sp y q ram in
+      let after = cpu_of (execute (sum subs 31 1 0) (machine_of before)) in
+      let told = flags_of after in
+      let z = after.registers.x in
+      let one : y 1 % 2 ^ 64 ≡ last = omega only (has.1, few) in
+      let none : y 0 % 2 ^ 64 ≡ first = omega only (has.0, few) in
+      compares flags 24 sp y q ram (word 24 omega omega) refl (
+        subst (λ pc. Goes (at told pc sp z q ram)) {x = base + 4 * 25} (omega only is_low)
+          (elim (up_to last first) [
+            | inl is_none ↦
+                let falls : holds 8 after.registers ≡ false =
+                  rw (one, none) (isn't_above before.registers last first (omega only few) (omega only few) is_none) in
+                (goes_to has_room may_move quiet Goal told base is_aligned is_low {i = branch_if 8 2} 25 (word 25 omega omega) refl refl refl tt tt tt
+                  (ap (λ (taken : Bool). at told (cond taken ((base + 4 * 25 + 8) % 2 ^ 64) ((base + 4 * 25 + 4) % 2 ^ 64)) sp z q ram) falls
+                    ∙ ap (λ pc. at told pc sp z q ram) (omega only is_low))
+                (sets has_room may_move quiet Goal told base is_aligned is_low {value = first} 26 1 (word 26 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ none)
+                (sizes told (set 1 first z) first few (has.0, refl, has.2) (omega only tt, omega only few, omega only is_none) rest)))
+            | inr is_left ↦
+                let taken : holds 8 after.registers ≡ true =
+                  rw (one, none) (is_above before.registers last first (omega only few) (omega only few) is_left) in
+                (goes_to has_room may_move quiet Goal told base is_aligned is_low {i = branch_if 8 2} 25 (word 25 omega omega) refl refl refl tt tt tt
+                  (ap (λ (taken : Bool). at told (cond taken ((base + 4 * 25 + 8) % 2 ^ 64) ((base + 4 * 25 + 4) % 2 ^ 64)) sp z q ram) taken
+                    ∙ ap (λ pc. at told pc sp z q ram) (omega only is_low))
+                (sizes told z last few has (omega only is_left, omega only few, refl) rest))
+          ]))
+
+    -- Else C is asked for the pages of 16 KiB that lie whole in what was given.
+    pub asks_c : ¬ (size ≡ 0)
+        → start + size < 2 ^ 47
+        → ((flags : Flags) (y : ℕ → ℕ) → AsksUnmap x start size y → Here flags 29 sp y q ram)
+        → Here flags 0 sp x q ram
+    unfolding decode decode_more decode_richer
+    asks_c is_some few rest =
+      let is_other : eqb size 0 ≡ false = grind_qf only is_some in
+      let given : x 6 % 2 ^ 64 % 2 ^ 64 ≡ size = omega only is_size in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 0 19 (word 0 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 1 20 (word 1 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 2 23 (word 2 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 3 24 (word 3 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 4 25 (word 4 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 5 26 (word 5 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 6 27 (word 6 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (branch_zero true 24 6)} 7 (word 7 omega omega) refl refl refl tt tt tt
+        (ap (λ (none : Bool). at flags (cond none ((base + 4 * 7 + 96) % 2 ^ 64) ((base + 4 * 7 + 4) % 2 ^ 64)) sp (when_kept x) q ram)
+            (ap (λ it. eqb it 0) given ∙ is_other)
+          ∙ ap (λ pc. at flags pc sp (when_kept x) q ram) (omega only is_low))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 2 ^ 62} 8 8 (word 8 omega omega) omega refl refl refl tt tt tt refl (refl)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 9 0 (word 9 omega omega) omega refl refl refl tt tt tt refl (omega only (is_start, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 10 1 (word 10 omega omega) omega refl refl refl tt tt tt refl (omega only (is_size, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 11 0 (word 11 omega omega) omega refl refl refl tt tt tt refl (refl)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (branch_zero true 3 0)} 12 (word 12 omega omega) refl refl refl tt tt tt
+        (ap (λ pc. at flags pc sp (set 0 0 (set 1 0 (set 0 0 (set 8 (2 ^ 62) (when_kept x))))) q ram) (omega only is_low))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 16384} 15 8 (word 15 omega omega) omega refl refl refl tt tt tt refl (refl)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + 16384} 16 0 (word 16 omega omega) omega refl refl refl tt tt tt refl (omega only (is_start, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + 16383} 17 0 (word 17 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = (start + 16383) / 16384} 18 0 (word 18 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = first} 19 0 (word 19 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + size} 20 1 (word 20 omega omega) omega refl refl refl tt tt tt refl (omega only (is_start, is_size, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + size + 4095} 21 1 (word 21 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = (start + size + 4095) / 16384} 22 1 (word 22 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = last} 23 1 (word 23 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (compared flags _ few (refl, refl, (refl, refl, refl, refl, refl, refl, refl)) rest)))))))))))))))))))))))
