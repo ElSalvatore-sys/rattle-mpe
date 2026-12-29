@@ -651,25 +651,27 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **A verified program that calls declared C functions, as far as it goes (28 December 2026).**
     - *Proved:* `mac_declared_program_follows` and `mac_declared_fair_program_follows`
       ([`MacDeclared.antt`](../compiler/backend/arm64/darwin/lemmas/MacDeclared.antt)): built for macOS and started by it, such a program of one
-      thread does only what its source allows. The C functions take integers, `bool`s and `&[u8]`s, at most 8 words of C's
-      in all, and return an integer, a `bool` or nothing; `usize` and `isize` are among the integers. A `&[u8]` is two
-      words to C, the address and then the length. No other reference or slice is covered.
-      Accepted with stored results, not from nothing. The integers and `bool`s alone (without `usize`, `isize`, no answer
-      and `&[u8]`) were accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902), on `c2829d49f`.
+      thread does only what its source allows. The C functions take integers, `bool`s, `&[u8]`s and `&mut [u8]`s, at most 8
+      words of C's in all, and return an integer, a `bool` or nothing; `usize` and `isize` are among the integers. A slice
+      is two words to C, the address and then the length. C may write the bytes of a `&mut [u8]`. No other reference or
+      slice is covered.
+      Accepted with stored results, not from nothing; with `&mut [u8]` (29 December) with the development compiler. The
+      integers and `bool`s alone (without `usize`, `isize`, no answer and slices) were accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902), on `c2829d49f`.
       The box stays open: no other pointer goes to C yet.
     - *Assumed of each C function:* that it is as its signature says (`IsTrueOf`,
-      [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer depends on the bits of its arguments, and for each
-      `&[u8]` on its length and on the bytes that it names, and not on its address. It reads those bytes and no other memory,
-      writes none, keeps no pointer after it returns, sets no `errno`, doesn't call back, and comes back. And that the contract which the program's
-      `--axiom` names holds of it. `getpid`'s answer is such a function; the time and `rand` aren't.
+      [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer and what it writes depend on the bits of its
+      arguments, and for each slice on its length and on the bytes that it names, and not on its address. It reads those
+      bytes and no other memory, writes the bytes of its `&mut [u8]`s and no others, keeps no pointer after it returns, sets no `errno`, doesn't call back, and comes back. And that the contract which the program's
+      `--axiom` names holds of it. This is asked only of calls in which each `&mut [u8]` shares no byte with another
+      slice, which no verified program can break, so a plain loop that copies meets it. `getpid`'s answer is such a function; the time and `rand` aren't.
     - *What the build does:* a verdict with axioms for macOS, then the program with an adapter for each declared function, by
       the baseline and `macho_image`. The line says "macOS calls covered by the theorem: yes (mac_declared_program_follows)",
       names the declared functions whose assumptions it rests on, and says the check of the calls that order memory.
       The theorem's premises about the build come from contracts: the adapters and the objects (`mac_declared_objects`),
       each declared name in the table that `dyld` fills (`is_stubbed`), none of them a name of the runtime's (`is_new`), no
       pointer to a declared function (`check_only_called`). A program that starts a thread, or with another
-      `--table-space`, gets "no". With a `&[u8]`, the builder also compares the program's declaration of
-      `core::slice::RefSlice` with the compiler's, and says "no" if they differ; that they are equal gives the theorem the
+      `--table-space`, gets "no". With a slice, the builder also compares the program's declarations of
+      `core::slice::RefSlice` and `MutSlice` with the compiler's, and says "no" if they differ; that they are equal gives the theorem the
       layout of the two words.
     - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature
       (`u128` and `i128` among them); a pointer to a C function (by the verdict); a name that libSystem lacks (at the link);
@@ -759,11 +761,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       not something we assume.
     One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
     and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
-    **Declared C functions of integers, `bool`s and `&[u8]`s** (`mac_declared_program_follows`): up to 8 words of C's and one result or none, `usize` and `isize` among the integers, called
+    **Declared C functions of integers, `bool`s, `&[u8]`s and `&mut [u8]`s** (`mac_declared_program_follows`): up to 8 words of C's and one result or none, `usize` and `isize` among the integers, called
     directly, by a program of one thread; each does what its axiom says. The build's premises follow from the build's record
     ([limits](../tools/arm64-port/M7/UNCHECKED.md)).
     Open: arguments to C **on the stack**, where the routine moves SP; **callbacks**, from C into
-    the program; C functions that write the program's memory, or read it other than the bytes of a `&[u8]`; `errno`; and
+    the program; C functions that write the program's memory other than the bytes of a `&mut [u8]`, or read it other than
+    the bytes of a slice; `errno`; and
     other calls and errors.
     What we assume about foreign C is that each function does what its contract says (`HoldsForeign`), and with it that C
     has enough room below the stack pointer that it's called with. The original assumes the same. A guard page is below

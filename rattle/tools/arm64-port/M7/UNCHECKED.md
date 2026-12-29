@@ -942,10 +942,10 @@ command line hands the writer these objects and the stubs of libSystem is truste
 that a run of the source which explains what was seen exists, not which run. It is accepted from nothing on our Mac (`82d1a0668`); no
 lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
 
-## Declared C functions of integers, bools and `&[u8]` (`mac_declared_program_follows`, 28 December)
+## Declared C functions of integers, bools, `&[u8]` and `&mut [u8]` (`mac_declared_program_follows`, 29 December)
 
-A verified program may declare C functions of integers, `bool`s and `&[u8]`s, at most 8 words of C's in all (a slice is
-two: its address, then its length), with one result or none (`usize` and `isize` among the integers; none of `u128` or
+A verified program may declare C functions of integers, `bool`s, `&[u8]`s and `&mut [u8]`s, at most 8 words of C's in
+all (a slice is two: its address, then its length), with one result or none (`usize` and `isize` among the integers; none of `u128` or
 `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
 (`mac_objects`' `IsDeclaredBuilt`), the image step's check that each name has a stub (`image_declared`) and
 `OfBuild.are_built` give the theorem what it takes of the build. Limits:
@@ -955,14 +955,27 @@ two: its address, then its length), with one result or none (`usize` and `isize`
   two names at one address answer alike (`AreApart`). A contract that is false voids the theorem. So does a
   declaration of another width than the C function's own: `usize` for a C `int` takes 64 bits of an answer of which C
   gives only the low 32.
-- A `&[u8]`: the answer may depend on the length and on the bytes that it names, not on its address. C must read no
-  other memory of the program's, write none, and not keep the pointer after it returns. The contract of a C function
-  that does otherwise can still be given as an axiom; the theorem is then of nothing that such a function does.
-- The layout of `&[u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`, `mac_declared_objects`): it
-  compares the program's declaration of `RefSlice` with the compiler's. No program of a user's reaches the "no" of that
-  comparison, since `RefSlice` is `core`'s own, so no test runs it.
+- A slice: the answer, and what is written, may depend on the lengths and on the bytes that the slices name when C is
+  called, not on their addresses. C must read no other memory of the program's, write the bytes of its `&mut [u8]` and no
+  others, and not keep a pointer after it returns. What it writes is a function `output` of the same two, with one byte
+  for each byte of each `&mut [u8]`: a byte that `output` doesn't have is 0, so a function that leaves some bytes as they
+  were has `output` give them their old values. The contract of a C function that does otherwise can still be given as
+  an axiom; the theorem is then of nothing that such a function does.
+- A `&mut [u8]` and another slice: what C answers and writes is assumed only where the `&mut [u8]` shares no byte with
+  it (an empty slice shares none). The tree of the function faults on other arguments, so whoever proves that the tree
+  keeps the contract (the premise `Axioms`) shows that from the ownership that the signature gives (`bytes_are_apart`,
+  `logic/sep/src/Statements/Pointers.antt`). No example of such a proof for a tree of a declared function is accepted by
+  AnTT yet, so that step is read from the logic, not shown.
+- Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
+  also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
+  them, but the sentence about the chip is stronger than what hardware does.
+- Only `u8`: a slice of another type is refused.
+- The layout of `&[u8]` and `&mut [u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`,
+  `mac_declared_objects`): it compares the program's declarations of `RefSlice` and `MutSlice` with the compiler's. No program of a user's reaches the "no" of that
+  comparison, since both are `core`'s own, so no test runs it.
 - That the command line tells the builder which functions take a slice (`sliced`) and writes their two words is trusted.
-- Not covered: callbacks, C that writes the program's memory or reads it other than a `&[u8]`'s bytes, `errno`, other signatures, a C function's
+- Not covered: callbacks, C that writes the program's memory other than a `&mut [u8]`'s bytes or reads it other than a
+  slice's, `errno`, other signatures, a C function's
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
   `getgid`) takes both as given.
