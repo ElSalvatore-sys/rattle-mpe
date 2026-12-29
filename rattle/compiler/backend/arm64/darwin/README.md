@@ -626,6 +626,24 @@ following.
 23. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
+24. **A count is at most the room that was given.** With threads, the stand-in's word of a call by name whose row counts a
+    buffer never tells the thread of a success above that buffer's size, so a run in which macOS answers more isn't among
+    those that the theorem speaks of. `Behaves` says no such bound (its `resumes` gives the C type of the answer alone):
+    it is assumed, and its source is the call's row in macOS's table (`logic/macos/calls/src/Calls.antt`), where the
+    buffer is marked `true`, which `allows_count` reads (`logic/linux/calls/src/Translation.antt`):
+
+    | Call | Bound of a success | Row (line of `Calls.antt`) |
+    |---|---|---|
+    | `pread` | X2 | 134, `fills 2` |
+    | `pwrite` | X2 | 135, `reads 2` |
+    | `sendto` | X2 | 218, `reads 2` |
+    | `proc_pidpath` | X2's low half; a larger answer is told as a failure | 251, `fills 2` |
+    | `kevent` without changes | X4's low half, the events | 195 and 196, `Kind.output (Extent.items 4 32) true` |
+
+    `read` and `write` are in 14. No other call by name that is followed bounds its answer by a buffer
+    (`getattrlistbulk`'s row counts no buffer). Apart from these counts, a stand-in keeps a success within its row's
+    `Result` (0, below 2^31, below 2^32, or below 2^63 for `lseek`, the most that C's `off_t` holds) and tells an answer
+    outside it as 0 (`count_of`, `../order/lemmas/ByShape.antt`).
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
