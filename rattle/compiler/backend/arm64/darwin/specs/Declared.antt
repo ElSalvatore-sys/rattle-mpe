@@ -12,7 +12,7 @@ from Rattle.arm64_darwin.specs.Chip use Computes
 from Rattle.assembler.specs.Loaded use sign_extend
 from Rattle.mac_objects.specs.SliceLayout use slice_ty
 from RattleDenotation.Operations use on_memory
-from RattleLanguage.Bytes use Bytes, byte_number, to_list
+from RattleLanguage.Bytes use Bytes, byte_number, overlap, range, to_list
 from RattleLanguage.MemoryOp use load, store
 from RattleLanguage.Options use traverse
 from RattleDenotation.Operations use Call, Op
@@ -26,7 +26,7 @@ from RattleTrees.Node use Node, fault, op, ret, ◌⊕◌
 from RattleTrees.Tree use Tree, node, pure
 from native.Bool use eqb
 from native.List use drop, get_or, length
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl
 from std.Option use Option, none, some
@@ -222,6 +222,31 @@ abbrev pub read_at : (memory : ℕ → ℕ) → List (ℕ × ℕ) → List ℕ
 read_at _ [] = []
 read_at memory ((place, count) ∷ rest) = run_at memory place count ++ read_at memory rest
 
+-- ## Slices that C may write are apart from the others
+--
+-- Each `&mut [u8]` of a call shares no byte with any other slice of it; an empty slice shares none. A call where one does
+-- faults in the tree below, and of such a call nothing is asked of C. MIR's references give this to whoever proves that
+-- the tree keeps a contract: two that are owned, one of them a `&mut`, can't name the same byte.
+
+abbrev pub is_off : (ℕ × ℕ) → (ℕ × ℕ) → Bool
+is_off (place, count) (other, size) = not (overlap (range place count) (range other size))
+
+-- Of one slice against those after it.
+abbrev pub is_off_rest : (is_mut : Bool) → (ℕ × ℕ) → List Parameter → List (ℕ × ℕ) → Bool
+is_off_rest _ _ [] _ = true
+is_off_rest is_mut here (single _ ∷ others) ranges = is_off_rest is_mut here others ranges
+is_off_rest is_mut here (byte_slice other ∷ others) (there ∷ ranges) =
+    (not (is_mut || other) || is_off here there) && is_off_rest is_mut here others ranges
+is_off_rest _ _ (byte_slice _ ∷ _) [] = true
+
+-- `ranges` are those of the slices among the parameters, in their order.
+abbrev pub is_apart : List Parameter → List (ℕ × ℕ) → Bool
+is_apart [] _ = true
+is_apart (single _ ∷ others) ranges = is_apart others ranges
+is_apart (byte_slice is_mut ∷ others) (here ∷ ranges) =
+    is_off_rest is_mut here others ranges && is_apart others ranges
+is_apart (byte_slice _ ∷ _) [] = true
+
 -- ## The premise about a C function
 --
 -- It gets in X0 and up the arguments' words, each extended as `extended` says, and a slice as its address and then its
@@ -233,11 +258,8 @@ read_at memory ((place, count) ∷ rest) = run_at memory place count ++ read_at 
 -- doesn't come back, or whose answer or output changes from call to call (the time, `rand`) or with the address of a
 -- slice doesn't meet it.
 --
--- This is said of every X0 to X7 and every memory, also where a `&mut [u8]` and another slice share bytes, which no safe
--- program can pass. There it says that the function still answers and writes by the bytes as they were, its slices in
--- the order of the parameters. C that reads a slice after it has written one that shares bytes with it, as a plain loop
--- that copies does, doesn't meet that. So of a function with a `&mut [u8]` and another slice, only one that reads all it
--- needs before it writes (or checks for no overlap and then does as said) meets the premise.
+-- What it answers and stores is asked only for slices that are apart as above: of a call where a `&mut [u8]` shares a byte
+-- with another slice nothing is said, and no verified program makes one. So a plain loop that copies meets the premise.
 pub record IsTrueOf (function : Computes) (parameters : List Parameter) (result : Option Kind)
     (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ) : Type 0 where
   pub at_most : length (c_words parameters) ≤ 8
@@ -249,17 +271,19 @@ pub record IsTrueOf (function : Computes) (parameters : List Parameter) (result 
   pub computes : (x memory : ℕ → ℕ) (args : List ℕ)
       → Fit parameters args
       → Agrees x 0 parameters args
+      → is_apart parameters (reads_of x 0 parameters) ≡ true
       → function.gives x memory ≡ answer args (read_at memory (reads_of x 0 parameters))
   pub stores : (x memory : ℕ → ℕ) (args : List ℕ)
       → Fit parameters args
       → Agrees x 0 parameters args
+      → is_apart parameters (reads_of x 0 parameters) ≡ true
       → function.stores x memory ≡ output args (read_at memory (reads_of x 0 parameters))
 
 -- ## The tree
 --
 -- It reads each slice's bytes in one load, in the order of the parameters, then writes each `&mut [u8]` in one store, in
 -- the same order, and then gives the answer. A load of memory that the program may not read, or of a byte that has no
--- value, is a fault, and so is a store to memory that it may not write.
+-- value, is a fault, and so is a store to memory that it may not write, and a call whose slices aren't apart as above.
 
 -- The pointer and the length of each slice among the arguments.
 abbrev pub ranges_of : List Parameter → List Value → List (Pointer × ℕ)
@@ -277,6 +301,11 @@ mut_ranges_of (byte_slice true ∷ others)
 mut_ranges_of (byte_slice false ∷ others) (_ ∷ rest) = mut_ranges_of others rest
 mut_ranges_of (single _ ∷ others) (_ ∷ rest) = mut_ranges_of others rest
 mut_ranges_of _ _ = []
+
+-- Where each of these ranges is, as a register holds it, and its length.
+abbrev pub places : List (Pointer × ℕ) → List (ℕ × ℕ)
+places [] = []
+places ((start, count) ∷ rest) = (start.address % 18446744073709551616, count) ∷ places rest
 
 abbrev pub numbers_in : Bytes → (count : ℕ) → Option (List ℕ)
 numbers_in got count = traverse byte_number (to_list count got)
@@ -307,7 +336,8 @@ abbrev pub gives_declared :
     (output : List ℕ → List ℕ → List ℕ)
     → (arguments : List Value) (returned : Concrete) → Tree (Op ⊕ Call) Value
 gives_declared parameters result answer output arguments returned =
-    cond (are_of parameters arguments && is_ty (ty_back result) returned)
+    cond (are_of parameters arguments && is_ty (ty_back result) returned
+        && is_apart parameters (places (ranges_of parameters arguments)))
       (reading (ranges_of parameters arguments) [] λ read.
         storing (mut_ranges_of parameters arguments) (output (all_bits arguments) read)
           (pure (value_back result (answer (all_bits arguments) read))))

@@ -15,6 +15,7 @@ from Rattle.arm64_darwin.specs.Declared use
     Agrees, Declared, Fit, IsTrueOf, Kind, Parameter, Size, all_bits, are_of, bit_of, bits_of, bound_of, byte_slice,
     bytes_of, c_words, called_of, eight, flag, four, gives_declared, int_of, is_of, is_ty, number, numbers_in,
     one, ranges_of, mut_ranges_of, writes_of, read_at, reading, reads_of, single, trees_of, two, ty_back, ty_code, ty_of, value_back,
+    bytes_stored, is_apart, places, storing,
     value_of
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
 from Rattle.arm64_darwin.specs.Lemmas.AdapterDeclared use declared_runs, int_width
@@ -27,7 +28,7 @@ from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.x64_linking.specs.Foreign use HoldsForeign, RunsAsForeign
 from Rattle.x64_linking.specs.Objects use DefinesCode
 from RattleDenotation.Operations use Call, Op, on_memory
-from RattleLanguage.MemoryOp use load
+from RattleLanguage.MemoryOp use load, store
 from RattleLanguage.Value use Pointer
 from RattleDenotation.Program use no_foreign_code
 from RattleInstances.Proofs.Calls.Trees use Foreign, ForeignAsks, Keeps, by_node, by_pure
@@ -40,9 +41,9 @@ from RattleTables.Table use IsIn
 from RattleTrees.Node use Node, fault, ◌⊕◌, op
 from RattleTrees.Tree use Tree, node, pure
 from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
-from native.List use get_or, length, reverse
+from native.List use drop, get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, reverse, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -81,14 +82,14 @@ find _ [] _ _ = none_at refl
 find definitions (first ∷ rest) id (here , there) = step (either (eqb id first.id)) (find definitions rest id there)
   where
     at_first : eqb id first.id ≡ true
-        → trees_of (first ∷ rest) id ≡ gives_declared first.parameters first.result first.answer
+        → trees_of (first ∷ rest) id ≡ gives_declared first.parameters first.result first.answer first.output
     at_first same = λ i arguments returned.
-        cond (same i) (gives_declared first.parameters first.result first.answer arguments returned)
+        cond (same i) (gives_declared first.parameters first.result first.answer first.output arguments returned)
           (trees_of rest id arguments returned)
 
     past : eqb id first.id ≡ false → trees_of (first ∷ rest) id ≡ trees_of rest id
     past other = λ i arguments returned.
-        cond (other i) (gives_declared first.parameters first.result first.answer arguments returned)
+        cond (other i) (gives_declared first.parameters first.result first.answer first.output arguments returned)
           (trees_of rest id arguments returned)
 
     further : eqb id first.id ≡ false → Found definitions rest id
@@ -103,7 +104,16 @@ find definitions (first ∷ rest) id (here , there) = step (either (eqb id first
         one_at first (inl refl) (sym ((eqb-eq-true_iff id first.id).0 same)) (at_first same) here
     step (inr other) later = further other later
 
--- Every tree reads memory and then is one value, or is a fault: none makes a system call.
+-- Every tree reads memory, writes it and then is one value, or is a fault: none makes a system call.
+storing_asks : (allows : Allows) (ranges : List (Pointer × ℕ)) (values : List ℕ)
+    (after : Tree (Op ⊕ Call) Value)
+    → Keeps allows after
+    → Keeps allows (storing ranges values after)
+storing_asks allows [] _ _ kept = kept
+storing_asks allows ((start, count) ∷ rest) values after kept =
+    by_node allows (op (inl (on_memory (store start count 1 (bytes_stored values)))) _)
+      (refl, λ _. storing_asks allows rest (drop count values) after kept)
+
 reading_asks : (allows : Allows) (ranges : List (Pointer × ℕ)) (read : List ℕ)
     (answering : List ℕ → Tree (Op ⊕ Call) Value)
     → ((all : List ℕ) → Keeps allows (answering all))
@@ -124,19 +134,25 @@ reading_asks allows ((start, count) ∷ rest) read answering answered =
     after again (some more) = again (read ++ more)
 
 tree_asks : (allows : Allows) (parameters : List Parameter) (result : Option Kind)
-    (answer : List ℕ → List ℕ → ℕ) (arguments : List Value) (returned : Concrete)
-    → Keeps allows (gives_declared parameters result answer arguments returned)
-tree_asks allows parameters result answer arguments returned =
-    split (are_of parameters arguments && is_ty (ty_back result) returned)
+    (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ) (arguments : List Value)
+    (returned : Concrete)
+    → Keeps allows (gives_declared parameters result answer output arguments returned)
+tree_asks allows parameters result answer output arguments returned =
+    split (are_of parameters arguments && is_ty (ty_back result) returned
+      && is_apart parameters (places (ranges_of parameters arguments)))
   where
     answering : List ℕ → Tree (Op ⊕ Call) Value
-    answering read = pure (value_back result (answer (all_bits arguments) read))
+    answering read =
+        storing (mut_ranges_of parameters arguments) (output (all_bits arguments) read)
+          (pure (value_back result (answer (all_bits arguments) read)))
 
     split : (b : Bool)
         → Keeps allows (cond b (reading (ranges_of parameters arguments) [] answering) (node fault))
     split true =
         reading_asks allows (ranges_of parameters arguments) [] answering
-          (λ read. by_pure allows (value_back result (answer (all_bits arguments) read)))
+          (λ read. storing_asks allows (mut_ranges_of parameters arguments) (output (all_bits arguments) read)
+              (pure (value_back result (answer (all_bits arguments) read)))
+              (by_pure allows (value_back result (answer (all_bits arguments) read))))
     split false = by_node allows fault tt
 
 -- No tree of `trees_of` asks for anything.
@@ -222,6 +238,10 @@ ranges_singles [] _ = refl
 ranges_singles (_ ∷ _) [] = refl
 ranges_singles (_ ∷ others) (_ ∷ rest) = ranges_singles others rest
 
+apart_singles : (kinds : List Kind) (ranges : List (ℕ × ℕ)) → is_apart (singles kinds) ranges ≡ true
+apart_singles [] _ = refl
+apart_singles (_ ∷ others) ranges = apart_singles others ranges
+
 one_value : (kind : Kind) (bits : ℕ) → bits < bound_of kind
     → (is_of kind (value_of kind bits) ≡ true) × (bits_of (value_of kind bits) ≡ bits)
 one_value flag zero _ = (refl, refl)
@@ -237,22 +257,30 @@ one_value (number size is_signed) bits small =
 
 -- With values of its kinds, the tree of a function whose parameters are words is the answer and nothing else.
 pub gives_real : (kinds : List Kind) (result : Option Kind) (answer : List ℕ → List ℕ → ℕ)
-    (args : List ℕ)
+    (output : List ℕ → List ℕ → List ℕ) (args : List ℕ)
     → Fit (singles kinds) args
-    → gives_declared (singles kinds) result answer (values_at kinds args) (scalar (ty_back result))
+    → gives_declared (singles kinds) result answer output (values_at kinds args) (scalar (ty_back result))
       ≡ pure (value_back result (answer args []))
-gives_real kinds result answer args fit =
+gives_real kinds result answer output args fit =
     let found = all_values kinds args fit in
     let values = values_at kinds args in
     let answering : List ℕ → Tree (Op ⊕ Call) Value =
-      λ read. pure (value_back result (answer (all_bits values) read)) in
-    ap (λ (are : Bool). cond (are && is_ty (ty_back result) (scalar (ty_back result)))
+      λ read. storing (mut_ranges_of (singles kinds) values) (output (all_bits values) read)
+        (pure (value_back result (answer (all_bits values) read))) in
+    let apart = λ (ranges : List (ℕ × ℕ)). apart_singles kinds ranges in
+    ap (λ (are : Bool). cond (are && is_ty (ty_back result) (scalar (ty_back result))
+            && is_apart (singles kinds) (places (ranges_of (singles kinds) values)))
           (reading (ranges_of (singles kinds) values) [] answering) (node fault))
       found.0
-    ∙ ap (λ (same : Bool). cond same
+    ∙ ap (λ (same : Bool). cond (same && is_apart (singles kinds) (places (ranges_of (singles kinds) values)))
           (reading (ranges_of (singles kinds) values) [] answering) (node fault))
         (same_ty result)
+    ∙ ap (λ (off : Bool). cond off (reading (ranges_of (singles kinds) values) [] answering) (node fault))
+        (apart (places (ranges_of (singles kinds) values)))
     ∙ ap (λ (ranges : List (Pointer × ℕ)). reading ranges [] answering) (ranges_singles kinds values)
+    ∙ ap (λ (written_to : List (Pointer × ℕ)). storing written_to (output (all_bits values) [])
+            (pure (value_back result (answer (all_bits values) []))))
+        (mut_ranges_singles kinds values)
     ∙ ap (λ (bits : List ℕ). pure (value_back result (answer bits []))) found.1
   where
     same_kind : (kind : Kind) → is_ty (ty_of kind) (scalar (ty_of kind)) ≡ true
@@ -301,8 +329,8 @@ getpid_is_true pid =
       writes_are = λ _. refl;
       fits = λ _ _. omega;
       answers = λ _ _ _. omega;
-      computes = λ _ _ _ _ _. refl;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
     }
 
 -- `getgid`, the same as `getpid` with an unsigned result: the group that a process runs as doesn't change unless the
@@ -318,8 +346,8 @@ getgid_is_true gid =
       writes_are = λ _. refl;
       fits = λ _ _. omega;
       answers = λ _ _ _. omega;
-      computes = λ _ _ _ _ _. refl;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
     }
 
 -- As `size_t same(size_t)`: a `usize` in, and all 64 bits of it back.
@@ -339,8 +367,8 @@ same_is_true =
       writes_are = λ _. refl;
       fits = λ x _. omega;
       answers = λ args _ fit. under args fit;
-      computes = λ x _ args fit given. same x args fit given;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ x _ args fit given _. same x args fit given;
+      stores = λ _ _ _ _ _ _. refl;
     }
   where
     under : (args : List ℕ) → Fit [ single (number eight false) ] args → get_or args 0 0 < 2 ^ 64
@@ -372,8 +400,8 @@ nothing_is_true kinds few =
       writes_are = λ x. sym (writes_singles x 0 kinds);
       fits = λ _ _. omega only tt;
       answers = λ _ _ _. omega only tt;
-      computes = λ _ _ _ _ _. refl;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
     }
 
 -- A test of a narrow signed and a narrow unsigned argument: whether the first is negative and the second above 40000.
@@ -416,8 +444,8 @@ narrow_is_true =
       writes_are = λ _. refl;
       fits = λ x _. let small = tells_small (x 0) (x 1) in omega only small;
       answers = λ args _ _. tells_small (get_or args 0 0) (get_or args 1 0);
-      computes = λ x _ args fit given. same x args fit given;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ x _ args fit given _. same x args fit given;
+      stores = λ _ _ _ _ _ _. refl;
     }
   where
     same : (x : ℕ → ℕ) (args : List ℕ)
@@ -465,8 +493,8 @@ sum_is_true =
       writes_are = λ _. refl;
       fits = λ _ _. omega;
       answers = λ _ _ _. omega;
-      computes = λ _ _ _ _ _. refl;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
     }
 
 -- As `void reverse(uint8_t *, size_t)`: it turns the bytes of a `&mut [u8]` around, in place, after it has read them all.
@@ -489,6 +517,6 @@ reverse_is_true =
       writes_are = λ _. refl;
       fits = λ _ _. omega only tt;
       answers = λ _ _ _. omega only tt;
-      computes = λ _ _ _ _ _. refl;
-      stores = λ _ _ _ _ _. refl;
+      computes = λ _ _ _ _ _ _. refl;
+      stores = λ _ _ _ _ _ _. refl;
     }
