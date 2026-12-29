@@ -17,6 +17,7 @@ from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, not_both, touches
 from native.Bool use eqb, ltb
 from native.Decide use ℕ_discrete
 from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use Path, ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -130,23 +131,27 @@ mod _ (parts : Parts) (t : ℕ) (word : ℕ → ℕ) (keeps : (store load : ℕ)
         → Gives later to
         → Reaches load (suc (step_of later)) to
 
-  pub data Needs (load store : ℕ) : Type 0 where
-    -- `data`: what it stores.
-    by_value : {from : Spot} → Reaches load (step_of store) from → TakesFrom store from → Needs load store
-    -- `addr`, and `addr; [Exp & M]; po; [Exp & W]`: its address, or that of an access before it.
-    by_address : {step : ℕ} {from : Spot} (bytes : Bytes)
-        → step ≤ step_of store
-        → Reaches load step from
-        → Feels (address_in (word step) bytes) (place_of from)
-        → Needs load store
-    -- How much an access before it touches, which only a call of the system takes from a register.
-    by_size : {step : ℕ} {from : Spot} (bytes : Bytes)
-        → step ≤ step_of store
-        → Reaches load step from
-        → Feels (size_in (word step) bytes) (place_of from)
-        → Needs load store
-    -- `ctrl; [Exp & W]`: the way to it.
-    by_branch : {step : ℕ} → step ≤ step_of store → Reaches load step counter → Needs load store
+  -- `sizes` says how many bytes the access at each step of the run touches. An address counts only where that isn't 0: Arm has its
+  -- address dependencies from accesses, and a call of the system with a size of 0 makes none.
+  mod _ (sizes : (step : ℕ) → ℕ) where
+    pub data Needs (load store : ℕ) : Type 0 where
+      -- `data`: what it stores.
+      by_value : {from : Spot} → Reaches load (step_of store) from → TakesFrom store from → Needs load store
+      -- `addr`, and `addr; [Exp & M]; po; [Exp & W]`: its address, or that of an access before it.
+      by_address : {step : ℕ} {from : Spot} (bytes : Bytes)
+          → step ≤ step_of store
+          → Reaches load step from
+          → Feels (address_in (word step) bytes) (place_of from)
+          → 0 < sizes step
+          → Needs load store
+      -- How much an access before it touches, which only a call of the system takes from a register.
+      by_size : {step : ℕ} {from : Spot} (bytes : Bytes)
+          → step ≤ step_of store
+          → Reaches load step from
+          → Feels (size_in (word step) bytes) (place_of from)
+          → Needs load store
+      -- `ctrl; [Exp & W]`: the way to it.
+      by_branch : {step : ℕ} → step ≤ step_of store → Reaches load step counter → Needs load store
 
   -- ## It leaves out nothing
 
@@ -308,15 +313,21 @@ mod _ (parts : Parts) (t : ℕ) (word : ℕ → ℕ) (keeps : (store load : ℕ)
                       (felt (one.sees step) reaches
                         (subst⁻¹ (Feels (leaves (word step) (one.sees step) spot)) at feels))
 
-    -- The store goes to the same address, leaves the same there, and is reached the same way.
+    -- How much the first run's access at each step touches.
+    abbrev pub shown_sizes : (step : ℕ) → ℕ
+    shown_sizes step = size_in (word step) zeros (one.state step)
+
+    -- The store leaves the same, at the same address if it touches any byte, and is reached the same way. How much each access
+    -- touches is the same whether or not it touches any, so it is settled before an address is asked for.
     pub acts_alike : (store : ℕ)
         → ((step : ℕ) → step < step_of store → Apart step)
-        → ((load : ℕ) → step_of load < step_of store → Needs load store → IsRight load)
+        → ((load : ℕ) → step_of load < step_of store → Needs shown_sizes load store → IsRight load)
         → ((bytes : Bytes) (far : ℕ) → parts.offset t store ≤ far → far < parts.offset t store + parts.size t store
             → stored_at (word (step_of store)) bytes far (one.state (step_of store))
               ≡ stored_at (word (step_of store)) bytes far (other.state (step_of store)))
           × ((step : ℕ) → step ≤ step_of store → (bytes : Bytes)
-            → (address_in (word step) bytes (one.state step) ≡ address_in (word step) bytes (other.state step))
+            → ((size_in (word step) zeros (one.state step) ≡ 0)
+                ⊎ (address_in (word step) bytes (one.state step) ≡ address_in (word step) bytes (other.state step)))
               × (size_in (word step) bytes (one.state step) ≡ size_in (word step) bytes (other.state step)))
           × ((step : ℕ) → step ≤ step_of store → (one.state step).pc ≡ (other.state step).pc)
     acts_alike store apart right =
@@ -326,9 +337,14 @@ mod _ (parts : Parts) (t : ℕ) (word : ℕ → ℕ) (keeps : (store load : ℕ)
                 right load before
                   (by_value reaches (record { bytes = bytes; far = far; not_before = low; not_after = high; feels = feels }))),
           (λ step before_store bytes. (
-            same_result step before_store (address_in (word step) bytes)
-              λ load from before reaches feels.
-                right load (omega only (before, before_store)) (by_address bytes before_store reaches feels),
+            elim (ℕ_discrete (size_in (word step) zeros (one.state step)) 0) [
+              | yes none_there ↦ inl none_there
+              | no some_there ↦
+                  inr (same_result step before_store (address_in (word step) bytes)
+                    λ load from before reaches feels.
+                      right load (omega only (before, before_store))
+                        (by_address bytes before_store reaches feels (omega only some_there)))
+            ],
             same_result step before_store (size_in (word step) bytes)
               λ load from before reaches feels.
                 right load (omega only (before, before_store)) (by_size bytes before_store reaches feels))),
@@ -388,27 +404,27 @@ mod _ where
     in_x1 = loaded first_loads
 
   -- `str x1, [x2]`
-  by_data : (third fourth : ℕ) → Needs whole 0 (four 0xF8400001 0xF8000041 third fourth) NoneKept 0 1
+  by_data : (third fourth : ℕ) → Needs whole 0 (four 0xF8400001 0xF8000041 third fourth) NoneKept (λ _. 8) 0 1
   unfolding four Arm64.Execute.stored
   by_data third fourth =
       by_value (in_x1 _ _ _ _) (record { bytes = zeros; far = 0; not_before = omega; not_after = omega; feels = by_register (stored_at 0xF8000041 zeros 0) 1 omega (λ same. grind only same) })
 
   -- `ldr x3, [x1]`, `str x4, [x5]`
-  by_address_between : (fourth : ℕ) → Needs whole 0 (four 0xF8400001 0xF8400023 0xF80000A4 fourth) NoneKept 0 2
+  by_address_between : (fourth : ℕ) → Needs whole 0 (four 0xF8400001 0xF8400023 0xF80000A4 fourth) NoneKept (λ _. 8) 0 2
   unfolding four
   by_address_between fourth =
       by_address {step = 1} zeros omega (in_x1 _ _ _ _)
-        (by_register (address_in 0xF8400023 zeros) 1 omega (λ same. grind only same))
+        (by_register (address_in 0xF8400023 zeros) 1 omega (λ same. grind only same)) omega
 
   -- `cbnz x1, .+8`, `str x4, [x5]`
-  by_way : (fourth : ℕ) → Needs whole 0 (four 0xF8400001 0xB5000041 0xF80000A4 fourth) NoneKept 0 2
+  by_way : (fourth : ℕ) → Needs whole 0 (four 0xF8400001 0xB5000041 0xF80000A4 fourth) NoneKept (λ _. 8) 0 2
   unfolding four
   by_way fourth =
       by_branch {step = 2} omega
         (felt zeros (in_x1 _ _ _ _) (by_register (leaves 0xB5000041 zeros counter) 1 omega (λ same. grind only same)))
 
   -- `csel x0, x2, x1, eq`, `str x0, [x2]`
-  by_choice : (fourth : ℕ) → Needs whole 0 (four 0xF8400001 0x9A810040 0xF8000040 fourth) NoneKept 0 2
+  by_choice : (fourth : ℕ) → Needs whole 0 (four 0xF8400001 0x9A810040 0xF8000040 fourth) NoneKept (λ _. 8) 0 2
   unfolding four Arm64.Execute.stored
   by_choice fourth =
       by_value {from = x 0}
@@ -417,7 +433,7 @@ mod _ where
 
   -- `str x1, [sp]`, `ldr x2, [sp]`, `str x2, [x3]`, where the second load reads the first store.
   by_stack : Needs whole 0 (four 0xF8400001 0xF80003E1 0xF84003E2 0xF8000062)
-      (λ store load. (store ≡ 1) × (load ≡ 2)) 0 3
+      (λ store load. (store ≡ 1) × (load ≡ 2)) (λ _. 8) 0 3
   unfolding four Arm64.Execute.load Arm64.Execute.stored
   by_stack =
       by_value {from = x 2}
@@ -507,9 +523,9 @@ mod _ where
           (subst (λ spot. Feels (leaves (overwriting slot) bytes to) (place_of spot)) is_x1 feels))
   gone _ _ at (kept _ _ never _ _) = absurd never
 
-  overwritten_isn't_needed : ¬ Needs whole 0 overwriting NoneKept 0 2
+  overwritten_isn't_needed : ¬ Needs whole 0 overwriting NoneKept (λ _. 8) 0 2
   overwritten_isn't_needed (by_value {from = from} reaches _) = gone 2 from refl reaches
-  overwritten_isn't_needed (by_address {step = slot} {from = from} bytes low reaches feels) = go slot low reaches feels
+  overwritten_isn't_needed (by_address {step = slot} {from = from} bytes low reaches feels _) = go slot low reaches feels
     where
       go : (at : ℕ) → at ≤ 2 → Gets at from → Feels (address_in (overwriting at) bytes) (place_of from) → ⊥
       go zero _ it _ = never_at_start 0 from refl it
