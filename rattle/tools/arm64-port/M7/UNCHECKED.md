@@ -821,9 +821,8 @@ The conditions, left to whoever gives a schedule:
 What it doesn't show:
 
 - **The two schedules are over the runtime's words as data**, not over the words of a built program, and their registers,
-  memory and kernel's answers are chosen. No schedule of a built program with at least one step is shown to meet the
-  conditions: not even one turn of `main`, since nothing says here what `main`'s first word is. The empty schedule says
-  nothing.
+  memory and kernel's answers are chosen. They aren't schedules of a built program; what is shown of built programs
+  is the last bullet. The empty schedule says nothing.
 - The stubs' words and addresses in them are chosen, and the BLs are filled in by hand.
 - **Why no such schedule of a program that starts its thread with `std` is computed (measured 29 December).** In
   `tools/arm64-port/M7-built-example/thread.rt` (`main` calls `std::thread::spawn` and joins), built by the baseline
@@ -840,6 +839,15 @@ What it doesn't show:
   rest of the premises outside the conclusion with `ProcessMac`'s kernel.
 - `guard_turns` takes `HasRoom` from `MayCall` as a premise, as the theorem's own proof does (`Bridged.antt`).
 - **It covers finite runs only:** the premises of the endless part have no guard. Nothing about which runs a real Mac has.
+- **Every program that the theorem about threads takes has such turns** (`darwin/lemmas/TurnsMeet.antt`,
+  `ThreadsTurns.antt`): where a run has got to `main`, for any chooser of threads and any `n` there are at most `n` turns
+  where each proposed thread takes its turn unless one of the reasons of `Why` holds (not started; at `to_stop`; at a call
+  that no kernel serves and the program has no byte at; a thread number that's used; its last turn was a `pthread_create`,
+  or it was started, without an access of the starter since), and the theorem applies to the run of those turns. The turns
+  aren't computed for any program, so nothing says which of the reasons come up. That `main` itself gets a turn takes a
+  premise on one word of the file (no stand-in, and it decodes), which isn't proved of every program: for the built
+  example `count.py` reads the word (`f81f8085`, a `STUR`, and no stub's first word), a check of one file by a script, not
+  a proof. The last reason is a gap of the model of turns, not of the program: such a thread isn't followed.
 - `LDAR`, `STLR` and the updates aren't asked to be aligned.
 
 ## The premises of `mac_program_follows` about the process can hold (27 December)

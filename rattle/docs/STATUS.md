@@ -365,8 +365,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     lemma shows that a given process run gets to `main`, no run of a particular built program is shown to meet the premises
     inside the conclusion, and no run of one is shown with a page unmapped. A guard (`guard_turns`) shows that the premises
     of the finite part can be met: by each schedule of turns that meets its conditions, two of them over the runtime's words
-    as data. No schedule of a built program with at least one step is shown to meet them. **The guard covers finite runs
-    only:** the premises of the endless part have none.
+    as data. For every program that the theorem takes, and for any chooser of threads, there are turns that meet them, with a
+    named reason for each proposed thread that takes none (`ThreadsTurns.antt`; not computed for any program, and `main`'s
+    first turn takes a premise on one word of the file). **This covers finite runs only:** the premises of the endless part
+    have no guard.
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
     Among those calls are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may hold a lock there.
@@ -401,8 +403,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       race. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750).
     - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
       ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). For threads that are started as the run goes, see "Thread starts" below:
-      `guard_turns` meets every premise inside the finite part of the theorem about threads, for schedules over words as data, and no run
-      of a built program is shown to meet them. Computing one for a
+      `guard_turns` meets every premise inside the finite part of the theorem about threads, and `TurnsMeet.antt` does so for turns of
+      every built program that the theorem takes, which aren't computed. Computing a schedule for a
       program that starts its thread with `std` would take 753,688 turns of `main` to the start ([UNCHECKED](../tools/arm64-port/M7/UNCHECKED.md),
       29 December); no such schedule was made.
     - [ ] **Calls of the system.** For `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, the waits, wakes and yield and the
