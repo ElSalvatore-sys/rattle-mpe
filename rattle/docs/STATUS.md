@@ -792,6 +792,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         locals and a new thread have it on premises (`enter_gives_back`, `from_c_gives_back`, `begin_gives_back`): the routines that
         they call come back with SP and the frame as they were. The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
+        `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior.
     **Done for `-O3`, on one thread** (the box stays open): `mac_optimized_program_follows`, accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072) on
