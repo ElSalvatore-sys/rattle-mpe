@@ -118,7 +118,8 @@ def run_antt(result, name, words, cwd, see=None):
 
 def run_original(result):
     antt, threads = os.environ["ANTT"], os.environ.get("THREADS", "4")
-    run_antt(result, "original reference/check.sh", ["bash", RATTLE + "/reference/check.sh"], RATTLE)
+    # one_step gives a step only few variables, and ANTT isn't one of them.
+    run_antt(result, "original reference/check.sh", ["env", "ANTT=" + os.path.realpath(antt), "bash", RATTLE + "/reference/check.sh"], RATTLE)
     run_antt(result, "original trusted_test", [sys.executable, "-B", trusted.__file__], RATTLE, lambda text: re.search(r"^logic/generated:trusted_test: [1-9]\d* files read, 0 faults$", text, re.M))
     for arm64 in (False, True):
         code, said = lemmas.check(arm64, True)
