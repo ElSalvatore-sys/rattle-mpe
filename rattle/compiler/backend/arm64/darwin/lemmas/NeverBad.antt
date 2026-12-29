@@ -22,7 +22,7 @@ use Rattle.arm64_order.specs.Lemmas.Landed
 from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
 from Rattle.arm64_order.specs.Lemmas.NeverPast use ArrivesBadly, CreatesBadly
 from Rattle.arm64_order.specs.Lemmas.NeverRun use IsImageChecked, never_of_arrivals
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Kept, Run, does_here, in_all
 from Rattle.arm64_order.specs.Lemmas.Places use placed
 from Rattle.arm64_order.specs.Lemmas.Staged use
     RunHasDependencies, pick, pick_no, pick_yes, small_depends, staged_allowed, staged_formed, staged_has,
@@ -516,10 +516,12 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
             (inr (omega, create.1))
     ]
 
-  -- ## The way to a start of a thread
+  -- ## The way to a start of a thread, and the barriers around the calls that map and unmap
   --
   -- With no bad step, a thread comes to a place that stands for `pthread_create` over the routine's `DMB ISH` and `BL`:
-  -- `FromRun.to_call` and `to_link`, of the barrier at `dmb` for every such place.
+  -- `FromRun.to_call` and `to_link`, of the barrier at `dmb` for every such place. And between each access of a thread and
+  -- a call of its own that maps or unmaps, before the call or after it, there is a `DMB ISH` (or the access is one of the
+  -- call's own): `HasEvents`' two fields, `is_fenced_before` and `is_fenced_after`.
 
   mod _ (parts : Parts) (g : Graph) (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
       (has : HasUnfenced (arm64 word_at) start parts g r ram (spawns_at word_at)) (formed : IsFormed g)
@@ -570,14 +572,36 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           none_bad strays_not bad_strays start_asked all_started start_main at_main place create t n ran
           (clear _ _ _ _) here
 
-  -- ## `FromRun.to_call` and `to_link` of a run, with what the two dependencies across calls are asked of it
+    pub fenced_before : (t n call a : ℕ) → r.ran t call → n < call → (arm64 word_at).calls (r.before t call) ≡ true
+        → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true
+        → Kept (arm64 word_at) start parts g r t n call
+    fenced_before t n call a ran low is_call touches =
+        barred_before word_at prot comes holds bl dmb adr entry main start image parts g r is_run ram has formed no_bad
+          none_bad strays_not bad_strays start_asked all_started start_main at_main t n call a ran low is_call
+          (clear _ _ _ _) touches
+
+    pub fenced_after : (t call n a : ℕ) → r.ran t n → call < n → (arm64 word_at).calls (r.before t call) ≡ true
+        → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true
+        → Kept (arm64 word_at) start parts g r t call n
+    fenced_after t call n a ran low is_call touches =
+        barred_after word_at prot comes holds bl dmb adr entry main start image parts g r is_run ram has formed no_bad
+          none_bad strays_not bad_strays start_asked all_started start_main at_main t call n a ran low is_call
+          (clear _ _ _ _) touches
+
+  -- ## All of it of a run, with what the two dependencies across calls are asked of it
   --
-  -- What a theorem about a run of the words takes, and no more: nothing of how a thread comes to the create.
-  abbrev pub BarredWay : (parts : Parts) (g : Graph) (r : Run (arm64 word_at) start parts g)
-      (is_run : IsRun (arm64 word_at) start parts g r) → Type 0
-  BarredWay parts g r is_run =
-      ((place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run place (dmb + 4))
-      × ((place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run (dmb + 4) dmb)
+  -- What a theorem about a run of the words takes, and no more: nothing of how a thread comes to the create, and nothing of
+  -- the barriers around the calls.
+  pub record BarredWay (parts : Parts) (g : Graph) (r : Run (arm64 word_at) start parts g)
+      (is_run : IsRun (arm64 word_at) start parts g r) : Type 0 where
+    pub to_call : (place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run place (dmb + 4)
+    pub to_link : (place : ℕ) → word_at place ≡ to_create → ComesFrom {word_at = word_at} r is_run (dmb + 4) dmb
+    pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → (arm64 word_at).calls (r.before t call) ≡ true
+        → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true
+        → Kept (arm64 word_at) start parts g r t n call
+    pub is_fenced_after : (t call n a : ℕ) → r.ran t n → call < n → (arm64 word_at).calls (r.before t call) ≡ true
+        → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true
+        → Kept (arm64 word_at) start parts g r t call n
 
   mod _ (parts : Parts) (g : Graph) (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
       (has : HasUnfenced (arm64 word_at) start parts g r ram (spawns_at word_at)) (formed : IsFormed g) (allowed : IsAllowed g)
@@ -609,8 +633,14 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           λ t m ran wrong. no_run_is_bad parts g r is_run has formed allowed (placed g formed allowed number is_finite)
               number is_finite first_not_started words (crossing_of word_at start parts g r is_run ram has processor system)
               real count ran_below below_ran start_asked all_started is_wide is_clear t m ran wrong in
-        (λ place create. comes_to_call parts g r is_run has formed start_asked all_started is_wide never place create,
-          λ place create. comes_to_link parts g r is_run has formed start_asked all_started is_wide never place create)
+        record {
+          to_call = λ place create. comes_to_call parts g r is_run has formed start_asked all_started is_wide never place create;
+          to_link = λ place create. comes_to_link parts g r is_run has formed start_asked all_started is_wide never place create;
+          is_fenced_before = λ t n call a ran low is_call touches.
+              fenced_before parts g r is_run has formed start_asked all_started is_wide never t n call a ran low is_call touches;
+          is_fenced_after = λ t call n a ran low is_call touches.
+              fenced_after parts g r is_run has formed start_asked all_started is_wide never t call n a ran low is_call touches;
+        }
 
     pub barred_of_endless : (is_endless : g.size ≡ endless) (earlier : FinitelyBefore g)
         (words : RunHasDependencies word_at start parts g r is_run ram has) → BarredWay parts g r is_run
@@ -620,5 +650,11 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           λ t m ran wrong. no_endless_run_is_bad parts g r is_run has formed allowed is_endless earlier first_not_started
               words (crossing_of word_at start parts g r is_run ram has processor system) real start_asked all_started
               is_wide is_clear t m ran wrong in
-        (λ place create. comes_to_call parts g r is_run has formed start_asked all_started is_wide never place create,
-          λ place create. comes_to_link parts g r is_run has formed start_asked all_started is_wide never place create)
+        record {
+          to_call = λ place create. comes_to_call parts g r is_run has formed start_asked all_started is_wide never place create;
+          to_link = λ place create. comes_to_link parts g r is_run has formed start_asked all_started is_wide never place create;
+          is_fenced_before = λ t n call a ran low is_call touches.
+              fenced_before parts g r is_run has formed start_asked all_started is_wide never t n call a ran low is_call touches;
+          is_fenced_after = λ t call n a ran low is_call touches.
+              fenced_after parts g r is_run has formed start_asked all_started is_wide never t call n a ran low is_call touches;
+        }

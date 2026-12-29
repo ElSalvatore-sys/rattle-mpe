@@ -139,10 +139,11 @@ END
     a=$(run "$d/app-O3") b=$(run "$d/app--baseline")
     [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
     # Each build has a theorem about its program's run, and the line names the one that takes it.
-    yes='macOS calls covered by the theorem: yes (mac_optimized_program_follows); macho_image'
+    after='; calls that order memory: checked; macho_image, the writer with a theorem, wrote the executable'
+    yes="macOS calls covered by the theorem: yes (mac_optimized_program_follows)$after"
     grep -qF "$yes" "$d/-O3.log"
     check o3/covered $? "$(grep -o 'covered by the theorem: .*' "$d/-O3.log")"
-    grep -qF 'macOS calls covered by the theorem: yes (mac_program_follows); macho_image' "$d/--baseline.log"
+    grep -qF "macOS calls covered by the theorem: yes (mac_program_follows)$after" "$d/--baseline.log"
     check o3/covered-plain $? "$(grep -o 'covered by the theorem: .*' "$d/--baseline.log")"
     grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
     check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
