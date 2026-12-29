@@ -1,4 +1,5 @@
-# The Linux package of Rattle MPE: rattle-mpe_VERSION_amd64.deb, the same as a tar.gz, and install.sh. Started by hand, or by a push to the branch linux-deb.
+# The Linux packages of Rattle MPE: rattle-mpe_VERSION_amd64.deb and rattle-mpe-proofs_VERSION_amd64.deb (the shipped
+# proof results), each also as a tar.gz, and install.sh. Started by hand, or by a push to the branch linux-deb.
 # It publishes nothing: the files are artifacts of the run. rattle/tools/release/LINUX.md says what a user gets.
 #
 # The compiler is stage 2 built from THIS commit's sources by rattle/tools/ci-proofs/build.sh with our Linux seed, as
@@ -240,7 +241,7 @@ jobs:
         with: { name: linux-store, path: "${{ runner.temp }}/in" }
       - uses: actions/download-artifact@v4
         with: { name: linux-deb-proofs-info, path: "${{ runner.temp }}/in" }
-      - name: The .deb, the tar.gz and install.sh
+      - name: The .deb and tar.gz of both packages, and install.sh
         id: pack
         env:
           RELEASE: ${{ inputs.release }}
@@ -262,14 +263,19 @@ jobs:
             --rattle "$p/tools/rattle" --library "$p/library" --store "$p/store" --notices "$p/notices" --buildinfo "$p/BUILDINFO"
           cp "$p/BUILDINFO" "$out/"
           sha=$(cut -d ' ' -f 1 "$out/rattle-mpe-$version-x86_64-linux.tar.gz.sha256")
-          rattle/tools/linux/stamp-install.sh "$version" "$release" "$sha" > "$out/install.sh"
+          proofs_sha=$(cut -d ' ' -f 1 "$out/rattle-mpe-proofs-$version-x86_64-linux.tar.gz.sha256")
+          rattle/tools/linux/stamp-install.sh "$version" "$release" "$sha" "$proofs_sha" > "$out/install.sh"
           sh -n "$out/install.sh"
-          { cat "$RUNNER_TEMP/pack.time"; cat "$out"/*.sha256; ls -l "$out"; dpkg-deb --info "$out"/*.deb; } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "unpacked: $(dpkg-deb --field "$out"/*.deb Installed-Size) KiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          { cat "$RUNNER_TEMP/pack.time"; cat "$out"/*.sha256; ls -l "$out"
+            for deb in "$out"/*.deb; do
+              dpkg-deb --info "$deb"
+              echo "unpacked: $(dpkg-deb --field "$deb" Package) $(dpkg-deb --field "$deb" Installed-Size) KiB"
+            done; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: rattle-mpe-linux, path: "${{ runner.temp }}/out", compression-level: 0, retention-days: 30, if-no-files-found: error, overwrite: true }
 
-  # A new user's machine: a clean image, the .deb by apt, then as an ordinary user.
+  # A new user's machine: a clean image and a repository with the two .deb, as apt would see them. The small package
+  # alone, both by plain apt, an upgrade from an older version number, and removal.
   deb:
     needs: pack
     runs-on: ubuntu-24.04
@@ -284,31 +290,77 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with: { name: rattle-mpe-linux, path: "${{ runner.temp }}/out" }
-      - name: apt install, hello, a proof, a refusal, and remove
-        env:
-          IMAGE: ${{ matrix.image }}
+      - uses: actions/download-artifact@v4
+        with: { name: linux-deb-parts, path: "${{ runner.temp }}/in" }
+      - name: Packages of an older version number, with a stand-in for the proof results
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/out/in-container.sh" <<'END'
+          p=$RUNNER_TEMP/parts
+          mkdir -p "$p/store"
+          tar --extract --use-compress-program 'zstd -d' --file "$RUNNER_TEMP/in/parts.tar.zst" --directory "$p"
+          echo old > "$p/store/key-source"
+          python3 -B rattle/tools/linux/pack.py pack "$RUNNER_TEMP/old" linux-2000-01-01 946684800 \
+            --rattle "$p/tools/rattle" --library "$p/library" --store "$p/store"
+      - name: apt install of each, hello, a proof, a refusal, upgrade and remove
+        env:
+          IMAGE: ${{ matrix.image }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/in-container.sh" <<'END'
           set -eu
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q > /dev/null
-          apt-get install -y -q --no-install-recommends time > /dev/null  # only to measure
-          cd /out
-          command time -f 'apt install: %e s, peak %M KiB' apt-get install -y -q --no-install-recommends ./rattle-mpe_*.deb
+          apt-get install -y -q --no-install-recommends time apt-utils > /dev/null  # to measure, and to index
+          useradd --create-home user
+          mkdir /repo && cp /out/*.deb /repo/
+          (cd /repo && apt-ftparchive packages . > Packages)
+          echo 'deb [trusted=yes] file:/repo ./' > /etc/apt/sources.list.d/try.list
+          apt-get update -q > /dev/null
+          fail() { echo "FAILED: $*"; exit 1; }
+          version_of() { dpkg-query -W -f '${db:Status-Status} ${Version}' "$1" 2> /dev/null | sed -n 's/^installed //p'; }
+          timed() { what=$1; shift; command time -f "apt $what: %e s, peak %M KiB" "$@" > /dev/null; }
+          gone() {
+            if [ -e /usr/lib/rattle-mpe ] || [ -e /usr/bin/rattle ] || [ -L /usr/bin/rattle ] ||
+              [ -n "$(version_of rattle-mpe)$(version_of rattle-mpe-proofs)" ]; then
+              find /usr/lib/rattle-mpe | head; fail "something of the packages is left"
+            fi
+            echo "removed cleanly"
+          }
+
+          echo "-- the small package alone"
+          timed 'install small' apt-get install -y -q --no-install-recommends rattle-mpe
+          [ "$(version_of rattle-mpe)" = "$VERSION" ] || fail "rattle-mpe isn't installed"
+          [ -z "$(version_of rattle-mpe-proofs)" ] && [ ! -e /usr/lib/rattle-mpe/store ] || fail "the proofs came with it"
+          du -sh /usr/lib/rattle-mpe
+          su user -c 'bash /smoke.sh /home/user/small small'
+          timed 'remove small' apt-get remove -y -q rattle-mpe
+          gone
+
+          echo "-- plain apt: both"
+          timed 'install both' apt-get install -y -q rattle-mpe
+          [ "$(version_of rattle-mpe-proofs)" = "$VERSION" ] || fail "plain apt didn't install the proofs"
           dpkg -L rattle-mpe | grep -E '^/usr/(bin|share/doc)/'
           du -sh /usr/lib/rattle-mpe
-          useradd --create-home user
           su user -c 'bash /smoke.sh /home/user/smoke'
-          command time -f 'apt remove: %e s, peak %M KiB' apt-get remove -y -q rattle-mpe > /dev/null
-          if [ -e /usr/lib/rattle-mpe ] || [ -e /usr/bin/rattle ] || [ -L /usr/bin/rattle ]; then
-            echo "FAILED: something of the package is left"; find /usr/lib/rattle-mpe | head; exit 1
-          fi
-          echo "removed cleanly"
+          timed 'remove both' apt-get remove -y -q rattle-mpe
+          gone
+
+          echo "-- upgrade from an older version number"
+          apt-get install -y -q /old/rattle-mpe_*.deb /old/rattle-mpe-proofs_*.deb > /dev/null
+          [ "$(version_of rattle-mpe) $(version_of rattle-mpe-proofs)" = "2000.01.01 2000.01.01" ] || fail "the older version"
+          timed upgrade apt-get upgrade -y -q
+          [ "$(version_of rattle-mpe) $(version_of rattle-mpe-proofs)" = "$VERSION $VERSION" ] || fail "apt upgrade didn't upgrade both"
+          [ "$(cat /usr/lib/rattle-mpe/store/key-source)" != old ] || fail "the proofs are the old ones"
+          rattle --help > /dev/null || fail "rattle doesn't run after the upgrade"
+          echo "upgraded"
+          timed 'remove after upgrade' apt-get remove -y -q rattle-mpe
+          gone
           END
-          docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$PWD/rattle/tools/linux/smoke.sh:/smoke.sh:ro" \
-            "$IMAGE" sh /out/in-container.sh 2>&1 | tee "$RUNNER_TEMP/deb.log"
-          { echo "### $IMAGE"; echo '```'; grep -E '^(apt |step|help|hello|unproved|proved|wrong|no-avx2|removed)|^[0-9.]+[KMG]' "$RUNNER_TEMP/deb.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm -e VERSION -v "$RUNNER_TEMP/out:/out:ro" -v "$RUNNER_TEMP/old:/old:ro" \
+            -v "$RUNNER_TEMP/in-container.sh:/in-container.sh:ro" -v "$PWD/rattle/tools/linux/smoke.sh:/smoke.sh:ro" \
+            "$IMAGE" sh /in-container.sh 2>&1 | tee "$RUNNER_TEMP/deb.log"
+          { echo "### $IMAGE"; echo '```'; grep -E '^(-- |apt |step|help|hello|unproved|proved|no-proofs|wrong|no-avx2|upgraded|removed)|^[0-9.]+[KMG]' "$RUNNER_TEMP/deb.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   # install.sh, with a server on the runner in the release's place.
   script:
@@ -329,7 +381,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with: { name: rattle-mpe-linux, path: "${{ runner.temp }}/out" }
-      - name: Install, hello, a proof, again, a wrong sha256, uninstall
+      - name: Install, hello, a proof, again, without the proofs, a wrong sha256, an upgrade, uninstall
         env:
           IMAGE: ${{ matrix.image }}
           TOOL: ${{ matrix.tool }}
@@ -354,7 +406,8 @@ jobs:
           if command -v "$other" > /dev/null; then rm "$(command -v "$other")"; fi
           useradd --create-home user
           chmod 777 /serve /serve/releases
-          su user -c "CHECK='bash /repo/smoke.sh \$(mktemp -d)' sh /repo/test-install.sh /out/rattle-mpe-$VERSION-x86_64-linux.tar.gz $VERSION /serve http://127.0.0.1:8000"
+          su user -c "CHECK='bash /repo/smoke.sh \$(mktemp -d)' CHECK_SMALL='bash /repo/smoke.sh \$(mktemp -d) small' sh /repo/test-install.sh \
+            /out/rattle-mpe-$VERSION-x86_64-linux.tar.gz /out/rattle-mpe-proofs-$VERSION-x86_64-linux.tar.gz $VERSION /serve http://127.0.0.1:8000"
           END
           status=0
           docker run --rm --network host -e IMAGE -e TOOL -e VERSION -v "$RUNNER_TEMP/out:/out:ro" -v "$RUNNER_TEMP/serve:/serve" \
