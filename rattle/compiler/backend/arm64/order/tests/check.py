@@ -213,6 +213,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "accesses_of (answers c_pipe) s ≡ some (writes 64 9)", "the_pipe"),
     ("`socketpair` is said to store one byte past its buffer", FILLED, "accesses_of (answers c_socketpair) s ≡ some (writes 64 8)",
      "accesses_of (answers c_socketpair) s ≡ some (writes 64 9)", "the_socketpair"),
+    ("`proc_pidpath` is said to store one byte past its buffer", FILLED, "accesses_of (answers c_proc_pidpath) s ≡ some (writes 64 1)",
+     "accesses_of (answers c_proc_pidpath) s ≡ some (writes 64 2)", "the_proc_pidpath"),
     # The accesses of the ARM64 model.
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),

@@ -1685,6 +1685,11 @@ WRONG_MACOS = [
     ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
         ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s))\n",
          "(cond (same name pread_symbol) (may_ask_row pread_row (argument s))\n")], "Strict"),
+    ("filling call: a `proc_pidpath` that answers 0 has not failed", "order/lemmas/ByShape.antt", [
+        ("is_failure as_length word = eqb (word % 2 ^ 32) 0\n", "is_failure as_length word = false\n")], "CalledByRow"),
+    ("filling call: a `proc_pidpath` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s)) ( true",
+         "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s)) ( true")], "Strict"),
 ]
 
 

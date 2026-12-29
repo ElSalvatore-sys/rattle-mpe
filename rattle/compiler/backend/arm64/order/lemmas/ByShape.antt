@@ -13,13 +13,13 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Prim.Native.String use String
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from native.Bool use eqb, ltb
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, not, cond, false, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, some
 from std.List use List, [], ◌∷◌
 
 -- The C type that the function returns.
 pub data Gives : Type 0 where
-  as_int as_long as_unsigned : Gives
+  as_int as_long as_unsigned as_length : Gives
 
 -- `limit` is what every success is below, and `errors` how many numbers a failure may have: 4095 where the row bounds
 -- its result, and 2^31 - 1 where nothing does.
@@ -45,12 +45,17 @@ abbrev pub counted_shape : (asked : ℕ) → Shape
 counted_shape asked =
     record { gives = as_long; limit = cond (ltb asked (2 ^ 63)) (asked + 1) (2 ^ 63); errors = 4095 }
 
+-- At most `asked` bytes, as an `int` that is 0 where the call failed.
+abbrev pub length_shape : (asked : ℕ) → Shape
+length_shape asked =
+    record { gives = as_length; limit = cond (ltb asked (2 ^ 31)) (asked + 1) (2 ^ 31); errors = 4095 }
+
 abbrev pub long_at : Registers → (number : ℕ) → ℕ
 long_at s number = s.x number % 2 ^ 64
 
 pub data NamedCall : Type 0 where
   c_close c_lseek c_fsync c_ftruncate c_flock c_dup2 c_fchmod c_fchown c_fchdir c_fcntl c_socket c_listen c_shutdown
-    c_kqueue c_getpid c_getuid c_getentropy c_clock_gettime c_pread c_pwrite c_sendto c_nanosleep c_setsockopt c_futimens c_sigprocmask c_ioctl c_bind c_connect c_fstat c_pipe c_socketpair : NamedCall
+    c_kqueue c_getpid c_getuid c_getentropy c_clock_gettime c_pread c_pwrite c_sendto c_nanosleep c_setsockopt c_futimens c_sigprocmask c_ioctl c_bind c_connect c_fstat c_pipe c_socketpair c_proc_pidpath : NamedCall
 
 -- `fcntl`'s command, as the row's test sees it.
 abbrev pub command_of : Registers → ℕ
@@ -93,17 +98,28 @@ shape_of c_getuid _ = unsigned_shape
 shape_of c_fstat _ = zero_shape
 shape_of c_pipe _ = zero_shape
 shape_of c_socketpair _ = zero_shape
+shape_of c_proc_pidpath s = length_shape (long_at s 2 % 2 ^ 32)
 
 -- The part of X0 that the function's type says something of.
 abbrev pub low_of : Gives → (word : ℕ) → ℕ
 low_of as_long word = word
 low_of as_int word = word % 2 ^ 32
 low_of as_unsigned word = word % 2 ^ 32
+-- `proc_pidpath`'s `int`, which is 0 where it failed.
+low_of as_length word = word % 2 ^ 32
 
 abbrev pub is_failure : Gives → (word : ℕ) → Bool
 is_failure as_int word = eqb (word % 2 ^ 32) (2 ^ 32 - 1)
 is_failure as_long word = eqb word (2 ^ 64 - 1)
 is_failure as_unsigned _ = false
+is_failure as_length word = eqb (word % 2 ^ 32) 0
+
+-- Whether the thread is told of a failure. A length that the shape doesn't allow is one: the word that it then gets is 0.
+abbrev pub is_failed : Gives → (limit word : ℕ) → Bool
+is_failed as_int _ word = is_failure as_int word
+is_failed as_long _ word = is_failure as_long word
+is_failed as_unsigned _ word = is_failure as_unsigned word
+is_failed as_length limit word = is_failure as_length word || not (ltb (word % 2 ^ 32) limit)
 
 -- A success that the shape doesn't allow counts as 0.
 abbrev pub count_of : Shape → (word : ℕ) → ℕ
@@ -116,11 +132,11 @@ kept_word shape word =
 
 -- The thread's error: a number of the shape's after a failure, and any number after a success.
 abbrev pub error_of : Shape → (word number : ℕ) → ℕ
-error_of shape word number = cond (is_failure shape.gives word) (number % shape.errors + 1) number
+error_of shape word number = cond (is_failed shape.gives shape.limit word) (number % shape.errors + 1) number
 
 abbrev pub result_of : Shape → (word number : ℕ) → ℤ
 result_of shape word number =
-    cond (is_failure shape.gives word) (negsuc (number % shape.errors)) (pos (count_of shape word))
+    cond (is_failed shape.gives shape.limit word) (negsuc (number % shape.errors)) (pos (count_of shape word))
 
 -- The row's name, and "" for a command of `fcntl`'s that no integer row has.
 abbrev pub fcntl_name : (command : ℕ) → String
@@ -260,6 +276,7 @@ name_of c_connect _ = "connect"
 name_of c_fstat _ = "fstat"
 name_of c_pipe _ = "pipe"
 name_of c_socketpair _ = "socketpair"
+name_of c_proc_pidpath _ = "proc_pidpath"
 
 abbrev pub fcntl_arguments : Registers → (command : ℕ) → List ℕ
 fcntl_arguments s command =
@@ -304,6 +321,7 @@ arguments_of_call c_connect s = [ int_at s 0, cond (eqb (long_at s 1) 0) (long_a
 arguments_of_call c_fstat s = [ int_at s 0 ]
 arguments_of_call c_pipe _ = []
 arguments_of_call c_socketpair s = [ int_at s 0, int_at s 1, int_at s 2 ]
+arguments_of_call c_proc_pidpath s = [ int_at s 0, int_at s 2 ]
 
 -- `F_GETPATH` (50) alone of the commands that are followed writes memory: the path, in the 1024 bytes at X2.
 abbrev pub fcntl_fills : Registers → (command : ℕ) → Option (ℕ × ℕ)
@@ -322,6 +340,7 @@ fills_of c_ioctl s = cond (eqb (long_at s 1) 0x4048_7413) (some (s.x 2, 72)) non
 fills_of c_fstat s = some (s.x 1, 144)
 fills_of c_pipe s = some (s.x 0, 8)
 fills_of c_socketpair s = some (s.x 3, 8)
+fills_of c_proc_pidpath s = some (s.x 1, int_at s 2)
 fills_of _ _ = none
 
 -- **The buffer that the kernel only reads**, where the call has one, as `fills_of` says the other: the word loads all of
