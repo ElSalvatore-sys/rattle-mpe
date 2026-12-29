@@ -1820,11 +1820,17 @@ WRONG_ORDER = wrong_order()
 
 
 def order(tree=None, proof=None):
-    """The wrong variants of order/, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the tree nor its proofs."""
-    r = subprocess.run([sys.executable, "-B", HERE + "/order/tests/check.py"], capture_output=True, text=True, env={**os.environ, "ANTT": ANTT})
-    if r.returncode: raise Surprise("order/: " + (r.stdout + r.stderr)[-3000:])
-    print(r.stdout, end="", flush=True)
-    return r.stdout.count("\nrefused in ")
+    """The wrong variants of order/ that are in WRONG_ORDER, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the
+    tree nor its proofs. What the script says is printed as it comes, so that each variant is seen when it is done."""
+    if not WRONG_ORDER: return 0  # without a name the script would try them all
+    words = [sys.executable, "-u", "-B", HERE + "/order/tests/check.py", *(name for name, *_ in WRONG_ORDER)]
+    said = []
+    with subprocess.Popen(words, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "ANTT": ANTT}) as p:
+        for line in p.stdout: print(line, end="", flush=True); said.append(line)
+    if p.returncode:
+        control = any(line.startswith("the crate is refused") for line in said)
+        raise Surprise(("the control of order/: " if control else "order/: ") + "".join(said)[-3000:])
+    return sum(line.startswith("refused in ") for line in said)
 
 
 def main():
