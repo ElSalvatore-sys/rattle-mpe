@@ -183,7 +183,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       This box is about words with a meaning. Not in it: what the runtime's routines do with their words (M7.6), the order that other
       threads see (M7.4), that a linker's stub leads to its function (M7.7), and the runtime's C code. The model of the processor is
       trusted, and [compared with real chips](../compiler/backend/arm64/README.md#what-is-assumed).
-      The theorems about Quick's and O3's crates have premises about hidden fields of library types, named below. They are open in M7.8.
+      The theorems about Quick's and O3's crates have premises about hidden fields of library types, which M7.8's verdicts meet (below).
     - [x] **Quick.** Each ARM64 word that it writes comes from its own proved encoder, in a compiler built with `--proved-quick`. A
       function with a form that has no proved words gets the baseline's code.
       **The released compiler of 23 December has the older Quick, which isn't proved.** The next release is built with `--proved-quick`.
@@ -229,8 +229,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - 47 modules of 8 crates aren't read for ARM64, 11 of them among `flat`'s 1318. Each is
         [named, with what stands in for it](../compiler/backend/arm64/README.md#what-quick-leaves-out).
       - The theorems of five crates (`flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat`) have premises about hidden fields of
-        library types. Only a program's verdict supplies those. No verdict has been made for the compiler on ARM64, so there they
-        are assumed.
+        library types. Only a verdict supplies those. M7.8's verdict over `mac_followed` and `chosen` does, and says no more than
+        that they are met.
       - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
       - The order that other threads see (M7.4). Of an atomic
         access it's shown here what it does for one thread. The processor's model is
@@ -286,7 +286,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - 13 modules of the original's proofs, all about x86's bytes, processor and linker stubs. No word that O3 writes rests on one, and
         [each is named, with what stands in for it](../compiler/backend/arm64/README.md#what-o3-leaves-out).
       - The theorems of the six crates `arm64_performs`, `o3_emit`, `to_mid`, `o3_passes`, `o3_pipeline` and `o3` have premises about hidden fields
-        of library types, as Quick's have. No verdict has been made for the compiler on ARM64, so there they are assumed.
+        of library types, as Quick's have. M7.8's verdict meets them, as it does Quick's.
       - What the program means as a whole: that the passes on MIR keep it, and that the finished program joins the right functions (M7.7, M7.8).
         27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
         [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
@@ -309,8 +309,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     it does what its MIR says, its panics and stack overflows included, as one thread sees it, where the runtime's routines that it calls do
     their part. **It isn't about a whole program:** a whole Mac image is M7.5, where `mac_program_follows` covers a Mac file, with limits named there, and where the one
     for Linux's file leaves out smaller programs with very many pointers in statics; no program has yet been shown to pass through the whole
-    Quick or O3 composition, from its MIR to its process (M7.7, M7.8); the order that other threads see is M7.4's; macOS's routines and C are M7.6; and Quick's and O3's
-    theorems have premises about hidden fields of library types (M7.8).
+    Quick or O3 composition, from its MIR to its process (M7.7, M7.8); the order that other threads see is M7.4's; macOS's routines and C are M7.6; and the compiler
+    as a whole has no verdict on ARM64 (M7.8).
     For the baseline, `arm64_implements` says it of a program in memory that has what
     [our generator's specification](../compiler/backend/arm64/README.md#what-is-proved) asks, with an example program that meets every
     premise, and the generator's own functions are proved to write such code. For Quick (`flat`) and native O3 (`o3`, through every pass
@@ -580,7 +580,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     space and no static that holds a number of the input's. It says nothing about the program's getting to `main`: a run is
     either past it or still in our start, or gave up there. That a source run which explains what was seen exists is what
     it says of the source. Trusted: the front end, the thin driver code, `dyld`, macOS and the model of the CPU. The
-    premises about the compiler's hidden fields are unmet on ARM64 (M7.8). No lemma builds a program that meets `verified`
+    premises about the compiler's hidden fields are met by M7.8's verdict, which says no more than that. No lemma builds a program that meets `verified`
     and `optimized`: that is what the build's run says.
 
     **A dev build** (Quick's code, M7.7) has `mac_quick_program_follows`, with a fair form
@@ -826,13 +826,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     with a thread or with another writer. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072).
     Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52051676027) on `8fcff14c9`, by the
     full check. What came after it was accepted with a store of earlier results.
-    **Premises that nobody has met on ARM64.** The theorems of the compiler's crates, `mac_objects`' own among them, have
-    premises about hidden fields of the compiler's own library types: how the private fields of a `Vec` or a `HashMap` are
-    read, and proofs that this agrees with what the type owns. They are about the compiler, so they are the same for every
-    program that it builds. Each is proved in the theorem of the crate that owns the type (in that run the library's were
-    checked for `aarch64-macos`, but for the modules that are listed as unproved, and the compiler's others
-    for x86-64, from the same sources), and nobody has put these parts
-    together on ARM64 yet (M7.8).
+    **Premises about the compiler's own types and imports.** The theorems of the compiler's crates, `mac_objects`' own among
+    them, have premises about hidden fields of library types (how the private fields of a `Vec` or a `HashMap` are read, and
+    proofs that this agrees with what the type owns) and about their imports. They are about the compiler, so they are the same
+    for every program that it builds. [M7.8](#m78-verdict) says which of them are met on ARM64.
     **Quick's own build of a program.** `rattle-prove --dev` makes a Mac program with the specializer and `flat`.
     `specializing` and `specialized` below it (both in part: what composes the pass with an x86-64 executable is left out),
     and `mac_quick`, which gives the build its objects, are checked for ARM64. From the build's objects to
@@ -842,7 +839,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `backend` isn't checked for ARM64. The `-O3` verdict doesn't use `specialized`; its specialized copies are
     `mir_optimizer`'s.
     What other threads see of Quick's and O3's code: the two theorems above. Not in them: the premises about the compiler's hidden
-    fields (M7.8), and the runtime's routines in C (M7.6).
+    fields, which M7.8's verdict meets beside them, and the runtime's routines in C (M7.6).
     An earlier experiment, an [ARM64 target](../tools/arm64-port/M7-o3-target/) for the original's O3 passes, reuses their proofs
     up to the checked register allocation for integer sums, comparisons and branches, and proves two small functions down to
     their ARM64 words. The compiler doesn't use it.
@@ -867,12 +864,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     original proves of it for an executable [isn't shown for ARM64](../compiler/backend/arm64/README.md#what-isnt-shown).
     In all, [15 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only. Of the passes over
     MIR, `specialized`, `inlined`, `recurred`, `pruned`, `one_thread` and `rewrite_theory` are checked in part.
-    Open too: the theorems of the compiler's crates, `mac_objects`' among them, have premises about hidden fields of the
-    compiler's own library types. Each is proved in its owner's theorem, and a verdict of the compiler would put them together.
-    None is made for ARM64. The original makes it on Linux: its filegroup `//compiler:verdicts` holds the compiler
-    (`//compiler/cli/rattle:rattle`), and its README gives `bazel test //compiler:proved //compiler:verdicts` for the
-    compiler's proofs. `rattle_verdict_test` itself is tagged manual and the original's public repository has no CI
-    configuration, so whether the original's own CI runs it isn't known. The compiler's theorems
+    <a id="m78-verdict"></a>The theorems of the compiler's crates, `mac_objects`' among them, take premises about hidden fields
+    of library types and, until 29 December unnamed here, about their imports (`CrateIsProved`). The original meets both on Linux
+    with a verdict over the compiler. On ARM64 [`verdict.py`](../compiler/backend/arm64/verdict.py) does so for the crates below
+    `mac_objects` (58) and below `mac_followed` and `chosen`, which have every crate that the three ARM64 scripts prove
+    (`mac_quick`, `mac_optimized` and `arm64_darwin` among them). The root is an empty program that depends on them.
+    **The verdict checks that every premise of every crate theorem below its root is met. That is all it says:** its own statement
+    is about the empty `main`, it names no export, and the crate theorems keep their premises, as the original's do. Crates that
+    are checked in part stay so. It was run with a store of earlier results and a development compiler, not from nothing on GitHub
+    (part `verdicts` of [ci-proofs](../tools/ci-proofs/README.md#the-part-verdicts) does that, and hasn't run).
+    **Not met: those of the compiler as a whole**, `cli/rattle`. Its `backend/build` needs the modules of `specializing` that give
+    an x86-64 executable and are left out here, and the front end, prover and driver crates are in no ARM64 script. The
+    original makes its verdict in its filegroup `//compiler:verdicts` (`//compiler/cli/rattle:rattle`); `rattle_verdict_test` is
+    tagged manual and the original's public repository has no CI configuration, so whether its own CI runs it isn't known.
+    The compiler's theorems
     are also about the sources as for `x86_64-linux`, while the compiler for Macs is
     built [for `aarch64-macos`](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
     Moved here from M7.4:
