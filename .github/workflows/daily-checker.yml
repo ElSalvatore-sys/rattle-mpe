@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# Builds pin.json's daily checker again with -O3, by that checker itself (rattle/tools/ci-proofs/o3-checker.sh). Started by hand.
+# Builds pin.json's daily checker again with -O3, by that checker itself (rattle/tools/ci-proofs/o3-checker.sh), and shows that it
+# writes the same files as that checker built at the baseline: arm64_darwin and all below, from nothing with each, byte for byte
+# (o3-twin.py). Only then is it kept. Started by hand.
 # It changes no pin: the run's summary gives the sum for pin.json's daily entry. See rattle/tools/ci-proofs/README.md.
 name: daily-checker
 on:
@@ -55,13 +57,31 @@ jobs:
           if wrong: sys.exit(f"::error::not the daily checker of pin.json: {', '.join(wrong)} differ")
           print(f"rattle={sum('rattle')}")
           END
+      - name: The -O3 checker and its baseline twin write the same files
+        env:
+          THREADS: '4'
+        run: |
+          set -euo pipefail
+          tools=$RUNNER_TEMP/tools twin=$RUNNER_TEMP/twin o3=tool/rattle/tools/ci-proofs/o3-twin.py
+          mkdir "$twin"; cp "$tools/rattle-stage2" "$twin/rattle"
+          # The same sources give the same headers; AnTT seals with the build id, so the twin takes the -O3 one's.
+          python3 -I "$o3" id "$tools/rattle" "$twin/rattle"
+          for side in o3 twin; do
+            rattle=$tools/rattle; [ $side = o3 ] || rattle=$twin/rattle
+            status=0; start=$SECONDS
+            RATTLE=$rattle ANTT=$tools/antt GENERATED=$tools/generated python3 -B src/rattle/compiler/backend/arm64/quick.py "$RUNNER_TEMP/out-$side" arm64_darwin || status=$?
+            [ $status = 10 ] || { echo "::error::arm64_darwin wasn't accepted with the $side checker: quick.py ended with $status"; exit 1; }
+            echo "arm64_darwin and all below from nothing, $side: $((SECONDS - start)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -I "$o3" sums "$RUNNER_TEMP/out-$side/quick" > "$RUNNER_TEMP/$side.sums"
+          done
+          python3 -I "$o3" same "$RUNNER_TEMP/o3.sums" "$RUNNER_TEMP/twin.sums" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pack it, under the name that pin.py looks for
         env:
           RATTLE: ${{ steps.sums.outputs.rattle }}
         run: |
           set -euo pipefail
           tar --create --use-compress-program 'zstd -T0 -10' --file "$RUNNER_TEMP/pin.tar.zst" --directory "$RUNNER_TEMP/tools" rattle antt antt-core
-          echo "pin.json, daily: \"rattle\": \"$RATTLE\" (commit and run stay; antt and antt_core stay)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "pin.json, daily: \"rattle\": \"$RATTLE\", \"o3\": true (commit and run stay; antt and antt_core stay)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "NAME=pin-${RATTLE:0:32}" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with: { name: "${{ env.NAME }}", path: "${{ runner.temp }}/pin.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error }

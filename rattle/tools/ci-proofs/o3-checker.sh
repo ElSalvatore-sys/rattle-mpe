@@ -3,13 +3,15 @@
 # o3-checker.sh CHECKOUT SEED OUT: the daily checker built with -O3, by the accepted checker itself.
 #
 # It runs build.sh of CHECKOUT, the daily checker's commit, and then compiles the compiler once more, with that stage 2 and
-# its -O3, as bootstrap.sh's stage 4 does. OUT gets rattle, antt and antt-core; stage2 is the sha256 of the rattle before.
+# its -O3, as bootstrap.sh's stage 4 does. OUT gets rattle, antt and antt-core; rattle-stage2 is the rattle before, for the
+# comparison (o3-twin.py), and stage2 is its sha256.
 # No theorem covers what -O3 writes: such a checker is for daily runs, never for a tick or a release.
 set -euo pipefail
 [ $# = 3 ] || { echo "usage: $0 CHECKOUT SEED OUT" >&2; exit 2; }
 checkout=$(realpath "$1"); seed=$(realpath "$2"); mkdir -p "$3"; out=$(realpath "$3")
 "$checkout/rattle/tools/ci-proofs/build.sh" "$seed" "$out"
 sha256sum "$out/rattle" | cut -d ' ' -f 1 > "$out/stage2"
+cp "$out/rattle" "$out/rattle-stage2"
 
 cd "$checkout/rattle"
 source bootstrap/steps.sh

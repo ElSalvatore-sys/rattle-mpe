@@ -416,7 +416,7 @@ def for_x86(prove, kind="x86"):
             rule = "\n" + rule_of(folder_of(prove.CRATES[crate][0]), crate)
             axioms = re.search(r"\n    axioms = \[(.*?)\]", rule, re.S)
             asks = re.findall(r'"([^"]+)"', axioms[1]) if axioms else []
-            if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved")
+            if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
             # needs_type_depth and sliced aren't passed on either, but without them a step only refuses more.
             for name in ("processor", "crate_features", "debug_assertions", "crate_edition", "crate_env"):
                 if attribute(rule, name): raise prove.Surprise(f"{crate} is proved with {name}, which this step doesn't pass on")
