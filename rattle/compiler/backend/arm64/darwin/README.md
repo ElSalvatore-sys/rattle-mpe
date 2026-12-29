@@ -81,7 +81,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/RunningThread.antt` | `thread_is_run`: `_run_thread`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does and the closure leaves no call open. `from_c_runs_a_thread`: `begin_gives_back` with that in place of its premise | proved, on those premises |
 | `lemmas/OnOurStack.antt` | The rules that both of these use: a routine that writes one stretch of its stack and calls others from there | proved, on premises about each call |
 | `lemmas/SwitchedToC.antt` | `comes_from_c`: a routine by which our code calls C on C's stack comes back with SP and our registers as they were, if C keeps SP, X19 and the bytes that the routine saved. `opens` and `closes` follow its words, and `has_switch` finds them in a linked program | proved, on that premise about C |
-| `lemmas/AskingC.antt` | `ending_calls_do`, `running_calls_do`: what `_end_thread_here` and `_run_thread` ask of those routines, from what C itself does (`CEnds`, `CRuns`) | proved, on premises about C, `_borrowed_size`, `UnmapPages` and the closure |
+| `lemmas/AskingC.antt` | `ending_calls_do`, `running_calls_do`: what `_end_thread_here` and `_run_thread` ask of those routines, from what C itself does (`CEnds`, `CRuns`). `ending_rests_on_c` and `running_frees` put `frees` in too (`FreesHere`) | proved, on premises about C and the closure |
 | `lemmas/UnmappedHere.antt` | `unmaps_here`: `UnmapPages`, run from its words on any thread, comes back with SP and our registers as they were, if C's `munmap` does what its caller needs. `has_unmap` finds the words in a linked program | proved, on that premise about C |
 | `lemmas/SizedHere.antt` | `sizes_here`: `_borrowed_size`, from hosted's own instructions, answers the length of a spare pair. `frees`: all that a thread asks of both routines to free its memory (`FreesDo`) | proved, on premises about `munmap` and memory |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
@@ -417,7 +417,7 @@ leaves by `exit`, so it never returns to C.
 - **A thread frees its memory with only `munmap` as a premise about code** (`frees`). `UnmapPages` is the 40 words that `Unmapping.antt` has
   too, there with the kernel's part from the model of a whole program. Here they run on any thread, and `munmap` is asked for the whole
   pages of 16 KiB in the region, or not called if the size is 0. `CFrees` says what it does to each of the three regions. `_borrowed_size` is
-  `SaysBorrowedSize` (`abi/ffi/hosted/specs/Entry.antt`), which `hosted` proves of its code.
+  `SaysBorrowedSize` (`abi/ffi/hosted/specs/Entry.antt`), which `hosted` proves of its code. `ending_rests_on_c` and `running_frees` (`AskingC.antt`) put this into both routines of a thread.
 - **Premises about memory there** (`HasSpares`, `CFrees`): the settings still have the default size of a stack that a spare pair was made
   with, each of the pair is `borrowed_size` long, it has 1 MiB below it and lies below 2^47, and the end of ours says where C's starts. A
   record on a stack has 0 as its size. That `adapters` makes a pair so isn't proved here.

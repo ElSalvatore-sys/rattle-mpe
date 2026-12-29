@@ -2,7 +2,7 @@
 
 -- The routines by which a thread calls C, in `_end_thread_here` and `_run_thread`: what `EndingThread.antt` and `RunningThread.antt`
 -- ask of them, from what C itself does (`CDoes`). The words between are those of the switch, which `SwitchedToC.antt` follows. So of
--- these calls only C's part is a premise, and `_borrowed_size`, `UnmapPages` and the closure are left as they were.
+-- these calls only C's part is a premise. So it is where a thread frees its memory (`FreesHere`), and the closure is left as it was.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
@@ -13,22 +13,26 @@ use Rattle.arm64_darwin.specs.Lemmas.OnOurStack
 from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use
     ComesTo, Frame, FreesDo, HasKey, Keeps, Known, Stage, Stands, Thread, begun, dropped, forgotten, is_out, marked, own
 use Rattle.arm64_darwin.specs.Lemmas.RunningThread
+use Rattle.arm64_darwin.specs.Lemmas.SizedHere
+from Rattle.arm64_darwin.specs.Lemmas.SizedHere use HasSpares
 from Rattle.arm64_darwin.specs.Lemmas.SwitchedToC use
     CDoes, HasSwitch, KeepsMost, MaySwitch, comes_from_c, has_switch, is_what_calling_writes, saves
+from Rattle.arm64_darwin.specs.Lemmas.UnmappedHere use CFrees, HasUnmap
 from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart
 from Rattle.arm64_darwin.specs.Turning use turning_chip
 from Rattle.assembler.specs.Follows use AllPass, HasCode, Lands
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong
 from Rattle.assembler.specs.Loaded use IsLoaded, Linked
 from Rattle.assembler.specs.Machine use load
-from Rattle.assembler.types use R10, R14, R15, Rax, Rdi, Rsi, instruction-Register as Register
-from Rattle.hosted.specs.Entry use drops, key, libc_routine
-from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.assembler.types use R10, R12, R14, R15, Rax, Rdi, Rsi, instruction-Register as Register
+from Rattle.hosted.specs.Entry use SaysBorrowedSize, drops, key, libc_routine, routine
+from Rattle.object.types use UnmapPages, symbol-Symbol as Symbol
 from Rattle.runtime.specs.Darwin use calling_pushed
 from Rattle.runtime.specs.Written use code_in, named_by
 from Rattle.runtime.types use macos_arm64-words-Target as Target
 from Rattle.runtime_theory.specs.Lemmas.Runs use Site
 from RattleFunction.Processor use Cpu
+from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use range
 from RattleLemmas.Text use codes
 from std.Bool use Bool, false
@@ -53,6 +57,35 @@ IsZero result = result % 2 ^ 32 ≡ 0
 
 abbrev pub Any : (result : ℕ) → Type 0
 Any _ = ◌≡◌ {A = ℕ} 0 0
+
+-- ## Where a thread frees its memory
+
+abbrev pub address_in : {quiet : Quiet} (thread : Thread quiet) → Symbol → ℕ
+address_in thread = thread.site.at.image.address
+
+-- `UnmapPages` and `_borrowed_size` in the program, what C's `munmap` does, and what is known of memory.
+pub record FreesHere {quiet : Quiet} (thread : Thread quiet) (frame : Frame) (known : Known) : Type 0 where
+  pub reserve : ℕ
+  pub stack : ℕ
+  pub to : ℕ
+  pub end : ℕ
+  pub unmaps : HasUnmap thread.site.image (address_in thread (Symbol.Runtime UnmapPages)) to
+  pub may_unmap : Lands thread.site.image (address_in thread (Symbol.Runtime UnmapPages))
+  pub may_come_back : Lands thread.site.image (address_in thread (Symbol.Runtime UnmapPages) + 120)
+  pub says_size : SaysBorrowedSize (pos reserve) thread.site.at (address_in thread (routine (codes "_borrowed_size"))) end
+  pub may_ask : Lands thread.site.image (address_in thread (routine (codes "_borrowed_size")))
+  pub has_spares : HasSpares thread frame known reserve stack
+  pub does : CFrees thread frame known to
+
+pub frees_here : {quiet : Quiet} {thread : Thread quiet} {frame : Frame} {known : Known}
+    → OnOurStack.IsPlaced thread frame
+    → 8 ≤ frame.size
+    → ((old new : Register → ℕ) → new R12 ≡ old R12 → frame.Kept old new)
+    → FreesHere thread frame known
+    → FreesDo thread frame known
+frees_here {thread = thread} {frame} {known} placed room kept here =
+    SizedHere.frees thread frame known placed room here.has_spares here.unmaps here.may_unmap here.may_come_back here.says_size
+      here.may_ask kept here.does
 
 -- ## With the thread's record
 
@@ -234,6 +267,17 @@ mod _ {quiet : Quiet} (may_move : (from to : ℕ) → Bool) (apart : WritesApart
           frees = frees;
         }
 
+    -- All that `_end_thread_here` calls, from what C does and what is known of memory.
+    pub ending_rests_on_c : EndingThread.IsPlaced may_move apart site way base top
+        → IsOff record_at 48
+        → EndingThread.SparesStack may_move apart site way base top record_at Knows
+        → CEnds
+        → FreesHere ends ends_frame ends_known
+        → EndingThread.CallsDo may_move apart site way base top record_at Knows
+    ending_rests_on_c placed record_off spares does here =
+        ending_calls_do placed record_off spares does
+          (frees_here (EndingThread.on_stack may_move apart site way base top placed) (omega only tt) (λ _ _ same. same) here)
+
   -- ## `_run_thread`
 
   mod _ (base top region argument entry locals limit : ℕ) (Knows : Stage → (ram : ℕ → ℕ) → Type 0) where
@@ -377,3 +421,11 @@ mod _ {quiet : Quiet} (may_move : (from to : ℕ) → Bool) (apart : WritesApart
         runs = closure;
         frees = frees;
       }
+
+      -- And what frees its memory at its end, the same way.
+      pub running_frees : FreesHere runs ending runs_known → FreesDo runs ending runs_known
+      running_frees = frees_here
+          (RunningThread.on may_move apart site way base top region argument entry locals limit Knows placed
+            {low = region - 136} {size = 8} {start = region - 128} {Kept = λ old new. new R12 ≡ old R12}
+            (omega only placed.is_region, omega only placed.is_region))
+          (omega only tt) (λ _ _ same. same)
