@@ -727,13 +727,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     says which of the two wrote it, and **the step through `link_macho_executable` isn't proved.**
     - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
       drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
-      yet: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
+      yet of a whole program: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
       A fault showed the gap. None of the four saved v8 to v15, and every proof was accepted. The baseline never uses
       those registers, but the new Quick does, and `beside-c` then failed. They are saved now, and
       [`float-callbacks`](../tests/rattle-mac/float-callbacks/src/main.rt) tests it.
-      - [ ] The frame: its exact words, run on the processor's model, give those registers back if the frame's memory and
-        x22 are untouched in between.
-      - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
+      - [x] The frame: its exact words, run on the processor's model, give those registers back if the frame's memory and
+        x22 are untouched in between (`frame_gives_back` in `arm64/darwin/lemmas/Framed.antt`).
+      - [ ] The whole way in: what runs in between leaves both alone, for each of the four. A callback and the drop of a thread's
+        locals have it on premises (`enter_gives_back`, `from_c_gives_back`): the routines that they call come back with SP and the
+        frame as they were. A new thread doesn't have it yet, nor does the start of the encoder that doesn't push. The other
+        start leaves by `exit`, so it gives nothing back to C.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior.
     **Done for `-O3`, on one thread** (the box stays open): `mac_optimized_program_follows`, accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072) on

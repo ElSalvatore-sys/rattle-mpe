@@ -1,0 +1,295 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The way in from C by which a thread's locals are dropped: `from_c` in `runtime/specs/Darwin.antt`. C calls it when a thread
+-- that it started ends. It opens the frame of `Framed.antt`, calls hosted's `_end_thread_here` with C's argument in X7 and our
+-- stack below the frame, closes the frame and returns.
+--
+-- What `_end_thread_here` does is a premise, as `_lend` and `_take_back` are in `EnteredWhole.antt`: it comes back with SP and
+-- the frame as they were. `end_keeps` gives both for a stretch that runs with rights that leave the frame out and calls no C.
+-- `_end_thread_here` has such a way through only where C ended a thread of ours. Otherwise it calls C, so there both stay premises.
+
+from Arm64.Decode use decode, decode_more
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, and_then, flags_of
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use all_but, no_detour, only_low
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, is_call_to
+from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Framed use
+    IsGivenBack, IsUntouched, close_words, frame_gives_back, open_words, opened, when_open
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, may_write, moves_sp, pushes, set, sets
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart, stays_within
+from Rattle.arm64_darwin.specs.Turning use turning_chip, turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+use Rattle.arm64_theory.specs.Lemmas.Operands
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use HasCode, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Reaches, through
+from Rattle.assembler.specs.Machine use stored
+from Rattle.object.specs.Code use Code, little_endian, overwrite, relocate, set_bits, word_at
+from Rattle.object.types use Branch26, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use from_c
+from Rattle.runtime.specs.Written use code_in, named_by
+from Rattle.runtime.types use macos_arm64-words-Target as Target
+from RattleFunction.Processor use Cpu, Image, plain
+from native.List use get_or
+from native.Bits use zero-bit_or
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+abbrev pub ready_words : List ℕ
+ready_words = [
+  0x910003F6,  -- MOV X22, SP
+  0xAA1603E4,  -- MOV X4, X22
+  0xD13FC3FF,  -- SUB SP, SP, #4080
+  0xD13C02CF,  -- SUB X15, X22, #3840
+  0xD2800005,  -- MOV X5, #0
+  0xAA0003E7,  -- MOV X7, X0
+  0x10000070,  -- ADR X16, #12: word 20
+  0xF81F8C90  -- STR X16, [X4, #-8]!
+]
+
+-- ADD X22, SP, #4080
+abbrev pub finds_frame : ℕ
+finds_frame = 0x913FC3F6
+
+abbrev pub from_c_words : (ends : ℕ) → List ℕ
+from_c_words ends = open_words ++ (ready_words ++ (ends ∷ (finds_frame ∷ close_words)))
+
+abbrev pub from_c_code : (ends : Symbol) → Code
+from_c_code ends = record {
+  bytes = code_bytes (from_c_words 0x94000000);
+  relocations = [ record { offset = 76; field = Branch26; target = ends } ];
+}
+
+-- What the runtime's own specification says that `from_c` is.
+pub is_what_from_c_writes : (ends : Target) (main : Symbol) → code_in (from_c ends) main ≡ from_c_code (named_by main ends)
+unfolding code_bytes native.List.replicate little_endian
+is_what_from_c_writes ends main = refl
+
+pub record HasFromC (image : Image) (base to_end : ℕ) : Type 0 where
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base + 132 < 2 ^ 47
+  pub opening : (k : ℕ) → k < 11 → HasWord image (base + 4 * k) (get_or open_words k 0)
+  pub readies : (j : ℕ) → j < 8 → HasWord image (base + 4 * (j + 11)) (get_or ready_words j 0)
+  pub ends : IsCall image (base + 76) to_end
+  pub finds : HasWord image (base + 80) finds_frame
+  pub closing : (j : ℕ) → j < 12 → HasWord image (base + 84 + 4 * j) (get_or close_words j 0)
+
+-- A linked program that has the routine has these words, with a `BL` to the `_end_thread_here` that the linker chose.
+pub has_from_c : {image : Image} {linked : Linked} {base : ℕ} (ends : Symbol)
+    → HasCode image linked
+    → IsLoaded linked base (from_c_code ends)
+    → HasFromC image base (linked.address ends)
+unfolding code_bytes little_endian overwrite set_bits word_at
+has_from_c {image} {linked} {base} ends code loaded =
+    let first : Relocation Symbol = record { offset = 76; field = Branch26; target = ends } in
+    let one : loaded.detours (base + 76) ≡ none =
+      no_detour linked _ Branch26 _ _ refl ((loaded.reaches 0 first (omega only tt)).1 refl) in
+    let near =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 76) (linked.address ends)) one
+        ((loaded.reaches 0 first (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let word = branch_word (base + 76) (linked.address ends) % 2 ^ 32 in
+    let words = from_c_words word in
+    let after = finds_frame ∷ close_words in
+    let bytes = (from_c_code ends).bytes in
+    let by : (this : Option ℕ) → List ℕ = λ this.
+      relocate linked.address base [ record { offset = 76; field = through this Branch26; target = ends } ] bytes in
+    let filled : by none ≡ code_bytes words = λ i.
+      code_bytes (open_words ++ ready_words)
+        ++ (only_low (branch_word (base + 76) (linked.address ends)) i ++ code_bytes after) in
+    let text : HasText linked.text base (code_bytes words) =
+      subst (HasText linked.text base) (ap by one ∙ filled) loaded.has_text in
+    let fits : AreWords words =
+      all_but open_words (all_but ready_words (and_word (omega only) (all_fit after refl)) refl) refl in
+    let there : HasWords image base words = has_words image linked words base code text fits in
+    let few : (k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or words k 0) = λ k inside.
+      Entering.word_of there k (omega only inside) in
+    record {
+      is_aligned = loaded.is_aligned;
+      is_low = omega only text.in_user_space;
+      opening = λ k inside.
+          subst (HasWord image (base + 4 * k)) (get_or-front open_words (ready_words ++ (word ∷ after)) k inside)
+            (few k (omega only inside));
+      readies = λ j inside.
+          subst (HasWord image (base + 4 * (j + 11)))
+            (ap (λ n. get_or words n 0) {x = j + 11} {y = 11 + j} omega
+              ∙ get_or-back open_words (ready_words ++ (word ∷ after)) j
+              ∙ get_or-front ready_words (word ∷ after) j inside)
+            (few (j + 11) (omega only inside));
+      ends =
+          is_call_to (omega only loaded.is_aligned, near.2.2)
+            (omega only text.in_user_space, omega only (linked.in_user_space, (linked.has_symbol ends).1))
+            (near.2.0, near.2.1) (few 19 omega);
+      finds = few 20 omega;
+      closing = λ j inside.
+          subst⁻¹ (λ at. HasWord image at (get_or close_words j 0)) {x = base + 84 + 4 * j} {y = base + 4 * (21 + j)} (omega only tt)
+            (subst (HasWord image (base + 4 * (21 + j)))
+              (get_or-back (open_words ++ (ready_words ++ [ word, finds_frame ])) close_words j)
+              (few (21 + j) (omega only inside)));
+    }
+
+-- ## What `_end_thread_here` finds
+
+mod _ (base top : ℕ) (x q ram : ℕ → ℕ) where
+  -- Our stack is in X4, its limit in X15 and C's argument in X7. The word at X4 says where to come back to.
+  abbrev pub given_end : ℕ → ℕ
+  given_end =
+      set 30 ((base + 80) % 2 ^ 64) (
+        set 4 (top - 8) (
+          set 16 (base + 80) (
+            set 7 (x 0 % 2 ^ 64) (
+              set 5 0 (set 15 (top - 3840) (set 31 (top - 4080) (set 4 top (set 22 top (opened top x q ram)))))))))
+
+  abbrev pub when_given_end : ℕ → ℕ
+  when_given_end = stored 8 (top - 8) ((base + 80) % 2 ^ 64) (when_open top x q ram)
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) (base top : ℕ) where
+  -- The thread may use the frame and the word below it, where the call puts its address.
+  pub record IsReadyToEnd (now : Cpu Registers) : Type 0 where
+    pub readable : (address : ℕ) → Bool
+    pub writable : (address : ℕ) → Bool
+    pub has : way.Has now readable writable
+    pub owns : Owns {readable = readable} {writable = writable} (top - 8) 232
+
+  -- `_end_thread_here` comes back as a call does. `Leaves` is whatever it is said to leave in memory.
+  pub record HasEnded (Leaves : (ram : ℕ → ℕ) → Type 0) (before : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 80
+    pub has_sp : last.registers.sp ≡ top - 4080
+    pub keeps_frame : Same top 224 before last.bytes
+    pub is_left : Leaves last.bytes
+    pub ready : IsReadyToEnd last
+
+  pub from_c_gives_back : {to_end : ℕ} (Leaves : (ram : ℕ → ℕ) → Type 0) (flags : Flags) (x q ram : ℕ → ℕ)
+      → HasFromC image base to_end
+      → (top % 16 ≡ 0) × (4096 ≤ top)
+      → (may_move (top + 224) top ≡ true) × (may_move top (top - 4080) ≡ true)
+        × (may_move (top - 4080) top ≡ true) × (may_move top (top + 224) ≡ true)
+      → (ready : IsReadyToEnd (at flags (base + 0) (top + 224) x q ram))
+      -- `_end_thread_here`, from its first word.
+      → (way.Has (at flags to_end (top - 4080) (given_end base top x q ram) q (when_given_end base top x q ram))
+            ready.readable ready.writable
+          → way.Goes (HasEnded Leaves (when_given_end base top x q ram))
+            (at flags to_end (top - 4080) (given_end base top x q ram) q (when_given_end base top x q ram)))
+      → way.Goes (λ last.
+          (before : Cpu Registers)
+          × IsUntouched has_room may_move quiet way top Leaves (base + 84) (when_open top x q ram) before
+          × IsGivenBack top x q before last)
+        (at flags (base + 0) (top + 224) x q ram)
+  unfolding decode decode_more decode_richer
+  from_c_gives_back {to_end} Leaves flags x q ram code is_top may ready ends =
+      frame_gives_back has_room may_move quiet way top Leaves base (base + 84) flags x q ram
+        (is_top.0, code.is_aligned, omega only code.is_low, omega only code.is_aligned, omega only code.is_low)
+        code.opening code.closing (may.0, may.3)
+        (record {
+          readable = ready.readable; writable = ready.writable; has = ready.has; owns = frame_of ready.owns
+        })
+        (λ has. way.then_own has (goes_in (arrives λ still. way.then_on after (ends still))))
+    where
+      low : top + 224 < 2 ^ 47
+      low = omega only (ready.owns.is_user, is_top)
+
+      frame_of : {readable writable : (address : ℕ) → Bool}
+          → Owns {readable = readable} {writable = writable} (top - 8) 232
+          → Owns {readable = readable} {writable = writable} top 224
+      frame_of owns = record {
+        each = λ a above below. owns.each a (omega only above) (omega only (below, is_top));
+        is_user = low;
+      }
+
+      Next : (readable writable : (address : ℕ) → Bool) → Cpu Registers → Type 0
+      Next readable writable last =
+          way.Has last readable writable → way.Goes (IsUntouched has_room may_move quiet way top Leaves (base + 84) (when_open top x q ram)) last
+
+      Own : (readable writable : (address : ℕ) → Bool) → Cpu Registers → Type 0
+      Own readable writable =
+          Runs (turning_with has_room may_move quiet) image (plain readable writable) (Next readable writable)
+
+      goes_in :
+          Own ready.readable ready.writable
+            (at flags to_end (top - 4080) (given_end base top x q ram) q (when_given_end base top x q ram))
+          → Own ready.readable ready.writable (at flags (base + 44) top (opened top x q ram) q (when_open top x q ram))
+      goes_in rest =
+          let Goal = Next ready.readable ready.writable in
+          let is_low : base < 2 ^ 47 = omega only code.is_low in
+          let is_aligned = code.is_aligned in
+          let word = code.readies in
+          sets has_room may_move quiet Goal flags base is_aligned is_low 11 22 (word 0 omega) omega refl refl refl tt tt refl (omega only low)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 12 4 (word 1 omega) omega refl refl refl tt tt refl (zero-bit_or _ ∙ omega only low)
+          (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 13 (word 2 omega) omega refl refl tt tt refl (omega only (low, is_top)) refl may.1
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 14 15 (word 3 omega) omega refl refl refl tt tt refl (omega only (low, is_top))
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 15 5 (word 4 omega) omega refl refl refl tt tt refl omega
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 16 7 (word 5 omega) omega refl refl refl tt tt refl (zero-bit_or _ ∙ omega only tt)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 17 16 (word 6 omega) omega refl refl refl tt tt refl (omega only is_low)
+          (pushes has_room may_move quiet Goal flags base is_aligned is_low 18 4 (word 7 omega) omega refl refl refl tt
+            (may_write ready.owns (top - 8) 8 (omega only (low, is_top)) (omega only tt) (omega only is_top))
+            refl (omega only (low, is_top))
+            (Operands.same_store 8 _ ((base + 80) % 2 ^ 64) _
+              ∙ ap (λ to. stored 8 to ((base + 80) % 2 ^ 64) (when_open top x q ram)) (omega only (low, is_top)))
+          (calls has_room may_move quiet base is_aligned is_low 19 Goal flags _ _ q _ (omega only tt) code.ends
+          rest))))))))
+
+      after : (last : Cpu Registers)
+          → HasEnded Leaves (when_given_end base top x q ram) last
+          → way.Goes (IsUntouched has_room may_move quiet way top Leaves (base + 84) (when_open top x q ram)) last
+      after last ended =
+          let own = last.registers in
+          let here : last ≡ at (flags_of last) (base + 4 * 20) (top - 4080) own.x own.q last.bytes =
+            ap (λ pc. at (flags_of last) pc own.sp own.x own.q last.bytes) ended.is_there
+            ∙ ap (λ sp. at (flags_of last) (base + 80) sp own.x own.q last.bytes) ended.has_sp in
+          way.then_own ended.ready.has (subst⁻¹ (Own ended.ready.readable ended.ready.writable) here
+            (sets has_room may_move quiet (Next ended.ready.readable ended.ready.writable) (flags_of last) base code.is_aligned
+              (omega only code.is_low) 20 22 code.finds omega refl refl refl tt tt refl (omega only (low, is_top))
+              (arrives λ still. way.is_done (record {
+                is_there = refl;
+                has_address = refl;
+                may_go = may.2;
+                keeps_frame = λ a above below.
+                    ended.keeps_frame a (omega only above) (omega only below)
+                    ∙ (stored_writes 8 (top - 8) ((base + 80) % 2 ^ 64) (when_open top x q ram)).keeps a
+                      (omega only (above, is_top));
+                is_left = ended.is_left;
+                ready = record {
+                  readable = ended.ready.readable;
+                  writable = ended.ready.writable;
+                  has = still;
+                  owns = frame_of ended.ready.owns;
+                };
+              }))))
+
+-- ## What the rights give
+
+-- Run with rights that leave the frame out, `_end_thread_here` leaves SP and the frame.
+mod _ {quiet : Quiet} (may_move : (from to : ℕ) → Bool) (apart : WritesApart quiet) {image : Image}
+    (way : Way (turning_chip may_move quiet) image)
+    {readable writable few_readable few_writable : (address : ℕ) → Bool}
+    (reads_more : (a : ℕ) → few_readable a ≡ true → readable a ≡ true)
+    (writes_more : (a : ℕ) → few_writable a ≡ true → writable a ≡ true) (base top : ℕ)
+    (owns : Owns {readable = readable} {writable = writable} (top - 8) 232) where
+  pub end_keeps : (Leaves : (ram : ℕ → ℕ) → Type 0) (now : Cpu Registers)
+      → way.Has now readable writable
+      → now.registers.sp ≡ top - 4080
+      → ((a : ℕ) → top ≤ a → a < top + 224 → few_writable a ≡ false)
+      → Runs (darwin_chip quiet) image (plain few_readable few_writable)
+        (λ last. (last.registers.pc ≡ base + 80) × Leaves last.bytes) now
+      → way.Goes (HasEnded quiet.has_room may_move quiet way base top Leaves now.bytes) now
+  end_keeps Leaves now has sp frame runs =
+      way.then_own has (and_then
+        (λ last kept. arrives λ still. way.is_done (record {
+          is_there = kept.is_done.0;
+          has_sp = kept.has_sp ∙ sp;
+          keeps_frame = λ a above below. kept.leaves a (frame a above below);
+          is_left = kept.is_done.1;
+          ready = record { readable = readable; writable = writable; has = still; owns = owns };
+        }))
+        (stays_within reads_more writes_more may_move apart runs))

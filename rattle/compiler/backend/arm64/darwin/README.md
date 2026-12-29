@@ -74,6 +74,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
+| `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
+| `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -307,8 +309,36 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
 - **Its wrong variants**: `tests/wrong.py` has 7, all refused. 5 of those refusals count: registers that come back from the wrong
   place, SP off by 16 at the return, V14 and V15 left out, the block kept in X21 while the code runs, and X22 stored in the
   block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
-- **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
-  about `from_c`, by which a thread's end comes in.
+- **Not said**: what the code does with the arguments, and that a panic ends the program before C is reached.
+
+### The frame, and a thread's end
+
+The runtime's specification has one frame for what C wants back: the 11 words of `open_c_frame` and the 12 of `close_c_frame`.
+`_enter` and `from_c` have it, and so has the first function of each thread in a program that C may call (`pushed_spawn`). With
+the encoder that doesn't push, the start (`head` and `tail`) and `spawn` have it too. The start of the other encoder has none: it
+leaves by `exit`, so it never returns to C.
+
+- **The frame** (`Framed.antt`): `opens_with` and `closes_with` say that the two parts add these words to any routine with room for
+  them. `frame_gives_back` runs them on the processor's model, wherever they lie. C gets back SP, X19 to X30 and V8 to V15, and
+  finds X0 and memory as they were when the frame was closed.
+- **Its premise is what runs in between** (`IsUntouched`): it comes to the closing part with the frame's 224 bytes as they were and
+  the frame's address in X22. The thread may still use the frame, and SP may go back to it.
+- **A thread's end** (`EndedFromC.antt`): `from_c`, by which C drops the locals of a thread. `from_c_gives_back` follows all its 33
+  words. `is_what_from_c_writes` says that they are what the runtime's specification has, and `has_from_c` that a linked program has
+  them, with a `BL` to the `_end_thread_here` that the linker chose. `from_c` finds the frame by SP, so X22 is no premise here.
+- **Premises about `_end_thread_here`** (`HasEnded`): it comes back to the word after the call, with SP and the frame as they were, and
+  the thread may still use the frame and the 8 bytes below it. **None of this is proved from its own words.**
+  `end_keeps` gives SP and the frame for a stretch that runs with rights that leave the frame out and calls no C. The routine has such
+  a way through only where C ended a thread that we started. Otherwise it calls `pthread_setspecific` and the
+  destructors, so there it stays a premise that these leave SP and the frame alone.
+- **Smaller premises**: SP is a multiple of 16 when C calls, as Apple's convention has it. The thread may use the frame, and for
+  `from_c` also the 8 bytes below it. The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
+  `from_c` the two by 4080 bytes as well.
+- **No assumption about macOS or the processor is new.** What C must leave alone is inside the premises above.
+- **Its wrong variants**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
+  between write the frame or change X22, and show only that these premises are used.
+- **Not said**: what runs between the frame's two parts in a new thread, and in the start that has the frame. For these only the
+  frame itself is proved, and no theorem finds its words in a linked program.
 
 ## `read`, `write` and `exit_group`
 
