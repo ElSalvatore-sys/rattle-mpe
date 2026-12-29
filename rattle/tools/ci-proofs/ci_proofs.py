@@ -1153,6 +1153,7 @@ class Rows:
         self.tree = prove.OUT + "/tree" if prove else None
         self.of = {v[0]: v for v in its.WRONG} if its else {}
         self.owned = self.written = None
+        self.moved = {}
 
     def names(self):
         if self.kind == "darwin-wrong": return darwin_names()
@@ -1280,6 +1281,11 @@ class Rows:
         needed = {path for _, path in self.closure(crate)} if crate in self.prove.CRATES else set()
         return [p for p, of in self.owners().items() if of is not None and of not in needed]
 
+    def away(self, crate):
+        """What is moved aside for such a command: `unneeded`, as whole folders where nothing else is in them."""
+        if crate not in self.moved: self.moved[crate] = rows.tops(self.unneeded(crate), self.owners())
+        return self.moved[crate]
+
     def refuses(self, row, entry):
         """Why an earlier result of the row isn't taken, or None."""
         if FROM_NOTHING: return "a run from nothing takes nothing"
@@ -1311,7 +1317,7 @@ class Recorder:
             try: crate = words[words.index("--crate-name") + 1]; self.command(words[1], crate)
             except Exception as e: self.edited["?"] = False; print(f"  not noted, so the row isn't stored: {e}", flush=True)
             if not self.aside or crate is None: return run(words, cwd)
-            with self.lock, rows.hidden(REPO, self.its.unneeded(crate)): return run(words, cwd)
+            with self.lock, rows.hidden(REPO, self.its.away(crate)): return run(words, cwd)
         return recorded
 
     def command(self, step, crate):

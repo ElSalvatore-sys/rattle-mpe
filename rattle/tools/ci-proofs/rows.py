@@ -127,9 +127,22 @@ def owner(path, folders, stripped=(), shared=()):
     return None
 
 
+def tops(gone, every):
+    """The fewest files and folders that hold the files `gone` and no other file of `every`, so that few have to be moved."""
+    gone = set(gone)
+    stays = set()
+    for path in set(every) - gone:
+        while "/" in path and (path := path.rsplit("/", 1)[0]) not in stays: stays.add(path)
+    found = set()
+    for path in gone:
+        names = path.split("/")
+        found.add(next((top for i in range(1, len(names)) if (top := "/".join(names[:i])) not in stays), path))
+    return sorted(found)
+
+
 @contextlib.contextmanager
 def hidden(root, paths):
-    """Moves these files aside, so that whatever runs meanwhile can't read them."""
+    """Moves these files and folders aside, so that whatever runs meanwhile can't read them."""
     away = []
     try:
         for path in paths:

@@ -1997,6 +1997,11 @@ class Rows(unittest.TestCase):
         for crate, could in self.world.seen: self.assertEqual(could, of[crate], crate)
         for crate in ("low", "mid", "other", "logic"): self.assertTrue(os.path.exists(f"{self.world.repo}/rattle/{crate}/src/lib.rt"))
 
+    def test_whole_folders_are_moved_where_nothing_else_is_in_them(self):
+        every = ["a/kept", "a/b/gone", "a/b/c/gone", "d/gone", "d/e/kept", "f/gone", "top"]
+        gone = ["a/b/gone", "a/b/c/gone", "d/gone", "f/gone", "top"]
+        self.assertEqual(ci_proofs.rows.tops(gone, every), ["a/b", "d/gone", "f", "top"])
+
     def test_only_a_copy_stores_a_row(self):
         os.remove(f"{self.world.repo}/{ci_proofs.rows.COPY}")
         result, fault = self.world.go()
