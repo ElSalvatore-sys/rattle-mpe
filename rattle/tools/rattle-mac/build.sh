@@ -49,8 +49,9 @@
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
-#   --o3, -O3              imply --prove; compile the verdict's exact MIR with the experimental LLVM
-#                          ARM64 backend at O3. Unsupported lowering fails instead of producing a stub.
+#   --o3, -O3              experimental, and OUT is not proved: imply --prove; compile the verdict's exact MIR with
+#                          the LLVM ARM64 backend at O3, and link its runtime in C. The verdict covers the MIR only.
+#                          Unsupported lowering fails instead of producing a stub.
 #   --unproved-o3          compile the Rattle crates' MIR with the same LLVM backend, without a proof, and link C
 #                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
 #                          Only numbers and pointers, and structs around one, may cross extern "C"; Rust crates
@@ -338,7 +339,8 @@ if [ $prove = 1 ]; then
       rm -f "$tmp_out"
       die "could not publish the LLVM executable $out; see $work/codesign.log"
     fi
-    say "proved: $out was compiled from verdict MIR $proved_mir by experimental LLVM O3 (machine code not formally proved)"
+    say "experimental, not proved: $out was compiled by LLVM O3 from the verdict's MIR ($proved_mir). The verdict" \
+      "covers that MIR only: no theorem covers the translation, LLVM, the runtime in C or the file"
     say "built $out in $(since "$t_all") s; LLVM report: $optimized.report.json"
     [ $check = 1 ] || exit 0
     check_with_rustc
