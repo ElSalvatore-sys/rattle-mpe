@@ -309,11 +309,36 @@ ask for the current directory ran in the plain, `-O3` and development builds, ea
 `setfd`, `getfl` and `setfl` were not among what it ran. A path that two threads touch during `F_GETPATH` is a race as any
 buffer the kernel fills is; no wrong variant of that was tried for this call.
 
+**Calls by name that read one buffer: `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind` and `connect`.** Each has
+one stand-in, and the row is read from the registers: `setsockopt`'s from the level and the option (fifteen rows, one for
+each option of `std`), `ioctl`'s from the command (`TIOCGETA` fills 72 bytes, `FIONBIO` reads 4). The buffer is one word of
+the model, a load or a store of the calling thread. What the row says of macOS is what `Behaves` assumes already. Not
+followed: a call whose pointer is null where the row has a buffer of a fixed size (`setsockopt`, `ioctl`), and any option
+or command without a row. A program with three threads that makes these calls, and `F_GETFD`, `F_SETFD`, `F_GETFL` and
+`F_SETFL`, ran in the plain, `-O3` and development builds. `kevent` with changes isn't followed yet: it is the same
+function as `kevent` without changes, whose two buffers aren't followed, and one stand-in serves a function.
+
+**Calls by name that fill one buffer: `fstat`, `pipe`, `socketpair` and `proc_pidpath`.** Each has one stand-in, whose
+word is a store by the calling thread to all of the buffer: 144 bytes at X1, 8 at X0, 8 at X3, and as many bytes at X1 as
+X2's low half says. `proc_pidpath`'s `int` is 0 where it failed, as `Behaves` has it (`zero_answer`): the word tells the thread of
+a failure then, and also where the system would answer more than was asked (`is_failed`, `ByShape.antt`). What the row says of macOS is what `Behaves` assumes already. A null pointer is taken as any other address. A wrong variant of the order model has another thread load a filled
+buffer without having waited for the call (`FilledByCall`); it is one example for all calls that fill, not one of each.
+No program that calls these four was run for this.
+
+**`fcopyfile_data`.** One stand-in for `fcopyfile`, whose word has no access to the program's memory. The stricter kernel takes
+only the row's arguments (no state, `COPYFILE_DATA`) as a right call. No program that calls it was run for this.
+
+**`sysconf` isn't followed**, and it stays in `NOT_FOLLOWED`. This is open, not settled: `available_parallelism` asks
+`sysconf(58)`, so it is common in programs with threads. The start asks `sysconf(200)` at the same function, and the stricter
+kernel's `right_for` can't both let that pass and give a stand-in's word the row's own condition, 58.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
 buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes with a pointer that is neither null nor 1
-(`lends_sendto`, `darwin/lemmas/NamedServing.antt`).
+(`lends_sendto`, `darwin/lemmas/NamedServing.antt`). And for a `bind` or a `connect` whose address is of 0 bytes with a
+pointer that is neither null nor 1 (`lends_bind`, `lends_connect`); `std` never makes one (`Socket::bind` and `try_connect`
+refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`).
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
   nothing of what comes after it.
@@ -326,14 +351,15 @@ buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty-three functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-four functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep` and `__fcntl`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
+  address with a name that the proofs ask about. (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
@@ -825,7 +851,7 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   seen on macOS 26.7.2 and no promise; its row is Linux's `report` (`IsReporting`, `specs/Reporting.antt`). That the
   descriptor is 2 comes from the safety of the source under the stricter kernel (`Strict.right_for`), as the room does.
   The end theorem about threads takes no premise for it that it didn't take before.
-- Among the calls without a stand-in are opening files and `__fcntl`, and a thread may
+- Among the calls without a stand-in are opening files and `recvfrom`, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - **A call by name that a thread makes after its last access to memory is on the trace only of `goes_to`'s process**
   (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that the
@@ -953,10 +979,10 @@ command line hands the writer these objects and the stubs of libSystem is truste
 that a run of the source which explains what was seen exists, not which run. It is accepted from nothing on our Mac (`82d1a0668`); no
 lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
 
-## Declared C functions of integers, bools and `&[u8]` (`mac_declared_program_follows`, 28 December)
+## Declared C functions of integers, bools, `&[u8]` and `&mut [u8]` (`mac_declared_program_follows`, 29 December)
 
-A verified program may declare C functions of integers, `bool`s and `&[u8]`s, at most 8 words of C's in all (a slice is
-two: its address, then its length), with one result or none (`usize` and `isize` among the integers; none of `u128` or
+A verified program may declare C functions of integers, `bool`s, `&[u8]`s and `&mut [u8]`s, at most 8 words of C's in
+all (a slice is two: its address, then its length), with one result or none (`usize` and `isize` among the integers; none of `u128` or
 `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
 (`mac_objects`' `IsDeclaredBuilt`), the image step's check that each name has a stub (`image_declared`) and
 `OfBuild.are_built` give the theorem what it takes of the build. Limits:
@@ -966,14 +992,30 @@ two: its address, then its length), with one result or none (`usize` and `isize`
   two names at one address answer alike (`AreApart`). A contract that is false voids the theorem. So does a
   declaration of another width than the C function's own: `usize` for a C `int` takes 64 bits of an answer of which C
   gives only the low 32.
-- A `&[u8]`: the answer may depend on the length and on the bytes that it names, not on its address. C must read no
-  other memory of the program's, write none, and not keep the pointer after it returns. The contract of a C function
-  that does otherwise can still be given as an axiom; the theorem is then of nothing that such a function does.
-- The layout of `&[u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`, `mac_declared_objects`): it
-  compares the program's declaration of `RefSlice` with the compiler's. No program of a user's reaches the "no" of that
-  comparison, since `RefSlice` is `core`'s own, so no test runs it.
+- A slice: the answer, and what is written, may depend on the lengths and on the bytes that the slices name when C is
+  called, not on their addresses. C must read no other memory of the program's, write the bytes of its `&mut [u8]` and no
+  others, and not keep a pointer after it returns. What it writes is a function `output` of the same two, with one byte
+  for each byte of each `&mut [u8]`: a byte that `output` doesn't have is 0, so a function that leaves some bytes as they
+  were has `output` give them their old values. The contract of a C function that does otherwise can still be given as
+  an axiom; the theorem is then of nothing that such a function does.
+- A `&mut [u8]` and another slice: what C answers and writes is assumed only where the `&mut [u8]` shares no byte with
+  it (an empty slice shares none). The tree of the function faults on other arguments, so whoever proves that the tree
+  keeps the contract (the premise `Axioms`) shows that from the ownership that the signature gives (`bytes_are_apart`,
+  `logic/sep/src/Statements/Pointers.antt`). No example of such a proof for a tree of a declared function is accepted by
+  AnTT yet, so that step is read from the logic, not shown.
+- Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
+  also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
+  them, but the sentence about the chip is stronger than what hardware does.
+- Only `u8`: a slice of another type is refused.
+- That the premise can be met: `DeclaredHolds.antt` has two functions that write, one that turns a `&mut [u8]` around
+  (`reverse_is_true`) and a plain copy from a `&[u8]` to a `&mut [u8]` (`copy_is_true`). They are functions of the model,
+  not C that AnTT has read.
+- The layout of `&[u8]` and `&mut [u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`,
+  `mac_declared_objects`): it compares the program's declarations of `RefSlice` and `MutSlice` with the compiler's. No program of a user's reaches the "no" of that
+  comparison, since both are `core`'s own, so no test runs it.
 - That the command line tells the builder which functions take a slice (`sliced`) and writes their two words is trusted.
-- Not covered: callbacks, C that writes the program's memory or reads it other than a `&[u8]`'s bytes, `errno`, other signatures, a C function's
+- Not covered: callbacks, C that writes the program's memory other than a `&mut [u8]`'s bytes or reads it other than a
+  slice's, `errno`, other signatures, a C function's
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
   `getgid`) takes both as given.

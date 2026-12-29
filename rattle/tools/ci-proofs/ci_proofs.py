@@ -1406,7 +1406,7 @@ def run_rows(of, job, result):
     recorder, keep = Recorder(of, of.tree), refused.keep
     def kept(folder, name, text): recorder.texts.append(text or ""); keep(folder, name, text)
     refused.keep = kept
-    fault = None
+    fault, steps = None, {name: of.steps(name) for name in todo}  # asked now: `one_by_one` takes bad rows out of prove.py's lists
     try: {"arm64-wrong": arm64_rows, "darwin-wrong": darwin_run_rows}.get(of.kind, script_rows)(of, todo, result, recorder)
     except of.prove.Surprise as e: fault = e
     finally: refused.keep = keep
@@ -1415,7 +1415,7 @@ def run_rows(of, job, result):
     for name, it in recorder.found.items():
         if name not in todo: continue
         said["seconds"][name] = it["seconds"]
-        got = {step: result.has["steps"].get(step, "not tried") for step in of.steps(name)}
+        got = {step: result.has["steps"].get(step, "not tried") for step in steps[name]}
         new = None
         try:
             folders = sorted(map(list, it["folders"] | {tuple(f) for f in of.declared(name)}))
