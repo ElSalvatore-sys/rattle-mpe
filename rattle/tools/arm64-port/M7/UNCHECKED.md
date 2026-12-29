@@ -315,8 +315,7 @@ each option of `std`), `ioctl`'s from the command (`TIOCGETA` fills 72 bytes, `F
 the model, a load or a store of the calling thread. What the row says of macOS is what `Behaves` assumes already. Not
 followed: a call whose pointer is null where the row has a buffer of a fixed size (`setsockopt`, `ioctl`), and any option
 or command without a row. A program with three threads that makes these calls, and `F_GETFD`, `F_SETFD`, `F_GETFL` and
-`F_SETFL`, ran in the plain, `-O3` and development builds. `kevent` with changes isn't followed yet: it is the same
-function as `kevent` without changes, whose two buffers aren't followed, and one stand-in serves a function.
+`F_SETFL`, ran in the plain, `-O3` and development builds.
 
 **Calls by name that fill one buffer: `fstat`, `pipe`, `socketpair` and `proc_pidpath`.** Each has one stand-in, whose
 word is a store by the calling thread to all of the buffer: 144 bytes at X1, 8 at X0, 8 at X3, and as many bytes at X1 as
@@ -336,6 +335,15 @@ kernel's `right_for` can't both let that pass and give a stand-in's word the row
 attribute list at X1, and the call's own stores all of the X3 bytes at X2, with any bytes. A null pointer has no access.
 No program that calls it was run for this.
 
+**`kevent`, both rows.** One stand-in for the function, with two words in the model; which row is meant is read from X2's
+low half, the number of changes. With no change, the first word loads the 16 bytes of the time limit at X5, and the
+call's own stores all of the room for events at X3, 32 bytes for each of X4's low half, with any bytes. With changes,
+the first word loads the changes at X1 and the call's own has an access of no byte. A null time limit or a null list of
+changes has no access. A null pointer to the events is taken as any other address. A success of the form that takes
+events is a count of at most the room given, as the row has it (`events_shape`), as `pread`'s is of at most `count`.
+`std`'s two calls (`std/src/sys/macos/signals.rt`: one change and no events, and no change with room for one event) are
+both followed. No program that calls `kevent` was run for this.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
@@ -344,7 +352,10 @@ buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes
 pointer that is neither null nor 1 (`lends_bind`, `lends_connect`); `std` never makes one (`Socket::bind` and `try_connect`
 refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`). And for a `getattrlistbulk` with a
 buffer of no bytes at a pointer that is neither null nor 1 (`lends_getattrlistbulk`): a program with threads is followed only
-up to a call of `getattrlistbulk` with an empty buffer at another address than 1 or null.
+up to a call of `getattrlistbulk` with an empty buffer at another address than 1 or null. And for a `kevent` that is
+given no change but a pointer to a list of changes that isn't null, or room for no event (`lends_kevent_changes`,
+`lends_kevent_events`): a program with threads is followed only up to such a call, which `std` never makes. A `kevent`
+with no change and room for no event, used as a sleep, is one of them.
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
   nothing of what comes after it.
@@ -359,7 +370,7 @@ the build:
 
 - **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-five functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile` and `getattrlistbulk`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk` and `kevent`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).

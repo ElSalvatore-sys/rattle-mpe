@@ -218,6 +218,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("`getattrlistbulk` is said to store one byte past its buffer", FILLED,
      "accesses_of (answers c_getattrlistbulk) s ≡ some (writes 64 1)",
      "accesses_of (answers c_getattrlistbulk) s ≡ some (writes 64 2)", "the_getattrlistbulk"),
+    ("`kevent` is said to store one byte past its events", FILLED,
+     "accesses_of (answers c_kevent) s ≡ some (writes 64 32)",
+     "accesses_of (answers c_kevent) s ≡ some (writes 64 33)", "the_kevent"),
     # The accesses of the ARM64 model.
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),

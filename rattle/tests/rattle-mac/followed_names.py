@@ -24,7 +24,7 @@ places = (compiler / "backend/arm64/darwin/lemmas/CallPlaces.antt").read_text()
 functions = set("".join(it) for it in re.findall(r'^call_text c_\w+ = codes "([^"]+)"(?: \+\+ codes "([^"]+)")?$', places, re.M))
 # One function has a row for each of several names, which share the start of the name.
 shared = {"__fcntl": "fcntl_", "setsockopt": "setsockopt_", "getsockopt": "getsockopt_", "__ioctl": "ioctl_",
-          "sigprocmask": "sigprocmask_", "fcopyfile": "fcopyfile_data"}
+          "sigprocmask": "sigprocmask_", "fcopyfile": "fcopyfile_data", "kevent": "kevent_change"}
 named = {name for name in covered for function in functions
          if name == function or (function in shared and name.startswith(shared[function]))}
 # `write`, `read` and the report have stand-ins of their own, and `exit` ends the program.
