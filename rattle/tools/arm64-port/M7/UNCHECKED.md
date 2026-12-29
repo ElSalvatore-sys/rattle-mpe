@@ -325,6 +325,9 @@ a failure then, and also where the system would answer more than was asked (`is_
 buffer without having waited for the call (`FilledByCall`); it is one example for all calls that fill, not one of each.
 No program that calls these four was run for this.
 
+**`fcopyfile_data`.** One stand-in for `fcopyfile`, whose word has no access to the program's memory. The stricter kernel takes
+only the row's arguments (no state, `COPYFILE_DATA`) as a right call. No program that calls it was run for this.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
@@ -344,14 +347,14 @@ refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-three functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-four functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair` and `proc_pidpath`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair` and `proc_pidpath`, were asked on 29
+  address with a name that the proofs ask about. (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
