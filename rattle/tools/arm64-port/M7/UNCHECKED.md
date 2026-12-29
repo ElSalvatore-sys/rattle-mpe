@@ -441,7 +441,9 @@ so it's no premise. Accepted with the proof store, not from nothing.
 | the premises `start`, `parts`, `is_wide`, `ram`, `size` and the run `g`, `r`, `is_run`, `has`, `formed`, `allowed` | the run itself, under Arm's model | the theorem is of every one |
 | the premises `start_is`, `same_ram`, `free_is_gone` | whoever takes a run: which run of the words is meant (from `main`'s registers and the process's memory) | met by choosing the run |
 | the premises `is_known`, `is_dependency` | the graph of a finite run | no general lemma |
-| the premise `asked` (`FromRun`) | the runtime's words and the run | no general lemma |
+| the premises `checked`, `unfenced` (`HasUnfenced`) and `asked_for` | the image check, and the run | `checked` follows from the writer's own check (`write_guarded`'s contract). `FromRun` is gone: its barriers and the way to a thread's start are proved of a file that passed. `asked_for` says that the run's new thread has the PC and X0 that the call asked for |
+| the two premises on dependencies across a call (`HasProcessorCrossing`, `HasSystemCrossing`) | the processor and macOS | assumed, see above |
+| the premise `is_clear` | whoever takes a run: the memory above its limit is zero | met by choosing the run |
 | the premise `all_started` | macOS: only `pthread_create` starts a thread that runs our words | assumed in effect |
 | the premise `starts_ready` | macOS's default attributes for started threads, the chooser of `start` for the others | assumed |
 
@@ -584,7 +586,7 @@ program's run in `build/mac/followed/lemmas/Quick.antt`.
 The modules left out of `specialized` (`lemmas/Items/Running`, `lemmas/Items/Theorem`, `lemmas/Linking`,
 `lemmas/Theorem`, `specs/Driver`) and of `specializing` (`lemmas/Executable`, `specs/Internal/Executable`) all say what
 an x86-64 Linux executable is: its runtime, its linker's stubs, its processor, `beside`. An end theorem for Quick on a
-Mac needs none of them: it starts from `IsHeldFast` (`build/specializing/specs/Internal/Joined.antt`), which says what
+Mac needs none of them: it starts from `HeldFast` and `IsHeldBy` (`build/specializing/specs/Internal/Joined.antt`), which says what
 the objects hold and is checked for ARM64.
 
 **No term of the build's record exists for a particular program.** `mac_quick_program_follows` takes
@@ -822,7 +824,8 @@ The conditions, left to whoever gives a schedule:
 1. `Turns`: each word that a turn is at is known, an ordered access is below the limit, only started threads take turns, and
    each start gives a new number.
 2. `IsCompiled`: whoever is at a call that touches memory came to it over the call's barrier.
-3. A thread at a place with the word of `pthread_create` came over `DMB ISH` and BL.
+3. The memory is zero from the limit on (`is_clear`). That a thread comes to `pthread_create` over the barrier and BL is no
+   condition any more: it's shown of a file that passed the image check.
 4. Stacks that a thread can begin on for the threads, and a limit above the table.
 
 What it doesn't show:
@@ -919,3 +922,25 @@ two: its address, then its length), with one result or none (`usize` and `isize`
   builder's record, which already said this of the adapters.
 - That the command line hands the builder the program's units and declarations, and the image step its names, is
   trusted, as for other builds.
+
+## What changed in the end theorems' statements since the round before (29 December)
+
+Read from the statements by comparing the two versions (9fdfb014c and f730f1685); not a proof of anything.
+
+- **Programs on one thread:** no end theorem asks more of the reader. `pread` is covered. The record of a build also says that
+  `main` is a function of the built program (`has_main`), and Quick's that each body's code is its own (`bodies`); both are
+  in the compiler's contracts.
+- **Threads, less to assume:** the barriers and the way to a thread's start were premises on the run and are now proved of a
+  file that passed the image check. The writer's contract gives that check's answer (`macho/image/src/lib.rt`).
+- **Threads, more to assume:** that `exit`'s address is its own (`ExitAlone`), at most 512 names of macOS, that dependencies hold
+  across a call, and, in a run without end, that only finitely much is before any event (`FinitelyBefore`, which is stronger
+  than the `FinitelyMuch` it replaces).
+- **`-O3` and `--dev` with threads** have theorems of their own. Races and following are said of the compiled program, and of
+  the verified source only what can be seen from outside.
+- **Weaker: O3's theorem about its bytes** (`relocated_behaves`) asks that the code's own words may be jumped to
+  (`OwnWordsLand`), and says what a return, a call or a jump through a register does only where the target isn't protected.
+  Where nothing is protected this changes nothing; with threads the image check gives it.
+- The model of the processor lets an instruction run alone only if BR, BLR and RET go to no protected place (`Transfers`).
+  That is more to prove, not something assumed.
+- **`endless_theorem` by itself** still takes three premises about our code (`HasEvents`, `to_call`, `to_link`). The theorem
+  about threads meets them; whoever uses `endless_theorem` alone has to.
