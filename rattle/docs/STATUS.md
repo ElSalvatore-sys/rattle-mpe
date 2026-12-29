@@ -841,8 +841,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       on the trace with its arguments and result, except one that a thread makes after its last access to memory. That macOS
       returns that result and writes nothing is assumed of the word, and that `dyld` gives these functions addresses of their
       own is assumed of macOS (`UNCHECKED.md`).
+      **And through four calls with one buffer of the caller's:** `getentropy`, `clock_gettime` and `pread`, which fill
+      it, and `pwrite`, which reads it; the trace has the buffer's bytes. An empty buffer of `getentropy`, `pread` or
+      `pwrite` is followed only where the pointer is an empty slice's (and for `getentropy`, null).
       **What still cuts a run:** a thread is followed to the step before its first call of libSystem that has no stand-in,
-      among them sleep, the clock, opening files, `__fcntl` and the other calls on files and sockets that read or write memory,
+      among them sleep, opening files, `__fcntl`, `sendto`, `recvfrom` and the other calls that read or write memory,
       and `pthread_exit` at its end; if `main`
       makes such a call before it starts threads, no other thread is covered. Open: the order in which different threads'
       calls reach the kernel, the exit status, and `join` (M7.6).
