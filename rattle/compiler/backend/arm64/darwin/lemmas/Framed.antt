@@ -1,0 +1,350 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The frame in which the runtime keeps what C wants back: the words of `open_c_frame` and `close_c_frame` in
+-- `runtime/specs/Darwin.antt`. `_enter`, `from_c` and the first function of a thread that C may call have it, and so has the start
+-- that `start.rt` writes.
+--
+-- Here those words are followed on the processor's model, wherever they lie. C gets back SP, X19 to X30 and V8 to V15, if what
+-- runs in between leaves the frame's 224 bytes and comes back with the frame's address in X22. What runs in between is a premise.
+
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.Richer use decode_richer, return
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use AllVectors, Same, Way, flags_of, own_vectors, own_words
+from Rattle.arm64_darwin.specs.Lemmas.Entered use frame_vectors, frame_words
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use
+    Flags, Owns, at, gets_two, gets_vectors, goes_to, is_whole, laid, laid_has, laid_writes, may_read, may_write, moves_sp,
+    saves_two, saves_vectors, set, sets, turns_to, two_more
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.assembler.specs.Follows use Lands, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_cong, load_unchanged
+from Rattle.assembler.specs.Machine use load
+from Rattle.runtime.specs.Darwin use close_c_frame, open_c_frame
+from Rattle.runtime.specs.Words use View, put, puts
+from RattleFunction.Processor use Cpu, Image, plain
+from native.List use get_or, length, take
+from std.Bool use Bool, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+abbrev pub open_words : List ℕ
+open_words = [
+  0xA9B27BFD,  -- STP X29, X30, [SP, #-224]!
+  0x910003FD,  -- MOV X29, SP
+  0xA90153F3,  -- STP X19, X20, [SP, #16]
+  0xA9025BF5,  -- STP X21, X22, [SP, #32]
+  0xA90363F7,  -- STP X23, X24, [SP, #48]
+  0xA9046BF9,  -- STP X25, X26, [SP, #64]
+  0xA90573FB,  -- STP X27, X28, [SP, #80]
+  0xAD0327E8,  -- STP Q8, Q9, [SP, #96]
+  0xAD042FEA,  -- STP Q10, Q11, [SP, #128]
+  0xAD0537EC,  -- STP Q12, Q13, [SP, #160]
+  0xAD063FEE  -- STP Q14, Q15, [SP, #192]
+]
+
+abbrev pub close_words : List ℕ
+close_words = [
+  0x910002DF,  -- MOV SP, X22
+  0xA94153F3,  -- LDP X19, X20, [SP, #16]
+  0xA9425BF5,  -- LDP X21, X22, [SP, #32]
+  0xA94363F7,  -- LDP X23, X24, [SP, #48]
+  0xA9446BF9,  -- LDP X25, X26, [SP, #64]
+  0xA94573FB,  -- LDP X27, X28, [SP, #80]
+  0xAD4327E8,  -- LDP Q8, Q9, [SP, #96]
+  0xAD442FEA,  -- LDP Q10, Q11, [SP, #128]
+  0xAD4537EC,  -- LDP Q12, Q13, [SP, #160]
+  0xAD463FEE,  -- LDP Q14, Q15, [SP, #192]
+  0xA8CE7BFD,  -- LDP X29, X30, [SP], #224
+  0xD65F03C0  -- RET
+]
+
+-- ## They are the runtime's words
+
+-- What `puts` does to a routine that has room for the words.
+abbrev more : (words : List ℕ) → View → View
+more words it = record it { words = it.words ++ words; count = it.count + length words }
+
+puts_one : (word : ℕ) (it : View) → it.count < 192 → put word it ≡ more [ word ] it
+puts_one word it room = grind only room
+
+puts_more : (new : List ℕ) (it : View) → it.count + length new ≤ 192 → puts new it ≡ more new it
+puts_more [] it room = grind only (append-nil it.words)
+puts_more (first ∷ rest) it room =
+    ap (puts rest) (puts_one first it (omega only room)) ∙ puts_more rest (more [ first ] it) (omega only room)
+    ∙ grind only (append_assoc it.words [ first ] rest)
+
+-- Each of the two parts adds its words to whatever the routine has so far, if there is room, and nothing else.
+pub opens_with : (it : View) → it.count + 11 ≤ 192 → open_c_frame it ≡ more open_words it
+opens_with it room = puts_more open_words it room
+
+pub closes_with : (it : View) → it.count + 12 ≤ 192 → close_c_frame it ≡ more close_words it
+closes_with it room = puts_more close_words it room
+
+-- ## What the frame holds
+
+mod _ (top : ℕ) (x q ram : ℕ → ℕ) where
+  -- The memory once the frame is open. `top` is SP then.
+  abbrev pub when_open : ℕ → ℕ
+  when_open = laid 16 (frame_vectors 0 x q ram) (top + 96) (laid 8 (frame_words 0 x q ram) top ram)
+
+  abbrev pub opened : ℕ → ℕ
+  opened = set 29 top (set 31 top x)
+
+  has_word : {now : ℕ → ℕ} (i : ℕ)
+      → Same top 224 when_open now
+      → i < 12
+      → load 8 (top + 8 * i) now ≡ get_or (frame_words 0 x q ram) i 0 % 256 ^ 8
+  has_word {now} i same inside =
+      load_cong 8 (top + 8 * i) (top + 8 * i) when_open now
+        (λ j near. ap (◌% 256) (same (top + 8 * i + j) (omega only tt) (omega only (inside, near))))
+      ∙ load_unchanged 8 (top + 8 * i)
+        (laid_writes 16 (frame_vectors 0 x q ram) (top + 96) (laid 8 (frame_words 0 x q ram) top ram))
+        (inl (omega only inside))
+      ∙ laid_has 8 (frame_words 0 x q ram) top ram i inside
+
+  has_vector : {now : ℕ → ℕ} (i : ℕ)
+      → Same top 224 when_open now
+      → i < 8
+      → load 16 (top + 96 + 16 * i) now ≡ get_or (frame_vectors 0 x q ram) i 0 % 256 ^ 16
+  has_vector {now} i same inside =
+      load_cong 16 (top + 96 + 16 * i) (top + 96 + 16 * i) when_open now
+        (λ j near. ap (◌% 256) (same (top + 96 + 16 * i + j) (omega only tt) (omega only (inside, near))))
+      ∙ laid_has 16 (frame_vectors 0 x q ram) (top + 96) (laid 8 (frame_words 0 x q ram) top ram) i inside
+
+  word_back : {now : ℕ → ℕ} (i a own : ℕ)
+      → Same top 224 when_open now
+      → i < 12
+      → a ≡ top + 8 * i
+      → get_or (frame_words 0 x q ram) i 0 ≡ own % 2 ^ 64
+      → load 8 a now % 2 ^ 64 ≡ own % 2 ^ 64
+  word_back {now} i a own same inside is means =
+      ap (λ at. load 8 at now % 2 ^ 64) is ∙ omega only (has_word i same inside, means)
+
+  vector_back : {now : ℕ → ℕ} (i a own : ℕ)
+      → Same top 224 when_open now
+      → i < 8
+      → a ≡ top + 96 + 16 * i
+      → get_or (frame_vectors 0 x q ram) i 0 ≡ own % 2 ^ 128
+      → load 16 a now % 2 ^ 128 ≡ own % 2 ^ 128
+  vector_back {now} i a own same inside is means =
+      ap (λ at. load 16 at now % 2 ^ 128) is ∙ omega only (has_vector i same inside, means)
+
+-- What C has once the frame is closed. `x` and `q` are the registers with which C called, and `before` what the code had when it
+-- closed the frame.
+pub record IsGivenBack (top : ℕ) (x q : ℕ → ℕ) (before last : Cpu Registers) : Type 0 where
+  pub is_there : last.registers.pc ≡ x 30 % 2 ^ 64
+  pub has_sp : last.registers.sp ≡ top + 224
+  pub keeps_link : last.registers.x 30 % 2 ^ 64 ≡ x 30 % 2 ^ 64
+  pub keeps_words : AllOf (own_words x) last.registers.x
+  pub keeps_vectors : AllVectors (own_vectors q) last.registers.q
+  -- C's result is what the code left there, and memory too.
+  pub has_result : last.registers.x 0 ≡ before.registers.x 0
+  pub leaves : last.bytes ≡ before.bytes
+
+mod _ (top : ℕ) (x q ram : ℕ → ℕ) where
+  abbrev regained : ℕ → ℕ
+  regained =
+      set 28 (load 8 (top + 80 + 8) ram) (
+        set 27 (load 8 (top + 80) ram) (
+          set 26 (load 8 (top + 64 + 8) ram) (
+            set 25 (load 8 (top + 64) ram) (
+              set 24 (load 8 (top + 48 + 8) ram) (
+                set 23 (load 8 (top + 48) ram) (
+                  set 22 (load 8 (top + 32 + 8) ram) (
+                    set 21 (load 8 (top + 32) ram) (
+                      set 20 (load 8 (top + 16 + 8) ram) (
+                        set 19 (load 8 (top + 16) ram) (set 31 top x))))))))))
+
+  abbrev closed : ℕ → ℕ
+  closed = set 30 (load 8 (top + 8) ram) (set 29 (load 8 top ram) (set 31 (top + 224) regained))
+
+  abbrev closed_vectors : ℕ → ℕ
+  closed_vectors =
+      set 15 (load 16 (top + 192 + 16) ram) (
+        set 14 (load 16 (top + 192) ram) (
+          set 13 (load 16 (top + 160 + 16) ram) (
+            set 12 (load 16 (top + 160) ram) (
+              set 11 (load 16 (top + 128 + 16) ram) (
+                set 10 (load 16 (top + 128) ram) (
+                  set 9 (load 16 (top + 96 + 16) ram) (set 8 (load 16 (top + 96) ram) q)))))))
+
+-- ## The words, one by one
+
+-- `base` is where the part's first word lies.
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) (flags : Flags) (base : ℕ)
+    (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47) (top : ℕ) (is_top : top % 16 ≡ 0)
+    (owns : Owns {readable = readable} {writable = writable} top 224) where
+  abbrev Here : (k sp : ℕ) (x q ram : ℕ → ℕ) → Type 0
+  Here k sp x q ram =
+      Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal (at flags (base + 4 * k) sp x q ram)
+
+  pub opens : {x q ram : ℕ → ℕ}
+      → ((k : ℕ) → k < 11 → HasWord image (base + 4 * k) (get_or open_words k 0))
+      → may_move (top + 224) top ≡ true
+      → Here 11 top (opened top x q ram) q (when_open top x q ram)
+      → Here 0 (top + 224) x q ram
+  unfolding decode decode_more decode_richer
+  opens {x} {q} {ram} word may rest =
+      let low = owns.is_user in
+      let words = frame_words 0 x q ram in
+      let vectors = frame_vectors 0 x q ram in
+      moves_sp has_room may_move quiet Goal flags base is_aligned is_low 0 (word 0 omega) omega refl (is_whole _ (omega only is_top)) tt
+        (may_write owns top 16 (omega only low) (omega only tt) (omega only tt))
+        refl (omega only low)
+        (two_more 8 [] top (x 29 % 2 ^ 64) (x 30 % 2 ^ 64) _ ram (omega only low) (omega only low)) may tt
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 1 29 (word 1 omega) omega refl refl refl tt tt tt refl (omega only low)
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 2 16 top (take 2 words) (word 2 omega) omega refl is_top omega
+        (may_write owns (top + 16) 16 refl omega omega)
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 3 32 top (take 4 words) (word 3 omega) omega refl is_top omega
+        (may_write owns (top + 32) 16 refl omega omega)
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 4 48 top (take 6 words) (word 4 omega) omega refl is_top omega
+        (may_write owns (top + 48) 16 refl omega omega)
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 5 64 top (take 8 words) (word 5 omega) omega refl is_top omega
+        (may_write owns (top + 64) 16 refl omega omega)
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 6 80 top (take 10 words) (word 6 omega) omega refl is_top omega
+        (may_write owns (top + 80) 16 refl omega omega)
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 7 96 (top + 96) (take 0 vectors) (word 7 omega) omega refl is_top omega
+        (may_write owns (top + 96) 32 refl omega omega)
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 8 128 (top + 96) (take 2 vectors) (word 8 omega) omega refl is_top omega
+        (may_write owns (top + 128) 32 refl omega omega)
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 9 160 (top + 96) (take 4 vectors) (word 9 omega) omega refl is_top omega
+        (may_write owns (top + 160) 32 refl omega omega)
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 10 192 (top + 96) (take 6 vectors) (word 10 omega) omega refl is_top omega
+        (may_write owns (top + 192) 32 refl omega omega)
+      rest))))))))))
+
+  -- SP may be anywhere here. X22 says where the frame is.
+  pub closes : {sp : ℕ} {x q ram : ℕ → ℕ}
+      → ((k : ℕ) → k < 12 → HasWord image (base + 4 * k) (get_or close_words k 0))
+      → x 22 ≡ top
+      -- C called from no protected place.
+      → Lands image (load 8 (top + 8) ram)
+      → (may_move sp top ≡ true) × (may_move top (top + 224) ≡ true)
+      → Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+        (at flags (load 8 (top + 8) ram) (top + 224) (closed top x q ram) (closed_vectors top x q ram) ram)
+      → Here 0 sp x q ram
+  unfolding decode decode_more decode_richer
+  closes {sp} {x} {q} {ram} word is_frame lands may rest =
+      let low = owns.is_user in
+      let first : top % 2 ^ 64 ≡ top = omega only low in
+      let second : (top % 2 ^ 64 + 8) % 2 ^ 64 ≡ top + 8 = omega only low in
+      let past : (top % 2 ^ 64 + 224) % 2 ^ 64 ≡ top + 224 = omega only low in
+      let after = (base + 4 * 10 + 4) % 2 ^ 64 in
+      let one = RicherRuns.load_bytes 8 (top % 2 ^ 64) ram in
+      let two = RicherRuns.load_bytes 8 ((top % 2 ^ 64 + 8) % 2 ^ 64) ram in
+      moves_sp has_room may_move quiet Goal flags base is_aligned is_low 0 (word 0 omega) omega refl refl tt tt refl (omega only (low, is_frame)) refl may.0 tt
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 1 19 20 (top + 16) (word 1 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 16) 16 refl omega omega)
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 2 21 22 (top + 32) (word 2 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 32) 16 refl omega omega)
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 3 23 24 (top + 48) (word 3 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 48) 16 refl omega omega)
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 4 25 26 (top + 64) (word 4 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 64) 16 refl omega omega)
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 5 27 28 (top + 80) (word 5 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 80) 16 refl omega omega)
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 6 8 9 (top + 96) (word 6 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 96) 32 refl omega omega)
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 7 10 11 (top + 128) (word 7 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 128) 32 refl omega omega)
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 8 12 13 (top + 160) (word 8 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 160) 32 refl omega omega)
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 9 14 15 (top + 192) (word 9 omega) omega refl (is_whole _ is_top) (omega only low)
+        (may_read owns (top + 192) 32 refl omega omega)
+      (turns_to has_room may_move quiet Goal flags base is_aligned is_low 10 (word 10 omega) omega refl (is_whole _ is_top) tt
+        (may_read owns top 16 (omega only low) omega omega)
+        (ap (λ to. at flags after to (set 30 two (set 29 one (set 31 to (regained top x q ram)))) (closed_vectors top x q ram) ram) past
+          ∙ ap (λ it. at flags after (top + 224) (set 30 two (set 29 it (set 31 (top + 224) (regained top x q ram)))) (closed_vectors top x q ram) ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) first)
+          ∙ ap (λ it. at flags after (top + 224) (set 30 it (set 29 (load 8 top ram) (set 31 (top + 224) (regained top x q ram)))) (closed_vectors top x q ram) ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) second)) may.1 tt
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (return 30)} 11 (word 11 omega) refl refl refl tt
+        (subst⁻¹ (Lands image) (omega only (load-lt 8 (top + 8) ram)) lands) tt
+        (ap (λ to. at flags to (top + 224) (closed top x q ram) (closed_vectors top x q ram) ram) (omega only (load-lt 8 (top + 8) ram)))
+      rest)))))))))))
+
+-- ## From C and back
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) (top : ℕ) where
+  -- The thread may read and write the frame.
+  pub record HasFrame (now : Cpu Registers) : Type 0 where
+    pub readable : (address : ℕ) → Bool
+    pub writable : (address : ℕ) → Bool
+    pub has : way.Has now readable writable
+    pub owns : Owns {readable = readable} {writable = writable} top 224
+
+  -- What is asked of all that runs while the frame is open: it comes to the closing part, at `back`, with the frame as it was
+  -- and its address in X22. SP is wherever a step may take it back from.
+  -- `Leaves` is whatever it is said to leave in memory.
+  pub record IsUntouched (Leaves : (ram : ℕ → ℕ) → Type 0) (back : ℕ) (frame : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ back
+    pub has_address : last.registers.x 22 ≡ top
+    pub may_go : may_move last.registers.sp top ≡ true
+    pub keeps_frame : Same top 224 frame last.bytes
+    pub is_left : Leaves last.bytes
+    pub ready : HasFrame last
+
+  -- C calls with SP `top + 224` and the registers `x` and `q`. `base` is where the frame is opened.
+  pub frame_gives_back : (Leaves : (ram : ℕ → ℕ) → Type 0) (base back : ℕ) (flags : Flags) (x q ram : ℕ → ℕ)
+      → (top % 16 ≡ 0) × (base % 4 ≡ 0) × (base < 2 ^ 47) × (back % 4 ≡ 0) × (back < 2 ^ 47)
+      → ((k : ℕ) → k < 11 → HasWord image (base + 4 * k) (get_or open_words k 0))
+      → ((k : ℕ) → k < 12 → HasWord image (back + 4 * k) (get_or close_words k 0))
+      -- C called from no protected place.
+      → Lands image (x 30 % 2 ^ 64)
+      → (may_move (top + 224) top ≡ true) × (may_move top (top + 224) ≡ true)
+      → (ready : HasFrame (at flags (base + 0) (top + 224) x q ram))
+      → (way.Has (at flags (base + 44) top (opened top x q ram) q (when_open top x q ram)) ready.readable ready.writable
+          → way.Goes (IsUntouched Leaves back (when_open top x q ram))
+            (at flags (base + 44) top (opened top x q ram) q (when_open top x q ram)))
+      → way.Goes (λ last.
+          (before : Cpu Registers) × IsUntouched Leaves back (when_open top x q ram) before × IsGivenBack top x q before last)
+        (at flags (base + 0) (top + 224) x q ram)
+  frame_gives_back Leaves base back flags x q ram places opening closing lands may ready runs =
+      way.then_own ready.has
+        (opens has_room may_move quiet (Next ready.readable ready.writable) flags base places.1 places.2 top places.0 ready.owns
+          opening may.0 (arrives λ has. way.then_on after (runs has)))
+    where
+      Final : Cpu Registers → Type 0
+      Final last =
+          (before : Cpu Registers) × IsUntouched Leaves back (when_open top x q ram) before × IsGivenBack top x q before last
+
+      Next : (readable writable : (address : ℕ) → Bool) → Cpu Registers → Type 0
+      Next readable writable last = way.Has last readable writable → way.Goes Final last
+
+      Own : (readable writable : (address : ℕ) → Bool) → Cpu Registers → Type 0
+      Own readable writable =
+          Runs (turning_with has_room may_move quiet) image (plain readable writable) (Next readable writable)
+
+      after : (before : Cpu Registers) → IsUntouched Leaves back (when_open top x q ram) before → way.Goes Final before
+      after before done =
+          let own = before.registers in
+          let now = before.bytes in
+          let same : Same top 224 (when_open top x q ram) now = λ a above below.
+            done.keeps_frame a (omega only above) (omega only below) in
+          let here : before ≡ at (flags_of before) (back + 4 * 0) own.sp own.x own.q now =
+            ap (λ pc. at (flags_of before) pc own.sp own.x own.q now) (done.is_there ∙ omega) in
+          way.then_own done.ready.has (subst⁻¹ (Own done.ready.readable done.ready.writable) here
+            (closes has_room may_move quiet (Next done.ready.readable done.ready.writable) (flags_of before) back places.3 places.4 top
+              places.0 done.ready.owns closing done.has_address
+              (subst⁻¹ (Lands image)
+                (omega only (word_back top x q ram 1 (top + 8) (x 30) same omega omega refl, load-lt 8 (top + 8) now)) lands)
+              (done.may_go, may.1)
+              (arrives λ _. way.is_done (before, done, record {
+                is_there =
+                    omega only (word_back top x q ram 1 (top + 8) (x 30) same omega omega refl, load-lt 8 (top + 8) now);
+                has_sp = refl;
+                keeps_link = word_back top x q ram 1 (top + 8) (x 30) same omega omega refl;
+                keeps_words = (word_back top x q ram 2 (top + 16) (x 19) same omega omega refl, (word_back top x q ram 3 (top + 16 + 8) (x 20) same omega omega refl, (word_back top x q ram 4 (top + 32) (x 21) same omega omega refl, (word_back top x q ram 5 (top + 32 + 8) (x 22) same omega omega refl, (word_back top x q ram 6 (top + 48) (x 23) same omega omega refl, (word_back top x q ram 7 (top + 48 + 8) (x 24) same omega omega refl, (word_back top x q ram 8 (top + 64) (x 25) same omega omega refl, (word_back top x q ram 9 (top + 64 + 8) (x 26) same omega omega refl, (word_back top x q ram 10 (top + 80) (x 27) same omega omega refl, (word_back top x q ram 11 (top + 80 + 8) (x 28) same omega omega refl, (word_back top x q ram 0 top (x 29) same omega omega refl, tt)))))))))));
+                keeps_vectors = (vector_back top x q ram 0 (top + 96) (q 8) same omega omega refl, (vector_back top x q ram 1 (top + 96 + 16) (q 9) same omega omega refl, (vector_back top x q ram 2 (top + 128) (q 10) same omega omega refl, (vector_back top x q ram 3 (top + 128 + 16) (q 11) same omega omega refl, (vector_back top x q ram 4 (top + 160) (q 12) same omega omega refl, (vector_back top x q ram 5 (top + 160 + 16) (q 13) same omega omega refl, (vector_back top x q ram 6 (top + 192) (q 14) same omega omega refl, (vector_back top x q ram 7 (top + 192 + 16) (q 15) same omega omega refl, tt))))))));
+                has_result = refl;
+                leaves = refl;
+              }))))

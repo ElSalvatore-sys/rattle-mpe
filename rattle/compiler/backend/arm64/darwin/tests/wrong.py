@@ -35,6 +35,7 @@ CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
 CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
 AP = "lemmas/AskingProgram.antt"
 EN, CC = "lemmas/Entered.antt", "lemmas/CalledFromC.antt"
+FD, FC = "lemmas/Framed.antt", "lemmas/EndedFromC.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -251,6 +252,17 @@ wrong |= {
     "`_enter` puts X22 where the code's SP is": (EN, "0xF81F0FF5", "0xF81F0FF6", "goes_there"),
     "the code may write the word at its SP": (CC, "keeps_word : Same sp 8 before", "keeps_word : Same sp 0 before", "after_run"),
     "the code may write C's registers in the frame": (CC, "keeps_frame : Same (block + 224) 272 before", "keeps_frame : Same (block + 224) 48 before", "after_run"),
+    # The frame of the ways in from C, and the end of a thread's locals.
+    "the frame gives X19 and X20 back from another place": (FD, "0xA94153F3", "0xA94253F3", "closes"),
+    "the frame returns with SP off by 16": (FD, "0xA8CE7BFD", "0xA8CF7BFD", "closes"),
+    "the frame leaves out V14 and V15 at its end": (FD, "0xAD463FEE,  -- LDP", "0xD503201F,  -- LDP", "closes"),
+    "the frame leaves out V14 and V15 at its start": (FD, "0xAD063FEE  -- STP", "0xD503201F  -- STP", "opens"),
+    "what runs in the frame may write C's vectors": (FD, "keeps_frame : Same top 224 frame", "keeps_frame : Same top 96 frame", "after"),
+    "what runs in the frame comes back with another X22": (FD, "has_address : last.registers.x 22 ≡ top", "has_address : last.registers.x 22 ≡ top + 16", "after"),
+    "`from_c` finds the frame 16 bytes off": (FC, "0x913FC3F6", "0x913F83F6", "after"),
+    "`from_c` doesn't lower SP for C": (FC, "0xD13FC3FF", "0xD10003FF", "goes_in"),
+    "`from_c` asks to come back a word later": (FC, "0x10000070", "0x10000090", "goes_in"),
+    "`_end_thread_here` may write the frame": (FC, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
     "a stub that loads another place of the page": (AC, ("move_word = 0xD2801311", "movz 17 152 0"),
@@ -629,7 +641,8 @@ alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "
 # Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
 premises = {*solved, "a first thread's room that nothing promises",
             "a new thread's room that nothing promises",
-            "the code may write the word at its SP", "the code may write C's registers in the frame"}
+            "the code may write the word at its SP", "the code may write C's registers in the frame",
+            "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"
