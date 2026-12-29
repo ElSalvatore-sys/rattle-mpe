@@ -76,7 +76,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
-| `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise | proved, on those premises |
+| `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does, `pthread_setspecific` answers 0, and the premises on memory, the key and the thread's record hold. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise. Nothing instantiates either yet | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
@@ -340,7 +340,9 @@ leaves by `exit`, so it never returns to C.
   (`abi/ffi/hosted/specs/Entry.antt`), and `thread_is_ended` follows that whichever way it goes: C ended a thread of
   ours, a call is still open before the destructors or after them, or the record is freed, with a pair of spare stacks or without.
   Its own words write only the 64 bytes below the way back. `from_c_ends_a_thread` puts it in `from_c_gives_back`, and `finds_it`
-  takes `EndsThread` from `hosted`'s contract for a linked program.
+  takes `EndsThread` from `hosted`'s contract for a linked program. It gives it wherever that code is loaded, and no lemma ties
+  that place to the address of `_end_thread_here` that `from_c_ends_a_thread` uses. Nothing instantiates `thread_is_ended` or
+  `from_c_ends_a_thread` yet, so no accepted example shows that their premises can all hold.
 - **Its premises are about the routines that it calls**, each where it's called (`CallsDo`): `_c_pthread_setspecific`, twice, and
   `_call_drop_locals`, which call C on C's stack, `_borrowed_size`, and `UnmapPages`, up to three times. Each comes back to the word after its call, with SP and
   R12 as they were, and leaves `from_c`'s frame and the way back alone. `pthread_setspecific` answers 0. Where it doesn't, the code goes
@@ -352,7 +354,7 @@ leaves by `exit`, so it never returns to C.
   `WritesApart` and the two places for SP are premises here as in `Within.antt` and for `from_c`.
 - **Smaller premises**: SP is a multiple of 16 when C calls, as Apple's convention has it. C calls from no protected
   place (`Lands`), as for `_enter`. The thread may use the frame, and for
-  `from_c` also the 8 bytes below it. The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
+  `from_c` also the 8 bytes below it, or 72 bytes below it where `_end_thread_here` is proved (`from_c_ends_a_thread`). The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
   `from_c` the two by 4080 bytes as well.
 - **No assumption about macOS or the processor is new.** What C must leave alone is inside the premises above.
 - **The wrong variants of both**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
