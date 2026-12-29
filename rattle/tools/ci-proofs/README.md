@@ -193,8 +193,9 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
   is one that the scripts list, or any folder with a `src/lib.rt` or `src/main.rt`. The scripts, and the tables of `variants.py`, count by
   their code, as above. Nothing lists what a row reads, so a file outside every crate that nobody thought of is in the key.
 
-A crate below a row's counts with all its files, its proofs too: a command reads the outputs of the crates below, which the ground job
-makes from all of them, and AnTT keeps the proof terms in them.
+A crate below a row's counts with all its files, its proofs too. A command reads the outputs of the crates below, which the ground job
+makes from their sources. A sum of their statements alone would need a reader of those outputs that knows which bodies another module
+may unfold (AnTT's `abbrev` and `unfoldable`), and there is none here.
 
 What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
 start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder; a
