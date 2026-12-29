@@ -15,7 +15,7 @@ from Rattle.arm64_darwin.specs.Declared use
     Agrees, Declared, Fit, IsTrueOf, Kind, Parameter, Size, all_bits, are_of, bit_of, bits_of, bound_of, byte_slice,
     bytes_of, c_words, called_of, eight, flag, four, gives_declared, int_of, is_of, is_ty, number, numbers_in,
     one, ranges_of, mut_ranges_of, writes_of, read_at, reading, reads_of, single, trees_of, two, ty_back, ty_code, ty_of, value_back,
-    bytes_stored, is_apart, places, storing,
+    bytes_stored, is_apart, places, storing, run_at,
     value_of
 from Rattle.arm64_darwin.specs.Lemmas.Adapted use HasHelpers
 from Rattle.arm64_darwin.specs.Lemmas.AdapterDeclared use declared_runs, int_width
@@ -38,9 +38,10 @@ from RattleLanguage.Syntax use FunctionId
 from RattleLanguage.Types use Concrete, scalar
 from RattleLanguage.Value use Value, eqb_IntTy, fits, from_bits, to_bits
 from RattleTables.Table use IsIn
+from RattleLanguage.Bytes use in_range, overlap, range
 from RattleTrees.Node use Node, fault, ◌⊕◌, op
 from RattleTrees.Tree use Tree, node, pure
-from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
 from native.List use drop, get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, reverse, [], ◌++◌, ◌∷◌
@@ -520,3 +521,274 @@ reverse_is_true =
       computes = λ _ _ _ _ _ _. refl;
       stores = λ _ _ _ _ _ _. refl;
     }
+
+-- As `size_t copy(uint8_t *to, size_t room, const uint8_t *from, size_t length)` that is a plain loop: it takes a byte
+-- at a time, and reads each from memory as the turns before it have left it. It copies as much as fits, and answers
+-- with how much. It meets the premise because `to` shares no byte with `from`, which is all that is asked of it there.
+
+abbrev pub smaller : ℕ → ℕ → ℕ
+smaller room length = cond (ltb length room) length room
+
+abbrev pub copy_loop : (to from count : ℕ) → (memory : ℕ → ℕ) → (at : ℕ) → ℕ
+copy_loop _ _ zero memory at = memory at
+copy_loop to from (suc count) memory at =
+    cond (eqb at (to + count)) (copy_loop to from count memory (from + count))
+      (copy_loop to from count memory at)
+
+-- With the two apart, what each turn reads is what was there when C was called.
+copy_loop_is : (to room from length count : ℕ) (memory : ℕ → ℕ)
+    → count ≤ room → count ≤ length
+    → overlap (range to room) (range from length) ≡ false
+    → (at : ℕ)
+    → copy_loop to from count memory at
+      ≡ cond (in_range (range to count) at) (memory (from + (at - to))) (memory at)
+copy_loop_is to room from length zero memory _ _ _ at =
+    let empty : in_range (range to zero) at ≡ false = grind in
+    ap (λ (it : Bool). cond it (memory (from + (at - to))) (memory at)) (sym empty)
+copy_loop_is to room from length (suc count) memory in_room in_length apart at =
+    let earlier = copy_loop_is to room from length count memory (omega only (in_room))
+        (omega only (in_length)) apart in
+    let untouched : in_range (range to count) (from + count) ≡ false =
+      grind only (apart, in_room, in_length) in
+    let read : copy_loop to from count memory (from + count) ≡ memory (from + count) =
+      earlier (from + count)
+      ∙ ap (λ (it : Bool). cond it (memory (from + (from + count - to))) (memory (from + count))) untouched in
+    either at (at_end (eqb at (to + count)) refl)
+      (earlier at) read
+  where
+    at_end : (b : Bool) → eqb at (to + count) ≡ b
+        → (eqb at (to + count) ≡ true) ⊎ (eqb at (to + count) ≡ false)
+    at_end true is = inl is
+    at_end false is = inr is
+
+    either : (at : ℕ)
+        → (eqb at (to + count) ≡ true) ⊎ (eqb at (to + count) ≡ false)
+        → copy_loop to from count memory at
+          ≡ cond (in_range (range to count) at) (memory (from + (at - to))) (memory at)
+        → copy_loop to from count memory (from + count) ≡ memory (from + count)
+        → cond (eqb at (to + count)) (copy_loop to from count memory (from + count))
+            (copy_loop to from count memory at)
+          ≡ cond (in_range (range to (suc count)) at) (memory (from + (at - to))) (memory at)
+    either at (inl last) _ read =
+        let is : at ≡ to + count = (eqb-eq-true_iff at (to + count)).0 last in
+        let inside : in_range (range to (suc count)) at ≡ true = grind only (is) in
+        let place : from + (at - to) ≡ from + count = omega only (is) in
+        ap (λ (it : Bool). cond it (copy_loop to from count memory (from + count))
+              (copy_loop to from count memory at)) last
+        ∙ read
+        ∙ ap memory (sym place)
+        ∙ ap (λ (it : Bool). cond it (memory (from + (at - to))) (memory at)) (sym inside)
+    either at (inr other) before _ =
+        let same : in_range (range to (suc count)) at ≡ in_range (range to count) at =
+          grind only (other) in
+        ap (λ (it : Bool). cond it (copy_loop to from count memory (from + count))
+              (copy_loop to from count memory at)) other
+        ∙ before
+        ∙ ap (λ (it : Bool). cond it (memory (from + (at - to))) (memory at)) (sym same)
+
+-- A run of bytes is another if they agree byte for byte.
+run_is : (first second : ℕ → ℕ) (start other count : ℕ)
+    → ((i : ℕ) → i < count → first (start + i) ≡ second (other + i))
+    → run_at first start count ≡ run_at second other count
+run_is _ _ _ _ zero _ = refl
+run_is first second start other (suc count) same =
+    let head : first start ≡ second other =
+      ap first (omega only tt) ∙ same zero (omega only tt) ∙ ap second (omega only tt) in
+    let tail = run_is first second (suc start) (suc other) count λ i inside.
+          ap first (omega only tt) ∙ same (suc i) (omega only (inside)) ∙ ap second (omega only tt) in
+    λ j. head j ∷ tail j
+
+-- The bytes of two runs, one after the other, by their place among them.
+run_get : (memory : ℕ → ℕ) (place count : ℕ) (rest : List ℕ) (i : ℕ)
+    → i < count
+    → get_or (run_at memory place count ++ rest) i 0 ≡ memory (place + i)
+run_get _ _ zero _ _ never = absurd (omega only never)
+run_get memory place (suc count) rest zero _ = ap memory (omega only tt)
+run_get memory place (suc count) rest (suc i) inside =
+    run_get memory (suc place) count rest i (omega only (inside)) ∙ ap memory (omega only tt)
+
+run_past : (memory : ℕ → ℕ) (place count : ℕ) (rest : List ℕ) (i : ℕ)
+    → get_or (run_at memory place count ++ rest) (count + i) 0 ≡ get_or rest i 0
+run_past _ _ zero rest i = ap (λ (k : ℕ). get_or rest k 0) (omega only tt)
+run_past memory place (suc count) rest i =
+    let next : suc count + i ≡ suc (count + i) = omega only tt in
+    ap (λ (k : ℕ). get_or (run_at memory place (suc count) ++ rest) k 0) next
+    ∙ run_past memory (suc place) count rest i
+
+abbrev pub copy_bytes : Computes
+copy_bytes = record {
+  bits = 64;
+  reads = λ x. [ (x 0 % 2 ^ 64, x 1 % 2 ^ 64), (x 2 % 2 ^ 64, x 3 % 2 ^ 64) ];
+  gives = λ x _. smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64);
+  writes = λ x. [ (x 0 % 2 ^ 64, x 1 % 2 ^ 64) ];
+  stores = λ x memory.
+      run_at
+        (copy_loop (x 0 % 2 ^ 64) (x 2 % 2 ^ 64) (smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)) memory)
+        (x 0 % 2 ^ 64) (x 1 % 2 ^ 64);
+}
+
+-- In the words of the source: the bytes of `to` afterwards, from those of `to` and of `from` before.
+abbrev pub copied : List ℕ → List ℕ → List ℕ
+copied (room ∷ length ∷ _) read =
+    run_at (λ i. cond (ltb i (smaller room length)) (get_or read (room + i) 0) (get_or read i 0)) 0 room
+copied _ _ = []
+
+abbrev pub copy_count : List ℕ → List ℕ → ℕ
+copy_count (room ∷ length ∷ _) _ = smaller room length
+copy_count _ _ = 0
+
+pub copy_is_true :
+    IsTrueOf copy_bytes [ byte_slice true, byte_slice false ] (some (number eight false)) copy_count copied
+copy_is_true =
+    record {
+      at_most = omega;
+      is_sized = refl;
+      reads_are = λ _. refl;
+      writes_are = λ _. refl;
+      fits = λ x _.
+          small (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) (omega only tt);
+      answers = answered;
+      computes = gave;
+      stores = stored_so;
+    }
+  where
+    small : (room length : ℕ) → room < 18446744073709551616
+        → smaller room length < 18446744073709551616
+    small room length under = choose (ltb length room) refl
+      where
+        choose : (b : Bool) → ltb length room ≡ b → smaller room length < 18446744073709551616
+        choose true is =
+            let under_room = (ltb-eq-true_iff length room).0 is in
+            subst⁻¹ (λ (it : Bool). cond it length room < 18446744073709551616) is
+              (omega only (under_room, under))
+        choose false is =
+            subst⁻¹ (λ (it : Bool). cond it length room < 18446744073709551616) is under
+
+    at_most : (room length : ℕ) → (smaller room length ≤ room) × (smaller room length ≤ length)
+    at_most room length = choose (ltb length room) refl
+      where
+        choose : (b : Bool) → ltb length room ≡ b
+            → (smaller room length ≤ room) × (smaller room length ≤ length)
+        choose true is =
+            let under = (ltb-eq-true_iff length room).0 is in
+            subst⁻¹ (λ (it : Bool). (cond it length room ≤ room) × (cond it length room ≤ length)) is
+              (omega only (under), omega only tt)
+        choose false is =
+            let over = (ltb-eq-false_iff length room).0 is in
+            subst⁻¹ (λ (it : Bool). (cond it length room ≤ room) × (cond it length room ≤ length)) is
+              (omega only tt, omega only (over))
+
+    answered : (args read : List ℕ) → Fit [ byte_slice true, byte_slice false ] args
+        → copy_count args read < 18446744073709551616
+    answered (room ∷ length ∷ []) _ (room_small, _) = small room length room_small
+    answered [] _ never = absurd never
+    answered (_ ∷ []) _ (_, never) = absurd never
+    answered (_ ∷ _ ∷ _ ∷ _) _ (_ , (_ , never)) = absurd never
+
+    gave : (x memory : ℕ → ℕ) (args : List ℕ)
+        → Fit [ byte_slice true, byte_slice false ] args
+        → Agrees x 0 [ byte_slice true, byte_slice false ] args
+        → is_apart [ byte_slice true, byte_slice false ] (reads_of x 0 [ byte_slice true, byte_slice false ]) ≡ true
+        → smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)
+          ≡ copy_count args (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ]))
+    gave x _ (room ∷ length ∷ []) _ (first, (second, _)) _ = λ i. smaller (first i) (second i)
+    gave _ _ [] never _ _ = absurd never
+    gave _ _ (_ ∷ []) (_, never) _ _ = absurd never
+    gave _ _ (_ ∷ _ ∷ _ ∷ _) (_ , (_ , never)) _ _ = absurd never
+
+    stored_so : (x memory : ℕ → ℕ) (args : List ℕ)
+        → Fit [ byte_slice true, byte_slice false ] args
+        → Agrees x 0 [ byte_slice true, byte_slice false ] args
+        → is_apart [ byte_slice true, byte_slice false ] (reads_of x 0 [ byte_slice true, byte_slice false ]) ≡ true
+        → copy_bytes.stores x memory
+          ≡ copied args (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ]))
+    stored_so x memory (room ∷ length ∷ []) _ (first, (second, _)) apart =
+        let to = x 0 % 2 ^ 64 in
+        let from = x 2 % 2 ^ 64 in
+        let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
+        let off : overlap (range to (x 1 % 2 ^ 64)) (range from (x 3 % 2 ^ 64)) ≡ false =
+          grind_qf only (apart) in
+        let bounds = at_most (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
+        let read = read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ]) in
+        let same_count : smaller room length ≡ count = λ i. smaller (sym first i) (sym second i) in
+        run_is (copy_loop to from count memory)
+          (λ i. cond (ltb i (smaller room length)) (get_or read (room + i) 0) (get_or read i 0))
+          to 0 (x 1 % 2 ^ 64)
+          (λ i inside.
+            copy_loop_is to (x 1 % 2 ^ 64) from (x 3 % 2 ^ 64) count memory bounds.0 bounds.1 off (to + i)
+            ∙ byte_is i inside same_count)
+        ∙ ap (λ (n : ℕ). run_at
+              (λ i. cond (ltb i (smaller room length)) (get_or read (room + i) 0) (get_or read i 0)) 0 n)
+            first
+      where
+        byte_is : (i : ℕ) → i < x 1 % 2 ^ 64
+            → smaller room length ≡ smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)
+            → cond (in_range (range (x 0 % 2 ^ 64) (smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64))) (x 0 % 2 ^ 64 + i))
+                (memory (x 2 % 2 ^ 64 + (x 0 % 2 ^ 64 + i - x 0 % 2 ^ 64))) (memory (x 0 % 2 ^ 64 + i))
+              ≡ cond (ltb (0 + i) (smaller room length))
+                  (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
+                  (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0)
+        byte_is i inside same_count =
+            let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
+            let to = x 0 % 2 ^ 64 in
+            let from = x 2 % 2 ^ 64 in
+            let tail = run_at memory from (x 3 % 2 ^ 64) ++ [] in
+            let zeroed : 0 + i ≡ i = omega only tt in
+            by_case (ltb i count) refl
+          where
+            by_case : (b : Bool) → ltb i (smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)) ≡ b
+                → cond (in_range (range (x 0 % 2 ^ 64) (smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64))) (x 0 % 2 ^ 64 + i))
+                    (memory (x 2 % 2 ^ 64 + (x 0 % 2 ^ 64 + i - x 0 % 2 ^ 64))) (memory (x 0 % 2 ^ 64 + i))
+                  ≡ cond (ltb (0 + i) (smaller room length))
+                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
+                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0)
+            by_case true is =
+                let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
+                let to = x 0 % 2 ^ 64 in
+                let from = x 2 % 2 ^ 64 in
+                let under : i < count = (ltb-eq-true_iff i count).0 is in
+                let inside_copy : in_range (range to count) (to + i) ≡ true = grind only (under) in
+                let back : from + (to + i - to) ≡ from + i = omega only tt in
+                let taken : ltb (0 + i) (smaller room length) ≡ true =
+                  ap (λ (k : ℕ). ltb k (smaller room length)) (omega only tt)
+                  ∙ ap (ltb i) same_count ∙ is in
+                let under_length : i < x 3 % 2 ^ 64 =
+                  omega only (under, (at_most (x 1 % 2 ^ 64) (x 3 % 2 ^ 64)).1) in
+                let place : room + (0 + i) ≡ x 1 % 2 ^ 64 + i = omega only (first) in
+                let got : get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0
+                    ≡ memory (from + i) =
+                  ap (λ (k : ℕ).
+                        get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) k 0) place
+                  ∙ run_past memory to (x 1 % 2 ^ 64) (run_at memory from (x 3 % 2 ^ 64) ++ []) i
+                  ∙ run_get memory from (x 3 % 2 ^ 64) [] i under_length in
+                ap (λ (it : Bool). cond it (memory (from + (to + i - to))) (memory (to + i))) inside_copy
+                ∙ ap memory back
+                ∙ sym got
+                ∙ ap (λ (it : Bool). cond it
+                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
+                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0))
+                    (sym taken)
+            by_case false is =
+                let count = smaller (x 1 % 2 ^ 64) (x 3 % 2 ^ 64) in
+                let to = x 0 % 2 ^ 64 in
+                let from = x 2 % 2 ^ 64 in
+                let over : count ≤ i = (ltb-eq-false_iff i count).0 is in
+                let outside_copy : in_range (range to count) (to + i) ≡ false = grind only (over) in
+                let left : ltb (0 + i) (smaller room length) ≡ false =
+                  ap (λ (k : ℕ). ltb k (smaller room length)) (omega only tt)
+                  ∙ ap (ltb i) same_count ∙ is in
+                let got : get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0
+                    ≡ memory (to + i) =
+                  ap (λ (k : ℕ).
+                        get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) k 0)
+                    (omega only tt)
+                  ∙ run_get memory to (x 1 % 2 ^ 64) (run_at memory from (x 3 % 2 ^ 64) ++ []) i inside in
+                ap (λ (it : Bool). cond it (memory (from + (to + i - to))) (memory (to + i))) outside_copy
+                ∙ sym got
+                ∙ ap (λ (it : Bool). cond it
+                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (room + (0 + i)) 0)
+                      (get_or (read_at memory (reads_of x 0 [ byte_slice true, byte_slice false ])) (0 + i) 0))
+                    (sym left)
+    stored_so _ _ [] never _ _ = absurd never
+    stored_so _ _ (_ ∷ []) (_, never) _ _ = absurd never
+    stored_so _ _ (_ ∷ _ ∷ _ ∷ _) (_ , (_ , never)) _ _ = absurd never

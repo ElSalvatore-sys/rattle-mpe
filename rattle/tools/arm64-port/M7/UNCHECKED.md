@@ -970,6 +970,9 @@ all (a slice is two: its address, then its length), with one result or none (`us
   also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
   them, but the sentence about the chip is stronger than what hardware does.
 - Only `u8`: a slice of another type is refused.
+- That the premise can be met: `DeclaredHolds.antt` has two functions that write, one that turns a `&mut [u8]` around
+  (`reverse_is_true`) and a plain copy from a `&[u8]` to a `&mut [u8]` (`copy_is_true`). They are functions of the model,
+  not C that AnTT has read.
 - The layout of `&[u8]` and `&mut [u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`,
   `mac_declared_objects`): it compares the program's declarations of `RefSlice` and `MutSlice` with the compiler's. No program of a user's reaches the "no" of that
   comparison, since both are `core`'s own, so no test runs it.
