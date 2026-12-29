@@ -1014,6 +1014,12 @@ WRONG_SYSTEM = [
        "Kind.wide, Kind.input (Extent.fixed 3) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);")], "CalledByRow"),
     ("a `futimens` that reads a byte less than its two times", "CalledByRow",
      [("Kind.input (Extent.fixed 32) false ]; test = Table.Test.anything;", "Kind.input (Extent.fixed 31) false ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `fstat` that fills a byte less than its `struct stat`", "CalledByRow",
+     [("Kind.output (Extent.fixed 144) true ]; test = Table.Test.anything;",
+       "Kind.output (Extent.fixed 143) true ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `socketpair` whose descriptors the kernel only reads, so another thread may too during the call", "CalledByRow",
+     [("Kind.output (Extent.fixed 8) true ]; test = Table.Test.plain_socket;",
+       "Kind.input (Extent.fixed 8) false ]; test = Table.Test.plain_socket;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
@@ -1679,7 +1685,18 @@ WRONG_MACOS = [
     ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
         ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s))\n",
          "(cond (same name pread_symbol) (may_ask_row pread_row (argument s))\n")], "Strict"),
+    ("filling call: a `proc_pidpath` that answers 0 has not failed", "order/lemmas/ByShape.antt", [
+        ("is_failure as_length word = eqb (word % 2 ^ 32) 0\n", "is_failure as_length word = false\n")], "CalledByRow"),
+    ("filling call: a `proc_pidpath` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s))",
+         "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s))")], "Strict"),
+    ("call by name: a `fcopyfile` with other flags than the row's is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s))",
+         "cond (same name fcopyfile_symbol) (true)")], "Strict"),
+    ("call by name: a `fcopyfile` asked with `COPYFILE_METADATA`", "darwin/lemmas/CalledByRow.antt", [
+        ("test = Table.Test.has_command 2 [ 0, 8 ];", "test = Table.Test.has_command 2 [ 0, 7 ];")], "CalledByRow"),
 ]
+
 
 
 def wrong_macos(tree, proof):
