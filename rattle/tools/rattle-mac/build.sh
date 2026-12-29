@@ -353,7 +353,7 @@ if [ $prove = 1 ]; then
     # The record of the program's SHA-256, which `shasum -a 256 -c` reads from the program's folder.
     [ ! -e "$proved.sha256" ] || cp "$proved.sha256" "$out.sha256" || die "can't write $out.sha256"
     say "proved: $out is the driver's executable, compiled from the MIR that the verdict verified;" \
-      "no theorem covers the file or the runtime in C"
+      "no theorem of this build covers the file as written. It has no C of ours"
     say "built $out in $(since "$t_all") s"
     [ $check = 1 ] || exit 0
     check_with_rustc

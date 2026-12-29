@@ -25,6 +25,30 @@ Still not discharged: the premises for the compiler as a whole, `cli/rattle`. It
 `specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
 prover and driver crates are in no ARM64 script.
 
+## C of ours in a user's Mac program (29 December 2026)
+
+Libraries that a program links (libSystem, and C of its own) are not ours and aren't meant here. What is left of ours:
+
+- **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
+- **A program that calls C, or that C calls:** `compiler/backend/runtime/darwin/entry.c` (the entry, `_rattle_darwin_main`),
+  compiled by clang, unproved. `shim.c` and `threads.c` are gone from it.
+- **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
+  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
+  new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
+  the answer and the failure paths), and what the new thread does around the way in (`pthread_detach`, the four arguments,
+  the `munmap`, `pthread_exit`). `spawn_from_run` and the theorem about threads are about `spawn_itself` of a Rattle-only
+  program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
+  theorem uses it yet.
+- **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6: `darwin/threads.c`,
+  `darwin/shim.c`, `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also
+  `catch.c`, `catch.s` and a generated `stubs.s`. None is proved. The library's Rattle object names
+  nothing of `threads.c` and `shim.c` (nm of the `kit` test library, 29 December): `library.sh` still puts both into the
+  archive, and a dylib loads all of it.
+- **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
+  generated `.sys.c` and `darwin/shim.c`, and LLVM itself.
+- The C files of `darwin/` stay in the tree: the runtime of the older encoder, which the compiler's own binary has, names
+  them.
+
 ## Threads and Quick's and O3's code: no step of its own is missing
 
 Read from the statements, not run. A pass's `Refinement` (`codegen/optimizing/run/specs/Run.antt`) is one sequential run, with
@@ -73,7 +97,8 @@ object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-e
 which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
 
 - the slices of a thread's start and of a callback that `M7-arm-events` read (`try_start`, `_spawn` of `threads.c`, the thunk), and
-  its events for one built program; the compiler still writes such words
+  its events for one built program; the compiler still writes such words. A program that calls C has had another `_spawn`
+  since 29 December (above)
 - the run of the words of `M7-rmw-sync`'s relay as a native test
 
 ## Passes on MIR. These come first, as they change every program

@@ -492,8 +492,10 @@ for a program that has them. What that takes for granted:
   the caller does after the call, and another as the new thread's first word, which it no longer needs. Both are in the
   routine's words (`lemmas/ThreadBarriers.antt`). The
   routine is that of the encoder that the proofs are about (`WRITES_A64` is false in `../over`'s assembler). A program that
-  C calls, or one of the encoder that writes A64, starts its threads by `../../runtime/darwin/threads.c`, which
-  has no barrier of ours and rests on POSIX's promise alone. No theorem covers it. In `order`, `pthread_create_starts` is
+  C calls, or that calls C, starts its threads by the words of `pushed_spawn`: they have the barrier before
+  `pthread_create`, with attributes for the size of C's stack. No theorem about what they do covers them, only
+  `BegunFromC.antt` on the new thread's way in. A program of the encoder that writes
+  A64 starts its threads by `../../runtime/darwin/threads.c`, without a theorem. In `order`, `pthread_create_starts` is
   assumption 22 below.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
   original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
