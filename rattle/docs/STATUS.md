@@ -133,7 +133,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   doesn't say is under M7.4. The `-O3` and `--dev` builds have the theorem too (`mac_optimized_threads_follow` in
   `build/mac/followed/lemmas/ThreadedOptimized.antt`, `mac_quick_threads_follow` in `QuickThreaded.antt`): there the absence of
   races, and what follows about each thread, are said of the program that the passes or the quick stage made, and of the
-  verified source only that some run of it shows what is seen. The CLI still refuses a program with threads.
+  verified source only that some run of it shows what is seen. The build's line says which of the three takes a program with
+  threads ("covered by the theorem", under M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3, and the Quick that it falls back to, have the proved
   encoders with or without `--proved-quick`. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
@@ -355,7 +356,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     source: that no run has a race, and what each thread reads and writes, are said of the program that the passes or the
     quick stage made; of the verified source, only that some run of it shows what is seen (`shown_of_source`). That their
     premises about `dyld` and macOS can all hold is shown (`mac_optimized_threads_applies`, `mac_quick_threads_applies`);
-    no lemma builds a program that meets the premises about the build. The CLI still refuses a program with threads, in every mode.
+    no lemma builds a program that meets the premises about the build. The build's line says "yes" or "in part" of a program with
+    threads by these theorems (under M7.6).
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
     the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
     and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
@@ -711,7 +713,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     answered.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
     of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
-    no uncovered call gets "yes" (`println!` and `pread` do), and one that starts a thread gets "no: starting a thread".
+    no uncovered call gets "yes" (`println!` and `pread` do). One that starts a thread is asked of the theorem for threads of its
+    way of building (M7.4), and gets "yes" where that theorem takes it (`threads_for`, the check of the file's text, at most 512
+    functions of libSystem) and its code refers to no call without a stand-in. Where it does, the line says "in part", with the
+    names: each thread is followed up to its first call of one of them, and if `main` calls one before it starts threads, no
+    other thread is followed. `nanosleep`, opening files and most socket calls are such names. The names come from the
+    references in the objects' code, a function that is never run included, so "in part" can be said where "yes" would hold.
+    The list of the names is compared with the theorem's by a test (`tests/rattle-mac/followed_names.py`); the line itself is
+    printed by unproved driver code.
     It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
     exact bytes handed to `disk::write_executable`; the thin unconfined driver code that passes the objects on, writes the
     file and prints the line is trusted. With `-O3` the check is of the MIR that the
@@ -791,7 +800,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `mac_optimized_threads_applies` and `mac_quick_threads_applies` for their premises about `dyld` and macOS; accepted on the
     development machine with stored results. That no run has a race, and what the threads read and write, are said of the program
     that the passes or the quick stage made; of the verified source, only that some run of it shows what is seen. Their limits are
-    M7.4's. The CLI still answers no for a program with threads.
+    M7.4's, and the build's line says "yes" or "in part" by them (under M7.6).
     **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
     program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
     so where the verified program is safe, as a verified one is. What it says of the passes is over the machine with

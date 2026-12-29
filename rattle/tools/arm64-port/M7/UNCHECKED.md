@@ -49,7 +49,9 @@ With threads there is an end theorem for `-O3`'s build (`mac_optimized_threads_f
 (`never_races`), that the process follows the program (`InSource.follows`), and what the threads wrote and read, are said
 of the program that the passes made, not of the source that was verified. Of the source it says what is seen: at each
 moment at which something is shown of the process, some run of the verified source shows the same (`shown_of_source`).
-The CLI still refuses a program with threads, of every mode (`THREADS_THEOREM_ACCEPTED` is off).
+The build's line says "yes" of a program with threads by the theorem of its mode, and "in part", with the names, where the
+objects' code refers to a call without a stand-in: each thread is followed up to its first call of one. The line and the
+search for the names are unproved driver code.
 
 ## The atomic words and thread starts of a program that Quick builds
 
