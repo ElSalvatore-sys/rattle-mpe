@@ -19,7 +19,8 @@ from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, is_ca
 from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
 use Rattle.arm64_darwin.specs.Lemmas.Entering
 from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use
-    ComesTo, Frame, IsBack, IsPlaced, Stands, Thread, reg as reg_of
+    Comes, ComesTo, Frame, FreesDo, HasPair, IsBack, IsPlaced, Keeps, Known, Stage, Stands, Thread, field, forgotten, freed, halved,
+    reg as reg_of, sized, unpaired
 from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
 from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to, may_read, registers_at, set, sets, steps
 from Rattle.arm64_darwin.specs.Lemmas.Turned use goes_one_way
@@ -29,19 +30,22 @@ from Rattle.arm64_theory.specs.Chip use HasWord, IsNext, cpu_of, machine_of
 from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
 from Rattle.assembler.specs.Encoding use code_bytes
-from Rattle.assembler.specs.Follows use HasCode, Lands, Runs, advances, arrives
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Lands, Runs, advances, arrives
 from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_cong
 from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Reaches, through
 from Rattle.assembler.specs.Machine use load
 from Rattle.assembler.types use
     R12, R13, R14, R15, Rbp, Rbx, Rdi, Rsi, instruction-Register as Register
+from Rattle.hosted.specs.Entry use routine
 from Rattle.object.specs.Code use Code, little_endian, overwrite, relocate, set_bits, word_at
-from Rattle.object.types use Branch26, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.object.types use Branch26, UnmapPages, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.runtime.specs.Darwin use unmap_pages
 from Rattle.runtime.specs.Written use code_in, named_by
 from Rattle.runtime.types use macos_arm64-words-Target as Target
 from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from RattleLemmas.Text use codes
 from native.Bits use zero-bit_or
 from native.Bool use eqb
 use native.List
@@ -526,4 +530,98 @@ mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) {Index : Type 0} w
                               (goes_on_standing thread stands has_c) (is_some, few)
                               (omega only (asks.gives_first, few), omega only (asks.gives_size, few)) before))
             ]));
+  }
+
+-- ## Where a thread frees its record
+
+mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) (known : Known) where
+  abbrev record_at : ℕ
+  record_at = known.record_at
+
+  abbrev HasRecord : (stage : Stage) (readable : ℕ → Bool) (ram : ℕ → ℕ) → Type 0
+  HasRecord stage readable ram = AllPass readable (range record_at 48) × known.Knows stage ram
+
+  -- A spare stack of ours, whose end says where C's is. The numbers are what the two have for a size, and where C's starts.
+  abbrev pub OursBefore : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OursBefore index readable ram start size =
+      HasRecord (sized index.0 index.1) readable ram
+      × ((spare : ℕ) × (load 8 (spare + index.0 - 56) ram ≡ index.1) × (start ≡ spare - 1048576) × (size ≡ index.0 + 1048576))
+
+  abbrev pub OursAfter : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OursAfter index readable ram _ _ = HasRecord (halved index.0 index.1) readable ram
+
+  abbrev pub OtherBefore : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OtherBefore index readable ram start size =
+      HasRecord (halved index.0 index.1) readable ram × (start ≡ index.1 - 1048576) × (size ≡ index.0 + 1048576)
+
+  abbrev pub OtherAfter : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OtherAfter _ readable ram _ _ = HasRecord unpaired readable ram
+
+  -- The record itself, by the size that it has.
+  abbrev pub MayFree : (ram : ℕ → ℕ) → Type 0
+  MayFree ram = (known.Knows forgotten ram × (load 8 (record_at + 16) ram ≡ 0)) ⊎ known.Knows unpaired ram
+
+  abbrev pub RecordBefore : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  RecordBefore _ _ ram start size = MayFree ram × (start ≡ record_at) × (size ≡ load 8 (record_at + 24) ram)
+
+  abbrev pub RecordAfter : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  RecordAfter _ _ ram _ _ = known.Knows freed ram
+
+  -- What `munmap` does with each of the three, and that they are where a program's memory is. A record on a stack has 0 as its size, so
+  -- nothing is asked for it.
+  pub record CFrees (to : ℕ) : Type 0 where
+    pub unmaps_ours : CUnmaps thread frame to OursBefore OursAfter
+    pub unmaps_other : CUnmaps thread frame to OtherBefore OtherAfter
+    pub unmaps_record : CUnmaps thread frame to RecordBefore RecordAfter
+    pub other_is_low : (long other : ℕ) (ram : ℕ → ℕ) → known.Knows (halved long other) ram → (1048576 ≤ other) × (other + long < 2 ^ 47)
+    pub record_is_low : (ram : ℕ → ℕ) → MayFree ram
+        → (load 8 (record_at + 24) ram ≡ 0) ⊎ (record_at + load 8 (record_at + 24) ram < 2 ^ 47)
+    pub is_on_a_stack : (ram : ℕ → ℕ) → MayFree ram → load 8 (record_at + 24) ram ≡ 0 → known.Knows freed ram
+
+  -- With that, only `_borrowed_size` is left of what `FreesDo` asks.
+  pub frees_with_c : {to : ℕ}
+      → IsPlaced thread frame
+      → 8 ≤ frame.size
+      → HasUnmap thread.site.image (thread.site.at.image.address (Symbol.Runtime UnmapPages)) to
+      → Lands thread.site.image (thread.site.at.image.address (Symbol.Runtime UnmapPages))
+      → Lands thread.site.image (thread.site.at.image.address (Symbol.Runtime UnmapPages) + 120)
+      → ((old new : Register → ℕ) → KeepsSix old new → frame.Kept old new)
+      → CFrees to
+      → Comes thread frame (routine (codes "_borrowed_size"))
+        (λ now. Keeps thread known forgotten now × (reg_of thread now Rbx ≡ field thread known 16 now)
+          × ¬ (field thread known 16 now ≡ 0))
+        (λ was last. (low : ℕ) × HasPair thread frame known (reg_of thread was Rbx) (reg_of thread last R13) low last
+          × (reg_of thread last Rbx ≡ reg_of thread was Rbx))
+      → FreesDo thread frame known
+  frees_with_c {to = to} placed room code may_enter lands kept does sizes = record {
+    sizes = sizes;
+    unmaps_ours = unmaps_here thread frame {Before = OursBefore} {After = OursAfter} placed room code may_enter lands does.unmaps_ours
+        (λ _ _ _ _ before. absurd (omega only before.1)) kept
+        λ now (other, spare, pair, has_other, unmaps).
+          (pair.keeps.stands, (reg_of thread now R13, reg_of thread now R14),
+            ((pair.keeps.reads_record, subst⁻¹ (λ it. known.Knows (sized (reg_of thread now R13) it) now.bytes) has_other pair.keeps.knows),
+              (spare, pair.names_it ∙ sym has_other, unmaps.0, unmaps.1)),
+            inr (omega only (unmaps, pair.fits)),
+            λ last stands keeps after.
+              (record { stands = stands; reads_record = after.0; knows = after.1 }, keeps.keeps_r13, keeps.keeps_r14));
+    unmaps_other = unmaps_here thread frame {Before = OtherBefore} {After = OtherAfter} placed room code may_enter lands does.unmaps_other
+        (λ _ _ _ _ before. absurd (omega only before.2)) kept
+        λ now (size, low, keeps, unmaps).
+          (keeps.stands, (size, low), ((keeps.reads_record, keeps.knows), unmaps.0, unmaps.1),
+            inr (omega only (unmaps, does.other_is_low size low now.bytes keeps.knows)),
+            λ last stands _ after. record { stands = stands; reads_record = after.0; knows = after.1 });
+    unmaps_record = unmaps_here thread frame {Before = RecordBefore} {After = RecordAfter} placed room code may_enter lands does.unmaps_record
+        (λ _ _ ram _ before. does.is_on_a_stack ram before.0 (sym before.2)) kept
+        λ now (which, is_record, has_size).
+          let may : MayFree now.bytes = elim which [
+            | inl (keeps, no_spare) ↦ inl (keeps.knows, no_spare)
+            | inr keeps ↦ inr keeps.knows
+          ] in
+          let stands : Stands thread now = elim which [ | inl (keeps, _) ↦ keeps.stands | inr keeps ↦ keeps.stands ] in
+          (stands, (0, 0), (may, is_record, has_size),
+            elim (does.record_is_low now.bytes may) [
+              | inl is_zero ↦ inl (has_size ∙ is_zero)
+              | inr below ↦ inr (omega only (is_record, has_size, below))
+            ],
+            λ last after_stands _ after. (after_stands, after));
   }
