@@ -130,10 +130,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   takes, or of whether a refusal's message is seen.
   `mac_threads_follow`, the theorem for programs with threads, has its premises about the program from the baseline build's
   verdict, and `ProcessMac.threads_theorem_applies` shows that those about `dyld` and macOS can hold together with it. What it
-  doesn't say is under M7.4. Quick's (`--dev`) build has the theorem too (`mac_quick_threads_follow`,
-  `build/mac/followed/lemmas/QuickThreaded.antt`): there the absence of races, and what follows about each thread, are said of
-  the program that the quick stage made, and of the verified source only that some run of it shows what is seen. The CLI still
-  refuses a program with threads.
+  doesn't say is under M7.4. The `-O3` and `--dev` builds have the theorem too (`mac_optimized_threads_follow` in
+  `build/mac/followed/lemmas/ThreadedOptimized.antt`, `mac_quick_threads_follow` in `QuickThreaded.antt`): there the absence of
+  races, and what follows about each thread, are said of the program that the passes or the quick stage made, and of the
+  verified source only that some run of it shows what is seen. The build's line says which of the three takes a program with
+  threads ("covered by the theorem", under M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3, and the Quick that it falls back to, have the proved
   encoders with or without `--proved-quick`. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
@@ -231,7 +232,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         library types. Only a program's verdict supplies those. No verdict has been made for the compiler on ARM64, so there they
         are assumed.
       - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
-      - The order that other threads see (M7.4, whose theorem about a built program takes the baseline build only). Of an atomic
+      - The order that other threads see (M7.4). Of an atomic
         access it's shown here what it does for one thread. The processor's model is
         trusted, as for the baseline.
     - [x] **O3.** The original's O3 passes choose the instructions, and each ARM64 word that comes out of them is from a proved encoder: the
@@ -292,8 +293,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         (Since then M7.7 added checks of the passes over MIR for ARM64, and 15 crates are left.)
       - The order that other threads see. O3's theorems are about one thread, and of an atomic access they show what it does for that thread.
         The processor's model asks for the barrier after a `CASAL`, so a compare-exchange without it is refused. It was accepted before the model
-        asked. That the barrier is enough is M7.4's proof, under our rendering of Arm's rules; its theorem about a built program takes
-        the baseline build only, so nothing is said of O3's code of a program with threads. The processor's model is trusted, as for the baseline.
+        asked. That the barrier is enough is M7.4's proof, under our rendering of Arm's rules. The processor's model is trusted, as for the baseline.
       - Loads, stores and arithmetic with memory haven't been compared with C on as many inputs as the rest.
       - O3 uses no vectors of 256 bits, as on an x86-64 processor without AVX2. A constant takes four words, for now.
 
@@ -309,7 +309,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     it does what its MIR says, its panics and stack overflows included, as one thread sees it, where the runtime's routines that it calls do
     their part. **It isn't about a whole program:** a whole Mac image is M7.5, where `mac_program_follows` covers a Mac file, with limits named there, and where the one
     for Linux's file leaves out smaller programs with very many pointers in statics; no program has yet been shown to pass through the whole
-    Quick or O3 composition, from its MIR to its process (M7.7, M7.8); the order that other threads see is M7.4's, whose theorem takes the baseline build; macOS's routines and C are M7.6; and Quick's and O3's
+    Quick or O3 composition, from its MIR to its process (M7.7, M7.8); the order that other threads see is M7.4's; macOS's routines and C are M7.6; and Quick's and O3's
     theorems have premises about hidden fields of library types (M7.8).
     For the baseline, `arm64_implements` says it of a program in memory that has what
     [our generator's specification](../compiler/backend/arm64/README.md#what-is-proved) asks, with an example program that meets every
@@ -349,7 +349,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt), accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52133686750). What it
     says of output, of the report's word and of failed calls came after that run, and is accepted
     [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913) too. It takes
-    the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
+    the baseline build's verdict and it assumes macOS. The `-O3` and `--dev` builds have their own,
+    [`mac_optimized_threads_follow`](../compiler/backend/build/mac/followed/lemmas/ThreadedOptimized.antt) and
+    [`mac_quick_threads_follow`](../compiler/backend/build/mac/followed/lemmas/QuickThreaded.antt), accepted on the
+    development machine with stored results. They go through the same proof (`mac_held_threads_follow`) and say less of the
+    source: that no run has a race, and what each thread reads and writes, are said of the program that the passes or the
+    quick stage made; of the verified source, only that some run of it shows what is seen (`shown_of_source`). That their
+    premises about `dyld` and macOS can all hold is shown (`mac_optimized_threads_applies`, `mac_quick_threads_applies`);
+    no lemma builds a program that meets the premises about the build. The build's line says "yes" or "in part" of a program with
+    threads by these theorems (under M7.6).
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
     the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
     and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
@@ -371,10 +379,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     have no guard.
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
-    Among those calls are sleep (`nanosleep`), the clock, and opening and closing files, and a thread may hold a lock there.
-    If `main` makes such a call before it starts threads, no other thread is covered. Not covered either: a program with threads
-    from `-O3` or Quick; that `join` does what `std`'s `join` says; a thread's end. The memory model is our own rendering of
-    Arm's rules, and is trusted.
+    Among those calls are sleep (`nanosleep`), opening files and `recvfrom`, and a thread may hold a lock there.
+    If `main` makes such a call before it starts threads, no other thread is covered. Not covered either: that `join` does what
+    `std`'s `join` says; a thread's end. The memory model is our own rendering of Arm's rules, and is trusted.
     Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
     not from Apple's promise, that the mapping call writes its address after it has mapped.
     **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
@@ -382,8 +389,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
     plain one and an atomic one, and of unmapping. Still open:
     - [ ] The compiler's own words meet what `order` asks of a program, by the few forms that its atomics have. Shown of the words that a
-      generator writes (the three boxes on atomic words below), and for a program that the baseline builds, `mac_threads_follow` has its
-      image and its calls of libSystem (`words_are`, `to_system`) under its premises. Not so for Quick's and O3's builds.
+      generator writes (the three boxes on atomic words below), and of a whole built program whose file passed the check of its text:
+      [`mac_held_threads_follow`](../compiler/backend/arm64/darwin/lemmas/MacHeldThreads.antt) takes the words and the calls of
+      libSystem from the build (`words_are`, `words_given.to_system`) and asks of a run no barrier of ours
+      ([`NeverBad.antt`](../compiler/backend/arm64/darwin/lemmas/NeverBad.antt)). `mac_threads_follow` (baseline),
+      `mac_optimized_threads_follow` (`-O3`) and `mac_quick_threads_follow` (`--dev`) use it. Of a run it takes `HasUnfenced` (the
+      graph has the run's accesses) and what Arm's processor and macOS order (`HasProcessorCrossing`, `HasSystemCrossing`).
+      Accepted on the development machine with stored results, not yet from nothing.
     - [x] The original's invariant also says that no two threads' next accesses race, all along a run (`threads_never_race`), and that what
       one may read plainly stays whatever the others do. x86's final statements stay as they are.
     - [x] Our accesses, of which LDP has two, are actions of the original's instructions. Shown however a plain load or store is cut into
@@ -407,20 +419,22 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       every built program that the theorem takes, which aren't computed. Computing a schedule for a
       program that starts its thread with `std` would take 753,688 turns of `main` to the start ([UNCHECKED](../tools/arm64-port/M7/UNCHECKED.md),
       29 December); no such schedule was made.
-    - [ ] **Calls of the system.** For `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, the waits, wakes and yield and the
-      mapping call, `calls_reach` in [`Reached.antt`](../compiler/backend/arm64/darwin/lemmas/Reached.antt) shows that the import's words reach
-      the function with the same request (`to_system`), from the import's stubs and an assumption about macOS (`GuardedAlone`: `dyld` gives ten
+    - [ ] **Calls of the system.** For `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, the waits, wakes and yield, the
+      mapping call and the calls by name under M7.8, `calls_reach` in [`Reached.antt`](../compiler/backend/arm64/darwin/lemmas/Reached.antt) shows that the import's words reach
+      the function with the same request (`to_system`), from the import's stubs and an assumption about macOS (`GuardedAlone`: `dyld` gives thirty
       functions addresses of their own). `built_calls_reach` in [`CallPlaces.antt`](../compiler/backend/arm64/darwin/lemmas/CallPlaces.antt)
       has it for all of them of a linked and loaded program, and `mac_threads_follow` gives it for the built program's words
-      (`words_given.to_system`). `order` asks for a barrier
+      (`words_given.to_system`), and so do the theorems of the `-O3` and `--dev` builds. `order` asks for a barrier
       on both sides of each call that maps or unmaps pages, and the runtime's words have both: `mmap` and both `munmap` of
       `spawn_itself`, the mapping call of `map_pages` and the `munmap` of `unmap_pages`
       ([`ThreadBarriers.antt`](../compiler/backend/arm64/darwin/lemmas/ThreadBarriers.antt), which also gives the form `IsCalled` of
       `order` from the words as linked). `order`'s premise on a run (`IsCompiled.calls` in [`Fenced.antt`](../compiler/backend/arm64/order/lemmas/Fenced.antt)) is
-      asked of each step, so the two `munmap` of `spawn_itself` may go to one stub; of the runtime's own calls it leaves only that
-      nothing jumps in between the `DMB ISH` and the `BL` (`came_by_call`). `mac_threads_follow` takes of a run only
-      `HasUnfenced`: the barriers on both sides of each such call are proved (the box two below). Accepted
-      [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902). What is left is listed in
+      asked of each step, so the two `munmap` of `spawn_itself` may go to one stub. That no run jumps in between the `DMB ISH` and
+      the `BL` is proved of a build whose text passed the check (the box two below), so the threads theorems ask no barrier of a
+      run. An earlier form was accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902);
+      the present one, with stored results. `order` asks no barrier around `mprotect`, `read` and `write`, which map and unmap
+      nothing, so nothing is said of a jump past one there. Their buffers are accesses of the calling thread at the call's place in
+      program order, so an acquire and a release order them like any other. What is left, assumptions about macOS first, is in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
     - [x] **A start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
       ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). For the words of a build that passed the check of its
@@ -441,7 +455,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
       The theorem above takes a program that does this: the process's calls and the kernel's table are joined (`Tabled.antt`, `InProcess.antt`). Accepted
-      [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). A whole ARM64 graph is shown for an unmapping, by a small kernel, and for a mapping only orders of turns.
+      [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). That the new owner loads 0 in every run that Arm allows (`new_page_on_arm64`) is said of a graph of the
+      run that is given, and no graph of those two threads is written out. A whole graph, formed and allowed, is shown of a run in which
+      a second thread gets the page that the first gave back, and loads 0
+      ([`WitnessHandover.antt`](../compiler/backend/arm64/order/lemmas/WitnessHandover.antt): another program than that
+      lemma's, where the second thread is started by a
+      call), and of one thread that maps, unmaps and maps again (`WitnessUnmap.antt`); each is one run, which takes turns. The first is
+      accepted on the development machine with stored results.
       It rests on two assumptions about macOS. The first: all mappings and unmappings in a process happen one at a time, each sees the table the one before
       left, and a page is given out only if it's free there. In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take
       `vm_map_lock(map)`. The second: an unmapping is done with the page before the table shows it as free, and a page given to a process reads as zero,
@@ -452,7 +472,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       the theorem from a safe source covers each handover as it covers all other code, under its premises: `source_theorem`
       (`gets` and `written` of `InSource` in [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt)), and
       `runs_in_turns_from` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt) where no thread is started. No premise
-      tells one address from another. `mac_threads_follow` has it of a built program (baseline). The older
+      tells one address from another. `mac_threads_follow` has it of a built program (baseline; the `-O3` and `--dev` theorems have it
+      of the program that the passes or the quick stage made). The older
       [list](../compiler/backend/arm64/order/HANDOVERS.md) of the handovers, read off the source, isn't needed for this. Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902).
     - [x] What the assembler writes for each atomic instruction gives just the acquire, release or swap that the order proof uses
@@ -501,13 +522,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       moment (`finitely`), which Arm's rules alone don't say. Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902). Not claimed: that the whole endless run is one endless run of the
       source; the turns of a larger part needn't begin with those of a smaller one. Nothing is said of progress or of fairness.
       Assumed (`all_started`): no thread runs the program's words except the first and those that a granted `pthread_create` of the
-      run started. `mac_threads_follow` puts this to a program that the baseline builds (above), with the premises that are left in
+      run started. `mac_threads_follow` and its two siblings put this to a built program (above), with the premises that are left in
       `UNCHECKED.md`. Until 28 December it assumed too much of the processor (a dependency by the other half of `STP`), and so said
       nothing of a run where Arm lets such a store go first; it asks less now. Not covered: a program whose own C code (or a C library it links) starts threads that call back into Rattle, gives
       libdispatch a callback into it, or installs a signal handler that runs Rattle code (a handler interrupts a thread at any step,
       which the thread model hasn't).
       **What it speaks of.** A thread is followed through the calls that have words: those of "Calls of the system" above, fifteen calls
-      that touch no memory (under M7.8), and the calls
+      that touch no memory and four with one buffer of the caller's (under M7.8), and the calls
       that show nothing (such as `pthread_self`, `pthread_detach` and `__error`). Its run stops at any other call of libSystem. We read this
       off the words; no theorem states it, and no run of a particular built program is shown to meet the premises.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
@@ -696,7 +717,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     answered.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
     of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
-    no uncovered call gets "yes" (`println!` and `pread` do), and one that starts a thread gets "no: starting a thread".
+    no uncovered call gets "yes" (`println!` and `pread` do). One that starts a thread is asked of the theorem for threads of its
+    way of building (M7.4), and gets "yes" where that theorem takes it (`threads_for`, the check of the file's text, at most 512
+    functions of libSystem) and its code refers to no call without a stand-in. Where it does, the line says "in part", with the
+    names: each thread is followed up to its first call of one of them, and if `main` calls one before it starts threads, no
+    other thread is followed. `nanosleep`, opening files and most socket calls are such names. The names come from the
+    references in the objects' code, a function that is never run included, so "in part" can be said where "yes" would hold.
+    The list of the names is compared with the theorem's by a test (`tests/rattle-mac/followed_names.py`); the line itself is
+    printed by unproved driver code.
     It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
     exact bytes handed to `disk::write_executable`; the thin unconfined driver code that passes the objects on, writes the
     file and prints the line is trusted. With `-O3` the check is of the MIR that the
@@ -773,7 +801,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **Done for `--dev` (Quick), on one thread:** `mac_quick_program_follows` and its fair form, accepted
     [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902) on `c2829d49f`. They ask and cover
     what `-O3`'s theorem does. More under M7.5 above.
-    **Open for M7.7:** threads in Quick's and O3's code; that the premises of Quick's theorem about the process can all hold at once.
+    **That `--dev`'s theorem about the process has premises that can all hold** is shown for every such build that says "covered:
+    yes" ([`quick_holds_together`](../compiler/backend/build/mac/followed/lemmas/QuickTogether.antt), accepted with stored results).
+    **With threads:** [`mac_optimized_threads_follow`](../compiler/backend/build/mac/followed/lemmas/ThreadedOptimized.antt) and
+    [`mac_quick_threads_follow`](../compiler/backend/build/mac/followed/lemmas/QuickThreaded.antt), with
+    `mac_optimized_threads_applies` and `mac_quick_threads_applies` for their premises about `dyld` and macOS; accepted on the
+    development machine with stored results. That no run has a race, and what the threads read and write, are said of the program
+    that the passes or the quick stage made; of the verified source, only that some run of it shows what is seen. Their limits are
+    M7.4's, and the build's line says "yes" or "in part" by them (under M7.6).
     **Rewrites.** A verdict for a Mac with `-O3` runs the original's passes over MIR, and `mac_objects`' theorem says that the
     program that they made may stand in for the verified one, both with macOS's calls, and that the objects hold it. It says
     so where the verified program is safe, as a verified one is. What it says of the passes is over the machine with
@@ -806,8 +841,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913). Such a build takes no foreign code.
     `backend` isn't checked for ARM64. The `-O3` verdict doesn't use `specialized`; its specialized copies are
     `mir_optimizer`'s.
-    Open: what other threads see of Quick's and O3's code (M7.4's theorem takes the baseline
-    build); the premises about the compiler's hidden fields (M7.8); and the runtime's routines in C, as in M7.6.
+    What other threads see of Quick's and O3's code: the two theorems above. Not in them: the premises about the compiler's hidden
+    fields (M7.8), and the runtime's routines in C (M7.6).
     An earlier experiment, an [ARM64 target](../tools/arm64-port/M7-o3-target/) for the original's O3 passes, reuses their proofs
     up to the checked register allocation for integer sums, comparisons and branches, and proves two small functions down to
     their ARM64 words. The compiler doesn't use it.

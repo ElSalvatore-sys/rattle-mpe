@@ -433,7 +433,8 @@ none of it**. From there it is proved, for these two threads:
 - *No order of turns has a race* (`no_races`), and nothing is said beforehand of which call comes first. The kernel's answer is where it would like to
   map, and the table that the call finds decides. So the second thread gets the page only in the orders where the first has given it back.
 - *The new owner loads 0*, in turns (`new_page_is_zero`) and in every run that Arm's rules allow (`new_page_on_arm64`). The last takes a graph that has
-  these words' events, and nobody has drawn a whole one: it would have an event for each byte of the table. The orders in turns are there.
+  these words' events, and nobody has drawn a whole one for these two threads. [`WitnessHandover.antt`](lemmas/WitnessHandover.antt) has a whole graph, formed
+  and allowed, of one run that hands a page over in the same way between a thread and one that it starts, and loads 0 there.
 - *The page does go over* in one order (`goes_over`, `is_given_there`, `loads_zero_there`). The byte was 7 before, and then whatever the kernel left.
 - *A mapping is given whole or not at all* (`refused_whole`). If one of several pages is taken, none is given and the table is as it was.
 
@@ -504,8 +505,9 @@ Some limits:
 - the process gives pages of 4 KiB, as the original has them, and the kernel ones of 16 KiB. The rest of the last page is no thread's in the process, though macOS lets it be used,
 - a call that fails to unmap is taken to have lost its pages in the process, though not in the table. The original's machine lets the system do either, so a safe
   source can't count on them,
-- **a whole ARM64 graph is shown for an unmapping only**, by a kernel with a page of one byte and a table of two (`tiny`, in `Both`). For a mapping, the
-  premises are shown met in orders of turns (`Mapped`).
+- **whole ARM64 graphs are of runs that take turns.** With macOS's sizes: `WitnessUnmap` (one thread maps, unmaps and maps again) and `WitnessHandover`
+  (a page from one thread to another). With the small kernel `tiny` (a page of one byte, a table of two): `Both`. For the two threads of `Mapped`, the
+  premises are shown met in orders of turns only.
 
 What the allocator hands from thread to thread without a call is listed in [`HANDOVERS.md`](HANDOVERS.md), and isn't proved.
 

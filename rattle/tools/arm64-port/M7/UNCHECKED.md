@@ -49,7 +49,9 @@ With threads there is an end theorem for `-O3`'s build (`mac_optimized_threads_f
 (`never_races`), that the process follows the program (`InSource.follows`), and what the threads wrote and read, are said
 of the program that the passes made, not of the source that was verified. Of the source it says what is seen: at each
 moment at which something is shown of the process, some run of the verified source shows the same (`shown_of_source`).
-The CLI still refuses a program with threads, of every mode (`THREADS_THEOREM_ACCEPTED` is off).
+The build's line says "yes" of a program with threads by the theorem of its mode, and "in part", with the names, where the
+objects' code refers to a call without a stand-in: each thread is followed up to its first call of one. The line and the
+search for the names are unproved driver code.
 
 ## The atomic words and thread starts of a program that Quick builds
 
@@ -207,14 +209,19 @@ barriers is the glue's to show.
   run makes a bad step and meets all but `never`. All are runs in turns, so with every dependency and nothing out of
   order. In those with two threads and the one that unmaps, `bad` has the shape that the glue asks (into a call's stub
   or its `BL` from elsewhere, with two threads also a protected routine) and no step of the run is bad; in the one with
-  `write` `bad` is empty. **No run hands a mapping to another thread**, to use or to unmap. No endless run maps or
-  unmaps, and in the endless one only one thread goes on. Wrong variants (`order/tests/check.py`): sizes asked of every
+  `write` `bad` is empty. **None of these runs hands a mapping to another thread**, to use or to unmap.
+  `WitnessHandover.antt` has a whole graph, formed and allowed, of a run in which a second thread gets the page that the first
+  unmapped; it shows nothing of the other premises, and `Mapped.new_page_on_arm64` has no graph of its own two threads. No endless
+  run maps or unmaps, and in the endless one only one thread goes on. Wrong variants (`order/tests/check.py`): sizes asked of every
   word; each of the two examples with threads without the barrier in front of the call, the first also without the
   second thread's start; the endless one with slot 0 for every event of no thread; and the one that unmaps without the
   barrier in front of `munmap` or of the mapping call, or without `DMB ISHLD`.
 - **`mprotect`, `read` and `write` aren't calls to these theorems:** `calls` holds of the steps that map and unmap alone, so
-  `barred_before` and `barred_after` ask for no barrier around the three, and nothing is shown of a jump past one there. No run with
-  `read` or `mprotect` meets the premises.
+  `barred_before` and `barred_after` ask for no barrier around the three: `order` asks none there, and nothing is said of a jump
+  past a barrier for them. No run with `read` or `mprotect` meets the premises. Their accesses are still in the graph: a plain
+  load (`write`) or plain stores (`read`, `mprotect`) of the calling thread at the call's place in program order (`sends`, `fills`
+  and `closes` in `Calls`; not the kernel's in `by_system`). So a thread that writes a buffer and one whose `write` reads it race
+  unless a release and an acquire lie between. That the kernel's own copy is ordered so is assumed of macOS.
 - **The slots of events of no thread in an endless run.** `FinitelyBefore` counts an earlier event of the same thread, and the
   first values are all of thread 0. With one slot for all of them, a run with infinitely many of them would have infinitely many
   before each. The example gives each its number as its slot. A graph with a first value for finitely many bytes needs neither.
@@ -778,8 +785,8 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   there and, for the first two, the room. That the source's own thread has ended at `pthread_exit` isn't said (what the
   source shows has no threads). That the real kernel does what the model's process does is the kernel's row
   (`IsDarwin.serves`, `IsStarted.serves_leave`, `HasThreads.serves_exit`), as before.
-- Not covered: a program with threads from `-O3` or Quick (the theorem takes the baseline build's verdict), and that `join`
-  does what `std`'s `join` says.
+- Programs with threads from `-O3` and `--dev` have their own theorems ("Threads and Quick's and O3's code" above), which say
+  less of the source. Not covered by any of the three: that `join` does what `std`'s `join` says.
 - The memory model is our own rendering of Arm's rules, and is trusted.
 - `words_are`, beside the theorem in `MacFollows.antt`, says that the words that it speaks of (`word_at`) are the built
   program's.
