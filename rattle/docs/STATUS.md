@@ -379,7 +379,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     have no guard.
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
-    Among those calls are sleep (`nanosleep`), opening files and `recvfrom`, and a thread may hold a lock there.
+    Among those calls are opening files, `__fcntl` and `recvfrom`, and a thread may hold a lock there.
     If `main` makes such a call before it starts threads, no other thread is covered. Not covered either: that `join` does what
     `std`'s `join` says; a thread's end. The memory model is our own rendering of Arm's rules, and is trusted.
     Below it, [`order`](../compiler/backend/arm64/order/README.md) assumes of macOS's kernel, from reading XNU's source and
@@ -721,7 +721,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     way of building (M7.4), and gets "yes" where that theorem takes it (`threads_for`, the check of the file's text, at most 512
     functions of libSystem) and its code refers to no call without a stand-in. Where it does, the line says "in part", with the
     names: each thread is followed up to its first call of one of them, and if `main` calls one before it starts threads, no
-    other thread is followed. `nanosleep`, opening files and most socket calls are such names. The names come from the
+    other thread is followed. Opening files and most socket calls are such names. The names come from the
     references in the objects' code, a function that is never run included, so "in part" can be said where "yes" would hold.
     The list of the names is compared with the theorem's by a test (`tests/rattle-mac/followed_names.py`); the line itself is
     printed by unproved driver code.
@@ -893,8 +893,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       **And through `sendto`,** which reads two buffers: two words in the model, both loads of the calling thread. Of a
       call that a run cuts between them, the second buffer's bytes and the reply on the trace are claimed of nobody
       (`UNCHECKED.md`). Accepted locally; not yet from nothing on GitHub.
+      **And through `nanosleep`,** two words in the model: the first loads the time asked, the second stores the time left,
+      and no other thread reads or writes that range between them. A program that passes a null pointer for the time left
+      isn't covered by this sentence (`UNCHECKED.md`); `std` never does. Accepted locally; not yet from nothing on GitHub.
       **What still cuts a run:** a thread is followed to the step before its first call of libSystem that has no stand-in,
-      among them sleep, opening files, `__fcntl`, `recvfrom` and the other calls that read or write memory,
+      among them opening files, `__fcntl`, `recvfrom` and the other calls that read or write memory,
       and `pthread_exit` at its end; if `main`
       makes such a call before it starts threads, no other thread is covered. Open: the order in which different threads'
       calls reach the kernel, the exit status, and `join` (M7.6).

@@ -35,7 +35,7 @@ from native.List use take
 from RattleIntegers.Integer use ℤ, pos, negsuc
 from Arm64.Execute use reads as reads_at
 from Rattle.arm64_order.specs.Lemmas.ByShape use
-    NamedCall, c_close, c_lseek, c_fsync, c_ftruncate, c_flock, c_dup2, c_fchmod, c_fchown, c_fchdir, c_fcntl, c_socket, c_listen, c_shutdown, c_kqueue, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, c_pwrite, c_sendto, fills_of, sends_of, part_of, parts_of, long_at, int_at
+    NamedCall, c_close, c_lseek, c_fsync, c_ftruncate, c_flock, c_dup2, c_fchmod, c_fchown, c_fchdir, c_fcntl, c_socket, c_listen, c_shutdown, c_kqueue, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, c_pwrite, c_sendto, c_nanosleep, fills_of, sends_of, part_of, parts_of, long_at, int_at
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -78,7 +78,7 @@ upto said (suc n) = upto said n ++ said n
 -- **What thread `t` of the run asked of the system in its first `count` steps**, as the process's thread `i`: the registers are those of
 -- the run before the step, and the memory that a `write` sends is what the step's own loads read.
 --
--- **A call by name with more than one buffer** (`is_part`: `sendto`) is more than one step of the thread, one for each buffer, and it
+-- **A call by name with more than one buffer** (`is_part`: `sendto` and `nanosleep`) is more than one step of the thread, one for each buffer, and it
 -- is said at the first. Its first buffer is what that step's loads read. The bytes of a later buffer are `rest t n`, of this thread and
 -- this step. What `rest` is equal to is said where the thread's later step has run (`RunSaid`'s `rest_is`); of a call that the run cuts
 -- between its steps **nothing is said of those bytes**.
@@ -354,6 +354,7 @@ sends_fills c_clock_gettime _ _ is = absurd (none-ne-some _ is)
 sends_fills c_pread _ _ is = absurd (none-ne-some _ is)
 sends_fills c_pwrite _ _ _ = refl
 sends_fills c_sendto _ _ _ = refl
+sends_fills c_nanosleep _ _ is = absurd (none-ne-some _ is)
 
 -- The word that a thread calls such a function with loads that buffer.
 call_loads : (c : NamedCall) (s : Registers) (buffer : ℕ × ℕ) → sends_of c s ≡ some buffer
@@ -371,14 +372,14 @@ part_loads c k s buffer low is =
     ap (λ (op : Option Op). does op s) (first_part_op c k low)
     ∙ ap (in_kind (reads_part c k)) (ap sent_access is)
 
--- Only `sendto` has more than one buffer.
+-- `sendto` and `nanosleep` have more than one buffer, and two each.
 nothing_is_below : (k : ℕ) → k < 0 → ⊥
 nothing_is_below _ low = absurd (omega only (low))
 
 one_is_not_zero : (n : ℕ) → n ≡ 1 → n ≡ 0 → ⊥
 one_is_not_zero n one zero_ = absurd (omega only (one, zero_))
 
-only_parts : (c : NamedCall) {k : ℕ} → k < parts_of c → c ≡ c_sendto
+only_parts : (c : NamedCall) {k : ℕ} → k < parts_of c → (c ≡ c_sendto) ⊎ (c ≡ c_nanosleep)
 only_parts c_close low = absurd (nothing_is_below _ low)
 only_parts c_lseek low = absurd (nothing_is_below _ low)
 only_parts c_fsync low = absurd (nothing_is_below _ low)
@@ -399,7 +400,8 @@ only_parts c_getentropy low = absurd (nothing_is_below _ low)
 only_parts c_clock_gettime low = absurd (nothing_is_below _ low)
 only_parts c_pread low = absurd (nothing_is_below _ low)
 only_parts c_pwrite low = absurd (nothing_is_below _ low)
-only_parts c_sendto _ = refl
+only_parts c_sendto _ = inl refl
+only_parts c_nanosleep _ = inr refl
 
 whole_part : (c : NamedCall) (s : Registers) → parts_of c ≡ 0 → part_of c 0 s ≡ none
 whole_part c_close _ _ = refl
@@ -423,6 +425,7 @@ whole_part c_clock_gettime _ _ = refl
 whole_part c_pread _ _ = refl
 whole_part c_pwrite _ _ = refl
 whole_part c_sendto _ is = absurd (one_is_not_zero (parts_of c_sendto) refl is)
+whole_part c_nanosleep _ is = absurd (one_is_not_zero (parts_of c_nanosleep) refl is)
 
 -- A kind whose one word loads all that the call sends.
 abbrev is_whole : MoveKind → Bool
@@ -561,6 +564,7 @@ first_index c_clock_gettime k low = omega only (low)
 first_index c_pread k low = omega only (low)
 first_index c_pwrite k low = omega only (low)
 first_index c_sendto k low = omega only (low)
+first_index c_nanosleep k low = omega only (low)
 
 -- A byte of the first buffer of a call with more than one is loaded by the call's first word.
 abbrev FirstLoad : (word : ℕ) (s : Registers) (a : ℕ) → Type 0
@@ -614,12 +618,44 @@ next_of_part _ s _ _ found is = ap (λ (op : Option Op). (after_op op s found).r
 below_one : (n : ℕ) → n ≡ 1 → 0 < n
 below_one n one = omega only (one)
 
--- The word after `sendto`'s first is the call's own.
-after_the_first : (d : Dec (1 < parts_of c_sendto)) → move_word (after_part_of c_sendto 0 d) ≡ to_call c_sendto
-after_the_first (no _) = refl
-after_the_first (yes more) =
+-- A call with more than one buffer has one part.
+one_part : (c : NamedCall) {k : ℕ} → k < parts_of c → parts_of c ≡ 1
+one_part c low = elim (only_parts c low) [
+  | inl is ↦ ap parts_of is ∙ the (parts_of c_sendto ≡ 1) refl
+  | inr is ↦ ap parts_of is ∙ the (parts_of c_nanosleep ≡ 1) refl
+]
+
+-- The word after its first is the call's own.
+after_the_first : (c : NamedCall) → parts_of c ≡ 1 → (d : Dec (1 < parts_of c)) → move_word (after_part_of c 0 d) ≡ to_call c
+after_the_first _ _ (no _) = refl
+after_the_first c one (yes more) =
     let top : (n : ℕ) → n ≡ 1 → 1 < n → ⊥ = λ n one below. absurd (omega only (one, below)) in
-    absurd (top (parts_of c_sendto) refl more)
+    absurd (top (parts_of c) one more)
+
+-- The place is no part of where a call's buffers are.
+sends_moved : (c : NamedCall) (s : Registers) → sends_of c (record s { pc = s.pc + 2 ^ 64 }) ≡ sends_of c s
+sends_moved c_close _ = refl
+sends_moved c_lseek _ = refl
+sends_moved c_fsync _ = refl
+sends_moved c_ftruncate _ = refl
+sends_moved c_flock _ = refl
+sends_moved c_dup2 _ = refl
+sends_moved c_fchmod _ = refl
+sends_moved c_fchown _ = refl
+sends_moved c_fchdir _ = refl
+sends_moved c_fcntl _ = refl
+sends_moved c_socket _ = refl
+sends_moved c_listen _ = refl
+sends_moved c_shutdown _ = refl
+sends_moved c_kqueue _ = refl
+sends_moved c_getpid _ = refl
+sends_moved c_getuid _ = refl
+sends_moved c_getentropy _ = refl
+sends_moved c_clock_gettime _ = refl
+sends_moved c_pread _ = refl
+sends_moved c_pwrite _ = refl
+sends_moved c_sendto _ = refl
+sends_moved c_nanosleep _ = refl
 
 -- A buffer of no byte has none.
 empty_part : (part : Option (ℕ × ℕ)) (a : ℕ) → sent_size part ≡ 0 → in_ranges (call_filled part) a ≡ true → ⊥
@@ -733,30 +769,30 @@ rest_of word_at start wide ram turns t n a =
 
 -- ## All that a finished call sends is the run's loads
 
--- The step after the first step of a `sendto`: the run's registers there are those of the first with the place four bytes on, and
--- its word is the call's own.
+-- The step after the first step of a call with more than one buffer: the run's registers there are those of the first with the
+-- place four bytes on, and its word is the call's own.
 second_step : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) → Registers} {parts : Parts} (g : Graph)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
     (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
         → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
     → (t n : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
     → (r.before t (suc n) ≡ record (r.before t n) { pc = (r.before t n).pc + 2 ^ 64 })
-      × (word_at (r.before t (suc n)).pc ≡ to_call c_sendto)
+      × (word_at (r.before t (suc n)).pc ≡ to_call (part_call (word_at (r.before t n).pc)))
 second_step word_at g r is_run in_parts t n shaped ran =
     let s : Registers = r.before t n in
     let number = part_is (word_at s.pc) shaped in
     let call : NamedCall = part_call (word_at s.pc) in
-    let is_sent : call ≡ c_sendto = only_parts call number.1 in
-    let first_word : word_at s.pc ≡ to_part c_sendto 0 =
-      number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at s.pc)) number.1) ∙ ap (λ c. to_part c 0) is_sent in
-    let low : 0 < parts_of c_sendto = below_one (parts_of c_sendto) refl in
-    let first_op : op_of (word_at s.pc) ≡ some (reads_part c_sendto 0) = ap op_of first_word ∙ first_part_op c_sendto 0 low in
+    let first_word : word_at s.pc ≡ to_part call 0 =
+      number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at s.pc)) number.1) in
+    let one : parts_of call ≡ 1 = one_part call number.1 in
+    let low : 0 < parts_of call = below_one (parts_of call) one in
+    let first_op : op_of (word_at s.pc) ≡ some (reads_part call 0) = ap op_of first_word ∙ first_part_op call 0 low in
     let next_is : r.before t (suc n) ≡ record s { pc = s.pc + 2 ^ 64 } =
-      is_run.goes_on t n (is_run.from_the_start t (suc n) n ran omega) ∙ next_of_part word_at s c_sendto 0 _ first_op in
+      is_run.goes_on t n (is_run.from_the_start t (suc n) n ran omega) ∙ next_of_part word_at s call 0 _ first_op in
     (next_is,
       ap (λ (s : Registers). word_at s.pc) next_is
-      ∙ in_parts s.pc c_sendto 0 low first_word
-      ∙ after_the_first (dec_lt 1 (parts_of c_sendto)))
+      ∙ in_parts s.pc call 0 low first_word
+      ∙ after_the_first call one (dec_lt 1 (parts_of call)))
 
 -- **A finished `sendto` whose second step asks for no byte has an empty second buffer.** With `asks_nothing` of the first step,
 -- which speaks of the first buffer, that is all that the call sends. Of a call that the run cuts between the two steps nothing is
@@ -766,10 +802,11 @@ pub second_silent : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) 
     (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
         → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
     → (t n : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n) → asks_nothing word_at (r.before t (suc n))
-    → sent_size (sends_of c_sendto (r.before t n)) ≡ 0
+    → sent_size (sends_of (part_call (word_at (r.before t n).pc)) (r.before t n)) ≡ 0
 second_silent word_at g r is_run in_parts t n shaped ran silent =
     let second = second_step word_at g r is_run in_parts t n shaped ran in
-    ap (λ (s : Registers). sent_size (sends_of c_sendto s)) (sym second.0) ∙ silent (by_call c_sendto) second.1
+    let call : NamedCall = part_call (word_at (r.before t n).pc) in
+    ap sent_size (sym (sends_moved call (r.before t n)) ∙ ap (sends_of call) (sym second.0)) ∙ silent (by_call call) second.1
 
 -- A `sendto` whose thread ran the step after its first one: no byte that it sends is from anywhere but the loads of those two
 -- steps.
@@ -789,25 +826,23 @@ said_of_loads word_at {parts = parts} g r is_run high in_parts rest t i n shaped
     let s : Registers = r.before t n in
     let number = part_is (word_at s.pc) shaped in
     let call : NamedCall = part_call (word_at s.pc) in
-    let is_sent : call ≡ c_sendto = only_parts call number.1 in
-    let first_word : word_at s.pc ≡ to_part c_sendto 0 =
-      number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at s.pc)) number.1)
-      ∙ ap (λ c. to_part c 0) is_sent in
-    let low : 0 < parts_of c_sendto = below_one (parts_of c_sendto) refl in
+    let first_word : word_at s.pc ≡ to_part call 0 =
+      number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at s.pc)) number.1) in
+    let low : 0 < parts_of call = below_one (parts_of call) (one_part call number.1) in
     let second = second_step word_at g r is_run in_parts t n shaped ran in
     let next_is = second.0 in
     let second_word = second.1 in
-    -- A byte of the second buffer is one that the second step loads.
-    let loaded : (buffer : ℕ × ℕ) → sends_of c_sendto s ≡ some buffer → (a : ℕ)
+    -- A byte of the second buffer is one that the second step loads. (`nanosleep` sends none there.)
+    let loaded : (buffer : ℕ × ℕ) → sends_of call s ≡ some buffer → (a : ℕ)
           → in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true
           → rest t n a ≡ g.value (g.source (r.load t (suc n) a)) =
       λ buffer is a inside.
         let address : ℕ = buffer.0 % 2 ^ 64 in
         let size : ℕ = buffer.1 % 2 ^ 64 in
-        let is_next : sends_of c_sendto (r.before t (suc n)) ≡ some buffer =
-          ap (sends_of c_sendto) next_is ∙ is in
+        let is_next : sends_of call (r.before t (suc n)) ≡ some buffer =
+          ap (sends_of call) next_is ∙ sends_moved call s ∙ is in
         let does_it : (arm64 word_at).does (r.before t (suc n)) ≡ loads false address size =
-          ap (λ w. does (op_of w) (r.before t (suc n))) second_word ∙ call_loads c_sendto (r.before t (suc n)) buffer is_next in
+          ap (λ w. does (op_of w) (r.before t (suc n))) second_word ∙ call_loads call (r.before t (suc n)) buffer is_next in
         let from : address ≤ a = grind_qf only (inside) in
         let to : a < address + size = grind_qf only (inside) in
         let small_address : address < 2 ^ 64 = omega in
@@ -818,7 +853,7 @@ said_of_loads word_at {parts = parts} g r is_run high in_parts rest t i n shaped
           ∙ (let it : in_all parts.limit (loads false address size) a ≡ true = grind_qf only (from, to, below) in it) in
         let loads_it : does_load ((arm64 word_at).does (r.before t (suc n))) ≡ true = ap does_load does_it in
         is_rest a (rw (loads_it, in_it) refl) in
-    let kept : ¬ (¬ (0 < parts_of c_sendto)) = λ isnt. isnt low in
+    let kept : ¬ (¬ (0 < parts_of call)) = λ isnt. isnt low in
     ap (λ (b : Bool). cond b
         (heard_at word_at i s
           (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at s.pc)) 0 s)) a)
@@ -830,13 +865,12 @@ said_of_loads word_at {parts = parts} g r is_run high in_parts rest t i n shaped
         (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at s.pc)) 0 s)) a)
             (g.value (g.source (r.load t n a))) (g.value (g.source (r.load t (suc n) a))))
         (λ kind move _ a sent.
-          let is_kind : kind ≡ by_part c_sendto 0 kept =
-            some-injective _ _ (sym move ∙ ap move_of first_word ∙ move_of_word (by_part c_sendto 0 kept)) in
-          let all_sent : in_ranges (move_transfer (by_part c_sendto 0 kept) s).sent a ≡ true =
+          let is_kind : kind ≡ by_part call 0 kept =
+            some-injective _ _ (sym move ∙ ap move_of first_word ∙ move_of_word (by_part call 0 kept)) in
+          let all_sent : in_ranges (move_transfer (by_part call 0 kept) s).sent a ≡ true =
             subst (λ (k : MoveKind). in_ranges (move_transfer k s).sent a ≡ true) is_kind sent in
-          either_buffer (part_of (part_call (word_at s.pc)) 0 s) (sends_of c_sendto s) a (g.value (g.source (r.load t n a)))
-            (rest t n a) (g.value (g.source (r.load t (suc n) a)))
-            (ap (λ c. in_ranges (call_filled (part_of c 0 s) ++ call_filled (sends_of c_sendto s)) a) is_sent ∙ all_sent)
+          either_buffer (part_of call 0 s) (sends_of call s) a (g.value (g.source (r.load t n a)))
+            (rest t n a) (g.value (g.source (r.load t (suc n) a))) all_sent
             (λ buffer is inside. loaded buffer is a inside))
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts wide : Parts)
@@ -2110,19 +2144,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
   -- ## A call with more than one buffer whose later step ran
 
-  -- **Its later buffer is what that step's loads read.** The step after the call's first one only loads, the run's registers there
-  -- are those of the first with the place four bytes on, and a store of another thread into a byte that it loads, after the first
-  -- step's first turn, would be a race.
-  pub rest_is : (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+  sendto_rest : (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
           → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
       → (t n a : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
       → does_load ((arm64 word_at).does (r.before t (suc n))) && in_all parts.limit ((arm64 word_at).does (r.before t (suc n))) a
           ≡ true
+      → part_call (word_at (r.before t n).pc) ≡ c_sendto
       → rest_here t n a ≡ g.value (g.source (r.load t (suc n) a))
-  rest_is in_parts t n a shaped ran loads_it =
+  sendto_rest in_parts t n a shaped ran loads_it is_sent =
       let number = part_is (word_at (r.before t n).pc) shaped in
       let call : NamedCall = part_call (word_at (r.before t n).pc) in
-      let is_sent : call ≡ c_sendto = only_parts call number.1 in
       let first_word : word_at (r.before t n).pc ≡ to_part c_sendto 0 =
         number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at (r.before t n).pc)) number.1)
         ∙ ap (λ c. to_part c 0) is_sent in
@@ -2138,7 +2169,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       let second_word : word_at (r.before t (suc n)).pc ≡ to_call c_sendto =
         ap (λ (s : Registers). word_at s.pc) next_is
         ∙ in_parts (r.before t n).pc c_sendto 0 low first_word
-        ∙ after_the_first (dec_lt 1 (parts_of c_sendto)) in
+        ∙ after_the_first c_sendto refl (dec_lt 1 (parts_of c_sendto)) in
       let second : (address : ℕ) × (size : ℕ)
             × ((arm64 word_at).does (r.before t (suc n)) ≡ loads false address size) =
         sendto_loads (word_at (r.before t (suc n)).pc) second_word (r.before t (suc n)) in
@@ -2192,4 +2223,32 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
                 access (s.x 4 % 2 ^ 64) (int_at s 5 % 2 ^ 64)
                   (ap (λ (read : Option (ℕ × ℕ)). with_empty c_sendto (call_access none read))
                     (ap (λ b. cond b none (some (s.x 4, int_at s 5))) other)))
+
+  -- **Its later buffer is what that step's loads read.** The step after the call's first one only loads, the run's registers there
+  -- are those of the first with the place four bytes on, and a store of another thread into a byte that it loads, after the first
+  -- step's first turn, would be a race.
+  pub rest_is : (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+          → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
+      → (t n a : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
+      → does_load ((arm64 word_at).does (r.before t (suc n))) && in_all parts.limit ((arm64 word_at).does (r.before t (suc n))) a
+          ≡ true
+      → rest_here t n a ≡ g.value (g.source (r.load t (suc n) a))
+  rest_is in_parts t n a shaped ran loads_it =
+      let number = part_is (word_at (r.before t n).pc) shaped in
+      let call : NamedCall = part_call (word_at (r.before t n).pc) in
+      elim (only_parts call number.1) [
+        | inl is_sent ↦ sendto_rest in_parts t n a shaped ran loads_it is_sent
+        -- `nanosleep`'s second step loads nothing: it stores the time left.
+        | inr is_slept ↦
+            let second = second_step word_at g r is_run in_parts t n shaped ran in
+            let word : word_at (r.before t (suc n)).pc ≡ to_call c_nanosleep = second.1 ∙ ap to_call is_slept in
+            let no_load : does_load ((arm64 word_at).does (r.before t (suc n))) ≡ false =
+              sleep_stores (word_at (r.before t (suc n)).pc) word (r.before t (suc n)) in
+            absurd (false≢true (sym no_load ∙ (both_true _ _ loads_it).0))
+      ]
+    where
+      sleep_stores : (word : ℕ) → word ≡ to_call c_nanosleep → (s : Registers) → does_load (does (op_of word) s) ≡ false
+      sleep_stores word is s =
+          ap (λ w. does_load (does (op_of w) s)) is ∙ ap (λ (op : Option Op). does_load (does op s)) (call_op c_nanosleep)
+
 
