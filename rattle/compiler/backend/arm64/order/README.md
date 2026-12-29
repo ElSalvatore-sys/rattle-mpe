@@ -519,6 +519,10 @@ are of aligned words.
 
 ## What is still open
 
+The first two points are about the older way, through `are_shared` and the protocol of a table. The theorems about a built program
+with threads (`mac_threads_follow` and those for `-O3` and `--dev`) don't go that way: they take every access of a run, and have no
+premise about tables.
+
 - **It isn't joined to `arm64_implements`.** `are_shared` takes as given that each swap keeps to the protocol. The proofs
   about code show that for one thread, whatever others do to the tables by the same rules. Putting the threads
   together is `refinement/threads`, and `Safe.antt` joins that to `order` for races, but not yet for this.

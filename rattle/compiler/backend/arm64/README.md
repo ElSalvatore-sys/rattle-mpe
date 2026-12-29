@@ -417,21 +417,13 @@ compiler's:
 
 ## What isn't shown
 
-- **That the threads of a program fit together (M7.4, partly open).** A word of a table that is filled before the table is
-  shared never changes again, and is read with a plain load. [`order/`](order/README.md) proves that such a load gives
-  the filled word, by ARM64's rules for memory, if each exchange on a table keeps to upstream's protocol. That each does is
-  proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
-  threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
-  [so far](order/README.md#threads-that-take-turns), and [`Sourced.antt`](darwin/lemmas/Sourced.antt) does so for threads that are started
-  as the run goes, on macOS, also with no program that meets every premise, and not yet as far as a compiled program's threads go. A thread's end and what a
-  `join` gives are said of runs that end (`Sourced.antt`, `ShownEnsures.antt`); the prefixes of a run that goes on for
-  ever are open too. **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
-  processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
+- **How far the threads of a program fit together (M7.4).** A theorem for each way to build a Mac program says that the threads take turns
+  as the source allows ([`MacFollows.antt`](darwin/lemmas/MacFollows.antt) for the baseline). It takes every access, so also a plain load of
+  a table's word that was filled before the table was shared. It follows each thread up to its first call of macOS that has no
+  stand-in, and says of runs that end what a thread's end and a `join` give (`Sourced.antt`, `ShownEnsures.antt`). **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
+  processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
-- **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
-  a table's fixed word only after an access that orders it. No theorem says so of the words that the compiler writes: see
-  [its README](order/README.md#what-is-still-open).
 - **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
   `assembler/` and `encode/`, which the experimental options still use.
@@ -455,7 +447,7 @@ compiler's:
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
   theorem that needed one would be refused. The rest of the two crates is checked here as the original has it.
-- **That a linker's stub leads to its function (M7.7, open).** `Reaches` in `over/` says nothing of where a stub goes, and
+- **That a linker's stub for a far reference leads to its function.** Not for the stubs of libSystem's functions, which `built_calls_reach` covers. `Reaches` in `over/` says nothing of where a stub goes, and
   the original's for x86-64 does (`HasStub`). No proof here needs it yet: `linked_implements` is about images without
   stubs, and the original's linking lemmas are used here of images that have none.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
