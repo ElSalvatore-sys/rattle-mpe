@@ -1563,6 +1563,80 @@ print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in
         self.assertFalse(of_shared & set(ci_proofs.said_unchecked()))
         self.assertLessEqual(of_shared, set(ships))
 
+    def test_the_library_for_x86(self):
+        """Part x86-library: each crate's theorem in one job, with the original's words for it, on x86-ground's contracts."""
+        crates = ci_proofs.library_crates()
+        jobs = ci_proofs.jobs(["x86-library"])
+        self.assertEqual(jobs, ["x86-ground", *(f"x86-library-{i + 1}" for i in range(ci_proofs.GROUPS["x86-library"]))])
+        steps = ci_proofs.expected(["x86-library"])
+        self.assertEqual(sorted(s for job in jobs[1:] for s in steps[job]), sorted(f"x86 library {c} {s}" for c in crates for s in ("theorem", "typing")))
+        # core and std take longest, so they don't share a job.
+        of = {c: job for job in jobs[1:] for c in crates if f"x86 library {c} theorem" in steps[job]}
+        self.assertNotEqual(of["core"], of["std"])
+        for job in jobs[1:]:
+            self.assertTrue(ci_proofs.may_keep(job))
+            self.assertTrue(ci_proofs.CRATE_JOBS.fullmatch(job))
+        self.assertFalse(ci_proofs.may_keep("library"))
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            tools = stand_in_tools(at)
+            # What x86-ground hands on of the library: its contracts of every crate that the compiler uses. Playing it all takes minutes.
+            ground = sorted(set(crates) - {"arena", "bump", "redundant"})
+            self.assertLessEqual({f"x86 {c} contracts" for c in ground}, set(ci_proofs.fresh("steps", "x86-ground").splitlines()))
+            os.makedirs(at + "/out/proved")
+            for c in ground:
+                for end in ("interface", "codegen-interface", "contracts"): put(f"{at}/out/proved/{c}.{end}")
+            own = [c for job in jobs[1:] for c in played(job, at + "/out", THREADS="4", **tools)[0]]
+            named = lambda step, said=own: [c[c.index("--crate-name") + 1] for c in said if c[0] == step]
+            self.assertEqual(sorted(named("theorem")), sorted(crates))
+            self.assertEqual(sorted(named("typing")), sorted(crates))
+            # Only the crates that the ground doesn't reach get their contracts here.
+            self.assertEqual(sorted(named("contracts")), ["arena", "bump", "redundant"])
+            self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(steps[j]) for j in jobs[1:]})
+            words = lambda step, crate: next(c for c in own if c[0] == step and c[c.index("--crate-name") + 1] == crate)
+            after = lambda said, word: [said[i + 1] for i, w in enumerate(said) if w == word]
+            std, typing = words("theorem", "std"), words("typing", "std")
+            self.assertEqual(after(std, "--unproved-module"), ci_proofs.left_unproved("std"))
+            self.assertEqual(len(ci_proofs.left_unproved("std")), 5)
+            self.assertEqual((after(std, "--max-type-depth"), "--sliced" in std), (["9"], True))
+            self.assertEqual((after(typing, "--max-type-depth"), after(typing, "--unproved-module"), "--sliced" in typing), ([], [], True))
+            self.assertEqual(after(words("theorem", "access"), "--max-type-depth"), ["0"])
+            self.assertNotIn("--sliced", words("theorem", "redundant"))
+            for crate in crates:
+                self.assertIn(crate, after(words("theorem", crate), "--library-crates")[0].split(","))
+            # One that is refused doesn't keep the others from being tried, and the job fails.
+            job = of["alloc"]
+            put(at + "/refuses", "#!/bin/sh\necho no; exit 1\n"); os.chmod(at + "/refuses", 0o755)
+            subprocess.run(["rm", "-rf", at + "/out/tree"], check=True)
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", job, at + "/out"], env={**os.environ, **tools, "RATTLE": at + "/refuses"}, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            its = json.loads(text_of(f"{at}/out/{job}.json"))
+            self.assertFalse(its["finished"])
+            self.assertEqual(sorted(its["steps"]), sorted(steps[job]))
+            self.assertNotIn("accepted", its["steps"].values())
+            # The part x86 passes none of the library's words to library/heap, which it proves too.
+            subprocess.run(["rm", "-rf", at + "/out/tree"], check=True)
+            job = next(j for j in ci_proofs.jobs(["x86"]) if j.startswith("x86-theorems-") and "x86 heap theorem" in ci_proofs.fresh("steps", j).splitlines())
+            for name in ci_proofs.fresh("steps", "x86-ground").splitlines():
+                if name.endswith(" contracts"):
+                    for end in ("interface", "codegen-interface", "contracts"): put(f"{at}/out/proved/{name.split()[1]}.{end}")
+            theirs = played(job, at + "/out", **tools)[0]
+            heap = next(c for c in theirs if c[0] == "theorem" and c[c.index("--crate-name") + 1] == "heap")
+            self.assertFalse({"--sliced", "--max-type-depth", "--unproved-module"} & set(heap))
+        said = "\n".join(ci_proofs.told_x86_library(["x86-library"]))
+        for c in crates: self.assertIn(f"- `{c}`", said)
+        for c in ("core", "alloc", "std"):
+            for module in ci_proofs.left_unproved(c): self.assertIn(module, said)
+        self.assertEqual(ci_proofs.told_x86_library(["x86"]), [])
+        self.assertIn("only the library's", " ".join(ci_proofs.not_here(["x86-library"])))
+        both = " ".join(ci_proofs.not_here(["x86-all", "x86-library"]))
+        self.assertNotIn("library's theorems weren't checked", both)
+        self.assertIn("library's theorems weren't checked", " ".join(ci_proofs.not_here(["x86-all"])))
+        self.assertFalse(set(ci_proofs.asked("x86-library")) >= set(ci_proofs.PARTS))
+        flow = text_of(ci_proofs.REPO + "/.github/workflows/ci-proofs.yml")
+        for words in ("job: x86-library-${{ matrix.group }}", "fromJSON(needs.plan.outputs.x86-library-groups)", "x86-all, x86-library, x86-tests,"):
+            self.assertIn(words, flow)
+
     def test_the_library_for_macos(self):
         """With a stand-in for mac-library.sh: a crate counts only with the mark of its proof."""
         with tempfile.TemporaryDirectory() as at:
