@@ -349,7 +349,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the baseline build's verdict (nothing is said of Quick's or O3's code of a program with threads) and it assumes macOS.
     Its limits are those in [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md):
     the theorem assumes of our own code, of the run of the words and in both halves, that each run goes through the barriers
-    around the runtime's calls: at the start of a thread (`to_call`, `to_link`), and before and after `mmap`, `munmap` and
+    around the runtime's calls: before and after `mmap`, `munmap` and
     the mapping call (`is_fenced_before` and `is_fenced_after` in the premise `HasEvents`); a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
     that, and that the thread is gone isn't said; of what is written, it says each followed thread's own calls of `write` and `read`
@@ -417,13 +417,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       there is a barrier on both sides of each such call. Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902). What is left is listed in
       [`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md).
-    - [ ] **Premise: a start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
-      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). Assumed of the run: each start of a thread goes through our runtime's own
-      start routine, whose barrier comes before the call; true of the code we write, not proved of every run.
-      `from_run_built` in [`SpawnWords.antt`](../compiler/backend/arm64/darwin/lemmas/SpawnWords.antt) gives `barrier_at` and `is_form`
-      from two words of the routine as linked, and `spawn_barred` and `spawn_from_run` in
-      [`MacFollows.antt`](../compiler/backend/arm64/darwin/lemmas/MacFollows.antt) apply it to every built program.
-      `to_call` and `to_link`, that no jump leads in between the two, stay assumed.
+    - [x] **A start of a thread has its barrier.** `source_theorem` takes `barrier_at`, `is_form`, `to_call` and `to_link`
+      ([`GatedRun.antt`](../compiler/backend/arm64/order/lemmas/GatedRun.antt)). For the words of a build that passed the check of its
+      text, `mac_threads_follow` no longer asks any of them of a run: [`NeverBad.antt`](../compiler/backend/arm64/darwin/lemmas/NeverBad.antt)
+      proves that no run jumps past the barrier. In their place it takes what Arm's processor and macOS order across a call
+      (`HasProcessorCrossing`, `HasSystemCrossing` in [`Crossing.antt`](../compiler/backend/arm64/order/lemmas/Crossing.antt)).
+      Accepted on the development machine with stored results, not yet from nothing.
+    - [ ] **Premise: a call that maps or unmaps has its barriers.** `HasEvents.is_fenced_before` and `is_fenced_after` are still
+      assumed of each run.
     - [x] **Pages that a call has closed.** What memory holds there is what was there before, and the turns have what the words of the
       closing store. The theorems say nothing of the bytes out of use (`IsOut` in [`Landed.antt`](../compiler/backend/arm64/theorems/lemmas/Landed.antt):
       not loaded, not mapped, no thread has them), so no premise says what `mprotect` stores. No thread sees the difference: a new grant,

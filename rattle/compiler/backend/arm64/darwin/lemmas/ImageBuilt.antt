@@ -1,0 +1,371 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`IsImageChecked` of a written program with threads**: `ImageChecked` with each of its premises given — the places
+-- (`ImagePlaces`), the calls (`ImageCalls`) and the words that are the file's (`ImageLinked`, `TextCovered`). What is
+-- left are facts of the loaded program that whoever holds it has: where it is, that the bytes of its code are the
+-- file's, where the spawn routine is, and which definition `main` is.
+
+use Rattle.arm64_darwin.specs.Lemmas.CallPlaces
+use Rattle.arm64_darwin.specs.Lemmas.ImageCalls
+use Rattle.arm64_darwin.specs.Lemmas.ImageChecked
+use Rattle.arm64_darwin.specs.Lemmas.ImageLinked
+use Rattle.arm64_darwin.specs.Lemmas.ImagePlaces
+use Rattle.arm64_darwin.specs.Lemmas.MacProtected
+use Rattle.arm64_darwin.specs.Lemmas.TextCovered
+use Rattle.macho_image.specs.Guarded
+from RattleLists.Cases use by_test
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use get_or, get_or-eq_default, length
+from std.Bool use Bool, false, true, cond, false≢true, not, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from RattleLemmas.Lists use flat_map
+from RattleLanguage.Bytes use in_range
+from RattleOwnership.References use RefValue
+from Rattle.base.specs.Text use Bytes, Text as Bytes-Name
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Writing use file_of
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use branch_word
+from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
+from Rattle.arm64_darwin.specs.Lemmas.MainPlace use IsMainIn
+from Rattle.arm64_order.specs.Lemmas.NeverRun use IsImageChecked
+from Rattle.link.specs.Internal.Contents use IsContentsOf
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Sections use section_of, size_in, start_of
+from Rattle.link.specs.Link use definitions_of, is_from_linux
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.types use section-Section as Section, Text
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime.specs.Stubs use runtime_names, stub_for, stubs_from
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, image_of, items
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Routine
+
+-- A byte of a recipe's definition of a list is a recipe's.
+in_one : (layout : Layout) (blank : Definition) (o : ℕ) (list : List Definition) (i : ℕ) → i < length list
+    → Guarded.is_recipe (symbol_of (get_or list i blank)) ≡ true
+    → Guarded.in_range (Guarded.place_of layout (symbol_of (get_or list i blank)),
+        size_of (get_or list i blank).contents) o ≡ true
+    → Guarded.in_recipe (flat_map (Guarded.recipe_of layout) list) o ≡ true
+in_one _ _ _ [] _ never _ _ = absurd (omega only never)
+in_one layout blank o (first ∷ more) zero _ recipe span =
+    ap (λ (b : Bool). Guarded.in_recipe (cond b
+          [ (Guarded.place_of layout (symbol_of first), size_of first.contents) ] []
+        ++ flat_map (Guarded.recipe_of layout) more) o) recipe
+    ∙ ap (λ (b : Bool). b || Guarded.in_recipe (flat_map (Guarded.recipe_of layout) more) o) span
+in_one layout blank o (first ∷ more) (suc i) few recipe span =
+    let later = in_one layout blank o more i (omega only (few)) recipe span in
+    here later (Guarded.is_recipe (symbol_of first)) refl
+  where
+    here : Guarded.in_recipe (flat_map (Guarded.recipe_of layout) more) o ≡ true
+        → (answer : Bool) → Guarded.is_recipe (symbol_of first) ≡ answer
+        → Guarded.in_recipe (flat_map (Guarded.recipe_of layout) (first ∷ more)) o ≡ true
+    here later false is =
+        ap (λ (b : Bool). Guarded.in_recipe (cond b
+              [ (Guarded.place_of layout (symbol_of first), size_of first.contents) ] []
+            ++ flat_map (Guarded.recipe_of layout) more) o) is
+        ∙ later
+    here later true is =
+        let span_first : ℕ × ℕ = (Guarded.place_of layout (symbol_of first), size_of first.contents) in
+        ap (λ (b : Bool). Guarded.in_recipe (cond b
+              [ (Guarded.place_of layout (symbol_of first), size_of first.contents) ] []
+            ++ flat_map (Guarded.recipe_of layout) more) o) is
+        ∙ either (Guarded.in_range span_first o) later
+      where
+        either : (first_one : Bool) → Guarded.in_recipe (flat_map (Guarded.recipe_of layout) more) o ≡ true
+            → first_one || Guarded.in_recipe (flat_map (Guarded.recipe_of layout) more) o ≡ true
+        either true _ = refl
+        either false is = is
+
+mod _ {objects written : List Object} {rest : List (RefValue Bytes-Name)} {file : Bytes} {process : Process}
+    (linked_file : IsLinked written (table_names (runtime_names ++ rest)) file)
+    (loaded : IsLoaded (file_of file) process)
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+    (blank : Definition) (other : RefValue Bytes-Name)
+    (checked : Guarded.IsChecked written linked_file.layout file
+        (Guarded.checked_calls (map (λ (name : RefValue Bytes-Name). name.now) (runtime_names ++ rest))))
+    -- The linked program that the words are of, at the file's layout.
+    (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (has_stubs : (j : ℕ) (other : RefValue Bytes-Name) → j < length (runtime_names ++ rest)
+      → IsIn (items mapped) (stub_for j (get_or (runtime_names ++ rest) j other).now))
+    (items_are : items mapped ≡ definitions_of written)
+    (offset_is : (symbol : Symbol) → is_from_linux symbol ≡ false
+      → mapped.program.offset symbol ≡ address_in linked_file.layout symbol)
+    (quiet : Quiet) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → (image_of mapped space symbol_for).bytes a ≡ none)
+    -- Where it is loaded, and what of its code is the file's.
+    (base_is : mapped.program.base
+      ≡ MacProtected.base {objects = objects} linked_file loaded written_is blank other)
+    (code_is : (x : ℕ) → in_range (image_of mapped space symbol_for).code x ≡ true
+      → (mapped.program.base + start_of linked_file.layout.sizes Text ≤ x)
+        × (x < mapped.program.base + start_of linked_file.layout.sizes Text
+            + length (Guarded.text_of linked_file.layout file)))
+    (loaded_is : (j v : ℕ) → j < length (Guarded.text_of linked_file.layout file)
+      → in_range (image_of mapped space symbol_for).code
+          (mapped.program.base + start_of linked_file.layout.sizes Text + j) ≡ true
+      → (image_of mapped space symbol_for).bytes (mapped.program.base + start_of linked_file.layout.sizes Text + j)
+          ≡ some v
+      → v ≡ get_or (Guarded.text_of linked_file.layout file) j 0)
+    (few_stubs : length (runtime_names ++ rest) ≤ 512) where
+
+  abbrev layout : Layout
+  layout = linked_file.layout
+
+  abbrev names : List (List ℕ)
+  names = map (λ (name : RefValue Bytes-Name). name.now) (runtime_names ++ rest)
+
+  abbrev pub text : Bytes
+  text = Guarded.text_of layout file
+
+  abbrev pub stubs : List ℕ
+  stubs = Guarded.stubs_of layout (Guarded.checked_calls names)
+
+  abbrev pub recipes : List (ℕ × ℕ)
+  recipes = Guarded.recipes_of layout written
+
+  abbrev text_size : ℕ
+  text_size = size_in layout.sizes Text
+
+  abbrev pub tb : ℕ
+  tb = mapped.program.base + start_of layout.sizes Text
+
+  abbrev pub W : (address : ℕ) → ℕ
+  W = CallPlaces.its_words mapped space symbol_for rest has_stubs quiet is_low
+
+  abbrev pub protected : (address : ℕ) → Bool
+  protected = ImagePlaces.protected {objects = objects} linked_file loaded written_is blank other
+
+  moved : ImagePlaces.base {objects = objects} linked_file loaded written_is blank other ≡ tb
+  moved = ap (λ (at : ℕ). at + start_of layout.sizes Text) (sym base_is)
+
+  -- ## The text, as the check and the linker have it
+
+  length_text : length text ≡ text_size
+  length_text = MacProtected.length_text {objects = objects} linked_file loaded written_is blank other
+
+  abbrev contents : Bytes
+  contents = linked_file.is_body.text
+
+  length_contents : length contents ≡ text_size
+  length_contents = MacProtected.length_contents {objects = objects} linked_file loaded written_is blank other
+
+  same_byte : (i : ℕ) → get_or contents i 0 ≡ get_or text i 0
+  same_byte i =
+      by_test (ltb i text_size)
+        (λ yes.
+          MacProtected.contents_byte {objects = objects} linked_file loaded written_is blank other i
+            (grind_qf only (yes)))
+        (λ no.
+          let past : text_size ≤ i = grind_qf only (no) in
+          let one : get_or contents i 0 ≡ 0 =
+            get_or-eq_default contents 0 {n = i} (omega only (past, length_contents)) in
+          let two : get_or text i 0 ≡ 0 = get_or-eq_default text 0 {n = i} (omega only (past, length_text)) in
+          one ∙ sym two)
+
+  same_word : (o : ℕ) → Guarded.word_of contents o ≡ Guarded.word_of text o
+  same_word o =
+      let lengths : length contents ≡ length text = length_contents ∙ sym length_text in
+      ap (λ (n : ℕ). cond (ltb n 4 || ltb (n - 4) o) 0
+            (get_or contents o 0 + 256 * get_or contents (o + 1) 0 + 65536 * get_or contents (o + 2) 0
+              + 16777216 * get_or contents (o + 3) 0)) lengths
+      ∙ (λ i. cond (ltb (length text) 4 || ltb (length text - 4) o) 0
+            (same_byte o i + 256 * same_byte (o + 1) i + 65536 * same_byte (o + 2) i
+              + 16777216 * same_byte (o + 3) i))
+
+  byte_small : (i : ℕ) → get_or text i 0 < 256
+  byte_small i = ImagePlaces.byte_small {objects = objects} linked_file loaded written_is blank other i
+
+  is_layout : IsLayoutOf layout (items mapped)
+  is_layout = subst⁻¹ (λ (it : List Definition). IsLayoutOf layout it) items_are linked_file.is_layout
+
+  is_contents : IsContentsOf layout Text (items mapped) contents
+  is_contents =
+      subst⁻¹ (λ (it : List Definition). IsContentsOf layout Text it contents) items_are linked_file.is_body.is_text
+
+  -- ## Every word of the text that is in no recipe and isn't padding is a word of the image
+
+  -- Each item of the text is whole words, or a recipe: the check says it of every definition that it saw.
+  whole : (it : Definition) → IsIn (items mapped) it → section_of it.contents ≡ Text
+      → (size_of it.contents % 4 ≡ 0)
+        ⊎ ((i : ℕ) → i < size_of it.contents → Guarded.in_recipe recipes (Guarded.place_of layout (symbol_of it) + i)
+            ≡ true)
+  whole it listed is_text =
+      let k = listed.index in
+      let few : k < length (definitions_of written) =
+        subst (λ (list : List Definition). k < length list) items_are listed.is_index in
+      let here : get_or (definitions_of written) k blank ≡ it =
+        sym (ap (λ (list : List Definition). get_or list k blank) items_are) ∙ listed.is_at blank in
+      let test = Guarded.definition_ok text stubs recipes layout (Guarded.checked_calls names) in
+      let ok : test it ≡ true =
+        subst (λ (d : Definition). test d ≡ true) here
+          (MacProtected.every_at {objects = objects} linked_file loaded written_is blank other test
+            (definitions_of written) k few
+            (MacProtected.definitions_are {objects = objects} linked_file loaded written_is blank other test written
+              checked.objects_are)) in
+      let words : Guarded.is_recipe (symbol_of it) || not (Guarded.is_code it.contents)
+            || eqb (size_of it.contents % 4) 0 ≡ true = grind_qf only (ok) in
+      by_test (Guarded.is_recipe (symbol_of it))
+        (λ recipe.
+          inr (λ i inside.
+            let at = Guarded.place_of layout (symbol_of it) + i in
+            let span : Guarded.in_range (Guarded.place_of layout (symbol_of it), size_of it.contents) at ≡ true =
+              grind_qf only (inside) in
+            ap (λ (list : List (ℕ × ℕ)). Guarded.in_recipe list at)
+              (ImagePlaces.by_definitions {objects = objects} linked_file loaded written_is blank other)
+            ∙ in_one layout blank at (definitions_of written) k few
+                (subst⁻¹ (λ (d : Definition). Guarded.is_recipe (symbol_of d) ≡ true) here recipe)
+                (subst⁻¹ (λ (d : Definition). Guarded.in_range (Guarded.place_of layout (symbol_of d),
+                      size_of d.contents) at ≡ true) here span)))
+        (λ plain.
+          let code : Guarded.is_code it.contents ≡ true = is_code it.contents is_text in
+          let four : eqb (size_of it.contents % 4) 0 ≡ true = grind_qf only (words, plain, code) in
+          inl ((eqb-eq-true_iff _ _).0 four))
+    where
+      is_code : (of : Contents) → section_of of ≡ Text → Guarded.is_code of ≡ true
+      is_code of is = TextCovered.check_code of is
+
+  has_word : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → Guarded.in_recipe recipes o ≡ false
+      → (Guarded.word_of text o ≡ 0xCCCCCCCC → ⊥)
+      → HasWord (image_of mapped space symbol_for) (tb + o) (Guarded.word_of text o)
+  has_word o aligned inside outside real =
+      let long : length contents ≡ length text = length_contents ∙ sym length_text in
+      let short : length contents < 2 ^ 64 =
+        omega only (length_contents,
+          MacProtected.text_is_small {objects = objects} linked_file loaded written_is blank other) in
+      let small : (i : ℕ) → get_or contents i 0 < 256 =
+        λ i. subst⁻¹ (λ (byte : ℕ). byte < 256) (same_byte i) (byte_small i) in
+      let word = TextCovered.text_has_word mapped space symbol_for is_layout is_contents offset_is small short recipes
+            whole o aligned (omega only (inside, long)) outside
+            (λ padding. real (sym (same_word o) ∙ padding)) in
+      subst (λ (w : ℕ). HasWord (image_of mapped space symbol_for) (tb + o) w) (same_word o) word
+
+  -- ## The record
+
+  -- The spawn routine, the `m`-th of the objects' definitions, is at `spawn` in the text, and its words 68 and 69 are the
+  -- `DMB ISH` and the `BL` of `pthread_create`.
+  mod _ (m : ℕ) (few : m < length (definitions_of objects))
+      (plain : Guarded.is_recipe (symbol_of (get_or (definitions_of objects) m blank)) ≡ false)
+      (spawn : ℕ) (spawn_aligned : spawn % 4 ≡ 0) (spawn_inside : spawn + 356 ≤ size_in linked_file.layout.sizes Text)
+      (starts : address_in linked_file.layout (symbol_of (get_or (definitions_of objects) m blank))
+          ≡ start_of linked_file.layout.sizes Text + spawn)
+      (long : 280 ≤ size_of (get_or (definitions_of objects) m blank).contents)
+      (barrier : (i : ℕ) → i < 4 → process.bytes (MacProtected.base {objects = objects} linked_file loaded written_is
+              blank other + (start_of linked_file.layout.sizes Text + (spawn + 272)) + i) ≡ 0xD5033BBF / 256 ^ i % 256)
+      (call : (i : ℕ) → i < 4 → process.bytes (MacProtected.base {objects = objects} linked_file loaded written_is blank
+              other + (start_of linked_file.layout.sizes Text + (spawn + 276)) + i)
+            ≡ branch_word (start_of linked_file.layout.sizes Text + (spawn + 276))
+                (MacProtected.stub_address {objects = objects} linked_file loaded written_is blank other 12)
+              % 2 ^ 32 / 256 ^ i % 256)
+      -- The program's own `main`.
+      (symbol : Symbol) (found : IsMainIn blank linked_file.layout (definitions_of objects) symbol) where
+
+    abbrev pub bo : ℕ
+    bo = spawn + 276
+
+    abbrev pub main : ℕ
+    main = mapped.program.base + address_in layout symbol
+
+    pub image_is_checked : (comes : (origin address : ℕ) → Bool) × (holds : (address : ℕ) → Bool)
+        × IsImageChecked W protected comes holds (tb + bo) (tb + (bo - 4)) (tb + (bo - 8)) (tb + (bo + 76)) main
+    image_is_checked =
+        let record_ = ImageChecked.image_is_checked W protected tb text stubs recipes checked.guarded
+              (ImagePlaces.stub_open {objects = objects} linked_file loaded written_is blank other)
+              (subst (λ (at : ℕ). at % 4 ≡ 0) moved
+                (ImagePlaces.base_aligned {objects = objects} linked_file loaded written_is blank other))
+              (subst (λ (at : ℕ). at + length text < 2 ^ 47) moved
+                (ImagePlaces.fits_low {objects = objects} linked_file loaded written_is blank other))
+              (ImagePlaces.small {objects = objects} linked_file loaded written_is blank other)
+              is_text
+              (subst (λ (at : ℕ). protected (at + length text) ≡ false) moved
+                (ImagePlaces.end_open {objects = objects} linked_file loaded written_is blank other))
+              (ImagePlaces.high_open {objects = objects} linked_file loaded written_is blank other)
+              (λ o aligned inside outside stub real.
+                CallPlaces.word_kept mapped space symbol_for rest has_stubs quiet is_low (tb + o)
+                  (Guarded.word_of text o) (has_word o aligned inside outside real) stub)
+              (λ o aligned inside is.
+                ImageLinked.barrier_kept mapped space symbol_for rest has_stubs quiet is_low is_layout is_contents
+                    offset_is (λ i. subst⁻¹ (λ (byte : ℕ). byte < 256) (same_byte i) (byte_small i))
+                    o aligned (omega only (inside, length_contents, length_text))
+                    (subst⁻¹ (λ (w : ℕ). w ≡ 0xD5033BBF ⊎ (w ≡ 0xD50339BF)) (same_word o) is)
+                  ∙ same_word o)
+              (ImageLinked.word_plain mapped space symbol_for
+                (CallPlaces.is_unmap mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_map mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_other mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_create mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_close mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_mapping mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_write mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_read mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_report mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_called mapped space symbol_for rest has_stubs)
+                (CallPlaces.gave_here mapped space symbol_for rest has_stubs quiet) is_low text tb code_is loaded_is
+                byte_small recipes has_word)
+              (ImageLinked.code_only mapped space symbol_for
+                (CallPlaces.is_unmap mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_map mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_other mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_create mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_close mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_mapping mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_write mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_read mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_report mapped space symbol_for rest has_stubs)
+                (CallPlaces.is_called mapped space symbol_for rest has_stubs)
+                (CallPlaces.gave_here mapped space symbol_for rest has_stubs quiet) is_low text tb code_is loaded_is
+                byte_small recipes has_word)
+              (ImageCalls.call_places {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low protected is_text)
+              (ImageCalls.create_at {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.map_at {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              bo
+              (ImagePlaces.bo_aligned {objects = objects} linked_file loaded written_is blank other m few plain spawn
+                spawn_aligned spawn_inside starts long)
+              (ImagePlaces.bo_create {objects = objects} linked_file loaded written_is blank other m few plain spawn
+                spawn_aligned spawn_inside starts long checked barrier call)
+              (ImagePlaces.bo_in {objects = objects} linked_file loaded written_is blank other m few plain spawn
+                spawn_aligned spawn_inside starts long)
+              (ImagePlaces.bo_outside {objects = objects} linked_file loaded written_is blank other m few plain spawn
+                spawn_aligned spawn_inside starts long)
+              (ImageCalls.holds_words {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.second_words {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.map_words {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.called {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low few_stubs)
+              (ImageCalls.run_ordered {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.run_inside {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.run_aligned {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              (ImageCalls.four_aligned {objects = objects} linked_file loaded written_is blank checked mapped space
+                symbol_for has_stubs offset_is quiet is_low)
+              main
+              (subst (λ (at : ℕ). protected (at + address_in layout symbol) ≡ false) (sym base_is)
+                (ImagePlaces.unshut_main {objects = objects} linked_file loaded written_is blank other symbol found
+                  checked))
+              (subst (λ (at : ℕ). at + address_in layout symbol < 2 ^ 64) (sym base_is)
+                (ImagePlaces.low_main {objects = objects} linked_file loaded written_is blank other symbol found
+                  checked))
+        in
+        (_, _, record_)
+      where
+        is_text : (o : ℕ) → o < length text → protected (tb + o) ≡ Guarded.is_protected text stubs recipes o
+        is_text o inside =
+            subst (λ (at : ℕ). protected (at + o) ≡ Guarded.is_protected text stubs recipes o) moved
+              (ImagePlaces.is_text {objects = objects} linked_file loaded written_is blank other o inside)

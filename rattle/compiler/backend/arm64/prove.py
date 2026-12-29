@@ -1605,6 +1605,12 @@ WRONG_MACOS = [
         apart = apart;""", """        one_task = start.is_new.one_task;
         no_others = λ n. start.is_new.no_others (suc n);
         apart = apart;""")], "Kept"),
+    # What T no longer asks of a run, the way to a start over the barrier, comes from the image's facts, and the memory
+    # that shows T's premises can hold has nothing where the model's memory ends.
+    ("threads at main: the image's facts put the barrier at the BL", "darwin/lemmas/MacHeldThreads.antt", [
+        ("            dmb = spawn_base + 4 * 68;\n", "            dmb = spawn_base + 4 * 69;\n")], "MacHeldThreads"),
+    ("threads at main: the memory that shows the premises has a byte where the model's memory ends", "darwin/lemmas/AtMainThreads.antt", [
+        ("(cond (ltb a limit) 1 0)", "1")], "AtMainThreads"),
     ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
         ("""        → ThreadsChain first last labels steps
     threads_chain_from_dyld loaded_low room_low fresh steps""", """        → {others : List Label}

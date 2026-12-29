@@ -32,7 +32,13 @@ from Rattle.link.specs.Internal.Sections use room_for_all, room_in, same_section
 from Rattle.link.specs.Lemmas.Addresses use item_address, padding_is_small
 from Rattle.link.specs.Lemmas.Bytes use HasAt-flat_map
 from Rattle.link.specs.Link use slot_size
-from Rattle.link.specs.Memory use initial_bytes
+from Rattle.link.specs.Memory use bytes_at, initial_bytes
+from Rattle.link.specs.Link use is_from_linux
+use Rattle.macho_image.specs.Guarded
+from Rattle.object.specs.Code use fill, relocate, slides
+from Rattle.object.specs.Contents use relocations_of
+from Rattle.object.types use relocation-Relocation as Relocation
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use item_is_linked, targets_are_linked
 from Rattle.link.specs.TheConstants use contents-PADDING as PADDING
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
@@ -312,11 +318,55 @@ mod _ {layout : Layout} {definitions : List Definition} (is_layout : IsLayoutOf 
 
 -- ## The words of the text in the image
 
+-- The same, as the check of the text says it.
+pub check_code : (contents : Contents) → section_of contents ≡ Text → Guarded.is_code contents ≡ true
+check_code (Code _) _ = refl
+check_code (Constant value) is = absurd (not_in_text (eqb (length value.pointers) 0) is)
+check_code (Variable _) is = absurd (false≢true (ap (same_section Text) is))
+check_code (Zeroed _ _) is = absurd (false≢true (ap (same_section Text) is))
+check_code (ThreadLocal _ _) is = absurd (false≢true (ap (same_section Text) is))
+check_code (Cache _ _) is = absurd (false≢true (ap (same_section Text) is))
+
+-- An item of the text is code, and code's bytes are the same wherever the symbols of Linux's inputs are: it names
+-- neither them nor is one.
+same_relocated : (f g : Symbol → ℕ) (base : ℕ) (relocations : List (Relocation Symbol))
+    → ((k : ℕ) (d : Relocation Symbol) → k < length relocations
+        → f (get_or relocations k d).target ≡ g (get_or relocations k d).target)
+    → (bytes : List ℕ) → relocate f base relocations bytes ≡ relocate g base relocations bytes
+same_relocated _ _ _ [] _ _ = refl
+same_relocated f g base (r ∷ rest) same bytes =
+    ap (λ (target : ℕ). relocate f base rest (fill r.field r.offset (base + r.offset) target bytes))
+        (same 0 r (omega only []))
+    ∙ same_relocated f g base rest (λ k d inside. same (suc k) d (omega only (inside))) _
+
+same_initial : (f g : Symbol → ℕ) → ((symbol : Symbol) → is_from_linux symbol ≡ false → f symbol ≡ g symbol)
+    → (it : Definition) → is_code it.contents ≡ true → f (symbol_of it) ≡ g (symbol_of it)
+    → ((k : ℕ) (d : Relocation Symbol) → k < length (relocations_of it.contents)
+        → (slides (get_or (relocations_of it.contents) k d).field ≡ true)
+          × (is_from_linux (get_or (relocations_of it.contents) k d).target ≡ false))
+    → initial_bytes f it ≡ initial_bytes g it
+same_initial f g same it code here targets =
+    ap (λ (start : ℕ). bytes_at f start it.contents) here
+    ∙ at it.contents code (g (symbol_of it)) targets
+  where
+    at : (contents : Contents) → is_code contents ≡ true → (start : ℕ)
+        → ((k : ℕ) (d : Relocation Symbol) → k < length (relocations_of contents)
+            → (slides (get_or (relocations_of contents) k d).field ≡ true)
+              × (is_from_linux (get_or (relocations_of contents) k d).target ≡ false))
+        → bytes_at f start contents ≡ bytes_at g start contents
+    at (Code code) _ start linked =
+        same_relocated f g start code.relocations (λ k d inside. same _ (linked k d inside).1) code.bytes
+    at (Constant _) never _ _ = absurd (false≢true never)
+    at (Variable _) never _ _ = absurd (false≢true never)
+    at (Zeroed _ _) never _ _ = absurd (false≢true never)
+    at (ThreadLocal _ _) never _ _ = absurd (false≢true never)
+    at (Cache _ _) never _ _ = absurd (false≢true never)
+
 -- What lies in one item of the text is a word of the image.
 mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
     {layout : Layout} (is_layout : IsLayoutOf layout (items mapped))
     {contents : Bytes} (is_contents : IsContentsOf layout Text (items mapped) contents)
-    (offset_is : mapped.program.offset ≡ address_in layout)
+    (offset_is : (symbol : Symbol) → is_from_linux symbol ≡ false → mapped.program.offset symbol ≡ address_in layout symbol)
     (are_bytes : (i : ℕ) → get_or contents i 0 < 256) where
   -- A word of the text whose four bytes lie in one item is a word of the image.
   has_word_in : (o : ℕ) → o + 4 ≤ length contents → (held_at : ℕ)
@@ -337,22 +387,26 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       } in
       let held = has_item mapped listed in
       let base : ℕ = mapped.program.base + start_of layout.sizes Text in
+      let at_item : mapped.program.offset (symbol_of it) ≡ address_in layout (symbol_of it) =
+        offset_is (symbol_of it) (item_is_linked mapped.can_link listed) in
+      let same_bytes : initial_bytes mapped.program.offset it ≡ initial_bytes (address_in layout) it =
+        same_initial mapped.program.offset (address_in layout) offset_is it (is_code_of it.contents at.is_text) at_item
+          (targets_are_linked mapped.can_link listed).0 in
       let there : (i : ℕ) → i < 4 → ((image_of mapped space symbol_for).bytes (base + o + i) ≡ some (get_or contents (o + i) 0))
             × (in_range (image_of mapped space symbol_for).code (base + o + i) ≡ true) =
         λ i inside_word.
           let j : ℕ = o + i - at.start in
           let early : j < size_of it.contents = omega only (low, high, inside_word) in
-          let first_is : (place_of mapped it).start ≡ base + at.start =
-            omega only (ap (λ (f : Symbol → ℕ). f (symbol_of it)) offset_is, at.address) in
+          let first_is : (place_of mapped it).start ≡ base + at.start = omega only (at_item, at.address) in
           let owns : Owns mapped it (base + o + i) = record {
             is_item = listed;
             is_inside = omega only (first_is, low, early, held.has_size);
           } in
           let (seen, in_code) = code_is_seen mapped space symbol_for owns (is_code_of it.contents at.is_text) in
           let byte : mapped.ram (base + o + i) ≡ get_or contents (o + i) 0 =
-            ap mapped.ram (omega only (ap (λ (f : Symbol → ℕ). f (symbol_of it)) offset_is, at.address, low))
+            ap mapped.ram (omega only (at_item, at.address, low))
             ∙ held.has_bytes j (omega only (early, held.has_size))
-            ∙ ap (λ (f : Symbol → ℕ). get_or (initial_bytes f it) j 0) offset_is
+            ∙ ap (λ (bytes : List ℕ). get_or bytes j 0) same_bytes
             ∙ sym (at.bytes j early)
             ∙ ap (λ (n : ℕ). get_or contents n 0) (omega only (low)) in
           (seen ∙ ap some byte, in_code) in
@@ -392,7 +446,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
 mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
     {layout : Layout} (is_layout : IsLayoutOf layout (items mapped))
     {contents : Bytes} (is_contents : IsContentsOf layout Text (items mapped) contents)
-    (offset_is : mapped.program.offset ≡ address_in layout)
+    (offset_is : (symbol : Symbol) → is_from_linux symbol ≡ false → mapped.program.offset symbol ≡ address_in layout symbol)
     (are_bytes : (i : ℕ) → get_or contents i 0 < 256)
     (short : length contents < 2 ^ 64) (recipes : List (ℕ × ℕ))
     -- Each item of the text is whole words, a fact of the build, or a recipe: data, which needn't be.
