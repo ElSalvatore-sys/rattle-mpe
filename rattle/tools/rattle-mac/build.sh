@@ -689,30 +689,16 @@ if [ $self_link = 0 ]; then
     say "about 1 GiB or more to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
   fi
 fi
-# shim.c and threads.c are linked each only if something names one of its functions (c_halves.py): a program that
-# calls no C, of its own or ours, is linked without them.
+# None of our own C goes into a program. shim.c and threads.c are the runtime of the older encoder, which wrote calls into
+# them: if anything names one of their functions, the build stops here and says who asked (c_halves.py).
 halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" \
   ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"}) || die "c_halves.py could not read the objects"
-halves=()
 while read -r half symbol from; do
-  [ -n "$half" ] || continue
-  halves+=("$mac/${half%.c}.o")
-  say "C half: $half, asked for by $symbol in $from"
+  [ -z "$half" ] || die "this program would link $half, C of Rattle's own: $from names \`$symbol\`. No program or library links it." \
+    "A compiler whose code needs it is older than this build.sh; build with the compiler that came with it."
 done <<< "$halves_need"
-# A linked half's calls go to a definition of the program's, if it has one of that name. The link refuses the names that
-# the runtime calls from its own code; these are the ones that only the C halves call, as the objects say. A program may
-# have an allocator of its own, as C allows.
-if [ ${#halves[@]} != 0 ]; then
-  nm -gUj "$linked" > "$work/halves-defined.txt" && nm -uj "${halves[@]}" > "$work/halves-called.txt" ||
-    die "nm could not read the objects"
-  taken=$(grep -Fx -f "$work/halves-defined.txt" "$work/halves-called.txt" | grep -vx -e _malloc -e _free | head -1)
-  if [ -n "$taken" ]; then
-    echo "error: the program defines \`${taken#_}\`, a function of libSystem that the Mac runtime calls; give it another name" >&2
-    exit 1
-  fi
-fi
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${c_entry:+-Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${c_entry:+-Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -724,7 +710,7 @@ else
   help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
   case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
-  natives=(${halves[@]+"${halves[@]}"} ${c_objects[@]+"${c_objects[@]}"})
+  natives=(${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
