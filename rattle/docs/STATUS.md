@@ -788,10 +788,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - [ ] The frame: its exact words, run on the processor's model, give those registers back if the frame's memory and
         x22 are untouched in between (`frame_gives_back` in `arm64/darwin/lemmas/Framed.antt`).
         Accepted with stored results on 29 December; the box waits for the next full run from nothing.
-      - [ ] The whole way in: what runs in between leaves both alone, for each of the four. A callback and the drop of a thread's
-        locals have it on premises (`enter_gives_back`, `from_c_gives_back`): the routines that they call come back with SP and the
-        frame as they were. A new thread doesn't have it yet, nor does the start of the encoder that doesn't push. The other
-        start leaves by `exit`, so it gives nothing back to C.
+      - [ ] The whole way in: what runs in between leaves both alone, for each of the four. A callback, the drop of a thread's
+        locals and a new thread have it on premises (`enter_gives_back`, `from_c_gives_back`, `begin_gives_back`): the routines that
+        they call come back with SP and the frame as they were. The start of the encoder that doesn't push, and its new thread, don't
+        have it yet. The other start leaves by `exit`, so it gives nothing back to C.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior.
     **Done for `-O3`, on one thread** (the box stays open): `mac_optimized_program_follows`, accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52174450072) on
