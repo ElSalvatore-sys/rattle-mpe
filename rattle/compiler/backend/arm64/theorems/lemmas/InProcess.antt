@@ -17,10 +17,11 @@ from Rattle.arm64_order.specs.Lemmas.Calls use
     page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, to_stop, stop_has_no_op, silently, to_close, closes as closing_op,
     mapping, asks_pages, tells_start, zeroes_pages, to_map, to_map_start, to_map_zeros,
     asked, is_misplaced, sized, start_written, wide_mask, kept_byte, moved_back, moved_count, moved_error, to_read, to_write, to_report,
-    answers, to_call, is_answered, call_base, call_numbered, call_op, call_is_for, number_small, same_call, answered_is, back_from, result_for_call
+    answers, to_call, is_answered, call_base, call_numbered, call_op, call_is_for, number_small, same_call, answered_is, back_from, result_for_call,
+    filled_access, filled_bytes
 from Rattle.arm64_order.specs.Lemmas.ByShape use
     NamedCall, arguments_of_call, name_of, c_close, c_lseek, c_fsync, c_ftruncate, c_flock, c_dup2, c_fchmod, c_fchown, c_fchdir, c_fcntl, c_socket, c_listen,
-    c_shutdown, c_kqueue, c_getpid, c_getuid
+    c_shutdown, c_kqueue, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, fills_of
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
@@ -651,6 +652,26 @@ move_word (by_call c) = to_call c
 abbrev pub buffer_of : Registers → Range
 buffer_of s = range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)
 
+-- The buffer that a call by name fills (`fills_of`), and where it has none, no byte.
+abbrev pub call_buffer : Option (ℕ × ℕ) → Range
+call_buffer none = range 0 0
+call_buffer (some buffer) = range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)
+
+abbrev pub call_filled : Option (ℕ × ℕ) → List Range
+call_filled none = []
+call_filled (some buffer) = [ range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64) ]
+
+abbrev pub has_buffer : Option (ℕ × ℕ) → Bool
+has_buffer none = false
+has_buffer (some _) = true
+
+-- The buffer that a move reads or fills.
+abbrev pub buffer_for : MoveKind → Registers → Range
+buffer_for by_write s = buffer_of s
+buffer_for by_read s = buffer_of s
+buffer_for by_report s = buffer_of s
+buffer_for (by_call c) s = call_buffer (fills_of c s)
+
 abbrev pub writes_of : Registers → Transfer
 writes_of s = record {
   name = "write"; arguments = [ s.x 0 % 2 ^ 64 % 2 ^ 32, s.x 2 % 2 ^ 64 ]; sent = [ buffer_of s ]; unshown = 0; filled = []; lent = none;
@@ -667,9 +688,11 @@ reports_of s = record {
   name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [ buffer_of s ]; unshown = 0; filled = []; lent = none;
 }
 
--- What such a call asks: its arguments, and no byte.
+-- What such a call asks: its arguments, no byte sent, and the buffer that is filled.
 abbrev pub called_of : NamedCall → Registers → Transfer
-called_of c s = record { name = name_of c s; arguments = arguments_of_call c s; sent = []; unshown = 0; filled = []; lent = none; }
+called_of c s = record {
+  name = name_of c s; arguments = arguments_of_call c s; sent = []; unshown = 0; filled = call_filled (fills_of c s); lent = none;
+}
 
 abbrev pub move_transfer : MoveKind → Registers → Transfer
 move_transfer by_write s = writes_of s
@@ -701,19 +724,20 @@ back_for by_read s = moved_back s
 back_for by_report s = moved_back s
 back_for (by_call c) s = back_from c s
 
--- What the word `to_read` stores at `address`.
-abbrev pub filled_byte : Registers → (address : ℕ) → ℕ
-filled_byte s address = kept_byte s (address - s.x 1 % 2 ^ 64)
+-- What a word that fills a buffer stores at `address`, by the kind of the move (`filled_here` says it by the word).
+abbrev pub filled_byte : MoveKind → Registers → (address : ℕ) → ℕ
+filled_byte kind s address = kept_byte s (address - (buffer_for kind s).start)
 
 -- What the process gets back: all of each buffer that is filled, as the word stores it.
 abbrev pub received_of : Transfer → Registers → List (List ℕ)
 received_of it s = map (λ (part : Range). bytes_in (λ a. kept_byte s (a - part.start)) part.start part.size) it.filled
 
-abbrev pub is_read : MoveKind → Bool
-is_read by_write = false
-is_read by_read = true
-is_read by_report = false
-is_read (by_call _) = false
+-- Whether the kernel fills a buffer.
+abbrev pub is_read : MoveKind → Registers → Bool
+is_read by_write _ = false
+is_read by_read _ = true
+is_read by_report _ = false
+is_read (by_call c) s = has_buffer (fills_of c s)
 
 -- The thread comes to `write` or `read` itself, and no byte changes.
 pub record ReachesTransfer (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (Asks : Service → Registers → Type 0)
@@ -1007,6 +1031,14 @@ abbrev pub move_of : (word : ℕ) → Option MoveKind
 move_of word = cond (eqb word to_write) (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report)
       (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) none)))
 
+-- What the word at the thread's place stores at `address`, where it is one that fills a buffer.
+abbrev pub filled_by : Option MoveKind → Registers → (address : ℕ) → ℕ
+filled_by none _ _ = 0
+filled_by (some kind) s address = filled_byte kind s address
+
+abbrev pub filled_here : (word_at : (address : ℕ) → ℕ) → Registers → (address : ℕ) → ℕ
+filled_here word_at s address = filled_by (move_of (word_at s.pc)) s address
+
 -- The two events of the process's thread `label`, with registers `s`, where memory is `memory`.
 abbrev pub asks_then_hears : (label : ℕ) (kind : MoveKind) (s : Registers) (memory : ℕ → ℕ) → List Event
 asks_then_hears label kind s memory =
@@ -1080,6 +1112,9 @@ call_answered c_shutdown = refl
 call_answered c_kqueue = refl
 call_answered c_getpid = refl
 call_answered c_getuid = refl
+call_answered c_getentropy = refl
+call_answered c_clock_gettime = refl
+call_answered c_pread = refl
 
 call_returns_not : (c : NamedCall) → is_returning (to_call c) ≡ false
 call_returns_not c_close = refl
@@ -1098,6 +1133,9 @@ call_returns_not c_shutdown = refl
 call_returns_not c_kqueue = refl
 call_returns_not c_getpid = refl
 call_returns_not c_getuid = refl
+call_returns_not c_getentropy = refl
+call_returns_not c_clock_gettime = refl
+call_returns_not c_pread = refl
 
 answered_move : (c : NamedCall) → move_of (to_call c) ≡ some (by_call c)
 answered_move c_close = refl
@@ -1116,6 +1154,9 @@ answered_move c_shutdown = refl
 answered_move c_kqueue = refl
 answered_move c_getpid = refl
 answered_move c_getuid = refl
+answered_move c_getentropy = refl
+answered_move c_clock_gettime = refl
+answered_move c_pread = refl
 
 pub says_move : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers) (memory : ℕ → ℕ) (kind : MoveKind) → word_at s.pc ≡ move_word kind
     → asks_then_hears label kind s memory ≡ heard_at word_at label s memory
@@ -1124,6 +1165,16 @@ says_move _ label s memory by_write is = sym (ap (λ word. heard_for label (move
 says_move _ label s memory by_read is = sym (ap (λ word. heard_for label (move_of word) s memory) is)
 says_move _ label s memory by_report is = sym (ap (λ word. heard_for label (move_of word) s memory) is)
 says_move _ label s memory (by_call c) is = sym (ap (λ o. heard_for label o s memory) (ap move_of is ∙ answered_move c))
+
+pub move_of_word : (kind : MoveKind) → move_of (move_word kind) ≡ some kind
+move_of_word by_write = refl
+move_of_word by_read = refl
+move_of_word by_report = refl
+move_of_word (by_call c) = answered_move c
+
+pub filled_is : (word_at : (address : ℕ) → ℕ) (s : Registers) (kind : MoveKind) → word_at s.pc ≡ move_word kind
+    → (address : ℕ) → filled_here word_at s address ≡ filled_byte kind s address
+filled_is _ s kind is address = ap (λ (o : Option MoveKind). filled_by o s address) (ap move_of is ∙ move_of_word kind)
 
 -- What is loaded or mapped, wherever the process has come from `origin`, is below 2^47 (`Bounded`).
 abbrev pub IsBounded : {processor : Processor} (host : Host processor) (origin : Process processor) → Type 0
@@ -2159,7 +2210,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub asker : Registers
     pub wanted : ℕ → ℕ
     pub is_at : task ≡ in_kernel asker (transfers (move_transfer kind s)) (copying wanted (result_for kind s))
-    pub wants : (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true → wanted a ≡ filled_byte s a
+    pub wants : (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true → wanted a ≡ filled_byte kind s a
     pub resumes_there : host.kernel.Resumes asker (result_for kind s) (back_for kind s)
 
   -- ### The process's side of a call that moves bytes
@@ -2199,10 +2250,45 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   move_is_not : (kind : MoveKind) {word : ℕ} → word ≡ move_word kind → (other : ℕ) → word ≡ other → eqb (move_word kind) other ≡ false → ⊥
   move_is_not _ is other is_other isnt = false≢true (sym isnt ∙ grind_qf only (is, is_other))
 
-  -- Only a call of `read` has bytes that the kernel fills.
+  -- ### The buffer of a call by name
+
+  call_filled_in : (o : Option (ℕ × ℕ)) (a : ℕ) → in_ranges (call_filled o) a ≡ true
+      → (has_buffer o ≡ true) × (in_range (call_buffer o) a ≡ true)
+  call_filled_in none _ never = absurd (false≢true never)
+  call_filled_in (some buffer) a here = (refl, grind_qf only (here))
+
+  call_in_filled : (o : Option (ℕ × ℕ)) (a : ℕ) → has_buffer o ≡ true → in_range (call_buffer o) a ≡ true
+      → in_ranges (call_filled o) a ≡ true
+  call_in_filled none _ never _ = absurd (false≢true never)
+  call_in_filled (some buffer) a _ here =
+      let as_said : in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a || false ≡ true = grind_qf only (here) in
+      as_said
+
+  call_low : (o : Option (ℕ × ℕ)) (a : ℕ) → in_range (call_buffer o) a ≡ true → a < 2 ^ 65
+  call_low none a never = absurd (false≢true (sym (the (in_range (range 0 0) a ≡ false) (grind_qf only)) ∙ never))
+  call_low (some buffer) a here =
+      let start_low : buffer.0 % 2 ^ 64 < 2 ^ 64 = omega in
+      let size_low : buffer.1 % 2 ^ 64 < 2 ^ 64 = omega in
+      grind_qf only (here, start_low, size_low)
+
+  call_access_touches : (limit offset part a : ℕ) (c : NamedCall) (o : Option (ℕ × ℕ))
+      → touches limit (in_kind (answers c) (filled_access o)) offset part a ≡ true → in_range (call_buffer o) a ≡ true
+  call_access_touches _ _ _ _ _ none never = absurd (false≢true never)
+  call_access_touches limit offset part a c (some buffer) here =
+      let as_said : touches limit (stores_does false (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) offset part a ≡ true = here in
+      grind_qf only as_said
+
+  call_access_all : (limit a : ℕ) (c : NamedCall) (o : Option (ℕ × ℕ)) → a < limit → in_range (call_buffer o) a ≡ true
+      → in_ranges (call_filled o) a ≡ true → in_all limit (in_kind (answers c) (filled_access o)) a ≡ true
+  call_access_all _ _ _ none _ _ never = absurd (false≢true never)
+  call_access_all limit a c (some buffer) low here _ =
+      let as_said : in_all limit (stores_does false (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true = grind_qf only (low, here) in
+      as_said
+
+  -- Which calls have bytes that the kernel fills.
   filled_by_read : (kind : MoveKind) (s asker : Registers) (wanted : ℕ → ℕ) (result : ℤ) (a : ℕ) {task : Task (processor_of (wider more) abi)}
       → task ≡ in_kernel asker (transfers (move_transfer kind s)) (copying wanted result) → is_being_filled task a ≡ true
-      → (kind ≡ by_read) × (in_range (buffer_of s) a ≡ true)
+      → (is_read kind s ≡ true) × (in_range (buffer_for kind s) a ≡ true)
   filled_by_read by_write s asker wanted result a is filled =
       let there : is_being_filled {processor = processor_of (wider more) abi} (in_kernel asker (transfers (writes_of s)) (copying wanted result)) a ≡ true =
         subst (λ task. is_being_filled task a ≡ true) is filled in
@@ -2222,8 +2308,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   filled_by_read (by_call c) s asker wanted result a is filled =
       let there : is_being_filled {processor = processor_of (wider more) abi} (in_kernel asker (transfers (called_of c s)) (copying wanted result)) a ≡ true =
         subst (λ task. is_being_filled task a ≡ true) is filled in
-      let never : false ≡ true = there in
-      absurd (false≢true never)
+      let as_said : in_ranges (call_filled (fills_of c s)) a ≡ true = there in
+      call_filled_in (fills_of c s) a as_said
 
   moves_on : (kind : MoveKind) (s : Registers) (bytes : ℕ → ℕ) → (after (op_of (move_word kind)) s bytes).registers ≡ back_for kind s
   moves_on by_write _ _ = refl
@@ -2231,15 +2317,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   moves_on by_report _ _ = refl
   moves_on (by_call c) s bytes = ap (λ op. (after op s bytes).registers) (call_op c)
 
-  call_touches_nothing : (limit offset part a : ℕ) (c : NamedCall) (s : Registers) → touches limit (does (op_of (to_call c)) s) offset part a ≡ true → ⊥
-  call_touches_nothing limit offset part a c s here =
-      let never : touches limit (does (some (answers c)) s) offset part a ≡ true =
+  named_touches : (limit offset part a : ℕ) (c : NamedCall) (s : Registers)
+      → touches limit (does (op_of (to_call c)) s) offset part a ≡ true → in_range (call_buffer (fills_of c s)) a ≡ true
+  named_touches limit offset part a c s here =
+      let as_answers : touches limit (does (some (answers c)) s) offset part a ≡ true =
         subst (λ op. touches limit (does op s) offset part a ≡ true) (call_op c) here in
-      let as_said : false ≡ true = never in
-      false≢true as_said
+      call_access_touches limit offset part a c (fills_of c s) as_answers
 
   moves_touches : (limit offset part a : ℕ) (kind : MoveKind) (s : Registers)
-      → touches limit (does (op_of (move_word kind)) s) offset part a ≡ true → in_range (buffer_of s) a ≡ true
+      → touches limit (does (op_of (move_word kind)) s) offset part a ≡ true → in_range (buffer_for kind s) a ≡ true
   moves_touches limit offset part a by_write s here =
       let as_said : touches limit (loads_does false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) offset part a ≡ true = here in
       grind_qf only as_said
@@ -2250,9 +2336,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let as_said : touches limit (loads_does false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) offset part a ≡ true = here in
       grind_qf only as_said
 
-  moves_touches limit offset part a (by_call c) s here = absurd (call_touches_nothing limit offset part a c s here)
+  moves_touches limit offset part a (by_call c) s here = named_touches limit offset part a c s here
 
-  moves_all : (limit : ℕ) (kind : MoveKind) (s : Registers) (a : ℕ) → a < limit → in_range (buffer_of s) a ≡ true
+  moves_all : (limit : ℕ) (kind : MoveKind) (s : Registers) (a : ℕ) → a < limit → in_range (buffer_for kind s) a ≡ true
       → in_ranges (move_transfer kind s).filled a ≡ true → in_all limit (does (op_of (move_word kind)) s) a ≡ true
   moves_all limit by_write s a low here _ =
       let as_said : in_all limit (loads_does false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (low, here) in
@@ -2264,20 +2350,27 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let as_said : in_all limit (loads_does false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (low, here) in
       as_said
 
-  moves_all limit (by_call _) _ _ _ _ never = absurd (false≢true never)
+  moves_all limit (by_call c) s a low here filled =
+      subst⁻¹ (λ op. in_all limit (does op s) a ≡ true) (call_op c) (call_access_all limit a c (fills_of c s) low here filled)
 
   -- A buffer's bytes lie below 2^65, so none is of the table.
-  buffer_is_low : (s : Registers) (a : ℕ) → in_range (buffer_of s) a ≡ true → a < 2 ^ 65
-  buffer_is_low s a here =
+  own_low : (s : Registers) (a : ℕ) → in_range (buffer_of s) a ≡ true → a < 2 ^ 65
+  own_low s a here =
       let start_low : s.x 1 % 2 ^ 64 < 2 ^ 64 = omega in
       let size_low : s.x 2 % 2 ^ 64 < 2 ^ 64 = omega in
       grind_qf only (here, start_low, size_low)
 
-  filled_in : (kind : MoveKind) (s : Registers) (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true → in_range (buffer_of s) a ≡ true
+  buffer_is_low : (kind : MoveKind) (s : Registers) (a : ℕ) → in_range (buffer_for kind s) a ≡ true → a < 2 ^ 65
+  buffer_is_low (by_call c) s a here = call_low (fills_of c s) a here
+  buffer_is_low by_write s a here = own_low s a here
+  buffer_is_low by_read s a here = own_low s a here
+  buffer_is_low by_report s a here = own_low s a here
+
+  filled_in : (kind : MoveKind) (s : Registers) (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true → in_range (buffer_for kind s) a ≡ true
   filled_in by_write _ _ never = absurd (false≢true never)
   filled_in by_read _ _ here = grind_qf only here
   filled_in by_report _ _ never = absurd (false≢true never)
-  filled_in (by_call _) _ _ never = absurd (false≢true never)
+  filled_in (by_call c) s a here = (call_filled_in (fills_of c s) a here).1
 
   lends_none : (kind : MoveKind) (s : Registers) → (move_transfer kind s).lent ≡ none
   lends_none by_write _ = refl
@@ -2306,28 +2399,25 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   unfolding kept_byte
   kept_small _ _ = omega
 
-  received_fits : (kind : MoveKind) (s : Registers) → fits_buffers (move_transfer kind s).filled (received_of (move_transfer kind s) s) ≡ true
-  received_fits by_write _ = refl
-  received_fits by_report _ = refl
-  received_fits (by_call _) _ = refl
-  received_fits by_read s =
-      let from = s.x 1 % 2 ^ 64 in
-      let size = s.x 2 % 2 ^ 64 in
+  filled_small : (kind : Option MoveKind) (s : Registers) (a : ℕ) → filled_by kind s a < 256
+  filled_small none _ _ = omega only []
+  filled_small (some kind) s a = kept_small s (a - (buffer_for kind s).start)
+
+  -- What a buffer is filled with fits it, and is what the word stores.
+  one_fits : (s : Registers) (from size : ℕ)
+      → fits_buffers [ range from size ] [ bytes_in (λ a. kept_byte s (a - from)) from size ] ≡ true
+
+  one_fits s from size =
       let bytes : ℕ → ℕ = λ a. kept_byte s (a - from) in
       let long : leb (length (bytes_in bytes from size)) size ≡ true = grind only (bytes_length bytes from size) in
       let small = bytes_small bytes (λ a. kept_small s (a - from)) from size in
       grind_qf only (long, small)
 
-  wanted_of : (kind : MoveKind) (s : Registers) (old : ℕ → ℕ) (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true
-      → filled_with (move_transfer kind s).filled (received_of (move_transfer kind s) s) old a ≡ filled_byte s a
-  wanted_of by_write _ _ _ never = absurd (false≢true never)
-  wanted_of by_report _ _ _ never = absurd (false≢true never)
-  wanted_of (by_call _) _ _ _ never = absurd (false≢true never)
-  wanted_of by_read s old a filled =
-      let from = s.x 1 % 2 ^ 64 in
-      let size = s.x 2 % 2 ^ 64 in
+  one_wanted : (s : Registers) (from size : ℕ) (old : ℕ → ℕ) (a : ℕ) → in_range (range from size) a ≡ true
+      → filled_with [ range from size ] [ bytes_in (λ a. kept_byte s (a - from)) from size ] old a ≡ kept_byte s (a - from)
+
+  one_wanted s from size old a here =
       let bytes : ℕ → ℕ = λ a. kept_byte s (a - from) in
-      let here : in_range (range from size) a ≡ true = filled_in by_read s a filled in
       let there : in_range (range from (length (bytes_in bytes from size))) a ≡ true =
         subst (λ n. in_range (range from n) a ≡ true) (sym (bytes_length bytes from size)) here in
       let under : a - from < size = grind_qf only here in
@@ -2335,6 +2425,54 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       ap (λ b. cond b (get_or (bytes_in bytes from size) (a - from) 0) (old a)) there
       ∙ bytes_there bytes from size (a - from) under
       ∙ ap (λ b. kept_byte s (b - from)) (the (from + (a - from) ≡ a) (omega only above))
+
+  call_fits : (s : Registers) (o : Option (ℕ × ℕ))
+      → fits_buffers (call_filled o) (map (λ (part : Range). bytes_in (λ a. kept_byte s (a - part.start)) part.start part.size) (call_filled o))
+        ≡ true
+  call_fits _ none = refl
+  call_fits s (some buffer) = one_fits s (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)
+
+  call_wanted : (s : Registers) (o : Option (ℕ × ℕ)) (old : ℕ → ℕ) (a : ℕ) → in_ranges (call_filled o) a ≡ true
+      → filled_with (call_filled o)
+          (map (λ (part : Range). bytes_in (λ a. kept_byte s (a - part.start)) part.start part.size) (call_filled o)) old a
+        ≡ kept_byte s (a - (call_buffer o).start)
+  call_wanted _ none _ _ never = absurd (false≢true never)
+  call_wanted s (some buffer) old a here =
+      one_wanted s (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64) old a (call_filled_in (some buffer) a here).1
+
+  -- Where the kernel fills a buffer, it fills all of it.
+  read_fills : (kind : MoveKind) (s : Registers) (a : ℕ) → is_read kind s ≡ true → in_range (buffer_for kind s) a ≡ true
+      → in_ranges (move_transfer kind s).filled a ≡ true
+  read_fills by_write _ _ never _ = absurd (false≢true never)
+  read_fills by_read s a _ here =
+      let as_said : in_range (buffer_of s) a || false ≡ true = grind_qf only (here) in
+      as_said
+  read_fills by_report _ _ never _ = absurd (false≢true never)
+  read_fills (by_call c) s a read here = call_in_filled (fills_of c s) a read here
+
+  being_filled : (kind : MoveKind) (asker : Registers) (wanted : ℕ → ℕ) (result : ℤ) (s : Registers) (a : ℕ)
+      → in_ranges (move_transfer kind s).filled a ≡ true
+      → is_being_filled {processor = processor_of (wider more) abi}
+          (in_kernel asker (transfers (move_transfer kind s)) (copying wanted result)) a ≡ true
+  being_filled by_write _ _ _ _ _ never = absurd (false≢true never)
+  being_filled by_read _ _ _ _ _ here = here
+  being_filled by_report _ _ _ _ _ never = absurd (false≢true never)
+  being_filled (by_call _) _ _ _ _ _ here = here
+
+
+  received_fits : (kind : MoveKind) (s : Registers) → fits_buffers (move_transfer kind s).filled (received_of (move_transfer kind s) s) ≡ true
+  received_fits by_write _ = refl
+  received_fits by_report _ = refl
+  received_fits (by_call c) s = call_fits s (fills_of c s)
+  received_fits by_read s = one_fits s (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)
+
+  wanted_of : (kind : MoveKind) (s : Registers) (old : ℕ → ℕ) (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true
+      → filled_with (move_transfer kind s).filled (received_of (move_transfer kind s) s) old a ≡ filled_byte kind s a
+  wanted_of by_write _ _ _ never = absurd (false≢true never)
+  wanted_of by_report _ _ _ never = absurd (false≢true never)
+  wanted_of (by_call c) s old a filled = call_wanted s (fills_of c s) old a filled
+  wanted_of by_read s old a filled =
+      one_wanted s (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64) old a (filled_in by_read s a filled)
 
   -- **The process's kernel takes the call**, before the first piece.
   pub record AskedMove (now : The) (t : ThreadId) (kind : MoveKind) (s : Registers) : Type 0 where
@@ -2785,7 +2923,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             λ a filled.
               let kinds = asked.moving.kind in
               let in_it = filled_in kind s a filled in
-              let low : a < parts.limit = omega only (buffer_is_low s a in_it, is_wide) in
+              let low : a < parts.limit = omega only (buffer_is_low kind s a in_it, is_wide) in
               let (piece, from, to, _) =
                 fits_all parts t n (does (op_of (move_word kind)) s)
                   (subst (λ word. fits_step parts t n (does (op_of word) s) ≡ true) is_call (knows_fits n knows)) a low
@@ -3764,8 +3902,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   moved_writes : (t j n : ℕ) (before : History) (from : parts.first t n ≤ j) (to : j < parts.first t (suc n)) (kind : MoveKind)
       (is_call : word_at (at t n before).pc ≡ move_word kind) (given : History) (below : SameBelow given before j) (a : ℕ)
       → turns_code.writes t j given a
-        ≡ cond (is_read kind && touches parts.limit (does (op_of (move_word kind)) (at t n before)) (parts.offset t j) (parts.size t j) a)
-            (some (filled_byte (at t n before) a)) none
+        ≡ cond (is_read kind (at t n before)
+              && touches parts.limit (does (op_of (move_word kind)) (at t n before)) (parts.offset t j) (parts.size t j) a)
+            (some (filled_here word_at (at t n before) a)) none
   moved_writes t j n before from to by_write is_call given below a =
       its_writes t j n before from to to_write is_call given below a
       ∙ quiet_put (touches parts.limit (does (op_of to_write) (at t n before)) (parts.offset t j) (parts.size t j) a)
@@ -3788,29 +3927,44 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           as_said
   moved_writes t j n before from to (by_call c) is_call given below a =
       its_writes t j n before from to (to_call c) is_call given below a
-      ∙ quiet_put (touches parts.limit (does (op_of (to_call c)) (at t n before)) (parts.offset t j) (parts.size t j) a)
-          ((after (op_of (to_call c)) (at t n before) (its_own t j n before from to (to_call c) is_call given below)).bytes a)
-          (its_own t j n before from to (to_call c) is_call given below a)
+      ∙ ap (λ op. puts (does op (at t n before))
+            (touches parts.limit (does (op_of (to_call c)) (at t n before)) (parts.offset t j) (parts.size t j) a)
+            ((after op (at t n before) (its_own t j n before from to (to_call c) is_call given below)).bytes a)
+            (its_own t j n before from to (to_call c) is_call given below a))
+          (call_op c)
+      ∙ call_puts c (at t n before) (fills_of c (at t n before))
+          (touches parts.limit (does (op_of (to_call c)) (at t n before)) (parts.offset t j) (parts.size t j) a)
+          (its_own t j n before from to (to_call c) is_call given below) a
+      ∙ ap (λ (v : ℕ). cond (has_buffer (fills_of c (at t n before))
+              && touches parts.limit (does (op_of (to_call c)) (at t n before)) (parts.offset t j) (parts.size t j) a) (some v) none)
+          (sym (filled_is word_at (at t n before) (by_call c) is_call a))
     where
-      quiet_put : (has : Bool) (new old : ℕ) → puts (does (op_of (to_call c)) (at t n before)) has new old ≡ none
-      quiet_put has new old = ap (λ op. puts (does op (at t n before)) has new old) (call_op c)
+      call_puts : (c : NamedCall) (s : Registers) (o : Option (ℕ × ℕ)) (has : Bool) (bytes : ℕ → ℕ) (a : ℕ)
+          → puts (in_kind (answers c) (filled_access o)) has (filled_bytes o s bytes a) (bytes a)
+            ≡ cond (has_buffer o && has) (some (kept_byte s (a - (call_buffer o).start))) none
+      call_puts _ _ none true _ _ = refl
+      call_puts _ _ none false _ _ = refl
+      call_puts _ _ (some _) true _ _ = refl
+      call_puts _ _ (some _) false _ _ = refl
   moved_writes t j n before from to by_read is_call given below a =
       its_writes t j n before from to to_read is_call given below a
       ∙ stored (touches parts.limit (does (op_of to_read) (at t n before)) (parts.offset t j) (parts.size t j) a)
           (its_own t j n before from to to_read is_call given below a)
+      ∙ ap (λ (v : ℕ). cond (touches parts.limit (does (op_of to_read) (at t n before)) (parts.offset t j) (parts.size t j) a) (some v) none)
+          (sym (filled_is word_at (at t n before) by_read is_call a))
     where
       stored : (has : Bool) (old : ℕ)
           → puts (does (op_of to_read) (at t n before)) has
               ((after (op_of to_read) (at t n before) (its_own t j n before from to to_read is_call given below)).bytes a) old
-            ≡ cond has (some (filled_byte (at t n before) a)) none
+            ≡ cond has (some (filled_byte by_read (at t n before) a)) none
       stored has old =
           let as_said : puts (stores_does false ((at t n before).x 1 % 2 ^ 64) ((at t n before).x 2 % 2 ^ 64)) has
-              (filled_byte (at t n before) a) old ≡ cond has (some (filled_byte (at t n before) a)) none =
+              (filled_byte by_read (at t n before) a) old ≡ cond has (some (filled_byte by_read (at t n before) a)) none =
             of has in
           as_said
         where
           of : (has : Bool) → puts (stores_does false ((at t n before).x 1 % 2 ^ 64) ((at t n before).x 2 % 2 ^ 64)) has
-              (filled_byte (at t n before) a) old ≡ cond has (some (filled_byte (at t n before) a)) none
+              (filled_byte by_read (at t n before) a) old ≡ cond has (some (filled_byte by_read (at t n before) a)) none
           of true = refl
           of false = refl
 
@@ -4581,7 +4735,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       -- and the call returns. What was stored before is still there (`done`), so no byte changes by that but those of no thread of the program.
       act_moving : (it : IsMoving (now.tasks t) (at t n before)) → owed t ≡ nothing_owed
           → ((a k : ℕ) → parts.first t n ≤ k → k < j → a < 2 ^ 47 → is_being_filled (now.tasks t) a ≡ true
-              → turns_code.covers t k before a ≡ true → memory a ≡ filled_byte (at t n before) a)
+              → turns_code.covers t k before a ≡ true → memory a ≡ filled_here word_at (at t n before) a)
           → Acted memory owed now t j given
       act_moving it owes_nothing done = by_last (dec_lt (suc j) (parts.first t (suc n)))
         where
@@ -4604,28 +4758,28 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           born _ k g = absurd (no_grant t j given n from to word (ap (λ (r : Registers). word_at r.pc) same ∙ it.is_call)
               (move_isn't_create it.kind) k g)
 
-          writes_is : (a : ℕ) → turns_code.writes t j given a ≡ cond (is_read it.kind && has a) (some (filled_byte s a)) none
+          writes_is : (a : ℕ) → turns_code.writes t j given a ≡ cond (is_read it.kind s && has a) (some (filled_here word_at s a)) none
           writes_is a = moved_writes t j n before from to it.kind it.is_call given below a
 
           -- What the process stores now.
           piece : (last : Bool) → Store
           piece last = record {
-            patch = λ a. cond (in_ranges transfer.filled a && (has a || last)) (some (filled_byte s a)) none;
+            patch = λ a. cond (in_ranges transfer.filled a && (has a || last)) (some (filled_here word_at s a)) none;
             is_unordered = false;
           }
 
           piece_within : (last : Bool) → RattleThreads.Buffers.IsWithin (piece last).patch (in_ranges transfer.filled)
           piece_within last a here =
               (both_true (in_ranges transfer.filled a) (has a || last)
-                (cond_some (in_ranges transfer.filled a && (has a || last)) (filled_byte s a) here)).0
+                (cond_some (in_ranges transfer.filled a && (has a || last)) (filled_here word_at s a) here)).0
 
           piece_small : (last : Bool) (a v : ℕ) → (piece last).patch a ≡ some v → v < 256
           piece_small last a v = small (in_ranges transfer.filled a && (has a || last))
             where
-              small : (b : Bool) → cond b (some (filled_byte s a)) none ≡ some v → v < 256
+              small : (b : Bool) → cond b (some (filled_here word_at s a)) none ≡ some v → v < 256
               small true is =
-                  let same_value : v ≡ filled_byte s a = grind only is in
-                  let under = kept_small s (a - s.x 1 % 2 ^ 64) in
+                  let same_value : v ≡ filled_here word_at s a = grind only is in
+                  let under = filled_small (move_of (word_at s.pc)) s a in
                   omega only (same_value, under)
               small false never = grind only never
 
@@ -4645,29 +4799,29 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               being by_write never = absurd (false≢true never)
               being by_read here = here
               being by_report never = absurd (false≢true never)
-              being (by_call _) never = absurd (false≢true never)
+              being (by_call _) here = here
 
           low_of : (a : ℕ) → in_ranges transfer.filled a ≡ true → a < 2 ^ 65
-          low_of a filled = buffer_is_low s a (filled_in it.kind s a filled)
+          low_of a filled = buffer_is_low it.kind s a (filled_in it.kind s a filled)
 
           -- What the turns have there after this piece.
           then_is : (a : ℕ) → in_ranges transfer.filled a ≡ true → (has a || not (ltb (suc j) (parts.first t (suc n)))) ≡ true → a < 2 ^ 47
-              → memory_then a ≡ filled_byte s a
-          then_is a filled either low = by (has a) refl (is_read it.kind) refl
+              → memory_then a ≡ filled_here word_at s a
+          then_is a filled either low = by (has a) refl (is_read it.kind s) refl
             where
-              read_kind : (kind : MoveKind) → in_ranges (move_transfer kind s).filled a ≡ true → is_read kind ≡ true
+              read_kind : (kind : MoveKind) → in_ranges (move_transfer kind s).filled a ≡ true → is_read kind s ≡ true
               read_kind by_write never = absurd (false≢true never)
               read_kind by_read _ = refl
               read_kind by_report never = absurd (false≢true never)
-              read_kind (by_call _) never = absurd (false≢true never)
+              read_kind (by_call c) here = (call_filled_in (fills_of c s) a here).0
 
-              by : (mine : Bool) → has a ≡ mine → (read : Bool) → is_read it.kind ≡ read → memory_then a ≡ filled_byte s a
+              by : (mine : Bool) → has a ≡ mine → (read : Bool) → is_read it.kind s ≡ read → memory_then a ≡ filled_here word_at s a
               by true is _ _ =
-                  let stored : is_read it.kind && has a ≡ true = rw (read_kind it.kind filled, is) refl in
-                  ap (λ put. or_else put (memory a)) (writes_is a ∙ ap (λ b. cond b (some (filled_byte s a)) none) stored)
+                  let stored : is_read it.kind s && has a ≡ true = rw (read_kind it.kind filled, is) refl in
+                  ap (λ put. or_else put (memory a)) (writes_is a ∙ ap (λ b. cond b (some (filled_here word_at s a)) none) stored)
               by false isnt _ _ =
-                  let stored : is_read it.kind && has a ≡ false = rw (read_kind it.kind filled, isnt) refl in
-                  let nothing : turns_code.writes t j given a ≡ none = writes_is a ∙ ap (λ b. cond b (some (filled_byte s a)) none) stored in
+                  let stored : is_read it.kind s && has a ≡ false = rw (read_kind it.kind filled, isnt) refl in
+                  let nothing : turns_code.writes t j given a ≡ none = writes_is a ∙ ap (λ b. cond b (some (filled_here word_at s a)) none) stored in
                   let last : ¬ (suc j < parts.first t (suc n)) = λ more.
                     let under : ltb (suc j) (parts.first t (suc n)) ≡ true = grind only more in
                     false≢true (sym (rw (isnt, under) refl) ∙ either) in
@@ -4689,26 +4843,20 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   being by_write never = absurd (false≢true never)
                   being by_read here = here
                   being by_report never = absurd (false≢true never)
-                  being (by_call _) never = absurd (false≢true never)
+                  being (by_call _) here = here
 
           -- And where the process stores nothing, the turns don't either.
           else_is : (a : ℕ) → (in_ranges transfer.filled a && (has a || not (ltb (suc j) (parts.first t (suc n))))) ≡ false → memory_then a ≡ memory a
-          else_is a not_stored = ap (λ put. or_else put (memory a)) (writes_is a ∙ ap (λ b. cond b (some (filled_byte s a)) none) (of it.kind refl))
+          else_is a not_stored = ap (λ put. or_else put (memory a)) (writes_is a ∙ ap (λ b. cond b (some (filled_here word_at s a)) none) (of (has a) refl (is_read it.kind s) refl))
             where
-              of : (kind : MoveKind) → it.kind ≡ kind → (is_read it.kind && has a) ≡ false
-              of by_write is = rw (ap is_read is) refl
-              of by_report is = rw (ap is_read is) refl
-              of (by_call _) is = rw (ap is_read is) refl
-              of by_read is = go (has a) refl
-                where
-                  go : (b : Bool) → has a ≡ b → (is_read it.kind && has a) ≡ false
-                  go false isnt = grind_qf only (isnt, ap is_read is)
-                  go true mine =
-                      let in_it : in_range (buffer_of s) a ≡ true =
-                        moves_touches parts.limit (parts.offset t j) (parts.size t j) a it.kind s mine in
-                      let filled : in_ranges transfer.filled a ≡ true =
-                        subst⁻¹ (λ kind. in_ranges (move_transfer kind s).filled a ≡ true) is (grind_qf only in_it) in
-                      absurd (false≢true (sym not_stored ∙ rw (filled, mine) refl))
+              of : (mine : Bool) → has a ≡ mine → (read : Bool) → is_read it.kind s ≡ read → (is_read it.kind s && has a) ≡ false
+              of false isnt _ _ = grind_qf only (isnt)
+              of true _ false none_read = rw (none_read) refl
+              of true mine true read =
+                  let in_it : in_range (buffer_for it.kind s) a ≡ true =
+                    moves_touches parts.limit (parts.offset t j) (parts.size t j) a it.kind s mine in
+                  let filled : in_ranges transfer.filled a ≡ true = read_fills it.kind s a read in_it in
+                  absurd (false≢true (sym not_stored ∙ rw (filled, mine) refl))
 
           moved_to : (last : Bool) → not (ltb (suc j) (parts.first t (suc n))) ≡ last
               → (next : The) × HasActed host now t (stores (piece last)) (in_kernel it.asker (transfers transfer) (copying it.wanted (result_for it.kind s))) next
@@ -4793,7 +4941,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   let stored : (in_ranges transfer.filled a && (has a || not (ltb (suc j) (parts.first t (suc n))))) ≡ true =
                     let at_last : (has a || true) ≡ true = either_right (has a) in
                     rw (filled, is_last) at_last in
-                  acted.ram a ∙ rw stored refl ∙ sym (it.wants a filled) in
+                  acted.ram a ∙ rw stored refl ∙ filled_is word_at s it.kind it.is_call a ∙ sym (it.wants a filled) in
               let (after_it, returned_it) =
                 ends_move host t next acted.is_landed it.asker (back_for it.kind s) transfer it.wanted (result_for it.kind s) acted.here is_copied
                   it.resumes_there in
@@ -4827,7 +4975,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         -- What a call of `read` has stored before is still there.
         → ((n : ℕ) → parts.first t n ≤ j → j < parts.first t (suc n)
             → (a k : ℕ) → parts.first t n ≤ k → k < j → a < 2 ^ 47 → is_being_filled (now.tasks t) a ≡ true
-            → turns_code.covers t k before a ≡ true → memory a ≡ filled_byte (at t n before) a)
+            → turns_code.covers t k before a ≡ true → memory a ≡ filled_here word_at (at t n before) a)
         → IsResting (now.tasks t) t j before (owed t) → Acted memory owed now t j given
     act_rest can gives answers_fit done_before it = by_rest it.rests
       where
@@ -5065,12 +5213,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               (here_by (word_at (at t it.n h).pc) refl)))
       by_rest (starts is_call _ _ _) = absurd (nothing refl (here_by to_create is_call))
       by_rest (has_forked is_call _ _) = absurd (nothing refl (here_by to_create is_call))
-      by_rest (moving done _) = moves_it pinned (buffer_is_low (at t it.n h) a in_buffer) writing
+      by_rest (moving done _) = moves_it pinned (buffer_is_low done.kind (at t it.n h) a in_buffer) writing
         where
           word : ℕ
           word = move_word done.kind
 
-          in_buffer : in_range (buffer_of (at t it.n h)) a ≡ true
+          in_buffer : in_range (buffer_for done.kind (at t it.n h)) a ≡ true
           in_buffer = moves_touches parts.limit (parts.offset t j) (parts.size t j) a done.kind (at t it.n h) (here_by word done.is_call)
 
           pinned_by : (kind : MoveKind) → done.kind ≡ kind → is_pinned task a ≡ true
@@ -5083,19 +5231,31 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             where
               of_kind : (kind : MoveKind) → done.kind ≡ kind → is_pinned {processor = processor_of (wider more) abi}
                   (in_kernel done.asker (transfers (move_transfer kind (at t it.n h))) (copying done.wanted (result_for kind (at t it.n h)))) a ≡ true
-              of_kind by_write _ =
-                  let as_said : (in_range (buffer_of (at t it.n h)) a || false) || false ≡ true = grind_qf only in_buffer in
+              of_kind by_write is =
+                  let here : in_range (buffer_of (at t it.n h)) a ≡ true =
+                    subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer in
+                  let as_said : (in_range (buffer_of (at t it.n h)) a || false) || false ≡ true = grind_qf only here in
                   as_said
-              of_kind by_read _ =
-                  let as_said : false || (in_range (buffer_of (at t it.n h)) a || false) ≡ true = grind_qf only in_buffer in
+              of_kind by_read is =
+                  let here : in_range (buffer_of (at t it.n h)) a ≡ true =
+                    subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer in
+                  let as_said : false || (in_range (buffer_of (at t it.n h)) a || false) ≡ true = grind_qf only here in
                   as_said
-              of_kind by_report _ =
-                  let as_said : (in_range (buffer_of (at t it.n h)) a || false) || false ≡ true = grind_qf only in_buffer in
+              of_kind by_report is =
+                  let here : in_range (buffer_of (at t it.n h)) a ≡ true =
+                    subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer in
+                  let as_said : (in_range (buffer_of (at t it.n h)) a || false) || false ≡ true = grind_qf only here in
                   as_said
 
               of_kind (by_call c) is =
-                  absurd (call_touches_nothing parts.limit (parts.offset t j) (parts.size t j) a c (at t it.n h)
-                    (here_by (to_call c) (subst (λ kind. word_at (at t it.n h).pc ≡ move_word kind) is done.is_call)))
+                  let here : in_range (call_buffer (fills_of c (at t it.n h))) a ≡ true =
+                    subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer in
+                  call_pinned (fills_of c (at t it.n h)) here
+                where
+                  call_pinned : (o : Option (ℕ × ℕ)) → in_range (call_buffer o) a ≡ true
+                      → in_ranges (call_filled o) a ≡ true
+                  call_pinned none never = absurd (false≢true (sym (the (in_range (range 0 0) a ≡ false) (grind_qf only)) ∙ never))
+                  call_pinned (some buffer) here = grind_qf only (here)
 
           pinned : is_pinned task a ≡ true
           pinned = pinned_by done.kind refl
@@ -5115,10 +5275,39 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                         given below a) ∙ writes_it in
                   absurd (none-ne-some v never)
               of_kind (by_call c) is =
-                  let never : none ≡ some v =
-                    sym (moved_writes t j it.n h it.from it.to (by_call c)
-                        (subst (λ kind. word_at (at t it.n h).pc ≡ move_word kind) is done.is_call) given below a) ∙ writes_it in
-                  absurd (none-ne-some v never)
+                  let is_call : word_at (at t it.n h).pc ≡ move_word (by_call c) =
+                    subst (λ kind. word_at (at t it.n h).pc ≡ move_word kind) is done.is_call in
+                  let here : in_range (call_buffer (fills_of c (at t it.n h))) a ≡ true =
+                    subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer in
+                  let task_is : task ≡ in_kernel done.asker (transfers (called_of c (at t it.n h)))
+                      (copying done.wanted (result_for (by_call c) (at t it.n h))) =
+                    subst (λ kind. task ≡ in_kernel done.asker (transfers (move_transfer kind (at t it.n h)))
+                        (copying done.wanted (result_for kind (at t it.n h)))) is done.is_at in
+                  by (has_buffer (fills_of c (at t it.n h))) refl
+                    (moved_writes t j it.n h it.from it.to (by_call c) is_call given below a) here task_is
+                where
+                  by : (read : Bool) → has_buffer (fills_of c (at t it.n h)) ≡ read
+                      → turns_code.writes t j given a
+                        ≡ cond (has_buffer (fills_of c (at t it.n h))
+                            && touches parts.limit (does (op_of (to_call c)) (at t it.n h)) (parts.offset t j) (parts.size t j) a)
+                          (some (filled_here word_at (at t it.n h) a)) none
+                      → in_range (call_buffer (fills_of c (at t it.n h))) a ≡ true
+                      → task ≡ in_kernel done.asker (transfers (called_of c (at t it.n h)))
+                          (copying done.wanted (result_for (by_call c) (at t it.n h)))
+                      → is_being_filled task a ≡ true
+                  by false none_read written _ _ =
+                      let never : none ≡ some v =
+                        sym (written ∙ ap (λ (b : Bool). cond (b && touches parts.limit (does (op_of (to_call c)) (at t it.n h))
+                            (parts.offset t j) (parts.size t j) a) (some (filled_here word_at (at t it.n h) a)) none) none_read)
+                        ∙ writes_it in
+                      absurd (none-ne-some v never)
+                  by true read _ here task_is =
+                      let filled : in_ranges (call_filled (fills_of c (at t it.n h))) a ≡ true =
+                        call_in_filled (fills_of c (at t it.n h)) a read here in
+                      let as_said : is_being_filled {processor = processor_of (wider more) abi}
+                          (in_kernel done.asker (transfers (called_of c (at t it.n h)))
+                            (copying done.wanted (result_for (by_call c) (at t it.n h)))) a ≡ true = filled in
+                      subst⁻¹ (λ task. is_being_filled task a ≡ true) task_is as_said
               of_kind by_read is =
                   let task_is : task ≡ in_kernel done.asker (transfers (reads_of (at t it.n h)))
                       (copying done.wanted (result_of_transfer (at t it.n h))) =
@@ -5126,7 +5315,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                         (copying done.wanted (result_for kind (at t it.n h)))) is done.is_at in
                   let as_said : is_being_filled {processor = processor_of (wider more) abi}
                       (in_kernel done.asker (transfers (reads_of (at t it.n h))) (copying done.wanted (result_of_transfer (at t it.n h)))) a ≡ true =
-                    let inside : in_range (buffer_of (at t it.n h)) a || false ≡ true = grind_qf only in_buffer in
+                    let inside : in_range (buffer_of (at t it.n h)) a || false ≡ true = grind_qf only (subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer) in
                     inside in
                   subst⁻¹ (λ task. is_being_filled task a ≡ true) task_is as_said
       by_rest (closing is_call done _) =
@@ -5174,7 +5363,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub copied : (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true → (a k : ℕ)
         → parts.first t (parts.number t (s.slot t)) ≤ k → k < s.slot t → a < 2 ^ 47
         → is_being_filled (now.tasks t) a ≡ true → turns_code.covers t k (s.gave t) a ≡ true
-        → s.memory a ≡ filled_byte (at t (parts.number t (s.slot t)) (s.gave t)) a
+        → s.memory a ≡ filled_here word_at (at t (parts.number t (s.slot t)) (s.gave t)) a
 
   -- At the start no thread has had a turn, so none has stored anything in a call.
   abbrev pub at_of : {s : State} {now : The} → IsSame s now → ((t : ThreadId) → s.slot t ≡ 0) → IsAt s now
@@ -5800,7 +5989,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           → (a k : ℕ) → parts.first t (parts.number t (suc (s.slot t))) ≤ k → k < suc (s.slot t) → a < 2 ^ 47
           → is_being_filled later a ≡ true → turns_code.covers t k ((step turns_code ram_first t s).gave t) a ≡ true
           → (step turns_code ram_first t s).memory a
-            ≡ filled_byte (at t (parts.number t (suc (s.slot t))) ((step turns_code ram_first t s).gave t)) a
+            ≡ filled_here word_at (at t (parts.number t (suc (s.slot t))) ((step turns_code ram_first t s).gave t)) a
       own_copied {now} {later} same can within_it stands_next a k from under low filled covered =
           let (n, first_n, next_n, it) = moving_of stands_next a filled in
           let number_is : parts.number t (suc (s.slot t)) ≡ n = parts.is_in t n (suc (s.slot t)) first_n next_n in
@@ -5815,37 +6004,40 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let read =
             filled_by_read it.kind (at t n ((step turns_code ram_first t s).gave t)) it.asker it.wanted
               (result_for it.kind (at t n ((step turns_code ram_first t s).gave t))) a it.is_at filled in
-          let in_buffer : in_range (buffer_of (at t n (s.gave t))) a ≡ true =
-            subst (λ (r : Registers). in_range (buffer_of r) a ≡ true) at_same read.1 in
-          let value_is : filled_byte (at t (parts.number t (suc (s.slot t))) ((step turns_code ram_first t s).gave t)) a
-              ≡ filled_byte (at t n (s.gave t)) a =
-            ap (λ m. filled_byte (at t m ((step turns_code ram_first t s).gave t)) a) number_is
-            ∙ ap (λ r. filled_byte r a) at_same in
+          let in_buffer : in_range (buffer_for it.kind (at t n (s.gave t))) a ≡ true =
+            subst (λ (r : Registers). in_range (buffer_for it.kind r) a ≡ true) at_same read.1 in
+          let read_old : is_read it.kind (at t n (s.gave t)) ≡ true =
+            subst (λ (r : Registers). is_read it.kind r ≡ true) at_same read.0 in
+          let value_is : filled_here word_at (at t (parts.number t (suc (s.slot t))) ((step turns_code ram_first t s).gave t)) a
+              ≡ filled_here word_at (at t n (s.gave t)) a =
+            ap (λ m. filled_here word_at (at t m ((step turns_code ram_first t s).gave t)) a) number_is
+            ∙ ap (λ r. filled_here word_at r a) at_same in
           let has = touches parts.limit (does (op_of (move_word it.kind)) (at t n (s.gave t))) (parts.offset t (s.slot t))
               (parts.size t (s.slot t)) a in
           let written : turns_code.writes t (s.slot t) ((step turns_code ram_first t s).gave t) a
-              ≡ cond (is_read it.kind && has) (some (filled_byte (at t n (s.gave t)) a)) none =
+              ≡ cond (is_read it.kind (at t n (s.gave t)) && has) (some (filled_here word_at (at t n (s.gave t)) a)) none =
             moved_writes t (s.slot t) n (s.gave t) first_j j_next it.kind is_call ((step turns_code ram_first t s).gave t) below a in
           let after_is = memory_after turns_code ram_first t s a in
-          by has refl written after_is value_is first_j j_next from_n is_call read.0 in_buffer
+          by has refl written after_is value_is first_j j_next from_n is_call read_old in_buffer
         where
           by : {n : ℕ} {kind : MoveKind} {value : ℕ} {after_it : ℕ} (has : Bool)
               → touches parts.limit (does (op_of (move_word kind)) (at t n (s.gave t))) (parts.offset t (s.slot t)) (parts.size t (s.slot t)) a ≡ has
               → turns_code.writes t (s.slot t) ((step turns_code ram_first t s).gave t) a
-                ≡ cond (is_read kind && has) (some (filled_byte (at t n (s.gave t)) a)) none
+                ≡ cond (is_read kind (at t n (s.gave t)) && has) (some (filled_here word_at (at t n (s.gave t)) a)) none
               → after_it ≡ or_else (turns_code.writes t (s.slot t) ((step turns_code ram_first t s).gave t) a) (s.memory a)
-              → value ≡ filled_byte (at t n (s.gave t)) a
+              → value ≡ filled_here word_at (at t n (s.gave t)) a
               → (first_j : parts.first t n ≤ s.slot t) → (j_next : s.slot t < parts.first t (suc n)) → parts.first t n ≤ k
-              → word_at (at t n (s.gave t)).pc ≡ move_word kind → kind ≡ by_read → in_range (buffer_of (at t n (s.gave t))) a ≡ true
+              → word_at (at t n (s.gave t)).pc ≡ move_word kind → is_read kind (at t n (s.gave t)) ≡ true
+              → in_range (buffer_for kind (at t n (s.gave t))) a ≡ true
               → after_it ≡ value
           by {n = n} true _ written after_is value_is _ _ _ _ read _ =
               after_is
               ∙ ap (λ put. or_else put (s.memory a))
-                (written ∙ ap (λ b. cond b (some (filled_byte (at t n (s.gave t)) a)) none) (ap (λ kind. is_read kind && true) read))
+                (written ∙ ap (λ b. cond b (some (filled_here word_at (at t n (s.gave t)) a)) none) (ap (λ (b : Bool). b && true) read))
               ∙ sym value_is
           by {n = n} {kind = kind} false isnt written after_is value_is first_j j_next from_n is_call read in_buffer =
               let nothing : turns_code.writes t (s.slot t) ((step turns_code ram_first t s).gave t) a ≡ none =
-                written ∙ ap (λ b. cond b (some (filled_byte (at t n (s.gave t)) a)) none) (ap (λ kind. is_read kind && false) read) in
+                written ∙ ap (λ b. cond b (some (filled_here word_at (at t n (s.gave t)) a)) none) (ap (λ (b : Bool). b && false) read) in
               let below_k : SameBelow ((step turns_code ram_first t s).gave t) (s.gave t) k = gave_below turns_code ram_first t s t k (omega only under) in
               let covered_before : turns_code.covers t k (s.gave t) a ≡ true =
                 sym (turns_code.same_covers t k a ((step turns_code ram_first t s).gave t) (s.gave t) below_k) ∙ covered in
@@ -5860,25 +6052,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               let old = moving_here within_it n first_j j_next kind is_call in
               let same_kind : old.kind ≡ kind = move_words old.kind kind (sym old.is_call ∙ is_call) in
               let old_filled : is_being_filled (now.tasks t) a ≡ true =
-                of_read old.kind (same_kind ∙ read) old.asker old.wanted old.is_at in_buffer in
-              let before_it : s.memory a ≡ filled_byte (at t (parts.number t (s.slot t)) (s.gave t)) a =
+                subst⁻¹ (λ task. is_being_filled task a ≡ true) old.is_at
+                  (being_filled old.kind old.asker old.wanted (result_for old.kind (at t n (s.gave t))) (at t n (s.gave t)) a
+                    (read_fills old.kind (at t n (s.gave t)) a
+                      (subst⁻¹ (λ (kind : MoveKind). is_read kind (at t n (s.gave t)) ≡ true) same_kind read)
+                      (subst⁻¹ (λ (kind : MoveKind). in_range (buffer_for kind (at t n (s.gave t))) a ≡ true) same_kind in_buffer))) in
+              let before_it : s.memory a ≡ filled_here word_at (at t (parts.number t (s.slot t)) (s.gave t)) a =
                 same.copied t can a k (subst⁻¹ (λ m. parts.first t m ≤ k) number_old from_n) earlier low old_filled covered_before in
               after_is ∙ ap (λ put. or_else put (s.memory a)) nothing ∙ before_it
-              ∙ ap (λ m. filled_byte (at t m (s.gave t)) a) number_old ∙ sym value_is
-            where
-              of_read : (old_kind : MoveKind) → old_kind ≡ by_read → (asker : Registers) (wanted : ℕ → ℕ)
-                  → now.tasks t ≡ in_kernel asker (transfers (move_transfer old_kind (at t n (s.gave t))))
-                      (copying wanted (result_for old_kind (at t n (s.gave t))))
-                  → in_range (buffer_of (at t n (s.gave t))) a ≡ true → is_being_filled (now.tasks t) a ≡ true
-              of_read by_write never _ _ _ _ = grind only never
-              of_read by_report never _ _ _ _ = grind only never
-              of_read (by_call _) never _ _ _ _ = grind only never
-              of_read by_read _ asker wanted is_at here =
-                  let as_said : is_being_filled {processor = processor_of (wider more) abi}
-                      (in_kernel asker (transfers (reads_of (at t n (s.gave t)))) (copying wanted (result_of_transfer (at t n (s.gave t))))) a ≡ true =
-                    let inside : in_range (buffer_of (at t n (s.gave t))) a || false ≡ true = grind_qf only here in
-                    inside in
-                  subst⁻¹ (λ task. is_being_filled task a ≡ true) is_at as_said
+              ∙ ap (λ m. filled_here word_at (at t m (s.gave t)) a) number_old ∙ sym value_is
 
     pub turn : {s : State} {now : The} (t : ThreadId) (same : IsAt s now)
         → (stands_there : Stands (now.tasks t) t (s.slot t) (s.gave t) (same.owed t)) → turns_code.can t (s.slot t) (s.gave t) ≡ true
@@ -5912,7 +6094,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           copied = λ u can_u a k from under low filled covered. elim (ℕ_discrete u t) [
             | yes is_t ↦
                 let at_t : (u : ThreadId) → Type 0 = λ u.
-                  after_it.memory a ≡ filled_byte (at u (parts.number u (after_it.slot u)) (after_it.gave u)) a in
+                  after_it.memory a ≡ filled_here word_at (at u (parts.number u (after_it.slot u)) (after_it.gave u)) a in
                 let said : (parts.first t (parts.number t (after_it.slot t)) ≤ k) × (k < after_it.slot t)
                     × (is_being_filled (acted.next.tasks t) a ≡ true) × (turns_code.covers t k (after_it.gave t) a ≡ true) =
                   subst (λ u. (parts.first u (parts.number u (after_it.slot u)) ≤ k) × (k < after_it.slot u)
@@ -5920,7 +6102,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     is_t (from, under, filled, covered) in
                 let slot_is : after_it.slot t ≡ suc (s.slot t) = slot_here turns_code ram_first t s in
                 subst⁻¹ at_t is_t (
-                  subst⁻¹ (λ j. after_it.memory a ≡ filled_byte (at t (parts.number t j) (after_it.gave t)) a) slot_is
+                  subst⁻¹ (λ j. after_it.memory a ≡ filled_here word_at (at t (parts.number t j) (after_it.gave t)) a) slot_is
                     (own_copied s t there can came.is_within acted_stands a k
                       (subst (λ j. parts.first t (parts.number t j) ≤ k) slot_is said.0) (subst (λ j. k < j) slot_is said.1) low said.2 said.3))
             | no differs ↦
@@ -5935,13 +6117,13 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                         subst (λ task. is_being_filled task a ≡ true)
                           (acted.there u (below_count came.next there.from_origin there_before) differs) filled in
                       let nothing = untouched came a u differs low filled_before (turns_code.writes t (s.slot t) (after_it.gave t) a) refl in
-                      let before_it : s.memory a ≡ filled_byte (at u (parts.number u (s.slot u)) (s.gave u)) a =
+                      let before_it : s.memory a ≡ filled_here word_at (at u (parts.number u (s.slot u)) (s.gave u)) a =
                         there.copied u can_before a k
                           (subst (λ j. parts.first u (parts.number u j) ≤ k) slot_u from) (subst (λ j. k < j) slot_u under) low filled_before
                           (subst (λ h. turns_code.covers u k h a ≡ true) gave_u covered) in
                       memory_after turns_code ram_first t s a ∙ ap (λ put. or_else put (s.memory a)) nothing ∙ before_it
-                      ∙ sym (ap (λ h. filled_byte (at u (parts.number u (after_it.slot u)) h) a) gave_u
-                        ∙ ap (λ j. filled_byte (at u (parts.number u j) (s.gave u)) a) slot_u)
+                      ∙ sym (ap (λ h. filled_here word_at (at u (parts.number u (after_it.slot u)) h) a) gave_u
+                        ∙ ap (λ j. filled_here word_at (at u (parts.number u j) (s.gave u)) a) slot_u)
                   | inr other ↦ elim other [
                     | inl never ↦ absurd (never _ _ can_before)
                     | inr none_yet ↦
@@ -6010,7 +6192,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   (gives_too s t) answers_fit
                   (λ n from to a k first_n under low filled covered.
                       let n_is : parts.number t (s.slot t) ≡ n = parts.is_in t n (s.slot t) from to in
-                      subst (λ m. s.memory a ≡ filled_byte (at t m (s.gave t)) a) n_is
+                      subst (λ m. s.memory a ≡ filled_here word_at (at t m (s.gave t)) a) n_is
                         (there.copied t can a k (subst⁻¹ (λ m. parts.first t m ≤ k) n_is first_n) under low filled covered))
                   rest
 

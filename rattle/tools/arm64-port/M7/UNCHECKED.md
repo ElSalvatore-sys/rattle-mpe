@@ -213,17 +213,49 @@ the three of wait, wake and yield, and the mapping call, with their arguments an
 also gives it for fifteen calls by name that touch no memory: `close`, `lseek`, `fsync`, `ftruncate`, `flock`, `dup2`,
 `fchmod`, `fchown`, `fchdir`, `socket`, `listen`, `shutdown`, `kqueue`, `getpid` and `getuid`, with the room below SP and,
 where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has no word: some of its commands
-write memory. What it takes, and what the theorem about threads has of it from
+write memory.
+
+**Calls by name that fill one buffer of the caller's: `getentropy`, `clock_gettime` and `pread`.** Its word stores all of the buffer, with any bytes,
+whether the call succeeds or fails (the row asks nothing of the bytes then), and that store is an access of the calling
+thread: a thread that reads or writes a byte of the buffer meanwhile is in a race. The trace has the call and what the
+buffer then holds. A null pointer to `getentropy` is no buffer, as the row has it. `clock_gettime`'s buffer is its row's 16 bytes,
+whatever the pointer. `pread`'s buffer is the `count` bytes at its pointer, all of which the word may change, and a success is a count of at
+most `count`. A `getentropy` of more than 256 bytes, or a `clock_gettime` of a clock above 16, doesn't pass the
+row's test, and nothing is said of it. `CallExample.antt` runs the first two. `order/lemmas/FilledByCall.antt` has two threads,
+one that fills a byte by `getentropy` and one that loads it: no run in turns has a race where the load comes after a flag
+that the first thread releases, and one has where it doesn't. It shows the premises of the theorem of the order (no race,
+the barriers) for that code, not an ARM64 run of it, and its flag stands for a lock or a join.
+
+**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto`, `pwrite` and `nanosleep`.**
+A call's word has at most one access, and only one that writes. `recvfrom` as `std` passes it fills the buffer and the
+address and reads and writes the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct
+and may fill another; `pwrite` reads its buffer. Nothing is said of a thread that calls one of them by name. The theorem about programs
+without threads covers the first four as before.
+
+**What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
+slice: `getentropy` and `pread`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
+such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`).
+
+- **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
+  nothing of what comes after it.
+- **The theorem about programs without threads** covers it as before: it speaks of a call only where the row finds the
+  transfer (`does_covered_row`).
+- **The line "covered by the theorem: yes"** is given only to a program that asks for no thread (`only_covered`, where
+  `spawns` is `false`), so it speaks of the second theorem alone and promises nothing that the first leaves out. It
+  couldn't see such a call: the pointer and the size are known only when the program runs.
+
+What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-six functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-nine functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, and the fifteen calls by name above) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime` and `pread`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
+  address with a name that the proofs ask about. `getentropy`, `clock_gettime` and `pread` were asked on macOS 26.7.2 (M3) alone, with the same
+  answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
   about.
@@ -244,7 +276,6 @@ the build:
 - `strict_is_sound`: the source's safety for a second kernel, which answers a wrong call with something no sound thread gets.
   `IsDarwin`, `HasThreads`, `IsReporting`, `IsAssumedBeyond`, `Behaves` and `IsStarted` are proved to hold of it
   (`Strict.antt`). `IsStartWith` isn't shown for it.
-- `pread` isn't guarded: nothing is said of a thread that calls it by name.
 
 ## The theorem of threads (`source_theorem`)
 
@@ -443,8 +474,17 @@ is defined, the theorem says nothing about a Mac for a program whose calls can f
 Left out too:
 
 - Which error a failed `report` had: MIR is told `EIO` for every one.
-- `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
-  assumption can't stand beside it.
+
+## What is assumed of `pread` and `pread$NOCANCEL`
+
+- `_pread` has one meaning: its row (`Behaves`), at every count and offset where the row finds its transfer.
+- `_pread$NOCANCEL` is assumed for one request alone, with count 0 and offset 0 (`reads_nothing` in `IsDarwin`): it does
+  what a `read` with no room of that descriptor does, which MIR's trace calls a `read` (`logic/darwin`, `Pread.antt`).
+  This was assumed of `_pread` there, word for word; nothing is assumed of it at other counts or offsets. It is
+  libSystem's name for `pread` where the call is no cancellation point, exported and documented nowhere, as
+  `write$NOCANCEL` is. `logic/darwin/tests/run.py` asks a Mac: 0 on a file, and -1 on a bad file number (EBADF) and on a
+  pipe (ESPIPE). macOS 26.7.2 (M3) and 26.7.1 (M1) answered so; no other release was tried. Only the runtime's empty
+  `read` of a program on Linux's table calls it.
 
 ## What is assumed of the calls on a list of buffers
 
@@ -555,7 +595,7 @@ calls is macOS's in it.
   of threads takes (the start's extra answers and forks), not of macOS's answers alone. All three follow from the same three
   asked of macOS's own kernel (`darwin/lemmas/Assuming.antt`), for a program in which the functions that they speak of lie apart
   from the places where an answer is added; that they do, as distinct names bound by `dyld` would, is no part of the
-  theorem. Nor do they for a program that calls `read`, `write` or `pread` by name, whose rows' functions are the very
+  theorem. Nor do they for a program that calls `read` or `write` by name, whose rows' functions are the very
   places where an answer is added: for such a program `behaves` of the larger kernel is not yet shown to follow from
   macOS's own (by reading it does, since the added answers are bounded). Until 27 December the added answers to `read` and `write` could be any count, which `assumed` rules out, and `assumed` is
   asked of every program, so the theorem said nothing of any program (`darwin/lemmas/LooserFalse.antt`); the form without

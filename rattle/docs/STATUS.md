@@ -670,7 +670,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     No proof reads std's macOS system calls, which the compiler itself links: [what the proofs leave out](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
-    Each call of macOS's table by name does what its MIR says, but for `pread`,
+    Each call of macOS's table by name does what its MIR says,
     and so does `report`, which a panic of `core`'s makes. Assumed beyond the model: that libSystem's `read`, `write` and
     `write$NOCANCEL` answer with a count below 2^63 or -1 (`Assumed.antt`).
     **The theorem about a whole program that calls by name** (`named_program_follows_at_main`) is proved, under
@@ -679,8 +679,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     answered.
     The build says whether that theorem's premise about calls is met ("macOS calls covered by the theorem"). The check is
     of every function of the program's MIR, those of `std` included: a program on `std` that starts no thread and makes
-    no uncovered call gets "yes" (`println!` does), one that starts a thread gets "no: starting a thread", and one that
-    calls `pread` "no: the call `pread`". It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
+    no uncovered call gets "yes" (`println!` and `pread` do), and one that starts a thread gets "no: starting a thread".
+    It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
     exact bytes handed to `disk::write_executable`; the thin unconfined driver code that passes the objects on, writes the
     file and prints the line is trusted. With `-O3` the check is of the MIR that the
     passes made, and the "yes" names `mac_optimized_program_follows`, not `mac_program_follows`. What is assumed of
