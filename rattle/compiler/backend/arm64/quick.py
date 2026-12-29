@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py OUT [CRATE or THEOREM...]")
 names = sys.argv[2:]; del sys.argv[2:]
 os.environ.setdefault("THREADS", "2")  # the outputs have the same bytes with any number
-import layers, prove
+import layers, parts, prove
 # With rattle-store.py in RATTLE the keys would have the sum of that file, and not of the compiler that it runs.
 if os.path.basename(prove.RATTLE) == "rattle-store.py": prove.RATTLE = os.path.realpath(os.environ["RATTLE_REAL"])
 spec = importlib.util.spec_from_file_location("rattle_store", prove.REPO + "/rattle/tools/rattle-store/rattle-store.py")
@@ -63,7 +63,11 @@ class Quick(prove.Proof):
         super().__init__(tree, out)
         os.makedirs(at + "/entries", exist_ok=True)
         self.at, self.known, self.lock = at, Known(at), threading.Lock()
-        self.ran, self.found = [], 0
+        self.ran, self.found, self.check, self.compared = [], 0, {}, 0
+        # A development compiler (tools/self-optimized): its results are kept by its identity, and hits are checked as
+        # rattle-store checks them. An identity that was found not to hold counts as none.
+        self.dev = store.identity and store.identity.name_of(prove.RATTLE)
+        if self.dev and os.path.exists(f"{at}/dev-differs/STOP-{self.dev}"): self.dev = None
         os.chdir(self.src)  # a step names its files from here
 
     def logic(self, check=None):
@@ -82,11 +86,14 @@ class Quick(prove.Proof):
 
     def find(self, words, started=None):
         """The step's key, and its result if the store has one."""
-        key, lines, outputs = store.key_of(prove.RATTLE, words, self.known, started)
-        entry = f"{self.at}/entries/{key[:2]}/{key}"
+        key, lines, outputs = store.key_of(prove.RATTLE, words, self.known, started, self.dev)
+        entry = f"{self.at}/{'dev-entries' if self.dev else 'entries'}/{key[:2]}/{key}"
         try: kept = store.json.load(open(entry + "/entry.json"))
         except (OSError, ValueError): return key, lines, outputs, entry, False
         if not store.fits(kept, lines): return key, lines, outputs, entry, False
+        if self.dev and store.random.SystemRandom().randrange(store.SAMPLE) == 0:
+            self.check[key] = kept["files"]  # run all the same, and compared
+            return key, lines, outputs, entry, False
         os.utime(entry + "/entry.json")
         self.note(outputs, entry, kept["files"])
         self.found += 1
@@ -125,14 +132,26 @@ class Quick(prove.Proof):
         print(f"  {crate} {step}: {seconds:.1f} s{', refused' if code else ''}", flush=True)
         with self.lock:
             self.ran.append(f"{crate} {step}")
+            sums = self.check.pop(key, None)
+            if code and sums is not None and code > 0 and not store.LIMITS.search(said.encode()):
+                self.differ(key, entry, outputs, "refused now")
             if code: return code, said
             self.known.folders = {}  # they may have changed as it ran
             started = next(l for l in lines if l.startswith("started from "))
-            if store.key_of(prove.RATTLE, words, self.known, started)[1] != lines or not all(map(self.known.is_whole, placed)):
+            if store.key_of(prove.RATTLE, words, self.known, started, self.dev)[1] != lines or not all(map(self.known.is_whole, placed)):
                 raise prove.Surprise(f"a file changed while {crate} {step} ran. Run this again")
+            if sums is not None:
+                now = {name: self.known.any(path) for name, path in store.results(outputs).items()}
+                wrong = sorted(n for n in now.keys() | sums.keys() if now.get(n) != sums.get(n))
+                if wrong: self.differ(key, entry, outputs, "DIFFERS: " + " ".join(wrong))
+                self.compared += 1
             store.keep(self.at, entry, outputs, ["", said], lines, seconds, self.known)
             self.note(outputs, entry, store.json.load(open(entry + "/entry.json"))["files"])
         return 0, said
+
+    def differ(self, key, entry, outputs, found):
+        store.differ(self.at, self.dev, key, entry, outputs, found)
+        raise prove.Surprise(f"the development identity {self.dev} does not hold. Nothing that was accepted with it counts")
 
     def layer(self, layer, words, end):
         """Copies the layer below, as upstream's build does. The full check doesn't."""
@@ -174,10 +193,11 @@ def main():
         found = prove.prove(proof, crates)
     finally:
         print(f"{len(proof.ran)} steps run, {proof.found} taken from the store, {time.time() - start:.1f} s", flush=True)
+        if proof.compared: print(f"{proof.compared} of the steps run were in the store, and wrote the same", flush=True)
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     if in_part: print(f"ACCEPTED IN PART: {', '.join(in_part)}. The modules left out are listed above.")
     print(f"ACCEPTED, BUT THIS IS NO FULL CHECK: {', '.join(crates or prove.THEOREMS)}. Results came from a store, and no wrong "
-          "variant was tried. Run check.sh in a new folder before a push to main or a release.")
+          "variant was tried. Run check.sh in a new folder before a push to main or a release." + parts.development())
     print(not_run(found, crates or list(prove.THEOREMS)))
     sys.exit(ACCEPTED)
 
