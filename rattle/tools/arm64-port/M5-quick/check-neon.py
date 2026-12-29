@@ -45,7 +45,7 @@ print(f"Matched {len(cases)} NEON instructions with clang")
 assembly = subprocess.check_output(["otool", "-tv", sys.argv[1]], text=True)
 for name, instructions in {
     "packed": ["fadd.4s", "fmul.4s", "fdiv.4s"],
-    "flip": ["mov.s", "v24[0]", "v24[3]"],
+    "flip": ["mov.s", "v16[0]", "v16[3]"],
     "shift": ["shl.4s"],
     "fused": ["fmla.4s"],
     "clamp": ["uqadd.16b"],
@@ -54,9 +54,9 @@ for name, instructions in {
     "subtract": ["sub.2d"],
 }.items():
     body, = re.findall(rf"^app::{name}:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
-    if not (re.search(r"ldr\s+q", body) and re.search(r"str\s+q", body)
+    if not (re.search(r"ldu?r\s+q", body) and re.search(r"stu?r\s+q", body)
             and all(op in body for op in instructions)):
         raise SystemExit(f"missing Quick NEON sequence in {name}")
 body, = re.findall(r"^app::signs:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
-if "cmeq.16b" not in body or not re.search(r"ubfx\s+x", body):
+if "cmeq.16b" not in body or not re.search(r"uxth\s+w", body):
     raise SystemExit("missing Quick sign mask")

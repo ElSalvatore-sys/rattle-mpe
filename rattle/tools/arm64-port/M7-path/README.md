@@ -1,5 +1,7 @@
 # M7 · One baseline call from source to execution
 
+**Not run any more.** The validator that compared functions of the signed executable with that MIR (`--validate-*`) is gone since 28 December 2026: it read the older encoder's code, which can't link programs any more. What checks a build now is the end theorem over the verdict's MIR and the driver's proved file. What follows describes it as it was.
+
 Run `python3 -B tools/arm64-port/M7-path/check.py` from the inner `rattle/` directory
 on Apple Silicon. Set `RATTLE_BIN` and `ANTT` to absolute paths to the native compiler
 and checker. Use the [bootstrap mounts](../M7-branches/README.md), generated
