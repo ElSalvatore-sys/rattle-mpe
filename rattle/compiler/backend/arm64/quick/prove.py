@@ -287,8 +287,11 @@ HELD_PROGRAM = "compiler/backend/build/specializing/lemmas/Held.antt"
 WRONG += [
     ("the program that is held is said to be, as it stands, the one that the objects at hand pick", HELD_PROGRAM,
      """            λ i id. (new_is other id
+              ∙ ap (λ found. or_else (chosen_in found) ((source scene).functions id)) (choice_is other id)
               ∙ ap (λ (found : Option Function). or_else found ((source scene).functions id))
-                  (same_pick shares _ _ (λ _ _ _ _. refl) id)
+                  (same_pick shares (made_of started.starts.declared declared_part) (made_of compiled has_declared)
+                      (λ _ _ _ _. refl) id)
+              ∙ sym (ap (λ found. or_else (chosen_in found) ((source scene).functions id)) (choice_is scene id))
               ∙ sym (new_is scene id)) i in""", "            refl in", "specializing/Held"),
     ("a --dev build's threads with no protected places", QUICK_THREADED, "true no_calls held", "false no_calls held",
      "QuickThreaded"),
