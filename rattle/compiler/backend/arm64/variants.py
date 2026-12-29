@@ -23,10 +23,13 @@ LEAVING = ["arm64_leaving contracts", "arm64_leaving theorem"]
 LEAVES = "leaving/src/lib.rt"
 OBJECT = ["object contracts", "object theorem"]
 FITS = "../object/src/fits.rt"
+ENTRY, ROUTINES = "../abi/ffi/hosted/specs/Entry.antt", "../abi/ffi/hosted/src/routines.rt"
 
 CALLS = "order/lemmas/Calls.antt"
 TO_MOVES = ["arm64_order contracts", "arm64_theorems contracts"]
 TO_MOVED = TO_MOVES + ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
+HOSTED = ["hosted contracts", "hosted theorem"]
+TO_ENDED = HOSTED + ["codegen contracts", "mir_library contracts", "lanes contracts", "mac_objects contracts", "arm64_darwin contracts"]
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [
@@ -922,6 +925,16 @@ pub arrives_at : {image"""),
     ("a call by name that leaves its error number in another register", "returns_named", TO_MOVED, [
         (CALLS, "x = λ n. cond (eqb n 32) (error_of (shape_of c s) (answer s 0) (answer s 80))",
          "x = λ n. cond (eqb n 33) (error_of (shape_of c s) (answer s 0) (answer s 80))")]),
+    # The end of a thread (`darwin/lemmas/EndingThread.antt`). The first changes only the code. The code and what hosted says of
+    # it change in the other two, so hosted accepts them, and what the code does is left to fail.
+    ("a thread's end that leaves 1 in the key", "enter-forget_record-returns-clause-appends", HOSTED, [
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Mov(Rsi, Imm(0)));\n    set_record(asm);", "    asm.emit(Mov(Rsi, Imm(1)));\n    set_record(asm);")]),
+    ("a frame that closes 8 bytes short of the way back", "closes", TO_ENDED, [
+        (ENTRY, "Is (Alu Add Rsp (Imm (pos 56)))", "Is (Alu Add Rsp (Imm (pos 48)))"),
+        (ROUTINES, "        asm.emit(Alu(Add, Rsp, Imm(FRAME_BYTES)));", "        asm.emit(Alu(Add, Rsp, Imm(48)));")]),
+    ("a frame that saves R15 over the way back", "opens", TO_ENDED, [
+        (ENTRY, "(R15, pos 48) ] index", "(R15, pos 56) ] index"),
+        (ROUTINES, "    (R15, 48),", "    (R15, 56),")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.

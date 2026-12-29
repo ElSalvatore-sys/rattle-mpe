@@ -76,6 +76,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
+| `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
@@ -329,11 +330,23 @@ leaves by `exit`, so it never returns to C.
 - **A thread's end** (`EndedFromC.antt`): `from_c`, by which C drops the locals of a thread. `from_c_gives_back` follows all its 33
   words. `is_what_from_c_writes` says that they are what the runtime's specification has, and `has_from_c` that a linked program has
   them, with a `BL` to the `_end_thread_here` that the linker chose. `from_c` finds the frame by SP, so X22 is no premise here.
-- **Premises about `_end_thread_here`** (`HasEnded`): it comes back to the word after the call, with SP and the frame as they were, and
-  the thread may still use the frame and the 8 bytes below it. **None of this is proved from its own words.**
-  `end_keeps` gives SP and the frame for a stretch that runs with rights that leave the frame out and calls no C. The routine has such
-  a way through only where C ended a thread that we started. Otherwise it calls `pthread_setspecific` and the
-  destructors, so there it stays a premise that these leave SP and the frame alone.
+- **What `from_c` asks of `_end_thread_here`** (`HasEnded`): it comes back to the word after the call, with SP and the frame as they
+  were, and the thread may still use the frame and the 8 bytes below it. `end_keeps` gives SP and the frame for a stretch that runs
+  with rights that leave the frame out and calls no C.
+- **`_end_thread_here` has that from its own instructions** (`EndingThread.antt`). `hosted` proves that its code is `EndsThread`
+  (`abi/ffi/hosted/specs/Entry.antt`), and `thread_is_ended` follows that whichever way it goes: C ended a thread of
+  ours, a call is still open before the destructors or after them, or the record is freed, with a pair of spare stacks or without.
+  Its own words write only the 64 bytes below the way back. `from_c_ends_a_thread` puts it in `from_c_gives_back`, and `finds_it`
+  takes `EndsThread` from `hosted`'s contract for a linked program.
+- **Its premises are about the routines that it calls**, each where it's called (`CallsDo`): `_c_pthread_setspecific`, twice, and
+  `_call_drop_locals`, which call C on C's stack, `_borrowed_size`, and `UnmapPages`, up to three times. Each comes back to the word after its call, with SP and
+  R12 as they were, and leaves `from_c`'s frame and the way back alone. `pthread_setspecific` answers 0. Where it doesn't, the code goes
+  to `Overflow`, which isn't followed here. `_borrowed_size` finds the pair's size and `UnmapPages` keeps R13 and R14. **All four are
+  ours, and nothing here proves it from their own words.**
+- **Premises about memory there**: the program is in memory and readable, off the stack that these words use. The key is made. The record's 48 bytes can be
+  read, off that stack too, unless it is marked as pushed. `Knows` is what the caller of the lemma wants known of memory at each step.
+  It may say nothing of that stack.
+  `WritesApart` and the two places for SP are premises here as in `Within.antt` and for `from_c`.
 - **Smaller premises**: SP is a multiple of 16 when C calls, as Apple's convention has it. C calls from no protected
   place (`Lands`), as for `_enter`. The thread may use the frame, and for
   `from_c` also the 8 bytes below it. The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
@@ -341,6 +354,9 @@ leaves by `exit`, so it never returns to C.
 - **No assumption about macOS or the processor is new.** What C must leave alone is inside the premises above.
 - **The wrong variants of both**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
   between write the frame or change X22, and show only that these premises are used.
+- **The wrong variants of `_end_thread_here`**: 7, all refused. 3 change the code, in `variants.py`: it leaves 1 in the key, its frame
+  closes 8 bytes short, or it saves R15 over the way back. The other 4, in `tests/wrong.py`, weaken what is asked of the calls
+  and of the key, and show only that these premises are used.
 - **A new thread** (`BegunFromC.antt`): the second part of `pushed_spawn`, which C calls on the pthread's stack. `begin_gives_back`
   follows its 45 words. `second_part` and `same_words` say that they are what the runtime's specification has, and `has_begin` that
   a linked program has them, with the three addresses and the `BL` to `_run_thread` that the linker chose. `IsHanded` says what
