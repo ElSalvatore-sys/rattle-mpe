@@ -994,12 +994,14 @@ result or none. It calls them directly, and is built with their contracts as `--
   of a declared function is accepted by AnTT yet, so both steps are read from the logic, not proved.
 - `&mut bool`, `&mut [bool]`, `&mut [bool; N]` and `&[bool]` are refused, and so is every reference to a `char`: C could
   write a value that is neither. (`&[bool]` only reads; it is left out because it wasn't asked for.)
-- **Who tells the theorem the types is trusted.** The builder is told only how many words C gets for each parameter
-  (`Crossing::reference_words` in `foreign`, from the source's types, since MIR's header has only `NonNull` for a
-  reference): the adapter is the same for every element type and length. No contract says that this function is right.
-  The element's type and the number `N` are in the theorem's `declared` list, which whoever uses the theorem writes and
-  has to take from the program's declaration: nothing compares the two, and `IsTrueOf` is then assumed of the list's.
-  A wrong one there makes the theorem speak of another program's meaning of the call.
+- **Nothing compares the theorem's `declared` list with the program's references.** Whoever uses the theorem writes the
+  list, and for `&T` and `&[T; N]` (and their `&mut`) no premise ties its `T`, `N` or `mut` to the declaration in the
+  source: MIR keeps only `NonNull` for such a parameter, the adapter is the same for every `T` and `N`, and no contract
+  says that the builder's word count (`Crossing::reference_words` in `foreign`) is right. One may write, for a
+  `&mut [u64; 4]`, a list in which C reads and writes nothing. The theorem isn't false then, but what it assumes of C
+  (`IsTrueOf`) is of the list, not of the signature in the source. The words' number and widths are fixed by
+  `AreBuilt`; a wrong scalar or slice type makes the call's tree fault, which counts only if the call is reached. (Read
+  from the code, not tried in AnTT.)
 - Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
   also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
   them, but the sentence about the chip is stronger than what hardware does.
