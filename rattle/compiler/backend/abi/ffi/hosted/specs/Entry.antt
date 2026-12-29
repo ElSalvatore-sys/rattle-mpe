@@ -5,12 +5,12 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.assembler.specs.Assembler use
-    Binds, Fragment, Is, Label, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+    Binds, ForEach, Fragment, Is, Label, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
 from Rattle.assembler.specs.Targets use size_scale
 from Rattle.assembler.types use
     AboveOrEqual, Add, Alu, And, Below, Bits32, Bits64, Call, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, LoadAddress, Locked, Mem, Mov, NotEqual, R12, R13, R14, R15,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg, Ret, Rsi, Rsp, Store, Sub, Swap, ZeroExtend, instruction-Address as Address,
-    instruction-Register as Register
+    instruction-Condition as Condition, instruction-Register as Register
 from Rattle.base.specs.Item use child_id, item_id
 from Rattle.base.specs.Text use Text
 from Rattle.core.specs.Numbers.Int use wrapped
@@ -19,6 +19,7 @@ from Rattle.runtime.specs.Routines use MapsStack
 from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
 from RattleLemmas.Text use codes
 from native.Bool use eqb
+from native.List use get_or
 from std.Bool use Bool, cond
 from std.List use [], ◌++◌, ◌∷◌
 
@@ -237,3 +238,72 @@ Lends note reserve = WithLabel λ elsewhere. WithLabel λ mapped. WithLabel λ f
     ▹ Is Ret
     ▹ Binds failed
     ▹ RefersToSymbol Jump (Symbol.Runtime Overflow)
+
+-- ## `_end_thread`
+
+-- `routines.rt`'s `SAVED`: a routine's frame has a spare word, and then these.
+abbrev pub saved : (index : ℕ) → Register × ℤ
+saved index =
+    get_or [ (Rbx, pos 8), (Rbp, pos 16), (R12, pos 24), (R13, pos 32), (R14, pos 40), (R15, pos 48) ] index (Rbx, pos 8)
+
+abbrev pub OpensFrame : Fragment
+OpensFrame = Is (Alu Sub Rsp (Imm (pos 56))) ▹ ForEach 6 λ index. Stores (at Rsp (saved index).1) (saved index).0
+
+abbrev pub ClosesFrame : Fragment
+ClosesFrame =
+    (ForEach 6 λ index. Is (Mov (saved index).0 (Mem (at Rsp (saved index).1)))) ▹ Is (Alu Add Rsp (Imm (pos 56)))
+
+-- The record that a thread of ours pushed has a mark.
+abbrev pub ReturnsIfPushed : Fragment
+ReturnsIfPushed = WithLabel λ mapped.
+    Is (Mov Rax (Reg Rdi))
+    ▹ Is (Alu And Rax (Imm (pos 1)))
+    ▹ RefersToLabel (JumpIf Equal) mapped
+    ▹ Is Ret
+    ▹ Binds mapped
+
+abbrev pub OverflowsIf : Condition → Fragment
+OverflowsIf condition = RefersToSymbol (JumpIf condition) (Symbol.Runtime Overflow)
+
+abbrev pub CallsOrOverflows : Text → Fragment
+CallsOrOverflows name =
+    CallsLibc name ▹ Is (ZeroExtend Rax Bits32) ▹ Is (Alu Cmp Rax (Imm (pos 0))) ▹ OverflowsIf NotEqual
+
+abbrev pub SetsRecord : Fragment
+SetsRecord = LoadsKey ▹ CallsOrOverflows (codes "pthread_setspecific")
+
+abbrev pub JumpsIfOpen : Label → Fragment
+JumpsIfOpen kept =
+    Is (Mov Rcx (Mem (at R12 (pos 40)))) ▹ Is (Alu Cmp Rcx (Imm (pos 0))) ▹ RefersToLabel (JumpIf NotEqual) kept
+
+abbrev pub ForgetsRecord : Fragment
+ForgetsRecord = Is (Mov Rsi (Imm (pos 0))) ▹ SetsRecord
+
+abbrev pub FreesRecord : Fragment
+FreesRecord =
+    Is (Mov Rbx (Mem (at R12 (pos 16))))
+    ▹ FreesSpare
+    ▹ Is (Mov Rdi (Reg R12))
+    ▹ Is (Mov Rsi (Mem (at R12 (pos 24))))
+    ▹ RefersToSymbol Call (Symbol.Runtime UnmapPages)
+
+-- What drops the thread's locals. They are C functions, so with a stack beside C's another routine of ours calls it.
+abbrev pub drops : Symbol
+drops = routine (cond pushes (codes "_call_drop_locals") (codes "_drop_locals"))
+
+abbrev pub EndsThread : Fragment
+EndsThread =
+    ReturnsIfPushed
+    ▹ OpensFrame
+    ▹ Is (Mov R12 (Reg Rdi))
+    ▹ Is (Mov Rsi (Reg R12))
+    ▹ SetsRecord
+    ▹ WithLabel λ kept.
+      JumpsIfOpen kept
+      ▹ RefersToSymbol Call drops
+      ▹ JumpsIfOpen kept
+      ▹ ForgetsRecord
+      ▹ FreesRecord
+      ▹ Binds kept
+      ▹ ClosesFrame
+      ▹ Is Ret

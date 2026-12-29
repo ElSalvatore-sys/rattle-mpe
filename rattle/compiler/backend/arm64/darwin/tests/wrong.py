@@ -36,6 +36,7 @@ CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.
 AP = "lemmas/AskingProgram.antt"
 EN, CC = "lemmas/Entered.antt", "lemmas/CalledFromC.antt"
 FD, FC, FB = "lemmas/Framed.antt", "lemmas/EndedFromC.antt", "lemmas/BegunFromC.antt"
+ET = "lemmas/EndingThread.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -263,6 +264,17 @@ wrong |= {
     "`from_c` doesn't lower SP for C": (FC, "0xD13FC3FF", "0xD10003FF", "goes_in"),
     "`from_c` asks to come back a word later": (FC, "0x10000070", "0x10000090", "goes_in"),
     "`_end_thread_here` may write the frame": (FC, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
+    # `_end_thread_here` itself. `prove.py` changes its instructions, in WRONG_MACOS.
+    "what `_end_thread_here` calls may write the way back": (ET,
+        ("keeps_frame : Same (top - 8) 232 was.bytes last.bytes", "back.keeps_frame a above below"),
+        ("keeps_frame : Same top 224 was.bytes last.bytes", "back.keeps_frame a (omega only (above, placed.is_top)) (omega only (below, placed.is_top))"), "calls_out"),
+    "what `_end_thread_here` calls may change R12": (ET,
+        ("has_record : reg last R12 ≡ reg was R12", "back.has_record ∙ has_record"),
+        ("has_record : reg last R12 ≡ reg last R12", "omega only (back.has_record, has_record)"), "calls_out"),
+    "a thread that ends before the key is made": (ET, "has_key : 1 ≤ load 8", "has_key : 0 ≤ load 8", "sets_record"),
+    "`pthread_setspecific` may fail": (ET,
+        ("Keeps marked last × (reg last Rax % 2 ^ 32 ≡ 0)", "(still, has_key, gives_record)) (λ _ _ gave. gave)"),
+        ("Keeps marked last × (reg last Rax % 2 ^ 32 ≤ 1)", "(still, has_key, gives_record)) (λ _ _ gave. (gave.0, omega only gave.1))"), "ends_it"),
     # The start of a new thread.
     "a new thread's start keeps SP in X21": (FB, "0x910003F6", "0x910003F5", "after"),
     "a new thread's start asks to come back a word later": (FB, "0x10000070", "0x10000090", "goes_in"),
@@ -652,6 +664,8 @@ premises = {*solved, "a first thread's room that nothing promises",
             "a new thread's room that nothing promises",
             "the code may write the word at its SP", "the code may write C's registers in the frame",
             "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame",
+            "what `_end_thread_here` calls may write the way back", "what `_end_thread_here` calls may change R12",
+            "a thread that ends before the key is made", "`pthread_setspecific` may fail",
             "`_run_thread` may write the frame", "a new thread's stack where C's frame is"}
 
 # The bridge to `prepared`.

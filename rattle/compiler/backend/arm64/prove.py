@@ -82,7 +82,7 @@ mir_library {B}bodies core foreign layout codegen object base memo encoding goal
 evidence {B}passes/common/evidence core goal_lemmas std
 lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
 mac_objects {B}build/mac core codegen x64_linking lanes object assembler runtime base goal_lemmas limits mir pool std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems mac_objects base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems mac_objects hosted base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
