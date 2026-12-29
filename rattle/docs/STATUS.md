@@ -452,7 +452,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). That the new owner loads 0 in every run that Arm allows (`new_page_on_arm64`) is said of a graph of the
       run that is given, and no graph of those two threads is written out. A whole graph, formed and allowed, is shown of a run in which
       a second thread gets the page that the first gave back, and loads 0
-      ([`WitnessHandover.antt`](../compiler/backend/arm64/order/lemmas/WitnessHandover.antt), where the second thread is started by a
+      ([`WitnessHandover.antt`](../compiler/backend/arm64/order/lemmas/WitnessHandover.antt): another program than that
+      lemma's, where the second thread is started by a
       call), and of one thread that maps, unmaps and maps again (`WitnessUnmap.antt`); each is one run, which takes turns. The first is
       accepted on the development machine with stored results.
       It rests on two assumptions about macOS. The first: all mappings and unmappings in a process happen one at a time, each sees the table the one before
