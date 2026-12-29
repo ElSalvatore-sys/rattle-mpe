@@ -4,6 +4,9 @@
 -- (`heard_at`): a `close` that succeeds, and one that fails, after which the thread reads its `errno`. The words are five of the
 -- program's and, for the three functions of libSystem, the word that stands for the call: `close`, `__error` and `OSAtomicAdd32`.
 --
+-- **A call that fills a buffer**, from 32 on: a `getentropy` of 4 bytes, which stores any bytes in all of its buffer, also
+-- when it fails, and no byte past it.
+--
 -- **Two runs with numbers, on words of our own,** of one thread (number 1), with memory empty. They aren't a program that the
 -- compiler builds, don't say that a process makes them, and say nothing of the order between threads.
 
@@ -13,7 +16,7 @@ from Arm64.Execute use Access, Machine
 from Arm64.State use Registers
 from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌^◌
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from Rattle.arm64_order.specs.Lemmas.ByShape use c_close
+from Rattle.arm64_order.specs.Lemmas.ByShape use c_close, c_getentropy, c_clock_gettime, c_pread
 from Rattle.arm64_order.specs.Lemmas.Calls use Op, carries_out, op_of, silent_word, to_call
 from Rattle.arm64_darwin.specs.LastError use error_number, error_place
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use is_known
@@ -33,7 +36,11 @@ word_at a =
     cond (eqb a 0) 0xD2800060 (cond (eqb a 4) 0x9400000F (cond (eqb a 8) 0x9400000F (cond (eqb a 12) 0x9400000F
       (cond (eqb a 16) 0xD28000E3
         (cond (eqb a 64) (to_call c_close) (cond (eqb a 68) (silent_word error_place)
-          (cond (eqb a 72) (silent_word (128 + error_number)) 0)))))))
+          (cond (eqb a 72) (silent_word (128 + error_number))
+          -- `BL` to `getentropy`, and `MOVZ X3, #7`.
+          (cond (eqb a 32) 0x9400000B (cond (eqb a 36) 0xD28000E3 (cond (eqb a 76) (to_call c_getentropy)
+          -- `BL` to `clock_gettime`.
+          (cond (eqb a 40) 0x9400000A (cond (eqb a 80) (to_call c_clock_gettime) 0))))))))))))
 
 -- The answers are in the registers from 128 on, 128 for each call. `close` gives 0, and `__error` has nothing to give.
 abbrev answers_well : ℕ → ℕ
@@ -58,6 +65,16 @@ started answers = record {
   bytes = λ _. 0;
 }
 
+-- The buffer at 4096 and its size 4 in X0 and X1; the four bytes that the kernel stores are 1, 2, 3 and 4.
+abbrev answers_filling : (failed : ℕ) → ℕ → ℕ
+answers_filling failed n =
+    cond (eqb n 0) 4096 (cond (eqb n 1) 4 (cond (eqb n 128) failed (cond (eqb n 197) 0x04030201 0)))
+
+abbrev at_getentropy : (failed : ℕ) → Machine
+at_getentropy failed =
+    let now = started (answers_filling failed) in
+    record now { registers = record now.registers { pc = 32 } }
+
 abbrev does_one : Option Op → Machine → Machine
 does_one none now = now
 does_one (some op) now = carries_out op now
@@ -77,6 +94,18 @@ abbrev replies : List Event → List (ℕ × String × List ℕ × List (List �
 replies [] = []
 replies (replied i it ∷ rest) = (i, it.request.name, it.request.arguments, it.request.sent, it.result) ∷ replies rest
 replies (_ ∷ rest) = replies rest
+
+-- Clock 6 in X0 and the buffer at 4096 in X1; the kernel stores 16 bytes, of which 1, 2, 3 and 4 are the first.
+abbrev at_clock : Machine
+at_clock =
+    let now = started (λ n. cond (eqb n 0) 6 (cond (eqb n 1) 4096 (cond (eqb n 197) 0x04030201 0))) in
+    record now { registers = record now.registers { pc = 40 } }
+
+-- What each reply holds of the buffers that were filled.
+abbrev filled : List Event → List (List (List ℕ))
+filled [] = []
+filled (replied _ it ∷ rest) = it.received ∷ filled rest
+filled (_ ∷ rest) = filled rest
 
 mod _ where
   unfolding decode decode_more Richer.decode_richer
@@ -101,3 +130,29 @@ mod _ where
 
   pub nothing_stops_it : (goes 4 (started answers_well) ≡ true) × (goes 8 (started answers_badly) ≡ true)
   nothing_stops_it = (refl, refl)
+
+  -- **A `getentropy` that succeeds**: the four bytes are in the buffer, the byte after it is as it was, the trace has the
+  -- call with what it stored, and the thread goes on.
+  pub fills_its_buffer : (((walk 2 (at_getentropy 0) []).0).bytes 4096 ≡ 1)
+      × (((walk 2 (at_getentropy 0) []).0).bytes 4099 ≡ 4)
+      × (((walk 2 (at_getentropy 0) []).0).bytes 4100 ≡ 0)
+      × (((walk 2 (at_getentropy 0) []).0).registers.x 0 ≡ 0)
+      × (((walk 3 (at_getentropy 0) []).0).registers.x 3 ≡ 7)
+      × (replies (walk 2 (at_getentropy 0) []).1 ≡ [ (1, "getentropy", [ 1, 4 ], [], pos 0) ])
+      × (filled (walk 2 (at_getentropy 0) []).1 ≡ [ [ [ 1, 2, 3, 4 ] ] ])
+  fills_its_buffer = (refl, refl, refl, refl, refl, refl, refl)
+
+  -- **One that fails** stores in the buffer too: the model lets it.
+  pub fills_when_it_fails : (((walk 2 (at_getentropy (2 ^ 32 - 1)) []).0).registers.x 0 ≡ 2 ^ 32 - 1)
+      × (((walk 2 (at_getentropy (2 ^ 32 - 1)) []).0).bytes 4099 ≡ 4)
+      × (replies (walk 2 (at_getentropy (2 ^ 32 - 1)) []).1 ≡ [ (1, "getentropy", [ 1, 4 ], [], negsuc 0) ])
+  fills_when_it_fails = (refl, refl, refl)
+
+  -- **A `clock_gettime`** fills 16 bytes: a buffer of the call's own size, not of a register's.
+  pub reads_the_clock : (((walk 2 at_clock []).0).bytes 4099 ≡ 4)
+      × (replies (walk 2 at_clock []).1 ≡ [ (1, "clock_gettime", [ 6 ], [], pos 0) ])
+      × (filled (walk 2 at_clock []).1 ≡ [ [ [ 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ] ] ])
+  reads_the_clock = (refl, refl, refl)
+
+  pub getentropy_goes_on : goes 3 (at_getentropy 0) ≡ true
+  getentropy_goes_on = refl

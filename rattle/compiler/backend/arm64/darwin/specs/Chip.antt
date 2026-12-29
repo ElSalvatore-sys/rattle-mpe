@@ -13,7 +13,8 @@
 -- caller's own and hold 0. The last writes them, so they are outside the new pages: the bytes that a thread may write of its
 -- own don't grow by a request that is still under way.
 -- So is a call of a C function that only computes a number, such as `getpid`. It comes back, calls nothing of the
--- program's, and leaves the program's memory alone. What it gives depends on its arguments only. Nothing is said of
+-- program's, and writes none of the program's memory. What it gives depends on its arguments, and on the bytes that it
+-- reads: the places that it says of its arguments, which must be readable for the call to run. Nothing is said of
 -- `errno`, which it may change.
 
 from Arm64.State use Registers
@@ -28,7 +29,7 @@ from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use is_some
 from native.Bool use leb, ltb
 from std.Bool use Bool, false, true, ◌&&◌
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -36,7 +37,15 @@ from std.Path use ◌≡◌
 -- C puts a result of 32 bits in the low half of X0, and the rest of X0 can be anything.
 pub record Computes : Type 0 where
   pub bits : ℕ
-  pub gives : (x : ℕ → ℕ) → ℕ  -- of X0 to X7
+  pub reads : (x : ℕ → ℕ) → List (ℕ × ℕ)  -- each a place and a length, of X0 to X7
+  pub gives : (x : ℕ → ℕ) → (memory : ℕ → ℕ) → ℕ  -- of X0 to X7 and the bytes there
+
+-- Each of these places may be read.
+abbrev pub AllRead : (readable : ℕ → Bool) → List (ℕ × ℕ) → Type 0
+AllRead _ [] = Unit
+AllRead readable ((place, size) ∷ rest) =
+    ((address : ℕ) → in_range (range place size) address ≡ true → readable address ≡ true)
+    × AllRead readable rest
 
 -- Where libSystem has them, and the functions that compute.
 pub record Quiet : Type 0 where
@@ -174,40 +183,48 @@ own_id = 34
 abbrev pub id_place : ℕ
 id_place = 35
 
-pub data Calls (quiet : Quiet) (before : Registers) : (after : Registers) → Type 0 where
+pub data Calls (quiet : Quiet) (before : Registers) (memory : ℕ → ℕ) : (after : Registers) → Type 0 where
   gets_place : {after : Registers}
       → before.pc ≡ quiet.finds_error
       → Leaves before after
       → after.x 0 ≡ before.x error_place
-      → Calls quiet before after
+      → Calls quiet before memory after
   gets_number : {after : Registers}
       → before.pc ≡ quiet.adds
       → Reads before
       → Leaves before after
       → after.x 0 % 2 ^ 32 ≡ before.x error_number % 2 ^ 32
-      → Calls quiet before after
+      → Calls quiet before memory after
   gets_self : {after : Registers}
       → before.pc ≡ quiet.knows_self
       → Leaves before after
       → after.x 0 ≡ before.x own_id
       → after.x own_id ≡ before.x own_id
-      → Calls quiet before after
+      → Calls quiet before memory after
   detaches : {after : Registers}
       → before.pc ≡ quiet.detaches
       → Leaves before after
-      → Calls quiet before after
+      → Calls quiet before memory after
   gets_computed : {after : Registers} {function : Computes}
       → quiet.computes before.pc ≡ some function
       → KeepsForC before after
-      → after.x 0 % 2 ^ function.bits ≡ function.gives before.x
-      → Calls quiet before after
+      → after.x 0 % 2 ^ function.bits ≡ function.gives before.x memory
+      → Calls quiet before memory after
 
-abbrev pub MayCallQuietly : (has_room : (sp : ℕ) → Bool) → Quiet → Registers → Type 0
-MayCallQuietly has_room quiet before =
+-- Whether a function that computes at this place may read what it says.
+abbrev pub MayCompute : Quiet → (readable : ℕ → Bool) → Registers → Type 0
+MayCompute quiet readable before =
+    (is_some (quiet.computes before.pc) ≡ true)
+    × ((function : Computes) → quiet.computes before.pc ≡ some function
+        → AllRead readable (function.reads before.x))
+
+abbrev pub MayCallQuietly : (has_room : (sp : ℕ) → Bool) → Quiet → (readable : ℕ → Bool)
+    → Registers → Type 0
+MayCallQuietly has_room quiet readable before =
     (has_room before.sp ≡ true)
     × ((before.pc ≡ quiet.finds_error)
         ⊎ ((before.pc ≡ quiet.adds) × Reads before)
-        ⊎ (is_some (quiet.computes before.pc) ≡ true))
+        ⊎ MayCompute quiet readable before)
 
 -- A thread may only detach itself.
 abbrev pub MayCallOnItself : Quiet → Registers → Type 0
@@ -219,6 +236,10 @@ MayCallOnItself quiet before =
 abbrev pub IsPlain : Rights → Type 0
 IsPlain (plain _ _) = Unit
 IsPlain (atomic _) = ⊥
+
+abbrev pub readable_of : Rights → (address : ℕ) → Bool
+readable_of (plain readable _) = readable
+readable_of (atomic _) = λ _. false
 
 -- It may write those 8 bytes, whatever they become. The answer stays in X0.
 abbrev pub MayWriteId : Rights → (place : ℕ) → Type 0
@@ -297,7 +318,8 @@ chip_with has_room quiet = record arm64_chip {
       arm64_chip.MayRun image rights cpu
       ⊎ (IsPlain rights
           × (image.bytes cpu.registers.pc ≡ none)
-          × (MayCallQuietly has_room quiet cpu.registers ⊎ MayCallOnItself quiet cpu.registers))
+          × (MayCallQuietly has_room quiet (readable_of rights) cpu.registers
+              ⊎ MayCallOnItself quiet cpu.registers))
       ⊎ ((image.bytes cpu.registers.pc ≡ none)
           × (cpu.registers.pc ≡ quiet.writes_id)
           × MayWriteId rights (cpu.registers.x id_place))
@@ -305,7 +327,7 @@ chip_with has_room quiet = record arm64_chip {
   Step = λ image rights before after.
       arm64_chip.Step image rights before after
       ⊎ ((image.bytes before.registers.pc ≡ none)
-          × Calls quiet before.registers after.registers
+          × Calls quiet before.registers before.bytes after.registers
           × (after.bytes ≡ before.bytes))
       ⊎ ((image.bytes before.registers.pc ≡ none) × WritesId quiet before after)
       ⊎ ((image.bytes before.registers.pc ≡ none) × Maps quiet before after);

@@ -6,7 +6,7 @@
 
 The numbers come from `src/` by `antt nf`. What could end or stop the process is done in one of its own. A wrong
 description changes a module's text in a copy, and then the same trial has to fail."""
-import ctypes, mmap, os, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import ctypes, errno, mmap, os, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.dirname(os.path.realpath(__file__))); rattle = os.path.realpath(f"{here}/../..")
 FULL = 2**64 - 1
 
@@ -37,7 +37,7 @@ class Source:
 
 N, B = "ℕ", "Bool"
 c = ctypes.CDLL(None, use_errno=True)
-for name, result, *arguments in [("mmap", "Q", *"QQIIIQ"), ("munmap", "I", *"QQ"), ("read", "Q", *"IQQ"), ("pread", "Q", *"IQQQ"), ("write", "Q", *"IQQ"), ("sigaction", "I", *"IQQ"),
+for name, result, *arguments in [("mmap", "Q", *"QQIIIQ"), ("munmap", "I", *"QQ"), ("read", "Q", *"IQQ"), ("pread$NOCANCEL", "Q", *"IQQQ"), ("write", "Q", *"IQQ"), ("sigaction", "I", *"IQQ"),
                                  ("os_sync_wait_on_address", "I", *"QQQI"), ("os_sync_wake_by_address_any", "I", *"QQI"), ("os_sync_wake_by_address_all", "I", *"QQI"),
                                  ("mprotect", "I", *"QQI"), ("__ulock_wait2", "I", *"IQQQQ"), ("__ulock_wake", "I", *"IQQ"), ("pthread_self", "Q"), ("pthread_detach", "I", "Q"),
                                  ("pthread_exit", "I", "Q"), ("pthread_join", "I", *"QQ"), ("pthread_create", "I", *"QQQQ"), ("_exit", "I", "I"), ("sched_yield", "I"),
@@ -112,8 +112,11 @@ def reads_nothing(it):
     before = FULL - 6; *asked, failed = it.ask((B, "Pread.asks 0 0"), (B, f"Pread.asks 0 {before}"), (B, "Pread.asks 1 0"), (N, "Words.failed_long"))
     room = ctypes.create_string_buffer(8); at = ctypes.addressof(room); file = os.open(__file__, os.O_RDONLY)
     near, far = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); far.send(b"abc"); near.setblocking(False)
-    fine = [c.pread(file, at, 0, offset) == 0 for offset in (0, before)] + [False]; os.close(file)
-    return asked == fine and c.pread(near.fileno(), at, 0, 0) == failed and near.recv(9) == b"abc" and room.raw == bytes(8)
+    pread = getattr(c, "pread$NOCANCEL")
+    fine = [pread(file, at, 0, offset) == 0 for offset in (0, before)] + [False]; os.close(file)
+    pipe, to = os.pipe()
+    refused = all(pread(bad, at, 0, 0) == failed and ctypes.get_errno() == number for bad, number in ((1000, errno.EBADF), (pipe, errno.ESPIPE)))
+    return asked == fine and refused and pread(near.fileno(), at, 0, 0) == failed and near.recv(9) == b"abc" and room.raw == bytes(8)
 
 def yields(it): c.sched_yield(); return True
 

@@ -1001,8 +1001,8 @@ WRONG_SYSTEM = [
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
     # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
     ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      none))))))))))))))",
-       "(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))")], "CallPlaces"),
+     [("(cond (eqb a (stub_of (call_text c_pread))) (some c_pread)\n      none)))))))))))))))))",
+       "(cond (eqb a (stub_of (call_text c_pread))) (some c_pread)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none))))))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
@@ -1640,6 +1640,16 @@ WRONG_MACOS = [
     ('the end theorem: no run has less than two pages of stack', 'darwin/lemmas/Bridged.antt', [('        → (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =', '        → (32768 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =')], 'Bridged'),
     ('the end theorem: the source follows at the smallest stack, whatever the run has', 'darwin/lemmas/Bridged.antt', [('× FollowsSource the_host (ran locals_size booted.at_main.page)', '× FollowsSource the_host (ran locals_size 16384)')], 'Bridged'),
     ('the end theorem: the two answers of `getrlimit` change places', 'darwin/lemmas/Bridged.antt', [('              (mac_launched launch booted.at_main.status booted.at_main.limit booted.at_main.pages\n', '              (mac_launched launch booted.at_main.limit booted.at_main.status booted.at_main.pages\n')], 'Bridged'),
+    # The calls by name that fill a buffer.
+    ("filling call: a `getentropy` of more than 256 bytes is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name getentropy_symbol) (may_ask_row getentropy_row (argument s) && has_room c_getentropy (argument s))",
+         "(cond (same name getentropy_symbol) (true && has_room c_getentropy (argument s))")], "Strict"),
+    ("filling call: a `clock_gettime` of a clock above 16 is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name clock_gettime_symbol) (may_ask_row clock_gettime_row (argument s))\n",
+         "(cond (same name clock_gettime_symbol) true\n")], "Strict"),
+    ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s)) true)",
+         "(cond (same name pread_symbol) (may_ask_row pread_row (argument s)) true)")], "Strict"),
 ]
 
 

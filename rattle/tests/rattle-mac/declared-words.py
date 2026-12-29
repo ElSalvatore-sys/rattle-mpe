@@ -1,9 +1,10 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
-"""declared-words.py ORDINARY PROVED: each adapter of a declared C function in the ordinary build (`adapters::pushed::call`)
+"""declared-words.py ORDINARY PROVED [SKIPPED...]: each adapter of a declared C function in the ordinary build (`adapters::pushed::call`)
 is in the proved build's file (`declared_adapter`, which the theorem is about) word for word. The proved file has no
 symbols, so the words are searched for. The words that depend on the layout (`bl`, and a distance after a jump) are left
-out of the match, and each `bl` must reach a call routine."""
+out of the match, and each `bl` must reach a call routine. SKIPPED names functions that aren't compared: the ordinary
+build makes a smaller frame for one that returns nothing, so its adapter's words differ (both are right)."""
 import struct, subprocess, sys
 
 def words(path):
@@ -15,8 +16,9 @@ def symbols(path):
     return [(int(l.split()[0], 16), l.split(None, 2)[2]) for l in out.splitlines() if l[:1] == '0']
 
 CALL_C = [0xD1018084, 0xA900789D, 0xA9011483, 0xA902348C]
-if len(sys.argv) != 3:
-    sys.exit("usage: declared-words.py ORDINARY PROVED")
+if len(sys.argv) < 3:
+    sys.exit("usage: declared-words.py ORDINARY PROVED [SKIPPED...]")
+skipped = sys.argv[3:]
 ordinary, proved = sys.argv[1], sys.argv[2]
 _, o = words(ordinary)
 _, p = words(proved)
@@ -26,6 +28,9 @@ names = [s[len('main::'):-len('::adapter')] for _, s in table if s.startswith('m
 if not names:
     sys.exit(f'{ordinary}: no adapters')
 for name in names:
+    if name in skipped:
+        print(f'{name}: not compared')
+        continue
     i = next(i for i, (_, s) in enumerate(table) if s == f'main::{name}::adapter')
     start, end = (table[i][0] - 0x100000000) // 4, (table[i + 1][0] - 0x100000000) // 4
     a = list(o[start:end])

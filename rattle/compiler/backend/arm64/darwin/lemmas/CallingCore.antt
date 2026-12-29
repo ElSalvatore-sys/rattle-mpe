@@ -7,7 +7,7 @@ from Arm64.Decode use decode, movz
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Called use Called, IsReady, calling, suiting
 from Rattle.arm64_darwin.specs.Chip use
-    Computes, Quiet, Silent, adds_zero, asks_error, closes_map, detaches_itself, opens_map,
+    AllRead, Computes, Quiet, Silent, adds_zero, asks_error, closes_map, detaches_itself, opens_map,
     place_of, silent_symbol, tells_id, tells_self, tells_task
 from Rattle.arm64_darwin.specs.Lemmas.CallingBack use IsBack
 from Rattle.arm64_darwin.specs.Lemmas.CallingC use row_writes
@@ -66,11 +66,13 @@ pub record HasCalledC (function : Computes) (before : Core) (pc : ℕ) (after : 
   pub keeps_r14 : after.register R14 ≡ before.register R14
   pub keeps_r15 : after.register R15 ≡ before.register R15
   pub given : ℕ → ℕ
+  pub seen : ℕ → ℕ  -- the memory when C was called
+  pub seen_same : (address : ℕ) → ¬ (IsOurs before address) → seen address ≡ before.bytes address
   -- They are the first eight words of the block.
   pub is_given : (number : ℕ) → number < 8
       → given number % 2 ^ 64 ≡ load 8 (before.register R10 + 8 * number) before.bytes
   pub is_answer :
-      load 8 (before.register R10) after.bytes % 2 ^ function.bits ≡ function.gives given
+      load 8 (before.register R10) after.bytes % 2 ^ function.bits ≡ function.gives given seen
   pub leaves :
       (address : ℕ) → ¬ (IsOurs before address) → after.bytes address ≡ before.bytes address
 
@@ -79,6 +81,10 @@ CallsC chip image function call_c stub =
     (readable writable : (address : ℕ) → Bool) (registers : chip.Registers) (s : Core)
     → Shows chip registers call_c s
     → MayCallC image readable writable stub s
+    -- C may read what it reads, for the words that are in the block.
+    → ((x : ℕ → ℕ)
+      → ((number : ℕ) → number < 8 → x number % 2 ^ 64 ≡ load 8 (s.register R10 + 8 * number) s.bytes)
+      → AllRead readable (function.reads x))
     → Runs chip image (plain readable writable)
         (λ last. HasCalledC function s (chip.program_counter last.registers) (core_of chip last))
         (record { registers = registers; bytes = s.bytes })
@@ -172,8 +178,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (cal
       → IsReady address_of called image (linked.address (Marker LocalsEnd)) it
       → ((n : ℕ) → n % 2 ^ 64 % 2 ^ it.does.bits ≡ n % 2 ^ it.does.bits)
       → CallsC (chip_of (suiting false address_of may_call called).extended) image it.does call_c stub
-  calls_c_inside {image} {linked} it call_c stub stub_lands import_lands code there has_own_stub ready is_narrow readable
-        writable registers s shows may =
+  calls_c_inside {image} {linked} it call_c stub stub_lands import_lands code there has_own_stub ready is_narrow
+        readable writable registers s shows may may_read_ranges =
       let own = registers in
       let v : ℕ → ℕ = λ n. own.x n % 2 ^ 64 in
       let is = λ (r : Register). ap (λ (all : Register → ℕ). all r) shows.register in
@@ -205,6 +211,13 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (cal
             keeps_r14 = r14 ∙ is R14;
             keeps_r15 = r15 ∙ is R15;
             given = called.given;
+            seen = called.seen;
+            seen_same = λ address not_ours.
+                ap (λ (ram : ℕ → ℕ). ram address) called.keeps_seen
+                ∙ (row_writes (kept_words v) (v 4 - 96) s.bytes).keeps address
+                    (outside (v 4 - 96) 96 address λ inside.
+                      not_ours
+                        (ours address (inl (inside.0, omega only (inside.1, apart, at_rsp)))));
             is_given = λ number small.
                 block_words called.given (v 10) s.bytes called.is_given number small
                 ∙ ap (λ at. load 8 (at + 8 * number) s.bytes) at_block;
@@ -236,6 +249,9 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (cal
                   (omega only (apart, at_rsp)) may.has_image) (λ _ _ _ _. import_lands))
               (refl, refl) knows λ _ after. arrives after)
           ready.is_outside ready.does (not_silent ready.differs) is_narrow
+          (λ x words. may_read_ranges x λ number small.
+              block_words x (v 10) s.bytes words number small
+              ∙ ap (λ at. load 8 (at + 8 * number) s.bytes) at_block)
           (record {
             at = shows.is_at ∙ omega;
             has_sp = refl;
