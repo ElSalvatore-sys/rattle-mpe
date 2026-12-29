@@ -174,8 +174,10 @@ for a large block: every other program is to look in `Sourced.antt`.
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
 - **Foreign functions** may be in the program if each has code that is shown to do what MIR says of it
   (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
-  those that compute a number from their arguments (`Computes`): they come back, call nothing of the program's, leave its
-  memory alone and may change `errno`. **Only one call has such
+  those that compute from their arguments, and from the bytes that these name, a number and what to write into the places
+  that they are handed (`Computes`): they come back, call nothing of the program's, change no other byte of its memory and
+  may change `errno`. A declared function takes integers, `bool`s, `&[u8]`s and `&mut [u8]`s (`Declared.antt`); of one
+  with a `&mut [u8]` and another slice, nothing is assumed about a call where the two share a byte. **Only one call has such
   a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
@@ -589,7 +591,7 @@ following.
     - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
       A panic and an overflow end the process by the signal's default action, and a guard page does too.
     - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
-      the C functions that the model lets a program call (`Computes`) only compute a number. `std` has nothing for it
+      the C functions that the model lets a program call (`Computes`) only compute a number and write buffers. `std` has nothing for it
       either: `std::signal` reads signals from a descriptor.
     - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
       the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.

@@ -6,9 +6,10 @@
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use AllRead, Computes
+from Rattle.arm64_darwin.specs.Lemmas.Filled use covered
 from Rattle.arm64_darwin.specs.Declared use Kind, bytes_back, bytes_of, eight, extended, flag, four, number, one, two
 from Rattle.arm64_darwin.specs.Lemmas.Adapting use
-    InFrame, IsAnswered, IsFree, Save, all_saved, are_inside_frame, at_rsp, calling_into,
+    InFrame, IsAnswered, wrote, IsFree, Save, all_saved, are_inside_frame, at_rsp, calling_into,
     frame_place, frame_size, in_frame, lifts, run_into, same_frame, saving, saves, stays_in_frame, with_rax
 from Rattle.arm64_darwin.specs.Lemmas.CallingCore use CallsC
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
@@ -281,23 +282,23 @@ pub record Passed (low : ℕ) (function : Computes) (parameters : List Kind) (re
   pub keeps_r13 : last.register R13 ≡ first.register R13
   pub keeps_r14 : last.register R14 ≡ first.register R14
   pub keeps_r15 : last.register R15 ≡ first.register R15
+  pub given : ℕ → ℕ
+  pub seen : ℕ → ℕ  -- the memory when C was called
   pub leaves : (address : ℕ)
       → (address < low) ⊎ (first.register Rsp ≤ address)
-      → last.bytes address ≡ first.bytes address
-  pub given : ℕ → ℕ
+      → last.bytes address ≡ wrote function given seen first.bytes address
   pub has_words : (index : ℕ)
       → index < length parameters
       → given index % 2 ^ 64
         ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64
-  pub seen : ℕ → ℕ  -- the memory when C was called
   pub seen_same : (address : ℕ)
       → (address < low) ⊎ (first.register Rsp ≤ address)
       → seen address ≡ first.bytes address
   pub is_answer : IsAnswer result (last.register Rax) (function.gives given seen)
 
-with_rcx : {low word : ℕ} {first before : Core}
-    → InFrame low first before
-    → InFrame low first (set_register Rcx word before)
+with_rcx : {low word : ℕ} {first before : Core} {kept : ℕ → ℕ}
+    → InFrame low first kept before
+    → InFrame low first kept (set_register Rcx word before)
 with_rcx held = record {
   has_rsp = held.has_rsp;
   has_limit = held.has_limit;
@@ -328,10 +329,10 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
   run_high : (list : List Save) {rest : Fragment} {from to : ℕ} {now : Core}
       → are_high list ≡ true
       → saving list rest at from to
-      → InFrame low first now
+      → InFrame low first first.bytes now
       → ((next : ℕ) (after : Core)
           → rest at next to
-          → InFrame low first after
+          → InFrame low first first.bytes after
           → ((address : ℕ) → address < first.register Rsp - frame_size + 288
               → after.bytes address ≡ now.bytes address)
           → From goal w next after)
@@ -356,13 +357,13 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         (run_high others (grind_qf only inside) code.rest (with_rax _ frame) then)
 
   -- One argument, or C's answer, to `rax`.
-  run_load : (kind : Kind) (offset : ℕ) {rest : Fragment} {from to : ℕ} {now : Core}
+  run_load : (kind : Kind) (offset : ℕ) {rest : Fragment} {from to : ℕ} {now : Core} {kept : ℕ → ℕ}
       → load_arg kind offset rest at from to
-      → InFrame low first now
+      → InFrame low first kept now
       → ((size : ℕ) → size ≤ 8 → AllPass (may_read w) (range (wrap (now.register Rsp + offset)) size))
       → ((next : ℕ) (after : Core)
           → rest at next to
-          → InFrame low first after
+          → InFrame low first kept after
           → after.bytes ≡ now.bytes
           → after.register Rax
             ≡ extended kind (load 8 (wrap (now.register Rsp + offset)) now.bytes)
@@ -476,11 +477,11 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
       {now : Core}
       → index + length kinds ≡ count
       → passing index kinds rest at from to
-      → InFrame low first now
+      → InFrame low first first.bytes now
       → ((j : ℕ) → index ≤ j → j < count → load 8 (block + place j) now.bytes ≡ words j)
       → ((next : ℕ) (after : Core)
           → rest at next to
-          → InFrame low first after
+          → InFrame low first first.bytes after
           → ((address : ℕ) → (address < block + 8 * index) ⊎ (block + 8 * count ≤ address)
               → after.bytes address ≡ now.bytes address)
           → ((j : ℕ) → index ≤ j → j < count
@@ -554,12 +555,12 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
       here_or_later j above = omega only above
 
   -- C's answer, stored at its own width in the frame.
-  run_keeping : (kind : Kind) {rest : Fragment} {from to : ℕ} {now : Core}
+  run_keeping : (kind : Kind) {rest : Fragment} {from to : ℕ} {now : Core} {kept : ℕ → ℕ}
       → keeping kind rest at from to
-      → InFrame low first now
+      → InFrame low first kept now
       → ((next : ℕ) (after : Core)
           → rest at next to
-          → InFrame low first after
+          → InFrame low first kept after
           → after.bytes
             ≡ stored (bytes_of kind) (wrap (now.register Rsp + 224))
                 (load (bytes_of kind) (wrap (now.register Rsp + 0)) now.bytes) now.bytes
@@ -673,8 +674,11 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         → load 8 (first.register Rsp) first.bytes < 2 ^ 47
         → Lands runner.setting.image (load 8 (first.register Rsp) first.bytes)
         → (Is (Alu Add Rsp (Imm (pos 360))) ▹ Is Ret) at from to
-        → InFrame low first done
         → (given seen : ℕ → ℕ)
+        → InFrame low first (wrote function given seen first.bytes) done
+        → ((i : ℕ) → i < 8
+          → wrote function given seen first.bytes (first.register Rsp + i)
+            ≡ first.bytes (first.register Rsp + i))
         → ((address : ℕ)
           → (address < low) ⊎ (first.register Rsp ≤ address)
           → seen address ≡ first.bytes address)
@@ -686,7 +690,8 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             → Passed low function parameters result first pc last
             → From goal w pc last)
         → From goal w from done
-    run_leaving {done = done} can_return returns_there rest_code done_frame given seen seen_same has_words value
+    run_leaving {done = done} can_return returns_there rest_code given seen done_frame same_return seen_same
+        has_words value
         then =
         let is_top : wrap (done.register Rsp + 360 + 0) ≡ first.register Rsp =
           omega only (done_frame.has_rsp, done_frame.has_room, done_frame.is_low) in
@@ -694,7 +699,9 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             ≡ load 8 (first.register Rsp) first.bytes =
           ap (λ place. load 8 place done.bytes) is_top
           ∙ load_cong 8 (first.register Rsp) (first.register Rsp) first.bytes done.bytes
-              λ i _. ap (◌% 256) (done_frame.leaves (first.register Rsp + i) (inr omega)) in
+              λ i few.
+                ap (◌% 256)
+                  (done_frame.leaves (first.register Rsp + i) (inr omega) ∙ same_return i few) in
         run rest_code.first tt tt refl (
           run rest_code.rest
             ((subst⁻¹ (λ place. place < 2 ^ 47) has_return can_return),
@@ -743,8 +750,9 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
             → From goal w from now
         by_result {from = from} {to = to} {now = now} none same code answered has_words =
             run_leaving can_return returns_there
-              (subst (λ (r : Option Kind). answering_of r at from to) same code) answered.frame
-              answered.given answered.seen answered.seen_same has_words
+              (subst (λ (r : Option Kind). answering_of r at from to) same code)
+              answered.given answered.seen answered.frame answered.same_return answered.seen_same
+              has_words
               (subst⁻¹
                 (λ (r : Option Kind).
                   IsAnswer r (now.register Rax) (function.gives answered.given answered.seen))
@@ -767,8 +775,8 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                   (omega only (at_kept, kept_frame.has_room),
                     omega only (at_kept, kept_frame.has_room, small), kept_frame.is_low))
                 λ _ done rest_code done_frame came value.
-                  run_leaving can_return returns_there rest_code done_frame answered.given answered.seen
-                    answered.seen_same
+                  run_leaving can_return returns_there rest_code answered.given answered.seen done_frame
+                    answered.same_return answered.seen_same
                     has_words
                     (subst⁻¹
                       (λ (r : Option Kind).
@@ -812,7 +820,7 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         → load 8 (first.register Rsp) first.bytes < 2 ^ 47
         → Lands runner.setting.image (load 8 (first.register Rsp) first.bytes)
         → from_saves call_c stub parameters result at from to
-        → InFrame low first now
+        → InFrame low first first.bytes now
         → now.register Rdi ≡ first.register Rdi
         → now.register Rsi ≡ first.register Rsi
         → now.register Rdx ≡ first.register Rdx
@@ -824,7 +832,10 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
           → ((index : ℕ) → index < length parameters
               → x index % 2 ^ 64
                 ≡ extended (get_or parameters index flag) (callers_word first index) % 2 ^ 64)
-          → AllRead (may_read w) (function.reads x))
+          → AllRead (may_read w) (function.reads x)
+            × AllRead (is_writable runner.setting w.memory w.touched) (function.writes x)
+            × ((address : ℕ) → low ≤ address → address < first.register Rsp + 8
+                → covered (function.writes x) address ≡ false))
         → ((pc : ℕ) (last : Core)
             → Passed low function parameters result first pc last
             → From goal w pc last)

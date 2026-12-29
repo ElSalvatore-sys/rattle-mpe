@@ -1,0 +1,157 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `written` of `Chip.antt` does to a memory: what a C function writes into its `&mut [u8]`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use AllRead, written
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use row, row_writes
+from Rattle.assembler.specs.Machine use stored
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Whether the byte is in one of these places.
+abbrev pub covered : List (ℕ × ℕ) → (address : ℕ) → Bool
+covered [] _ = false
+covered ((place, size) ∷ rest) address =
+    in_range (range place size) address || covered rest address
+
+or_false : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+or_false false false _ = (refl, refl)
+or_false false true never = absurd (false≢true (sym never))
+or_false true _ never = absurd (false≢true (sym never))
+
+pub written_outside : (places : List (ℕ × ℕ)) (values : List ℕ) (ram : ℕ → ℕ) (address : ℕ)
+    → covered places address ≡ false
+    → written places values ram address ≡ ram address
+written_outside [] _ _ _ _ = refl
+written_outside ((place, size) ∷ rest) values ram address apart =
+    let (here, later) = or_false (in_range (range place size) address) (covered rest address) apart in
+    written_outside rest (drop size values)
+      (λ at. cond (in_range (range place size) at) (get_or values (at - place) 0 % 256) (ram at))
+      address later
+    ∙ ap (λ (it : Bool). cond it (get_or values (address - place) 0 % 256) (ram address)) here
+
+-- What a byte becomes depends on no other byte of the memory.
+pub written_agrees : (places : List (ℕ × ℕ)) (values : List ℕ) (ram other : ℕ → ℕ) (address : ℕ)
+    → ram address ≡ other address
+    → written places values ram address ≡ written places values other address
+written_agrees [] _ _ _ _ same = same
+written_agrees ((place, size) ∷ rest) values ram other address same =
+    written_agrees rest (drop size values)
+      (λ at. cond (in_range (range place size) at) (get_or values (at - place) 0 % 256) (ram at))
+      (λ at. cond (in_range (range place size) at) (get_or values (at - place) 0 % 256) (other at))
+      address
+      (ap (cond (in_range (range place size) address) (get_or values (address - place) 0 % 256))
+        same)
+
+pub written_small : (places : List (ℕ × ℕ)) (values : List ℕ) (ram : ℕ → ℕ) (address : ℕ)
+    → ram address < 256
+    → written places values ram address < 256
+written_small [] _ _ _ small = small
+written_small ((place, size) ∷ rest) values ram address small =
+    written_small rest (drop size values)
+      (λ at. cond (in_range (range place size) at) (get_or values (at - place) 0 % 256) (ram at))
+      address (either (in_range (range place size) address))
+  where
+    either : (b : Bool) → cond b (get_or values (address - place) 0 % 256) (ram address) < 256
+    either true = omega
+    either false = small
+
+either_covers : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either_covers true _ _ = inl refl
+either_covers false _ is = inr is
+
+pub all_covered : (holds : (address : ℕ) → Bool) (places : List (ℕ × ℕ)) → AllRead holds places
+    → (address : ℕ) → covered places address ≡ true → holds address ≡ true
+all_covered _ [] _ _ never = absurd (false≢true never)
+all_covered holds ((place, size) ∷ rest) (first, others) address found =
+    elim (either_covers (in_range (range place size) address) (covered rest address) found) [
+      | inl here ↦ first address here
+      | inr later ↦ all_covered holds rest others address later
+    ]
+
+-- ## Beside words that are stored in a row
+
+stored_agrees : (count at word : ℕ) (ram other : ℕ → ℕ) (address : ℕ)
+    → (ram address ≡ other address) ⊎ ((at ≤ address) × (address < at + count))
+    → stored count at word ram address ≡ stored count at word other address
+unfolding stored
+stored_agrees zero at _ _ _ address known =
+    elim known [ inl same ↦ same | inr inside ↦ absurd (omega only inside) ]
+stored_agrees (suc count) at word ram other address known =
+    let later : ((at + 1 ≤ address) × (address < at + 1 + count)) ⊎ (ram address ≡ other address)
+          → stored count (at + 1) (word / 256) ram address
+            ≡ stored count (at + 1) (word / 256) other address =
+      λ which.
+        stored_agrees count (at + 1) (word / 256) ram other address (elim which [
+          | inl inside ↦ inr inside
+          | inr same ↦ inl same
+        ]) in
+    split later (eqb address at) refl
+  where
+    split : (((at + 1 ≤ address) × (address < at + 1 + count)) ⊎ (ram address ≡ other address)
+          → stored count (at + 1) (word / 256) ram address
+            ≡ stored count (at + 1) (word / 256) other address)
+        → (b : Bool) → eqb address at ≡ b
+        → cond (eqb address at) (word % 256) (stored count (at + 1) (word / 256) ram address)
+          ≡ cond (eqb address at) (word % 256) (stored count (at + 1) (word / 256) other address)
+    split _ true is =
+        ap (λ (it : Bool). cond it (word % 256) (stored count (at + 1) (word / 256) ram address)) is
+        ∙ sym (ap (λ (it : Bool).
+            cond it (word % 256) (stored count (at + 1) (word / 256) other address)) is)
+    split later false is =
+        ap (cond (eqb address at) (word % 256))
+          (later (elim known [
+            | inl same ↦ inr same
+            | inr inside ↦ inl (grind_qf only (is, inside), omega only (inside))
+          ]))
+
+row_agrees : (words : List ℕ) (at : ℕ) (ram other : ℕ → ℕ) (address : ℕ)
+    → (ram address ≡ other address) ⊎ ((at ≤ address) × (address < at + 8 * length words))
+    → row words at ram address ≡ row words at other address
+row_agrees [] at _ _ address known =
+    elim known [ inl same ↦ same | inr inside ↦ absurd (omega only inside) ]
+row_agrees (word ∷ rest) at ram other address known =
+    row_agrees rest (at + 8) (stored 8 at word ram) (stored 8 at word other) address
+      (elim known [
+        | inl same ↦ inl (stored_agrees 8 at word ram other address (inl same))
+        | inr inside ↦
+          elim (before_or_after address (at + 8)) [
+            | inl first ↦
+              inl (stored_agrees 8 at word ram other address (inr (inside.0, first)))
+            | inr later ↦ inr (later, omega only (inside.1))
+          ]
+      ])
+  where
+    before_or_after : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+    before_or_after _ _ = omega
+
+-- The words may be stored before or after, when none of the places shares a byte with them.
+pub written_row : (places : List (ℕ × ℕ)) (values words : List ℕ) (at : ℕ) (ram : ℕ → ℕ)
+    → ((address : ℕ) → at ≤ address → address < at + 8 * length words
+        → covered places address ≡ false)
+    → written places values (row words at ram) ≡ row words at (written places values ram)
+written_row places values words at ram apart = fun_ext each
+  where
+    where_is : (a low high : ℕ) → ((a < low) ⊎ (high ≤ a)) ⊎ ((low ≤ a) × (a < high))
+    where_is _ _ _ = omega
+
+    each : (address : ℕ)
+        → written places values (row words at ram) address
+          ≡ row words at (written places values ram) address
+    each address =
+        elim (where_is address at (at + 8 * length words)) [
+          | inr inside ↦
+            written_outside places values (row words at ram) address
+              (apart address inside.0 inside.1)
+            ∙ row_agrees words at ram (written places values ram) address (inr inside)
+          | inl outside ↦
+            written_agrees places values (row words at ram) ram address
+              ((row_writes words at ram).keeps address outside)
+            ∙ sym ((row_writes words at (written places values ram)).keeps address outside)
+        ]
