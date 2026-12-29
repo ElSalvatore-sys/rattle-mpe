@@ -237,7 +237,7 @@ WRONG += [
                 (shown_return_address (processor it) shown last_fits.2) lands;""", "tt;", "flat_emission/Handing"),
     # A jump to a symbol is said to run with no premise about the place, so the claim has to be the right place.
     ("a jump to a symbol goes 4 bytes past it", LINES, "effect (jump_to it) _ core = jumping false (place it) core",
-     "effect (jump_to it) _ core = jumping false (place it + 4) core", "Referring"),
+     "effect (jump_to it) _ core = jumping false (place it + 4) core", "Witness"),
 ]
 
 
