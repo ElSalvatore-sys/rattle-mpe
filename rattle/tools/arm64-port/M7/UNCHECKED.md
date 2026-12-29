@@ -328,6 +328,10 @@ No program that calls these four was run for this.
 **`fcopyfile_data`.** One stand-in for `fcopyfile`, whose word has no access to the program's memory. The stricter kernel takes
 only the row's arguments (no state, `COPYFILE_DATA`) as a right call. No program that calls it was run for this.
 
+**`sysconf` isn't followed**, and it stays in `NOT_FOLLOWED`. This is open, not settled: `available_parallelism` asks
+`sysconf(58)`, so it is common in programs with threads. The start asks `sysconf(200)` at the same function, and the stricter
+kernel's `right_for` can't both let that pass and give a stand-in's word the row's own condition, 58.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose

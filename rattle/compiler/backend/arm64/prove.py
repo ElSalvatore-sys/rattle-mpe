@@ -1688,11 +1688,11 @@ WRONG_MACOS = [
     ("filling call: a `proc_pidpath` that answers 0 has not failed", "order/lemmas/ByShape.antt", [
         ("is_failure as_length word = eqb (word % 2 ^ 32) 0\n", "is_failure as_length word = false\n")], "CalledByRow"),
     ("filling call: a `proc_pidpath` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
-        ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s)) ( true",
-         "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s)) ( true")], "Strict"),
+        ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s))",
+         "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s))")], "Strict"),
     ("call by name: a `fcopyfile` with other flags than the row's is a right call", "darwin/lemmas/Strict.antt", [
-        ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s)) ( true",
-         "cond (same name fcopyfile_symbol) (true) ( true")], "Strict"),
+        ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s))",
+         "cond (same name fcopyfile_symbol) (true)")], "Strict"),
     ("call by name: a `fcopyfile` asked with `COPYFILE_METADATA`", "darwin/lemmas/CalledByRow.antt", [
         ("test = Table.Test.has_command 2 [ 0, 8 ];", "test = Table.Test.has_command 2 [ 0, 7 ];")], "CalledByRow"),
 ]
