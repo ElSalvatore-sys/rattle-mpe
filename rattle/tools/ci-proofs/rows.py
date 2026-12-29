@@ -4,8 +4,8 @@
 
 A row is one wrong variant, or one of prove.py's functions that try several. Its key has everything that decides what the check
 says of it: the compiler and AnTT, the code that runs and judges it, the row itself, and every file of the repository but two
-kinds: those that LEFT_OUT names, and those of crates that none of its commands names. So a file that nobody thought of is in
-the key. Both kinds are away while the row runs: its job runs in a copy of the repository without the first (`export`), and
+kinds: those that LEFT_OUT names, and those of crates that none of its commands names, listed by the scripts or not. So a file
+that nobody thought of, outside every crate, is in the key. Both kinds are away while the row runs: its job runs in a copy of the repository without the first (`export`), and
 during each command the files of the other crates are moved aside (`hidden`). A command that needs one of them fails.
 
 Where in doubt the row runs. About 1 in 20 of those that could be taken runs all the same, and has to say what it said.
@@ -20,12 +20,30 @@ SKEW = 3600  # seconds that the clocks of two runners may differ
 # What no row reads, as paths from the repository's root. A row's job runs without these files, so a wrong entry here makes a
 # job fail, and takes nothing that it shouldn't. Forgetting one only makes rows run again.
 LEFT_OUT = re.compile(r"\.md$|^(docs|hotswap|skills|\.github|\.claude)/|^rattle/(docs|bench-native|examples|reference|tests)/"
-                      r"|^rattle/tools/(?!ci-proofs/|rattle-store/)|^rattle/tools/ci-proofs/(test_ci_proofs|preflight|rows_to_try)\.py$"
-                      # The times by which the jobs are cut, and what notes them. A wrong time costs time and nothing else.
-                      r"|^rattle/tools/ci-proofs/(times\.json|times\.py)$"
-                      r"|^rattle/compiler/backend/arm64/([^/]+/)*(test_[^/]*\.py|statements\.tsv)$")
+                      r"|^rattle/tools/(?!ci-proofs/|rattle-store/)"
+                      # Of ci-proofs, what the code of a job of rows loads or reads, and nothing else: the scripts of the other jobs,
+                      # the tests and the times by which the jobs are cut are of no row. A new module that rows import has to be named.
+                      r"|^rattle/tools/ci-proofs/(?!((ci_proofs|rows|one_step|pin|tools)\.py|pin\.json)$)"
+                      # Of arm64/, what no row loads: the scripts for daily work and of the jobs `recheck` and `library`, and the
+                      # tables that only checks of the sources read.
+                      r"|^rattle/compiler/backend/arm64/((quick|recheck|targets)\.py|targets\.tsv|check\.sh)$"
+                      r"|^rattle/compiler/backend/arm64/([^/]+/)*(test_[^/]*\.py|statements\.tsv|definitions\.tsv)$")
 COPY = ".rows-copy"  # the file that marks a copy made by `export`
 AWAY = ".hidden-row"  # the end of a file's name while it is moved aside
+
+
+def data_module(path, tables, users):
+    """The parts of a module of rows' tables that can have a part beside the rows' own values: what `code` gives, with the
+    tables left out and each other name that the scripts `users` take from it. A script that does anything with the module but
+    take a name from it counts it whole."""
+    name, used = os.path.basename(path).removesuffix(".py"), set()
+    for user in users:
+        with open(user) as f: tree = ast.parse(f.read())
+        attributes = {id(n.value): n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == name}
+        used |= set(attributes.values())
+        if any(isinstance(n, ast.Name) and n.id == name and id(n) not in attributes or isinstance(n, ast.ImportFrom) and n.module == name
+               for n in ast.walk(tree)): return file_sum(path)
+    return code(path, tables, also=tuple(sorted(n for n in used if not re.fullmatch(tables, n))))
 
 
 def text_sum(text): return hashlib.sha256(text.encode() if isinstance(text, str) else text).hexdigest()
@@ -38,14 +56,19 @@ def file_sum(path):
 def is_copy(root): return os.path.isfile(os.path.join(root, COPY))
 
 
-def keyed(root):
-    """The repository's files that a row may read, as paths from its root: git's tracked ones, or all that a folder without git
-    has, but for LEFT_OUT, and with what the links among them lead to."""
+def present(root):
+    """The repository's files, as paths from its root: git's tracked ones, or all that a folder without git has."""
     if os.path.exists(os.path.join(root, ".git")):
         every = subprocess.run(["git", "-C", root, "ls-files", "-z"], check=True, capture_output=True, text=True).stdout.split("\0")[:-1]
     else:
         every = [os.path.relpath(os.path.join(at, n), root) for at, folders, names in os.walk(root)
                  for n in names + [f for f in folders if os.path.islink(os.path.join(at, f))] if "__pycache__" not in at and n != COPY]
+    return every
+
+
+def keyed(root):
+    """The repository's files that a row may read: those of `present` but for LEFT_OUT, and with what the links among them lead to."""
+    every = present(root)
     found = {p for p in every if not LEFT_OUT.search(p)}
     real, ahead = os.path.realpath(root), [p for p in found if os.path.islink(os.path.join(root, p))]
     while ahead:
@@ -58,12 +81,14 @@ def keyed(root):
     return sorted(found)
 
 
-def export(root, to):
-    """A copy of the repository with the files of `keyed` and no others."""
+def export(root, to, also=None, without=None):
+    """A copy of the repository with the files of `keyed` and no others. A ground job, which stores no row, gets the files
+    whose paths start with `also` too, and a job of rows loses those that start with `without`."""
     if os.path.lexists(to):
         if not is_copy(to): raise SystemExit(f"{to} is there already, and isn't a copy that a job of rows made")
         shutil.rmtree(to)
-    files = keyed(root)
+    files = [p for p in keyed(root) if not (without and p.startswith(without))]
+    if also: files = sorted({*files, *(p for p in present(root) if p.startswith(also))})
     for path in files:
         at, new = os.path.join(root, path), os.path.join(to, path)
         os.makedirs(os.path.dirname(new), exist_ok=True)
@@ -82,6 +107,12 @@ def listing(root):
         elif os.path.isfile(at): found[path] = f"{'program' if os.access(at, os.X_OK) else 'file'} {file_sum(at)}"
         else: found[path] = "absent"
     return found
+
+
+def crate_folders(paths):
+    """The folders that hold a crate's root. A crate is read by a command that names it or one above it, so one that no row
+    names is read by none, whether the scripts list it or not: the compiler's own front end, and the programs of tests."""
+    return {m[1] for p in paths if (m := re.fullmatch(r"(.+)/src/(lib|main)\.rt", p))}
 
 
 def owner(path, folders, stripped=(), shared=()):
@@ -110,9 +141,10 @@ def hidden(root, paths):
 
 
 @functools.cache
-def code(path, data=None, roots=(), cut=None):
+def code(path, data=None, roots=(), cut=None, also=()):
     """The parts of a Python file that can have a part in running or judging a row, without comments and docstrings: the
-    functions `roots` (all but `main`, if none are named), what stands at the top outside them, and each name that those reach.
+    functions `roots` (all but `main`, if none are named), what stands at the top outside them, the names `also`, and each name
+    that those reach.
     An assignment to a name that matches `data` is left out: those are the rows' tables, and a row's own value is in its key. So is
     everything, functions too, whose name matches `cut`: what only decides which job runs what, or where results are fetched."""
     with open(path) as f: tree = ast.parse(f.read())
@@ -126,7 +158,7 @@ def code(path, data=None, roots=(), cut=None):
             for name in names: named.setdefault(name, []).append(node)
         elif not (isinstance(node, ast.If) and "__name__" in ast.dump(node.test)): plain.append(node)
     data, cut = data and re.compile(data), cut and re.compile(cut)
-    todo = list(roots) or [n for n, its in named.items() if n != "main" and isinstance(its[0], (ast.FunctionDef, ast.ClassDef))]
+    todo = [*(roots or [n for n, its in named.items() if n != "main" and isinstance(its[0], (ast.FunctionDef, ast.ClassDef))]), *also]
     kept, seen = set(map(id, plain)), set()
     def reach(node):
         for it in ast.walk(node):

@@ -187,12 +187,18 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
   and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables. Of `ci_proofs.py`
   what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again,
 - the row: its edits, what is expected, and its kind,
-- every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
-  project, the other tools, `statements.tsv`, `times.json`), and the files of crates that none of the row's commands names, not even as one below. The
-  scripts count by their code, as above. Nothing lists what a row reads, so a file that nobody thought of is in the key.
+- every tracked file of the repository, unchanged, except three kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
+  project, the other tools, the scripts that no job of rows loads, `statements.tsv`, `definitions.tsv`, `times.json`), the files of crates
+  that none of the row's commands names, not even as one below, and for a list other than `quick-wrong` the folder `arm64/quick/`. A crate
+  is one that the scripts list, or any folder with a `src/lib.rt` or `src/main.rt`. The scripts, and the tables of `variants.py`, count by
+  their code, as above. Nothing lists what a row reads, so a file outside every crate that nobody thought of is in the key.
+
+A crate below a row's counts with all its files, its proofs too: a command reads the outputs of the crates below, which the ground job
+makes from all of them, and AnTT keeps the proof terms in them.
 
 What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
-start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder), and
+start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder; a
+ground job, which stores no row, gets the scripts of `ci-proofs` too, and a job of rows loses `arm64/quick/` unless it is Quick's), and
 during each command of a row the files of the other crates are moved aside. A command that needs one of them fails. Only the commands are
 held to this: what the scripts themselves read of another crate, to choose a command's words, isn't checked.
 

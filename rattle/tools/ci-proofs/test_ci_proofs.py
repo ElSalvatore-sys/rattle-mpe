@@ -2025,6 +2025,7 @@ class RowsOfThisTree(unittest.TestCase):
         tops = [f.removesuffix("/src") for _, f in self.prove.libraries()[0] if not f.startswith("build/")]
         tops += [self.prove.CRATES[c][0] for c in [*self.prove.below(crate), crate]]
         inner = {self.prove.CRATES[c][0] for c in self.prove.CRATES}
+        inner |= {f.removeprefix("rattle/") for f in ci_proofs.rows.crate_folders(self.listing)}  # a crate whether it's listed or not
         found = {}
         for top in tops:
             for at, folders, names in os.walk(os.path.normpath(f"{rattle}/{top}"), followlinks=True):
@@ -2050,7 +2051,9 @@ class RowsOfThisTree(unittest.TestCase):
         for path in (model, semantics, x86, user):
             self.assertIn(path, self.listing)
             self.assertNotEqual(self.key("arm64_darwin", path), key, path)
-        self.assertNotEqual(self.key("codegen", target), self.key("codegen"), target)
+        # A crate of its own inside codegen's folder, which the script doesn't list: no command of a row names it.
+        self.assertEqual(self.key("codegen", target), self.key("codegen"), target)
+        self.assertIn(target, self.of.unneeded("codegen"), target)
 
     def test_another_crates_lemma_leaves_the_key(self):
         lemma = "rattle/compiler/backend/arm64/darwin/lemmas/Commands.antt"

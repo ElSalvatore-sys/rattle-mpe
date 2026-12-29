@@ -20,7 +20,17 @@ script or to its lists comes along. $COMMIT and $RUN say what is checked, and in
 takes those that a run from nothing ran, by the checker that pin.json names."""
 import contextlib, functools, glob, hashlib, importlib.util, io, itertools, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
-import one_step, own_checks, pin, rows
+import one_step, pin, rows
+
+
+class Later:
+    """A module that is imported when something of it is first asked for. A job of wrong variants has no file of own_checks.py
+    (rows.LEFT_OUT) and asks it for nothing, so no row can rest on it."""
+    def __init__(self, name): self.name = name
+    def __getattr__(self, it): return getattr(importlib.import_module(self.name), it)
+
+
+own_checks = Later("own_checks")  # the original's own checks, and those that the ground job and `hardware` run after their steps
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
@@ -1082,6 +1092,8 @@ def one_by_one(prove, what, call, lists, done, bad, back):
 ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong": "o3-ground", "quick-wrong": "quick-ground"}
 # The rows' tables in the scripts, which aren't a part of the code that a row's key has. A row's own value is.
 TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
+# The same in variants.py, from which prove.py makes rows of WRONG_THEOREMS, each of which has its value in its key.
+VARIANTS = r"REFUSED|CONTROLS|ORDER_ONLY|END_REFUSED|END_CONTROLS"
 # Where the rows of a list are run. These functions and all that they reach here are in each row's key.
 RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows")
 # What no row's key has: it decides which job runs which row, or fetches what a key then has to match. So a new cut of the jobs
@@ -1089,6 +1101,12 @@ RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows")
 CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
        r"|script_wrong|earlier|earlier_rows|earlier_library|result_names|CRATE_JOBS")
 COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
+
+
+def foreign(kind):
+    """The start of the paths that only the scripts of another list load, or None: quick/'s script and its tables. A job of this
+    list runs without them, and its rows' keys don't have them."""
+    return None if kind == "quick-wrong" else os.path.relpath(f"{ARM64}/quick", REPO) + "/"
 
 
 class Rows:
@@ -1155,27 +1173,31 @@ class Rows:
         """The code that runs a row of this list and judges it."""
         arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
         scripts = self.scripts()
+        variants = f"{ARM64}/variants.py"
         return [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
-                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
+                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py"),
+                *(rows.data_module(it, VARIANTS, tuple(scripts)) for it in [variants] if os.path.isfile(it))]
 
     def owners(self):
-        """Each keyed file of the repository with the crate folder that it belongs to, or None."""
+        """Each keyed file of the repository with the crate folder that it belongs to, or None. A crate is one that the scripts
+        list, or any folder that holds a crate's root."""
         if self.owned is None:
-            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()}
-            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
             over = f"rattle/{self.prove.A}over/"
-            self.owned = {p: rows.owner(p, crates, (), shared) for p in rows.listing(REPO)}
-            for path in self.owned:  # a file of over/ belongs to the crate that it takes the place of
-                if path.startswith(over): self.owned[path] = rows.owner("rattle/" + path.removeprefix(over), crates, (), shared)
+            # a file of over/ belongs to the crate that it takes the place of
+            placed = {p: "rattle/" + p.removeprefix(over) if p.startswith(over) else p for p in rows.listing(REPO)}
+            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()} | rows.crate_folders(placed.values())
+            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
+            self.owned = {p: rows.owner(at, crates, (), shared) for p, at in placed.items()}
         return self.owned
 
     def read(self, folders):
         """The files of the repository that are in the key of a row whose commands name these folders: all but those of other
-        crates, and the scripts whose text is in `code`, without the rows' tables."""
-        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts())}
+        crates, those of other lists' scripts, and the scripts whose text is in `code`, without the rows' tables."""
+        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts(), f"{ARM64}/variants.py")}
         covered.add(os.path.relpath(pin.HERE + "/pin.json", REPO))  # which earlier results count, and no command reads it
-        named, owners = {path for _, path in folders}, self.owners()
-        return [(p, what) for p, what in sorted(rows.listing(REPO).items()) if p not in covered and (owners[p] is None or owners[p] in named)]
+        named, owners, other = {path for _, path in folders}, self.owners(), foreign(self.kind)
+        return [(p, what) for p, what in sorted(rows.listing(REPO).items())
+                if p not in covered and not (other and p.startswith(other)) and (owners[p] is None or owners[p] in named)]
 
     def made(self):
         """The files of the tree that lay_out writes, instead of linking them: what they are made from may belong to a crate that
@@ -2110,7 +2132,8 @@ def run_in_copy(job, out):
     `rows.keyed` names and no others, so that no result can rest on a file that isn't in its row's key."""
     out = os.path.abspath(out)
     copy = out + "-keyed"
-    rows.export(REPO, copy)
+    if job in ROWS.values(): rows.export(REPO, copy, also=os.path.relpath(HERE, REPO) + "/")
+    else: rows.export(REPO, copy, without=foreign(job.rsplit("-", 1)[0]))
     words = [sys.executable, "-B", f"{copy}/rattle/tools/ci-proofs/ci_proofs.py", "run", job, out]
     return subprocess.run(words, cwd=copy, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).returncode
 
