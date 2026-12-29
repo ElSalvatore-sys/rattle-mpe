@@ -745,6 +745,7 @@ def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor
 # About several threads: what `arm64_theorems` says of accesses, pages and turns. Each names the module that has to refuse it.
 WRONG_RACES = [
     # Several accesses in one instruction.
+    ("a `pwrite`'s bytes aren't on the trace", [('sent = call_filled (sends_of c s); unshown = 0;', 'sent = []; unshown = 0;')], "InProcess"),
     ("the report's message isn't on the trace", [('name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [ buffer_of s ];', 'name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [];')], "InProcess"),
     ("an atomic access in several pieces", [("    → ¬ Orders i\n    → (action", "    → ¬ ⊥\n    → (action")], "Acting"),
     ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
@@ -1650,10 +1651,6 @@ WRONG_MACOS = [
     ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
         ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s))\n",
          "(cond (same name pread_symbol) (may_ask_row pread_row (argument s))\n")], "Strict"),
-    # The calls by name that only read a buffer.
-    ("sending call: a buffer that `pwrite` reads is said to be stored to", "order/lemmas/Calls.antt", [
-        ("sent_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))",
-         "sent_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))")], "InProcess"),
 ]
 
 
