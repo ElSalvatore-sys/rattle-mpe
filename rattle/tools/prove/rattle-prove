@@ -28,6 +28,12 @@ options:
   --cache DIR               the checked logic and the library's proofs (default: $RATTLE_PROVE_CACHE,
                             else $XDG_CACHE_HOME/rattle-prove, else ~/.cache/rattle-prove)
   --work DIR                the steps' outputs for the crates given here (default: FILE.proofs)
+  --system-cache DIR        results that came with the compiler, read only (default: $RATTLE_PROVE_SYSTEM_CACHE).
+                            A crate of the library, and the logic, is taken from DIR when --cache lacks it and DIR
+                            has it under the very same key. These results are trusted: nothing is checked again.
+                            Keys then don't name the cache, so that both folders' results fit, and DIR/key-source,
+                            if there, stands for --key-source. x86_64-linux only
+  --no-system-cache         don't read them: prove all again, into --cache
   --key-cache DIR           compute the cache's keys as if it were at DIR (default: $RATTLE_PROVE_KEY_CACHE,
                             else the cache itself), so that a copy of a cache (cp -Rc) hits where the
                             original would; the steps still read and write the cache given
@@ -127,6 +133,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 rattle=${RATTLE:-}
 source_dir=${RATTLE_SOURCE:-}
 cache=${RATTLE_PROVE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/rattle-prove}
+system_cache=${RATTLE_PROVE_SYSTEM_CACHE:-}
 key_cache=${RATTLE_PROVE_KEY_CACHE:-}
 key_source=${RATTLE_PROVE_KEY_SOURCE:-}
 key_rattle=${RATTLE_PROVE_KEY_RATTLE:-}
@@ -140,7 +147,7 @@ system_words=() given_system=
 while [ $# -gt 0 ]; do
   case $1 in
     --help | -h) usage; exit 0 ;;
-    --output | --rattle | --source | --cache | --key-cache | --key-source | --key-rattle | --work | --threads | --target | --max-type-depth | \
+    --output | --rattle | --source | --cache | --system-cache | --key-cache | --key-source | --key-rattle | --work | --threads | --target | --max-type-depth | \
       --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs | --system | --axiom)
       [ $# -ge 2 ] || usage_error "$1 needs a value"
       case $1 in
@@ -148,6 +155,7 @@ while [ $# -gt 0 ]; do
         --rattle) rattle=$2 ;;
         --source) source_dir=$2 ;;
         --cache) cache=$2 ;;
+        --system-cache) system_cache=$2 ;;
         --key-cache) key_cache=$2 ;;
         --key-source) key_source=$2 ;;
         --key-rattle) key_rattle=$2 ;;
@@ -167,6 +175,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --untracked) untracked=1; shift ;;
+    --no-system-cache) system_cache=none; shift ;;
     --prove-only) prove_only=1; shift ;;
     --library-cached) library_cached=1; shift ;;
     --no-link) no_link=1; shift ;;
@@ -206,6 +215,15 @@ if [ -z "$target" ]; then
   esac
 fi
 target_words=(--target "$target")
+# The results that came with the compiler. A Mac's build writes objects into the library's folders, so it takes none yet.
+if [ "$system_cache" = none ] || [ "$target" != x86_64-linux ] || [ ! -d "$system_cache" ]; then
+  system_cache=''
+else
+  system_cache=$(cd "$system_cache" && pwd)
+  # A name that stands for either folder in the keys.
+  key_cache=${key_cache:-/rattle-prove-cache}
+  if [ -z "$key_source" ] && [ -f "$system_cache/key-source" ]; then key_source=$(cat "$system_cache/key-source"); fi
+fi
 if [ -n "$validation_inputs" ]; then
   [ -n "$objects_list" ] || usage_error "--validation-inputs requires --objects"
   validation_inputs=$(absolute "$validation_inputs")
@@ -279,6 +297,10 @@ record() {
 }
 
 # ---------------------------------------------------------------------------------------------------- the logic
+
+# used FOLDER: adds it to $RATTLE_PROVE_USED, if that is set: the folders of the logic and the library that a run
+# rests on, which tools/linux/pack.py ships.
+used() { [ -z "${RATTLE_PROVE_USED:-}" ] || printf '%s\n' "$1" >> "$RATTLE_PROVE_USED"; }
 
 # logic_sets: NAME FOLDER for each library of bazel/BUILD.bazel's logic() blocks that a verdict has
 # (compiler_logic, stated_logic, logic and linux_logic, each adding to the one before), dependencies first.
@@ -375,6 +397,10 @@ prepare_logic() {
   done < "$fresh/sets"
   key=$({ echo "rattle-prove logic 1"; echo "$key_rattle"; echo "${key_source:-$source_dir}"; cat "$fresh/logic.hashes"; } | sha256_stdin)
   logic_dir=$cache/logic-${key:0:20}
+  if [ -n "$system_cache" ] && [ ! -f "$logic_dir/done" ] && [ -f "$system_cache/logic-${key:0:20}/done" ]; then
+    logic_dir=$system_cache/logic-${key:0:20}
+    say "logic: checked already, by the package's build"
+  fi
   if [ -f "$logic_dir/done" ]; then
     rm -rf "$fresh"
   else
@@ -395,6 +421,7 @@ prepare_logic() {
       "${target_words[@]}" "${logic_words[@]}"
     : > "$logic_dir/done"
   fi
+  used "$logic_dir"
 }
 
 # ---------------------------------------------------------------------------------------------------- crates
@@ -597,15 +624,15 @@ crate_key() {
     # the path to hash in its place.
     # --key-source does the same for the source's path.
     printf '%s\n' "$@" | awk -v from="$cache" -v to="${key_cache:-$cache}" \
-      -v source="$source_dir" -v key_source="${key_source:-$source_dir}" '
+      -v shipped="$system_cache" -v source="$source_dir" -v key_source="${key_source:-$source_dir}" '
       function swap(text, from, to,   out, i) {
-        if (from == to) return text
+        if (from == "" || from == to) return text
         out = ""
         while ((i = index(text, from)) > 0) { out = out substr(text, 1, i - 1) to; text = substr(text, i + length(from)) }
         return out text
       }
       $0 == "--threads" { getline; next }
-      { print swap(swap($0, from, to), source, key_source) }'
+      { print swap(swap(swap($0, shipped, to), from, to), source, key_source) }'
     sources_of "$name"
     # The dependencies' outputs are named by their folders, which their keys name, or else by their keys here.
     for line in $(get "$name" deps); do echo "dependency $line $(get "$line" key)"; done
@@ -684,9 +711,18 @@ $(get "$name" proofs)"
   else
     dir=$work
   fi
+  if [ -n "$system_cache" ] && [ "$(get "$name" library)" = 1 ] && [ ! -f "$dir/$name.done" ]; then
+    it=$system_cache/crates/$name-${key:0:20}
+    if [ -f "$it/$name.done" ] && [ "$(cat "$it/$name.done")" = "$key" ]; then
+      put "$name" dir "$it"
+      say "$name: proved already, by the package's build ($it)"
+      return 0
+    fi
+  fi
   put "$name" dir "$dir"
   if [ -f "$dir/$name.done" ] && [ "$(cat "$dir/$name.done")" = "$key" ]; then
     say "$name: proved already ($dir)"
+    [ "$(get "$name" library)" = 0 ] || used "$dir"
     return 0
   fi
   [ "$library_cached" != 1 ] || [ "$(get "$name" library)" = 0 ] || die "$name isn't proved in $cache"
@@ -699,6 +735,7 @@ $(get "$name" proofs)"
   run "$name" theorem "${theorem_words[@]//@DIR@/$dir}"
   run "$name" typing "${typing_words[@]//@DIR@/$dir}"
   printf '%s\n' "$key" > "$dir/$name.done"
+  [ "$(get "$name" library)" = 0 ] || used "$dir"
 }
 
 # ---------------------------------------------------------------------------------------------------- main
