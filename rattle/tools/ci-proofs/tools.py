@@ -128,20 +128,21 @@ def keep(name, folder, archive):
 def gh(*words): return subprocess.run(["gh", *words], check=True, capture_output=True, text=True, timeout=1200).stdout
 
 
-def is_ours(run, repo):
+def is_ours(run, repo, workflows=(WORKFLOW,)):
     """Whether a run of ci-proofs in this repository made it, started by hand or by the clock. Its first job sees that the commit is
-    one of the branch that it was started on, so no fork's commit gets this far."""
+    one of the branch that it was started on, so no fork's commit gets this far. Only the pinned checker, whose sums are in
+    pin.json, may come from another of our workflows too (`workflows`)."""
     r = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}"))
-    return (r["path"].split("@")[0] == WORKFLOW and r["event"] in ("workflow_dispatch", "schedule")
+    return (r["path"].split("@")[0] in workflows and r["event"] in ("workflow_dispatch", "schedule")
             and r["head_repository"]["full_name"] == r["repository"]["full_name"] == repo)
 
 
-def runs_with(name, repo):
+def runs_with(name, repo, workflows=(WORKFLOW,)):
     """Our own runs that have an artifact of this name which hasn't expired, the newest first."""
     found = json.loads(gh("api", f"repos/{repo}/actions/artifacts?name={name}&per_page=20"))["artifacts"]
     for it in sorted(found, key=lambda it: it["created_at"], reverse=True):
         run = str(it["workflow_run"]["id"])
-        if it["name"] == name and not it["expired"] and is_ours(run, repo): yield run
+        if it["name"] == name and not it["expired"] and is_ours(run, repo, workflows): yield run
 
 
 def download(run, name, folder, repo):

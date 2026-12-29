@@ -9,7 +9,7 @@ import ast, collections, concurrent.futures, contextlib, functools, io, json, os
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "DAILY", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
-import ci_proofs, tools
+import ci_proofs, pin, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
 for name in ("RATTLE_STORE", "RATTLE_REAL", "COPY_LAYERS"): os.environ.pop(name, None)  # ci_proofs.py stops at these, and whoever runs this may use a store
@@ -1198,6 +1198,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ({"head_repository": {"full_name": "fork/b"}}, False)):
                 tools.gh = lambda *_: json.dumps({**good, **change})
                 self.assertEqual(tools.is_ours("1", "a/b"), is_ours, change)
+            # The workflow that builds the daily checker counts only where it's asked for by name, as pin.py does.
+            tools.gh = lambda *_: json.dumps({"path": pin.MADE_BY, "event": "workflow_dispatch", "head_repository": {"full_name": "a/b"}, "repository": {"full_name": "a/b"}})
+            self.assertFalse(tools.is_ours("1", "a/b"))
+            self.assertTrue(tools.is_ours("1", "a/b", (tools.WORKFLOW, pin.MADE_BY)))
         finally: tools.gh = kept
 
     def test_keeping_the_tools(self):

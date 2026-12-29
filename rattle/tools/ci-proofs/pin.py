@@ -159,10 +159,13 @@ def guard():
 def name(): return "pin-" + checker()["rattle"][:32]
 
 
+MADE_BY = ".github/workflows/daily-checker.yml"  # builds the daily checker with -O3
+
+
 def take(to, new):
     """There is no other way out: without the pinned checker the run fails, rather than check with another."""
     its, repo, got = checker(), os.environ["GITHUB_REPOSITORY"], to + ".pin"
-    for run, artifact in [*((r, name()) for r in tools.runs_with(name(), repo)), (its["run"], "tools")]:
+    for run, artifact in [*((r, name()) for r in tools.runs_with(name(), repo, (tools.WORKFLOW, MADE_BY))), (its["run"], "tools")]:
         shutil.rmtree(got, ignore_errors=True)
         try:
             tools.download(run, artifact, got + "/in", repo)
