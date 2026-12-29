@@ -377,6 +377,8 @@ class Steps(unittest.TestCase):
                 self.assertEqual("RattleRecursion" in libraries, layer == "whole")
                 self.assertTrue(text_of(f"{at}/out/proved/hashes-{layer}-tests").startswith(text_of(f"{at}/out/proved/hashes-{layer}")))
             self.assertEqual(sum(c[0] == "logic" for c in of_tests), 3)
+            # The compiler refuses a crate name that isn't an identifier, the logic's steps included.
+            self.assertEqual({n for c in of_tests if (n := c[c.index("--crate-name") + 1]) and not n.isidentifier()}, set())
             print(f"x86-tests: theorems of {len(labels)} crates")
             job = "x86-all-3"
             steps = ci_proofs.fresh("steps", job).splitlines()

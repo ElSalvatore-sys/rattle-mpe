@@ -390,7 +390,8 @@ def for_x86(prove, kind="x86"):
             named = layers.words(self.out, layer + "-tests", libraries, {layer + "-tests": len(libraries)})
             if not os.path.exists(layers.folder(self.out, layer + "-tests")):
                 with open(f"{self.out}/hashes-{layer}-tests", "w") as f: f.write("".join(self.line_of(*it) for it in libraries))
-                self.must(layer + "-tests", "logic", ["--threads", prove.THREADS, *named], os.path.basename(layers.folder(self.out, layer + "-tests")))
+                # The step's crate name has to be an identifier, which the names of the folders and files here aren't.
+                self.must(layer + "_tests", "logic", ["--threads", prove.THREADS, *named], os.path.basename(layers.folder(self.out, layer + "-tests")))
             old = ["--checked-logic", layers.folder(self.out, "whole"), *layers.words(self.out, "whole", every, sizes)]
             at = words.index("--checked-logic")
             if words[at:at + len(old)] != old: raise prove.Surprise(f"{crate} has another logic than its test logic stands on")
