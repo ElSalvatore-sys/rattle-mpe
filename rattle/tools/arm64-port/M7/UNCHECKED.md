@@ -304,8 +304,10 @@ programs without threads covers it as before.
 `setfd`, `getfl`, `setfl`, `fullfsync` and `dupfd_cloexec` touch no memory, and `fcntl_getpath` (command 50) fills the 1024
 bytes at X2, all of them, as `pread`'s buffer is filled. Which row is meant is read from X1's low half (`fcntl_row`,
 `darwin/lemmas/CalledByRow.antt`), and what the call reads and writes is that row's, which `Behaves` assumes already. A
-command with no row isn't followed, and the source's calls have rows. No program with threads that makes these calls has
-been built and run yet, and no wrong variant has been tried.
+command with no row isn't followed, and the source's calls have rows. A program with three threads that duplicate, sync and
+ask for the current directory ran in the plain, `-O3` and development builds, each without `--prove`. `fcntl_getfd`,
+`setfd`, `getfl` and `setfl` were not among what it ran. A path that two threads touch during `F_GETPATH` is a race as any
+buffer the kernel fills is; no wrong variant of that was tried for this call.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
