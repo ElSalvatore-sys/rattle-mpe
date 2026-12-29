@@ -78,6 +78,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
 | `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
+| `lemmas/RunningThread.antt` | `thread_is_run`: `_run_thread`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does and the closure leaves no call open. `from_c_runs_a_thread`: `begin_gives_back` with that in place of its premise | proved, on those premises |
+| `lemmas/OnOurStack.antt` | The rules that both of these use: a routine that writes one stretch of its stack and calls others from there | proved, on premises about each call |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -362,13 +364,34 @@ leaves by `exit`, so it never returns to C.
   a linked program has them, with the three addresses and the `BL` to `_run_thread` that the linker chose. `IsHanded` says what
   `_run_thread` gets: our stack in X4 with the way back on it, the limit, the entry, the argument and where the locals go.
 - **Premises about `_run_thread`** (`HasRunThread`): it comes back to the word after the call, with SP and the frame as they were,
-  and the thread may still use the frame. **None of this is proved from its own words, nor from the closure's.** `run_keeps` gives
-  SP and the frame for a stretch that runs with rights that leave the frame out and calls no C.
+  and the thread may still use the frame. `run_keeps` gives SP and the frame for a stretch that runs with rights that leave the frame
+  out and calls no C.
+- **`_run_thread` has that from its own instructions** (`RunningThread.antt`). `hosted` proves that its code is `RunsThread`
+  (`abi/ffi/hosted/specs/Entry.antt`), and `thread_is_run` follows that from its first word to its return: it saves the closure, asks
+  C for the ends of C's stack, puts the record on our stack, runs the closure, gives the key 0 again and goes back. The record may
+  have got a pair of spare stacks by then or not. Its own words write only the 128 bytes below the way back.
+  `from_c_runs_a_thread` puts it in `begin_gives_back`, and `finds_it` takes `RunsThread` from `hosted`'s contract for a linked program.
+- **Its premises are about what it calls**, each where it's called (`CallsDo`). Each comes back to the word after its call, with SP as
+  it was, and leaves the frame and the way back alone.
+  - `_c_pthread_self`, twice, `_c_pthread_get_stackaddr_np`, `_c_pthread_get_stacksize_np` and `_c_pthread_setspecific`, twice, call C on
+    C's stack. They leave alone what `_run_thread` has written, and R12, up to the closure also RBX, R14 and R15. C's stack isn't
+    longer than its end is high. `pthread_setspecific` answers 0. Where it doesn't, the code goes to `Overflow`, which isn't followed here.
+  - The closure, by the word before its entry. It gets its argument, the locals, the limit and the record, whose words are all said
+    (`HasRecord`). It may call C and change every register but SP. **It leaves no call open.** Where it leaves one, the code goes to
+    `pthread_exit`, which isn't followed here.
+  - `_borrowed_size` and `UnmapPages`, as for a thread's end. The record has 0 as its size, and `UnmapPages` is called with it all the same.
+  - **The routines are ours, and nothing here proves any of this from their own words, nor from the closure's.**
+- **Premises about memory there**: as for a thread's end. The thread may write the last 136 bytes of our stack. Neither the program nor the
+  key lies there or in the frame, and the two are apart. `Knows` may say nothing of either when the thread begins, and later nothing of
+  the 8 bytes that a call writes.
 - **Smaller premises there**: our stack and the frame are apart, the thread may write the last 8 bytes of our stack, and it may read
   the 8 bytes before the closure's entry. The first part, which runs in the thread that spawns, isn't covered. Nor is it proved that
   the locals' place, which `IsHanded` states as the routine computes it, is aligned.
 - **Its wrong variants**: 8, all refused. 6 change a word. The other 2 let `_run_thread` write the frame, or our stack lie where the
   frame is, and show only that these premises are used.
+- **The wrong variants of `_run_thread`**: 7, all refused. 3 change the code, in `variants.py`: its record has no mark, it goes back
+  8 bytes short, or it saves the closure's entry over the way back. The other 4, in `tests/wrong.py`, weaken what is asked of the
+  closure, of our stack and of C's, and show only that these premises are used.
 - **Not said**: with the encoder that doesn't push, what runs between the frame's two parts in the start and in a new thread. For
   these only the frame itself is proved, and no theorem finds its words in a linked program.
 

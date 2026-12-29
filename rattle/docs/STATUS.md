@@ -790,8 +790,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         Accepted with stored results on 29 December; the box waits for the next full run from nothing.
       - [ ] The whole way in: what runs in between leaves both alone, for each of the four. A callback, the drop of a thread's
         locals and a new thread have it on premises (`enter_gives_back`, `from_c_gives_back`, `begin_gives_back`): the routines that
-        they call come back with SP and the frame as they were. For the drop of a thread's locals that is proved of `_end_thread_here`
-        itself, from its own instructions (`from_c_ends_a_thread`), and the premises are about what it calls. The start of the encoder that doesn't push, and its new thread, don't
+        they call come back with SP and the frame as they were. For the drop of a thread's locals and for a new thread that is
+        proved of `_end_thread_here` and `_run_thread` themselves, from their own instructions (`from_c_ends_a_thread`,
+        `from_c_runs_a_thread`), and the premises are about what they call. The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
         `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
