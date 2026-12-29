@@ -202,7 +202,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a filled buffer is read without the flag having been found", FILLED, "not waits ||", "true ||", "no_races"),
     ("the second word of a `sendto` loads nothing of its second buffer", "Calls",
      "accesses_of (answers c) s = with_empty c (call_access (fills_of c s) (sends_of c s))",
-     "accesses_of (answers c) s = with_empty c (call_access (fills_of c s) (cond (is_sendto c) none (sends_of c s)))", "same_access"),
+     "accesses_of (answers c_sendto) _ = none\naccesses_of (answers c) s = with_empty c (call_access (fills_of c s) (sends_of c s))", "same_access"),
     ("a buffer that a call fills is said to be one byte longer", FILLED, "accesses_of (answers c_getentropy) s ≡ some (writes 64 1)",
      "accesses_of (answers c_getentropy) s ≡ some (writes 64 2)", "the_call"),
     ("`pread` is said to store one byte past its buffer", FILLED, "accesses_of (answers c_pread) s ≡ some (writes 64 1)",
