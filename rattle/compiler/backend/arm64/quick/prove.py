@@ -99,8 +99,8 @@ NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.T
                           "specs.Lemmas.Quick.mac_quick_program_follows",
                           "specs.Lemmas.Quick.mac_quick_fair_program_follows",
                           "specs.Lemmas.QuickTogether.quick_holds_together",
-                         "specs.Lemmas.Threaded.mac_optimized_threads_follow",
-                         "specs.Lemmas.Threaded.shown_of_source",
+                         "specs.Lemmas.ThreadedOptimized.mac_optimized_threads_follow",
+                         "specs.Lemmas.Said.shown_of_source",
                          "specs.Lemmas.ThreadedApplies.mac_optimized_threads_applies"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.

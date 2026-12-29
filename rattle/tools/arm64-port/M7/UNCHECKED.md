@@ -39,7 +39,7 @@ For a whole Mac program on one thread the way is there for the baseline's build,
 and Quick's code (M7.4's open items).
 
 With threads there is an end theorem for `-O3`'s build (`mac_optimized_threads_follow`,
-`build/mac/followed/lemmas/Threaded.antt`), and it says two things of two programs. That no run has a race
+`build/mac/followed/lemmas/ThreadedOptimized.antt`), and it says two things of two programs. That no run has a race
 (`never_races`), that the process follows the program (`InSource.follows`), and what the threads wrote and read, are said
 of the program that the passes made, not of the source that was verified. Of the source it says what is seen: at each
 moment at which something is shown of the process, some run of the verified source shows the same (`shown_of_source`).
