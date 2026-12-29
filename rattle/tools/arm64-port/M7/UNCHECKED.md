@@ -864,7 +864,9 @@ What it doesn't show:
   is ever started is a halting question); excluded middle gives them (`built_endless_classical`), which stays a hypothesis
   here too: no axiom is used, and neither this theorem nor the original's proofs rest on `Prim.Axiom.lem`. The endless graph
   has an event at every number, so it has no end also where the turns make no access; those of no thread are first values,
-  and each has its number as its slot.
+  and each has its number as its slot. In a turn without an access the numbers of its loads and stores are such first
+  values too (0, of bytes that nothing accesses, as in the finite run), and the theorem says nothing more of them; so the
+  graph may have no end while the run makes only finitely many accesses.
 - `LDAR`, `STLR` and the updates aren't asked to be aligned.
 
 ## The premises of `mac_program_follows` about the process can hold (27 December)
