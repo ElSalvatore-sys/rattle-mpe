@@ -357,6 +357,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the munmap of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 32) 0xD5033BBF", "cond (eqb pc 32) 0xD503201F", "munmap_is_called"),
     ("the CASAL of the example has no DMB ISHLD behind", "WitnessUnmap", "cond (eqb pc 24) 0xD50339BF", "cond (eqb pc 24) 0xD503201F", "fenced_here"),
     ("the mapping call of the example has no barrier in front", "WitnessUnmap", "cond (eqb pc 56) 0xD5033BBF", "cond (eqb pc 56) 0xD503201F", "mapping_is_called"),
+    ("the second mmap of the handover has no barrier in front", "WitnessHandover", "cond (eqb pc 104) 0xD5033BBF", "cond (eqb pc 104) 0xD503201F", "second_is_called"),
+    ("the handover's first thread fails to unmap, and the second gets the page anyway", "WitnessHandover", "cond (eqb n 453) 5 0", "cond (eqb n 453) 5 (cond (eqb n 384) 1 0)", "new_owner_maps"),
     ("an ordinary stub is entered by a B", "WitnessReturn", "branch = 0x94000002", "branch = 0x14000002", "by_bl_is_good"),
     # What the image's check gives (`IsImageChecked`), made weaker.
     ("a direct branch may go into a protected place", "NeverRun", "→ is_indirect i ≡ false → protected (next_pc i s) ≡ true → (protected s.pc", "→ is_indirect i ≡ true → protected (next_pc i s) ≡ true → (protected s.pc", "arrives_well"),
