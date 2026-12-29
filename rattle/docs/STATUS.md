@@ -375,8 +375,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     of the finite part can be met: by each schedule of turns that meets its conditions, two of them over the runtime's words
     as data. For every program that the theorem takes, and for any chooser of threads, there are turns that meet them, with a
     named reason for each proposed thread that takes none (`ThreadsTurns.antt`; not computed for any program, and `main`'s
-    first turn takes a premise on one word of the file). **This covers finite runs only:** the premises of the endless part
-    have no guard.
+    first turn takes a premise on one word of the file). Where the chooser's turns go on for ever (a hypothesis about program and
+    chooser), their one run meets the premises of the endless part too (`built_endless_meets`), given whether some turn of it
+    starts a thread, takes a step or gives a thread its next access (excluded middle gives those, a hypothesis and no axiom).
     `words_are`, beside the theorem in `MacFollows.antt`, says that the words that the theorem speaks of (`word_at`) are the
     built program's. **Where a thread's run stops.** A thread is followed to its first call of libSystem that has no stand-in.
     Among those calls are opening files, `__fcntl` and `recvfrom`, and a thread may hold a lock there.
