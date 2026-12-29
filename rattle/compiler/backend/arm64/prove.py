@@ -1004,6 +1004,13 @@ WRONG_SYSTEM = [
      [("(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      none))))))))))))))",
        "(cond (eqb a (stub_of (call_text c_getuid))) (some c_getuid)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
+    # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
+    # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
+    ("the check lets a mapping call through without the barrier after it", "../../../macho/image/specs/Guarded",
+     [("      || eqb (word_of text (plus at 4)) DMB\n", "      || true\n")], "ImageChecked"),
+    ("the check takes a mapping call without the barrier before it", "../../../macho/image/specs/Guarded",
+     [("leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB\n",
+       "leb 4 at && is_bl (word_of text at)\n      && (eqb (word_of text (at - 4)) DMB || not (eqb (plus at (distance_of (word_of text at) 67108864)) (get_or stubs 3 0)))\n")], "ImageChecked"),
     ("a `DMB ISH` alone at a protected place counts as a place to stand", "ImageChecked",
      [("(eqb (W a) DMB && calls (decode (W (a + 4))))", "eqb (W a) DMB"),
       # The proof that the test is the record's follows: of what may stand there, a lone barrier could only be a call.
@@ -1117,6 +1124,10 @@ def wrong_in(tree, proof, crate, variants):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at = changed(tree, file, edits)
+        # The text check's specs are another crate's, whose contracts have to be of the changed text.
+        if file.startswith("../macho/"):
+            code, said = Proof(tree, keep).contracts("macho_image")
+            if code: raise Surprise(f"{name}: refused already in macho_image:\n{said[:3000]}")
         code, said = Proof(tree, keep).contracts(crate)
         shown = module and code and shows_in(module, said, text_in(tree))
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
