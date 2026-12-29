@@ -3,7 +3,7 @@
 
 A module that isn't given to the compiler is neither checked nor missed: the step says `accepted` without it. So each is
 listed in left_out.tsv, with why, and a run whose list is another one fails."""
-import os, re
+import os, re, sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 RECORD = HERE + "/left_out.tsv"
@@ -86,6 +86,16 @@ def differs(found, out, whole):
         open(at, "w").write(HEAD + "".join(l + "\n" for l in have))
         said.append(f"If that is meant, copy {at} to arm64/left_out.tsv, and bring the table in arm64/README.md up to date.")
     return "what is left out differs from left_out.tsv:\n" + "\n".join(said)
+
+
+def development():
+    """What is added to what is said to be accepted when the compiler is a development compiler, or "" (tools/self-optimized)."""
+    at = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../../tools/self-optimized")
+    if not os.path.isfile(at + "/identity.py"): return ""
+    sys.path.insert(0, at)
+    try: import identity
+    finally: sys.path.pop(0)
+    return identity.note()
 
 
 def verdict(crate, found):

@@ -449,7 +449,7 @@ class Proof:
 
     def theorem(self, crate):
         build = f"{self.src}/{CRATES[crate][0]}/BUILD.bazel"
-        if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
+        if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
         self.typing(crate)
@@ -1904,7 +1904,7 @@ def main():
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
           "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
-          "All of it is about the sources as for x86_64-linux.")
+          "All of it is about the sources as for x86_64-linux." + parts.development())
 
 
 if __name__ == "__main__":
