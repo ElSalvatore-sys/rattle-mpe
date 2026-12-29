@@ -692,8 +692,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     Moved here from M7.4:
     - [ ] System calls other than those that have words. The theorem of threads follows each thread only up to its next call of
       libSystem, sleep, the clock and files among them.
-    - [ ] A thread's end (`pthread_exit` is followed to the step before its exit call), and that a `join` does what std's `join`
-      specifies.
+    - [ ] A thread's end, and that a `join` does what std's `join` specifies. The followed process takes a thread's
+      `pthread_exit`, one thread after another, and then `main`'s return (`threads_end_then_main_returns`). std's `join` is
+      verified MIR; of a followed run that ends, `main`'s verified `ensures` holds (`threads_shown_ensures`), for the
+      plain, `-O3` and `--dev` builds. That a `join` returns isn't claimed (`UNCHECKED.md`).
     - [ ] **Gap: C.** The runtime's C (`shim.c`, `threads.c`) has no atomic of its own. It synchronizes by calls of libSystem, and no theorem
       of ours covers it. C that a program links in may have atomics, whose words its compiler chooses. With foreign code the
       original's theorem too is about MIR alone, and trusts the linker and all other code in the image
@@ -899,8 +901,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       **What still cuts a run:** a thread is followed to the step before its first call of libSystem that has no stand-in,
       among them opening files, `__fcntl`, `recvfrom` and the other calls that read or write memory,
       and `pthread_exit` at its end; if `main`
-      makes such a call before it starts threads, no other thread is covered. Open: the order in which different threads'
-      calls reach the kernel, the exit status, and `join` (M7.6).
+      makes such a call before it starts threads, no other thread is covered.
+      **The ends:** from any point of every thread's run, a thread at `_exit`, or `main`'s at `exit`, has the followed
+      process end with the run's status, and a thread at `pthread_exit` is taken out; where the process has ended with a
+      status, `main`'s verified `ensures` holds of it and of the calls shown, so what a `join` gave `main`'s proof holds of
+      the run. A program whose `main` has no `ensures` gets nothing from that, nothing says that a `join` returns, and the
+      exit call's stack room is a premise about the run (`UNCHECKED.md`). Accepted locally; not yet from nothing on GitHub.
+      Open: the order in which different threads' calls reach the kernel.
       Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52231525913).
 
 ### Before calling the Apple Silicon port complete

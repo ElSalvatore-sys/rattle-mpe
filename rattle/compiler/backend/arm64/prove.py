@@ -1532,6 +1532,24 @@ WRONG_MACOS = [
         ("++ run_says word_at the_graph the_run rest t i count)", "++ run_says word_at the_graph the_run rest t i (suc count))")], "Sourced"),
     ("the process ends with another status than it was given", "darwin/lemmas/Sourced.antt", [
         ("× (seen.status ≡ exited code)", "× (seen.status ≡ exited (suc code))")], "Sourced"),
+    ('the thread that ends the process is served another status', "darwin/lemmas/Sourced.antt", [
+        ('let status : Status = exited code in',
+         'let status : Status = exited (suc code) in')], "Sourced"),
+    ('the process has ended before the kernel served the exit', "darwin/lemmas/Sourced.antt", [
+        ('let shown = shown_at status over more refl refl in\n                    (over, more, ',
+         'let shown = shown_at status mid (one_step there i alive enters_it) refl refl in\n                    (mid, one_step there i alive enters_it, ')], "Sourced"),
+    ("a followed run ends with another status than the call's", "darwin/lemmas/Sourced.antt", [
+        ('× (last.ended ≡ some (exited status))',
+         '× (last.ended ≡ some (exited (suc status)))')], "Sourced"),
+    ('a thread that has ended is still where it was', "darwin/lemmas/Sourced.antt", [
+        ('→ mid.tasks i ≡ absent)',
+         '→ mid.tasks i ≡ from.tasks i)')], "Sourced"),
+    ("a thread's end leaves the others as it was", "darwin/lemmas/Sourced.antt", [
+        ('last.tasks j ≡ next.tasks j) × (last.ended ≡ none))',
+         'last.tasks j ≡ next.tasks i) × (last.ended ≡ none))')], "Sourced"),
+    ("`main`'s `ensures` holds of another status than the run ended with", "darwin/lemmas/ShownEnsures.antt", [
+        ('→ ∥ its_claim.ensures code seen.trace ∥₁\n  shown_ensures',
+         '→ ∥ its_claim.ensures 0 seen.trace ∥₁\n  shown_ensures')], "ShownEnsures"),
     ("a thread's last call past its last access is left off the trace", "darwin/lemmas/Sourced.antt", [
         ("origin.trace ++ run_says word_at the_graph the_run rest t i (count t))",
          "origin.trace ++ run_says word_at the_graph the_run rest t i (count t - 1))")], "Sourced"),

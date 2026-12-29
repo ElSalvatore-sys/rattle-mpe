@@ -163,7 +163,9 @@ What the memory order of ARM64 allows a program that does start threads is in `l
 ([see order](../order/README.md#from-a-safe-source-on-macos)): it takes that a new thread of the run begins as
 `pthread_create` was asked to begin it (assumption 21 below). No program is yet shown to meet every
 premise of it at once. It doesn't yet cover a real program's started thread, which calls
-`pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
+`pthread_self` before its function: the theorem follows a thread only up to such a call. What the
+ends of such a run give (a thread's end, the exit status, `main`'s `ensures`) is at the end of `lemmas/Sourced.antt` and in
+`lemmas/ShownEnsures.antt`. `lemmas/Loosest.antt` has a theorem with less to
 show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
 for a large block: every other program is to look in `Sourced.antt`.
 

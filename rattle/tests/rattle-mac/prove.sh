@@ -212,11 +212,24 @@ fn main() {
     std::process::exit(n as i32 + if opened { 2 } else { 0 });
 }
 END
+    # One whose `main` promises its exit status, which a joined thread's result decides: `main`'s `ensures` needs that of the
+    # closure, so the build proves it through `join`'s contract. By `threads_shown_ensures` (`MacFollows.antt`) a followed
+    # run of the baseline build that ends, ends with that status.
+    cat > "$d/joined.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    let (there, _) = std::thread::join(|| ensures { result ≡ 40 } { 40u8 }, || ());
+    there + 2
+}
+END
     python3 -I "$here/followed_names.py" > "$d/followed.log" 2>&1
     check o3/followed-names $? "$(cat "$d/followed.log")"
     for case in -O3:mac_optimized_threads_follow --baseline:mac_threads_follow --dev:mac_quick_threads_follow; do
       way=${case%%:*} theorem=${case#*:}
-      for name in threads sleeps opens; do
+      for name in threads sleeps opens joined; do
         "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work-$name$way" ${RATTLE_PROVE_ARGS:-} \
           --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
         st=$?

@@ -371,12 +371,39 @@ that the theorem's premises can be met by a built program is `guard_turns`', whi
 - A call that has begun but isn't finished when the run ends is no step that ran: it isn't counted and isn't on the trace,
   though the system may have written some of its bytes. Of the steps that ran, only calls of length 0 after a thread's last
   turn are left out.
-- Not said: the order in which the calls of different threads reach the kernel; anything of the exit status; of a program
+- Not said: the order in which the calls of different threads reach the kernel (below); of a program
   with threads that calls `writev` and the like, nothing (they have no word of this kind). A panic's report has one (below):
   its message is on the trace, under its own name, and isn't counted as output of `write`.
 - What is shown of the run's accesses is that every load reads what it read in the real run. The ABA case (a byte written
   twice with the same value between), Arm's order among atomic operations and the kernel's real order between threads are
   not shown.
+
+**The ends of a program with threads and of its threads** (`Sourced.antt`: `exit_status`, `main_return_status`,
+`pthread_exit_leaves`, `threads_end_then_main_returns`). From any point of every thread's run, a thread at its call of
+`_exit`, or `main`'s thread at C's `exit`, has the process of the source go there and end with the status in X0's low byte,
+and a thread at `pthread_exit` is taken out, after which others can end and `main` can return.
+
+- **It says that the source has such a run**, not that macOS ends the process or the thread so: that is the kernel's row
+  for each call, as for a program without threads. Nothing is said that another thread got further than the point taken,
+  or ended.
+- **A premise about the run: the call has the stack room that libSystem needs** (`may_call ... sp`, `MayCall`). The
+  theorem about programs without threads has this from the step of the real process that it follows. Here there is a run
+  of the words, not a process. `HasThreads.new_stack_has_room` gives the room at the SP that a new thread begins with, and
+  nothing says that the run's SP at the call is that one.
+- **No concrete run is shown to meet the premises of these lemmas.** A run to the end of a built program is hundreds of
+  thousands of steps.
+
+**What `join` gives** (`ShownEnsures.antt`; `MacFollows.threads_shown_ensures`, and `threads_shown_ensures` of
+`build/mac/followed` for the `-O3` and `--dev` builds). std's `join` is std's own MIR, a wait on a flag by
+`__ulock_wait2` and `__ulock_wake`, verified against its contract; it isn't `pthread_join`. What is concluded of a run is
+**`main`'s own verified `ensures`**, of the exit status and the calls shown, where the source shows the run as ended with a
+status. A program whose `main` has no `ensures` gets nothing from it, and a contract of `join` reaches the run only as far
+as `main`'s proof used it. **Nothing says that a `join` ever returns.** A process that is killed isn't spoken of.
+
+**The order of different threads' calls at the kernel isn't claimed.** What could be said: if a call of one thread happens
+before (a release and an acquire of the run) an access that comes before another thread's call, the first call's events come
+before the second's on the followed process's trace. Calls that nothing orders, and calls after a thread's last access,
+would have no order. That the kernel performs the calls in that order would stay an assumption about macOS.
 
 `StartsAsAsked` is asked only of turns in which each thread runs after the call that starts it (`Starts`, as `no_race` is). Until
 2026-12-26 it was asked of every `Allowed` turns, and those let a thread run before its start. What holds of every turns holds of
