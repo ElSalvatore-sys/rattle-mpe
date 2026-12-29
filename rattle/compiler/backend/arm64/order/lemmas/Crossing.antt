@@ -22,6 +22,8 @@ from std.Option use Option
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use Graph
 from Rattle.arm64_order.specs.Lemmas.ByWords use ReadsOwn, WordsThere, its_code, its_gives
+from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call
+from RattleLists.Cases use by_test
 from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, size_in
 from Rattle.arm64_order.specs.Lemmas.Needs use Reaches, Spot, counter, place_of
 from Rattle.arm64_order.specs.Lemmas.Needed use reaches_later, ran
@@ -29,6 +31,7 @@ from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
 from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ◌≡◌
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
@@ -74,3 +77,39 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
   abbrev pub HasCrossingDependencies : Type 0
   HasCrossingDependencies = (load store : ℕ) → AcrossCalls load store → g.depends load store ≡ true
+
+  -- **The same, split by who promises it.** A step stands for a call of the system where its word does (`is_for_call`):
+  -- the kernel's store is made at such a step, and a size or an address that a call takes is used at one.
+  abbrev pub AtCallOfSystem : (thread step : ℕ) → Bool
+  AtCallOfSystem t n = is_for_call (word_at (r.before t n).pc)
+
+  -- **The processor's:** both what is decided and the store are the program's own instructions. This is Arm's
+  -- dependency-ordered-before (`aarch64hwreqs.cat`, `dob`): a control dependency orders every later store
+  -- (`ctrl; [Exp & W]`), and what follows an access with an address dependency in program order orders a later store
+  -- (`addr; [Exp & M]; po; [Exp & W]`). The value may have gone through a register across a call of the system on its
+  -- way (not across `mmap` or `munmap`: `no_call`): that macOS gives the registers back is assumed of the call.
+  abbrev pub HasProcessorCrossing : Type 0
+  HasProcessorCrossing = (load store : ℕ) → (it : AcrossCalls load store)
+      → AtCallOfSystem it.thread it.pivot ≡ false
+      → AtCallOfSystem it.thread (parts.number it.thread it.to) ≡ false
+      → g.depends load store ≡ true
+
+  -- **macOS's:** where the store is the kernel's own, or what the load decides is what a call takes. Assumed of the
+  -- kernel: its stores come after the exception entry, which is later in program order, and a thread moves between cores
+  -- under its locks; nobody sees a new page's zeros at the new address before the way or the address is settled, since
+  -- the page table's entry is written after that; and of a size that a call takes from a register, and of the address of
+  -- a call that touches no byte, the kernel branches on it or forms addresses from it before it stores.
+  abbrev pub HasSystemCrossing : Type 0
+  HasSystemCrossing = (load store : ℕ) → (it : AcrossCalls load store)
+      → (AtCallOfSystem it.thread it.pivot ≡ true)
+        ⊎ (AtCallOfSystem it.thread (parts.number it.thread it.to) ≡ true)
+      → g.depends load store ≡ true
+
+  pub crossing_of : HasProcessorCrossing → HasSystemCrossing → HasCrossingDependencies
+  crossing_of processor system load store it =
+      by_test (AtCallOfSystem it.thread it.pivot)
+        (λ yes. system load store it (inl yes))
+        (λ no.
+          by_test (AtCallOfSystem it.thread (parts.number it.thread it.to))
+            (λ yes. system load store it (inr yes))
+            (λ no_store. processor load store it no no_store))
