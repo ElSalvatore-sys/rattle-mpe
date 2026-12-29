@@ -22,7 +22,9 @@ from Rattle.arm64_order.specs.Lemmas.Blocks use block_start, place, place_at, pl
 from Rattle.arm64_order.specs.Lemmas.Granting use asks_to_start
 from Rattle.arm64_order.specs.Lemmas.InTurn use IsInTurn, allowed_in_turn
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run, got, load_kind, store_kind
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, barrier_of, spawns_at
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, barrier_of, is_known, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Calls use op_of
+from Rattle.arm64_order.specs.Lemmas.Scheduled use agree, carried
 from Rattle.arm64_order.specs.Lemmas.Stages use FinitelyBefore, Leads, LeadsOn, one_lead, more_leads
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, does_load, does_order, in_all, size_of, touches
 use Rattle.arm64_order.specs.Lemmas.ByTurns as By
@@ -30,8 +32,48 @@ from native.Bool use eqb, ltb
 from native.Decide use ℕ_discrete, dec_lt
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, some
+from std.Option use Option, none, none-ne-some, some
+from std.HLevel use hedberg
+from std.Bool use Bool-discrete
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## A shorter list of the same turns
+
+pub shorter : (word_at : (address : ℕ) → ℕ) (main : Registers) (ready : (thread : ℕ) → Registers)
+    (ram : (address : ℕ) → ℕ) (limit : ℕ) (who : (turn : ℕ) → ℕ) (total : ℕ) (other : (turn : ℕ) → ℕ) (length : ℕ)
+    → length ≤ total → ((j : ℕ) → j < length → other j ≡ who j)
+    → By.Turns word_at who total main ready ram limit → By.Turns word_at other length main ready ram limit
+shorter word_at main ready ram limit who total other length low same_ turns = record {
+  known = λ i under. (each i under).0;
+  ordered_has = λ i under. (each i under).1;
+  begun = λ i under. (each i under).2;
+  fresh = λ i k under. (each i under).3 k;
+}
+  where
+    One : (regs : (thread : ℕ) → Registers) (started count : (thread : ℕ) → ℕ) (u : ℕ) → Type 0
+    One regs started count u =
+        (is_known (op_of (word_at (regs u).pc)) ≡ true)
+        × (does_order ((arm64 word_at).does (regs u)) ≡ true
+            → in_all limit ((arm64 word_at).does (regs u)) (By.address_of ((arm64 word_at).does (regs u))) ≡ true)
+        × (¬ (u ≡ 0) → ¬ (started u ≡ 0))
+        × ((k : ℕ) → spawns_at word_at (regs u) ≡ some k → (started k ≡ 0) × (count k ≡ 0))
+
+    Of : (list : (turn : ℕ) → ℕ) (size i : ℕ) (u : ℕ) → Type 0
+    Of list size i u =
+        One (By.conf word_at list size main ready ram limit i).regs (By.conf word_at list size main ready ram limit i).started
+          (By.conf word_at list size main ready ram limit i).count u
+
+    each : (i : ℕ) → i < length → Of other length i (other i)
+    each i under =
+        let old : Of who total i (who i) =
+          (turns.known i (omega), turns.ordered_has i (omega), turns.begun i (omega), λ k. turns.fresh i k (omega)) in
+        let kept : carried word_at main ready ram limit who total other length (By.conf word_at who total main ready ram limit i)
+              ≡ By.conf word_at other length main ready ram limit i =
+          agree word_at main ready ram limit who total other length i
+            (λ j below. sym (same_ j (omega))) in
+        let moved : Of other length i (who i) =
+          subst (λ c. One c.regs c.started c.count (who i)) kept old in
+        subst (λ u. Of other length i u) (sym (same_ i under)) moved
 
 mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (main : Registers)
     (ready : (thread : ℕ) → Registers) (ram : (address : ℕ) → ℕ) (limit : ℕ)
@@ -111,139 +153,178 @@ mod _ (word_at : (address : ℕ) → ℕ) (who : (turn : ℕ) → ℕ) (main : R
     pub has_byte : byte_turn turn ≡ true
     pub before_it : bytes t turn ≡ j
 
+  -- ## Counting turns
+
+  count_step : (i t : ℕ) → (c (suc i)).count t ≡ cond (eqb t (who i)) (suc ((c i).count t)) ((c i).count t)
+  count_step _ _ = refl
+
+  pub count_mine : (i t : ℕ) → who i ≡ t → (c (suc i)).count t ≡ suc ((c i).count t)
+  count_mine i t mine =
+      let is : eqb t (who i) ≡ true = grind_qf only mine in
+      By.cond_yes (suc ((c i).count t)) ((c i).count t) is
+
+  pub count_other : (i t : ℕ) → ¬ (who i ≡ t) → (c (suc i)).count t ≡ (c i).count t
+  count_other i t other =
+      let is : eqb t (who i) ≡ false = grind_qf only other in
+      By.cond_no (suc ((c i).count t)) ((c i).count t) is
+
+  pub count_rises : (t i l : ℕ) → i ≤ l → (c i).count t ≤ (c l).count t
+  count_rises t i zero low = omega only (ap (λ j. (c j).count t) (let it_is : i ≡ 0 = omega only low in it_is))
+  count_rises t i (suc l) low = go (ℕ_discrete i (suc l)) (λ lower. count_rises t i l lower)
+    where
+      go : Dec (i ≡ suc l) → (i ≤ l → (c i).count t ≤ (c l).count t) → (c i).count t ≤ (c (suc l)).count t
+      go (yes is) _ = omega only (ap (λ j. (c j).count t) is)
+      go (no other) earlier =
+          let before_ = earlier (omega only (low, other)) in
+          elim (ℕ_discrete (who l) t) [
+            | yes mine ↦ omega only (before_, count_mine l t mine)
+            | no theirs ↦ omega only (before_, count_other l t theirs)
+          ]
+
+  pub bytes_rises : (t i l : ℕ) → i ≤ l → bytes t i ≤ bytes t l
+  bytes_rises t i zero low = omega only (ap (bytes t) (let it_is : i ≡ 0 = omega only low in it_is))
+  bytes_rises t i (suc l) low = go (ℕ_discrete i (suc l)) (λ lower. bytes_rises t i l lower)
+    where
+      go : Dec (i ≡ suc l) → (i ≤ l → bytes t i ≤ bytes t l) → bytes t i ≤ bytes t (suc l)
+      go (yes is) _ = omega only (ap (bytes t) is)
+      go (no other) earlier =
+          let before_ = earlier (omega only (low, other)) in
+          let next_ : bytes t (suc l) ≡ bytes t l + cond (eqb (who l) t && byte_turn l) 1 0 = refl in
+          omega only (before_, next_)
+
+  pub bytes_past : (t i : ℕ) → who i ≡ t → byte_turn i ≡ true → bytes t (suc i) ≡ suc (bytes t i)
+  bytes_past t i mine has =
+      let is : eqb (who i) t && byte_turn i ≡ true = grind_qf only (mine, has) in
+      let next_ : bytes t (suc i) ≡ bytes t i + cond (eqb (who i) t && byte_turn i) 1 0 = refl in
+      next_ ∙ ap (λ b. bytes t i + cond b 1 0) is ∙ omega
+
+  -- Two turns of a thread with as many turns of it before them are one.
+  pub same_step : (t a b : ℕ) → who a ≡ t → who b ≡ t → (c a).count t ≡ (c b).count t → a ≡ b
+  same_step t a b mine theirs counts =
+      By.one_turn word_at who 0 main ready ram limit a b (mine ∙ sym theirs)
+        (ap ((c a).count) mine ∙ counts ∙ ap ((c b).count) (sym theirs))
+
+  pub taking_one : (t n : ℕ) (one two : Taking t n) → one.turn ≡ two.turn
+  taking_one t n one two = same_step t one.turn two.turn one.is_mine two.is_mine (one.has ∙ sym two.has)
+
+  -- A later turn with a byte has more before it.
+  pub bytes_after : (t a b : ℕ) → who a ≡ t → byte_turn a ≡ true → a < b → bytes t a < bytes t b
+  bytes_after t a b mine has low =
+      omega only (bytes_past t a mine has, bytes_rises t (suc a) b (omega only low))
+
+  pub access_one : (t j : ℕ) (one two : Access t j) → one.turn ≡ two.turn
+  access_one t j one two = go (ℕ_discrete one.turn two.turn)
+    where
+      go : Dec (one.turn ≡ two.turn) → one.turn ≡ two.turn
+      go (yes is) = is
+      go (no other) = way (dec_lt one.turn two.turn)
+        where
+          way : Dec (one.turn < two.turn) → one.turn ≡ two.turn
+          way (yes low) =
+              absurd (omega only (one.before_it, two.before_it,
+                bytes_after t one.turn two.turn one.is_mine one.has_byte low))
+          way (no not) =
+              let low : two.turn < one.turn = omega only (not, other) in
+              absurd (omega only (one.before_it, two.before_it,
+                bytes_after t two.turn one.turn two.is_mine two.has_byte low))
+
+  -- What has fewer before it is there too.
+  pub crossing : (t i j : ℕ) → j < bytes t i → (a : Access t j) × (a.turn < i)
+  crossing t zero j low = absurd (omega only (low, (let it_is : bytes t 0 ≡ 0 = refl in it_is)))
+  crossing t (suc i) j low = go (dec_lt j (bytes t i)) (λ under. crossing t i j under)
+    where
+      go : Dec (j < bytes t i) → (j < bytes t i → (a : Access t j) × (a.turn < i)) → (a : Access t j) × (a.turn < suc i)
+      go (yes under) earlier =
+          let found = earlier under in
+          (found.0, omega only found.1)
+      go (no not) _ = way (eqb (who i) t && byte_turn i) refl
+        where
+          way : (b : Bool) → eqb (who i) t && byte_turn i ≡ b → (a : Access t j) × (a.turn < suc i)
+          way true is =
+              let next_ : bytes t (suc i) ≡ bytes t i + cond (eqb (who i) t && byte_turn i) 1 0 = refl in
+              let more : bytes t (suc i) ≡ bytes t i + 1 = next_ ∙ ap (λ b. bytes t i + cond b 1 0) is in
+              let mine : who i ≡ t = grind_qf only is in
+              let has : byte_turn i ≡ true = grind_qf only is in
+              (record { turn = i; is_mine = mine; has_byte = has; before_it = omega only (more, low, not); }, omega)
+          way false is =
+              let next_ : bytes t (suc i) ≡ bytes t i + cond (eqb (who i) t && byte_turn i) 1 0 = refl in
+              let none_ : bytes t (suc i) ≡ bytes t i + 0 = next_ ∙ ap (λ b. bytes t i + cond b 1 0) is in
+              absurd (omega only (none_, low, not))
+
+  -- ## The starts
+
+  pub spawned_one : (k i : ℕ) → spawns_at word_at (state_ i) ≡ some k
+      → ((c (suc i)).started k ≡ suc ((c i).count (who i))) × ((c (suc i)).parent k ≡ who i)
+  spawned_one k i gives =
+      let is : By.is_for (spawns_at word_at (state_ i)) k ≡ true =
+        ap (λ o. By.is_for o k) gives ∙ (let it_is : eqb k k ≡ true = grind_qf only in it_is) in
+      (By.cond_yes (suc ((c i).count (who i))) ((c i).started k) is, By.cond_yes (who i) ((c i).parent k) is)
+
+  -- One turn alone starts a thread.
+  pub starting_one : (k : ℕ) (one two : Starting k) → one.turn ≡ two.turn
+  starting_one k one two = go (ℕ_discrete one.turn two.turn)
+    where
+      not_both : (a b : ℕ) → spawns_at word_at (state_ a) ≡ some k → spawns_at word_at (state_ b) ≡ some k → a < b → ⊥
+      not_both a b first_ second low =
+          let M = suc b in
+          let after_ = (spawned_one k a first_).0 in
+          let live : ¬ ((By.conf word_at who M main ready ram limit (suc a)).started k ≡ 0) = λ gone.
+            absurd (omega only (gone, after_, ap (λ (f : (thread : ℕ) → ℕ). f k) (started_of M (suc a)))) in
+          let kept = By.stays_born word_at who M main ready ram limit (turns M) (suc a) b k (omega only low) (omega) live in
+          let free = (turns M).fresh b k (omega)
+            (ap (spawns_at word_at) (state_of M b) ∙ second) in
+          live (sym kept.0 ∙ free.0)
+
+      go : Dec (one.turn ≡ two.turn) → one.turn ≡ two.turn
+      go (yes is) = is
+      go (no other) = way (dec_lt one.turn two.turn)
+        where
+          way : Dec (one.turn < two.turn) → one.turn ≡ two.turn
+          way (yes low) = absurd (not_both one.turn two.turn one.gives two.gives low)
+          way (no not) = absurd (not_both two.turn one.turn two.gives one.gives (omega only (not, other)))
+
+  -- ## Excluded middle gives the three
+
+  option_discrete : (a b : Option ℕ) → Dec (a ≡ b)
+  option_discrete none none = yes refl
+  option_discrete none (some _) = no (λ it. none-ne-some _ it)
+  option_discrete (some _) none = no (λ it. none-ne-some _ (sym it))
+  option_discrete (some a) (some b) = elim (ℕ_discrete a b) [
+    | yes same_ ↦ yes (ap some same_)
+    | no other ↦ no (λ it. other (ap (λ (o : Option ℕ). elim o [ none ↦ a | some v ↦ v ]) it))
+  ]
+
+  pub starting_prop : (k : ℕ) (one two : Starting k) → one ≡ two
+  starting_prop k one two =
+      let e = starting_one k one two in
+      subst (λ t. (g : spawns_at word_at (state_ t) ≡ some k) → one ≡ record { turn = t; gives = g; }) e
+        (λ g. λ i. record { turn = one.turn; gives = hedberg option_discrete _ _ one.gives g i; }) two.gives
+
+  pub taking_prop : (t n : ℕ) (one two : Taking t n) → one ≡ two
+  taking_prop t n one two =
+      let e = taking_one t n one two in
+      subst (λ u. (m : who u ≡ t) (h : (c u).count t ≡ n) → one ≡ record { turn = u; is_mine = m; has = h; }) e
+        (λ m h. λ i. record {
+          turn = one.turn;
+          is_mine = hedberg ℕ_discrete _ _ one.is_mine m i;
+          has = hedberg ℕ_discrete _ _ one.has h i;
+        }) two.is_mine two.has
+
+  pub access_prop : (t j : ℕ) (one two : Access t j) → one ≡ two
+  access_prop t j one two =
+      let e = access_one t j one two in
+      subst (λ u. (m : who u ≡ t) (b : byte_turn u ≡ true) (h : bytes t u ≡ j)
+            → one ≡ record { turn = u; is_mine = m; has_byte = b; before_it = h; }) e
+        (λ m b h. λ i. record {
+          turn = one.turn;
+          is_mine = hedberg ℕ_discrete _ _ one.is_mine m i;
+          has_byte = hedberg Bool-discrete _ _ one.has_byte b i;
+          before_it = hedberg ℕ_discrete _ _ one.before_it h i;
+        }) two.is_mine two.has_byte two.before_it
+
   mod _ (starts_known : (k : ℕ) → Dec (Starting k))
       (taken_known : (t n : ℕ) → Dec (Taking t n))
       (access_known : (t j : ℕ) → Dec (Access t j)) where
-
-    -- ## Counting turns
-
-    count_step : (i t : ℕ) → (c (suc i)).count t ≡ cond (eqb t (who i)) (suc ((c i).count t)) ((c i).count t)
-    count_step _ _ = refl
-
-    pub count_mine : (i t : ℕ) → who i ≡ t → (c (suc i)).count t ≡ suc ((c i).count t)
-    count_mine i t mine =
-        let is : eqb t (who i) ≡ true = grind_qf only mine in
-        By.cond_yes (suc ((c i).count t)) ((c i).count t) is
-
-    pub count_other : (i t : ℕ) → ¬ (who i ≡ t) → (c (suc i)).count t ≡ (c i).count t
-    count_other i t other =
-        let is : eqb t (who i) ≡ false = grind_qf only other in
-        By.cond_no (suc ((c i).count t)) ((c i).count t) is
-
-    pub count_rises : (t i l : ℕ) → i ≤ l → (c i).count t ≤ (c l).count t
-    count_rises t i zero low = omega only (ap (λ j. (c j).count t) (let it_is : i ≡ 0 = omega only low in it_is))
-    count_rises t i (suc l) low = go (ℕ_discrete i (suc l)) (λ lower. count_rises t i l lower)
-      where
-        go : Dec (i ≡ suc l) → (i ≤ l → (c i).count t ≤ (c l).count t) → (c i).count t ≤ (c (suc l)).count t
-        go (yes is) _ = omega only (ap (λ j. (c j).count t) is)
-        go (no other) earlier =
-            let before_ = earlier (omega only (low, other)) in
-            elim (ℕ_discrete (who l) t) [
-              | yes mine ↦ omega only (before_, count_mine l t mine)
-              | no theirs ↦ omega only (before_, count_other l t theirs)
-            ]
-
-    pub bytes_rises : (t i l : ℕ) → i ≤ l → bytes t i ≤ bytes t l
-    bytes_rises t i zero low = omega only (ap (bytes t) (let it_is : i ≡ 0 = omega only low in it_is))
-    bytes_rises t i (suc l) low = go (ℕ_discrete i (suc l)) (λ lower. bytes_rises t i l lower)
-      where
-        go : Dec (i ≡ suc l) → (i ≤ l → bytes t i ≤ bytes t l) → bytes t i ≤ bytes t (suc l)
-        go (yes is) _ = omega only (ap (bytes t) is)
-        go (no other) earlier =
-            let before_ = earlier (omega only (low, other)) in
-            let next_ : bytes t (suc l) ≡ bytes t l + cond (eqb (who l) t && byte_turn l) 1 0 = refl in
-            omega only (before_, next_)
-
-    pub bytes_past : (t i : ℕ) → who i ≡ t → byte_turn i ≡ true → bytes t (suc i) ≡ suc (bytes t i)
-    bytes_past t i mine has =
-        let is : eqb (who i) t && byte_turn i ≡ true = grind_qf only (mine, has) in
-        let next_ : bytes t (suc i) ≡ bytes t i + cond (eqb (who i) t && byte_turn i) 1 0 = refl in
-        next_ ∙ ap (λ b. bytes t i + cond b 1 0) is ∙ omega
-
-    -- Two turns of a thread with as many turns of it before them are one.
-    pub same_step : (t a b : ℕ) → who a ≡ t → who b ≡ t → (c a).count t ≡ (c b).count t → a ≡ b
-    same_step t a b mine theirs counts =
-        By.one_turn word_at who 0 main ready ram limit a b (mine ∙ sym theirs)
-          (ap ((c a).count) mine ∙ counts ∙ ap ((c b).count) (sym theirs))
-
-    pub taking_one : (t n : ℕ) (one two : Taking t n) → one.turn ≡ two.turn
-    taking_one t n one two = same_step t one.turn two.turn one.is_mine two.is_mine (one.has ∙ sym two.has)
-
-    -- A later turn with a byte has more before it.
-    pub bytes_after : (t a b : ℕ) → who a ≡ t → byte_turn a ≡ true → a < b → bytes t a < bytes t b
-    bytes_after t a b mine has low =
-        omega only (bytes_past t a mine has, bytes_rises t (suc a) b (omega only low))
-
-    pub access_one : (t j : ℕ) (one two : Access t j) → one.turn ≡ two.turn
-    access_one t j one two = go (ℕ_discrete one.turn two.turn)
-      where
-        go : Dec (one.turn ≡ two.turn) → one.turn ≡ two.turn
-        go (yes is) = is
-        go (no other) = way (dec_lt one.turn two.turn)
-          where
-            way : Dec (one.turn < two.turn) → one.turn ≡ two.turn
-            way (yes low) =
-                absurd (omega only (one.before_it, two.before_it,
-                  bytes_after t one.turn two.turn one.is_mine one.has_byte low))
-            way (no not) =
-                let low : two.turn < one.turn = omega only (not, other) in
-                absurd (omega only (one.before_it, two.before_it,
-                  bytes_after t two.turn one.turn two.is_mine two.has_byte low))
-
-    -- What has fewer before it is there too.
-    pub crossing : (t i j : ℕ) → j < bytes t i → (a : Access t j) × (a.turn < i)
-    crossing t zero j low = absurd (omega only (low, (let it_is : bytes t 0 ≡ 0 = refl in it_is)))
-    crossing t (suc i) j low = go (dec_lt j (bytes t i)) (λ under. crossing t i j under)
-      where
-        go : Dec (j < bytes t i) → (j < bytes t i → (a : Access t j) × (a.turn < i)) → (a : Access t j) × (a.turn < suc i)
-        go (yes under) earlier =
-            let found = earlier under in
-            (found.0, omega only found.1)
-        go (no not) _ = way (eqb (who i) t && byte_turn i) refl
-          where
-            way : (b : Bool) → eqb (who i) t && byte_turn i ≡ b → (a : Access t j) × (a.turn < suc i)
-            way true is =
-                let next_ : bytes t (suc i) ≡ bytes t i + cond (eqb (who i) t && byte_turn i) 1 0 = refl in
-                let more : bytes t (suc i) ≡ bytes t i + 1 = next_ ∙ ap (λ b. bytes t i + cond b 1 0) is in
-                let mine : who i ≡ t = grind_qf only is in
-                let has : byte_turn i ≡ true = grind_qf only is in
-                (record { turn = i; is_mine = mine; has_byte = has; before_it = omega only (more, low, not); }, omega)
-            way false is =
-                let next_ : bytes t (suc i) ≡ bytes t i + cond (eqb (who i) t && byte_turn i) 1 0 = refl in
-                let none_ : bytes t (suc i) ≡ bytes t i + 0 = next_ ∙ ap (λ b. bytes t i + cond b 1 0) is in
-                absurd (omega only (none_, low, not))
-
-    -- ## The starts
-
-    pub spawned_one : (k i : ℕ) → spawns_at word_at (state_ i) ≡ some k
-        → ((c (suc i)).started k ≡ suc ((c i).count (who i))) × ((c (suc i)).parent k ≡ who i)
-    spawned_one k i gives =
-        let is : By.is_for (spawns_at word_at (state_ i)) k ≡ true =
-          ap (λ o. By.is_for o k) gives ∙ (let it_is : eqb k k ≡ true = grind_qf only in it_is) in
-        (By.cond_yes (suc ((c i).count (who i))) ((c i).started k) is, By.cond_yes (who i) ((c i).parent k) is)
-
-    -- One turn alone starts a thread.
-    pub starting_one : (k : ℕ) (one two : Starting k) → one.turn ≡ two.turn
-    starting_one k one two = go (ℕ_discrete one.turn two.turn)
-      where
-        not_both : (a b : ℕ) → spawns_at word_at (state_ a) ≡ some k → spawns_at word_at (state_ b) ≡ some k → a < b → ⊥
-        not_both a b first_ second low =
-            let M = suc b in
-            let after_ = (spawned_one k a first_).0 in
-            let live : ¬ ((By.conf word_at who M main ready ram limit (suc a)).started k ≡ 0) = λ gone.
-              absurd (omega only (gone, after_, ap (λ (f : (thread : ℕ) → ℕ). f k) (started_of M (suc a)))) in
-            let kept = By.stays_born word_at who M main ready ram limit (turns M) (suc a) b k (omega only low) (omega) live in
-            let free = (turns M).fresh b k (omega)
-              (ap (spawns_at word_at) (state_of M b) ∙ second) in
-            live (sym kept.0 ∙ free.0)
-
-        go : Dec (one.turn ≡ two.turn) → one.turn ≡ two.turn
-        go (yes is) = is
-        go (no other) = way (dec_lt one.turn two.turn)
-          where
-            way : Dec (one.turn < two.turn) → one.turn ≡ two.turn
-            way (yes low) = absurd (not_both one.turn two.turn one.gives two.gives low)
-            way (no not) = absurd (not_both two.turn one.turn two.gives one.gives (omega only (not, other)))
 
     -- What a thread begins with, and what the graph says of its start.
     abbrev pub start : (thread : ℕ) → Registers
