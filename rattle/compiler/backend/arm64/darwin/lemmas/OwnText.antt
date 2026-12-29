@@ -1,0 +1,952 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Where the code of a checked text sends the processor through a register** (`OwnLands`, from `Guarded`): the word
+-- behind a `BL` or a `BLR`, the `B` behind a `BR` or a `B`, and the far forms' places aren't protected. Places are asked
+-- of words outside the recipes; the caller says which those are. The image is taken by what it holds of the text.
+
+from Arm64.Decode use bits_from
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌, false≢true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleLemmas.Proofs.Bits.Masks use bit_and_field
+from Rattle.assembler.specs.Assembler use Is, JumpsFar, Placement
+from Rattle.assembler.specs.Encoding use
+    code_bytes, encode, inverted_code, move_word, next_word, number, push_word, three_registers, FitsTypes
+from Rattle.assembler.specs.Follows use CodeLands, HasCode, HasInsn, IsFetched, Lands, LandsAt, OwnLands
+from Rattle.assembler.specs.Instructions use
+    Above, AboveOrEqual, Below, BelowOrEqual, Call, CallIndirect, Condition, Equal, FarCall, FarJump, FarJumpIf,
+    Greater, GreaterOrEqual, Instruction, Jump, JumpIndirect, LoadAddress, Rorx, Less, LessOrEqual, NoParity, NotEqual, Parity, R10, R11, R12, R13, R14, R15,
+    R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Relative, Rsi, Rsp
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee
+from RattleFunction.Processor use Image, Routine
+from Rattle.object.types use symbol-Symbol as Symbol, symbol-Runtime as Runtime
+from Rattle.assembler.specs.Loaded use HasText, Linked, displace, sign_extend
+from RattleLanguage.Bytes use in_range
+from Rattle.object.specs.Code use little_endian
+from std.Option use some
+from Rattle.macho_image.specs.Guarded use
+    IsGuarded, after_ok, answered_ok, before_ok, branch_ok, create_ok, far_ok, falls_nowhere, in_recipe, is_b, is_bl, is_blr,
+    is_br, is_far_call, is_far_jump, is_no_instruction, is_protected, is_veneer, next_ok, plus, signed, word_of, word_ok
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false is = absurd (false≢true is)
+both false _ is = absurd (false≢true is)
+
+refused : (test holds : Bool) → not (test && holds) ≡ true → test ≡ true → holds ≡ false
+refused true false _ _ = refl
+refused true true is _ = absurd (false≢true is)
+refused false _ _ is = absurd (false≢true is)
+
+no_of : (b : Bool) → not b ≡ true → b ≡ false
+no_of false _ = refl
+no_of true is = absurd (false≢true is)
+
+is_so : {G : Type 0} → (b : Bool) → (b ≡ true → G) → (b ≡ false → G) → G
+is_so true holds1 _ = holds1 refl
+is_so false _ other = other refl
+
+
+-- ## The check's tests of words
+
+bl_is : (offset : ℕ) → offset < 2 ^ 26 → is_bl (0x94000000 + offset) ≡ true
+bl_is offset few =
+    let w = 0x94000000 + offset in
+    let field : bit_and w 0xFC000000 ≡ w / 2 ^ 26 % 2 ^ 6 * 2 ^ 26 = bit_and_field w 6 26 in
+    let value : bit_and w 0xFC000000 ≡ 0x94000000 = field ∙ omega only (few) in
+    (eqb-eq-true_iff (bit_and w 0xFC000000) 0x94000000).1 value
+
+b_is : (offset : ℕ) → offset < 2 ^ 26 → is_b (0x14000000 + offset) ≡ true
+b_is offset few =
+    let w = 0x14000000 + offset in
+    let field : bit_and w 0xFC000000 ≡ w / 2 ^ 26 % 2 ^ 6 * 2 ^ 26 = bit_and_field w 6 26 in
+    let value : bit_and w 0xFC000000 ≡ 0x14000000 = field ∙ omega only (few) in
+    (eqb-eq-true_iff (bit_and w 0xFC000000) 0x14000000).1 value
+
+br_register : (r : ℕ) → r < 32 → bit_and ((0xD61F0000 + r * 2 ^ 5) / 32) 31 ≡ r
+br_register r few =
+    let w = (0xD61F0000 + r * 2 ^ 5) / 32 in
+    let field : bit_and w 31 ≡ w / 2 ^ 0 % 2 ^ 5 * 2 ^ 0 = bit_and_field w 5 0 in
+    field ∙ omega only (few)
+
+not_sixteen : (r : ℕ) → r < 32 → ¬ (r ≡ 16) → eqb (bit_and ((0xD61F0000 + r * 2 ^ 5) / 32) 31) 16 ≡ false
+not_sixteen r few other =
+    let at = br_register r few in
+    is_so (eqb (bit_and ((0xD61F0000 + r * 2 ^ 5) / 32) 31) 16)
+      (λ yes. absurd (other (sym at ∙ (eqb-eq-true_iff _ 16).0 yes)))
+      (λ no. no)
+
+blr_is : (r : ℕ) → r < 32 → is_blr (0xD63F0000 + r * 2 ^ 5) ≡ true
+blr_is zero _ = refl
+blr_is (suc zero) _ = refl
+blr_is (suc (suc zero)) _ = refl
+blr_is (suc (suc (suc zero))) _ = refl
+blr_is (suc (suc (suc (suc zero)))) _ = refl
+blr_is (suc (suc (suc (suc (suc zero))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))))) _ = refl
+blr_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))))))))))))))))))) never = absurd (omega only never)
+
+br_is : (r : ℕ) → r < 32 → is_br (0xD61F0000 + r * 2 ^ 5) ≡ true
+br_is zero _ = refl
+br_is (suc zero) _ = refl
+br_is (suc (suc zero)) _ = refl
+br_is (suc (suc (suc zero))) _ = refl
+br_is (suc (suc (suc (suc zero)))) _ = refl
+br_is (suc (suc (suc (suc (suc zero))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))))) _ = refl
+br_is (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))))))))))))))))))) never = absurd (omega only never)
+
+-- The far forms' first words run on to the next.
+-- A word that nothing runs on from, as `before_ok` has it.
+abbrev stops : (word : ℕ) → Bool
+stops word = falls_nowhere word || is_no_instruction word
+
+moves_on : (r : Register) → (move_word 17 (number r) < 2 ^ 32) × (stops (move_word 17 (number r)) ≡ false)
+moves_on Rax = (omega only [], refl)
+moves_on Rcx = (omega only [], refl)
+moves_on Rdx = (omega only [], refl)
+moves_on Rbx = (omega only [], refl)
+moves_on Rsp = (omega only [], refl)
+moves_on Rbp = (omega only [], refl)
+moves_on Rsi = (omega only [], refl)
+moves_on Rdi = (omega only [], refl)
+moves_on R8 = (omega only [], refl)
+moves_on R9 = (omega only [], refl)
+moves_on R10 = (omega only [], refl)
+moves_on R11 = (omega only [], refl)
+moves_on R12 = (omega only [], refl)
+moves_on R13 = (omega only [], refl)
+moves_on R14 = (omega only [], refl)
+moves_on R15 = (omega only [], refl)
+
+passes_on : (c : Condition)
+    → (0x540000C0 + inverted_code c < 2 ^ 32) × (stops (0x540000C0 + inverted_code c) ≡ false)
+passes_on Equal = (omega only [], refl)
+passes_on NotEqual = (omega only [], refl)
+passes_on AboveOrEqual = (omega only [], refl)
+passes_on Below = (omega only [], refl)
+passes_on Parity = (omega only [], refl)
+passes_on NoParity = (omega only [], refl)
+passes_on Above = (omega only [], refl)
+passes_on BelowOrEqual = (omega only [], refl)
+passes_on GreaterOrEqual = (omega only [], refl)
+passes_on Less = (omega only [], refl)
+passes_on Greater = (omega only [], refl)
+passes_on LessOrEqual = (omega only [], refl)
+
+pair_of : (a b : Bool) → a ≡ true → b ≡ true → a && b ≡ true
+pair_of true true _ _ = refl
+pair_of true false _ is = absurd (false≢true is)
+pair_of false _ is _ = absurd (false≢true is)
+
+same_is : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+same_is a b is = (eqb-eq-true_iff a b).1 is
+
+four : (a b c d x y z w : ℕ) → a ≡ x → b ≡ y → c ≡ z → d ≡ w
+    → eqb a x && eqb b y && eqb c z && eqb d w ≡ true
+four a b c d x y z w one two three last =
+    pair_of _ _ (pair_of _ _ (pair_of _ _ (same_is a x one) (same_is b y two)) (same_is c z three))
+      (same_is d w last)
+
+mod _ {text stubs : List ℕ} {recipes : List (ℕ × ℕ)} (guarded : IsGuarded text stubs recipes)
+    (fits : length text < 2 ^ 47) where
+
+  -- What each word outside the recipes is asked, one by one.
+  record Asked (o : ℕ) : Type 0 where
+    pub next : next_ok text stubs recipes o ≡ true
+    pub far : far_ok text stubs recipes o ≡ true
+    pub before : before_ok text recipes o ≡ true
+    pub no_veneer : is_veneer text o ≡ false
+
+  asked : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false → Asked o
+  asked o aligned inside outside =
+      let all = guarded.words_are o aligned inside outside in
+      let seven = both _ _ all in
+      let six = both _ _ seven.0 in
+      let five = both _ _ six.0 in
+      let four = both _ _ five.0 in
+      let three = both _ _ four.0 in
+      let two = both _ _ three.0 in
+      record { next = two.1; far = three.1; before = six.1; no_veneer = no_of _ seven.1 }
+
+  -- No veneer starts outside the recipes.
+  pub no_veneer_at : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → is_veneer text o ≡ false
+  no_veneer_at o aligned inside outside = (asked o aligned inside outside).no_veneer
+
+  first_no : (a b c : Bool) → not a || b || c ≡ true → b || c ≡ false → a ≡ false
+  first_no false _ _ _ _ = refl
+  first_no true false false is _ = absurd (false≢true is)
+  first_no true true _ _ never = absurd (false≢true (sym never))
+  first_no true false true _ never = absurd (false≢true (sym never))
+
+  -- Nothing runs on into a recipe.
+  pub runs_on : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → stops (word_of text o) ≡ false → in_recipe recipes (o + 4) ≡ false
+  runs_on o aligned inside outside goes_on =
+      let before = (asked o aligned inside outside).before in
+      let at : plus o 4 ≡ o + 4 = omega only (inside, fits) in
+      let out : in_recipe recipes (plus o 4) ≡ false =
+        first_no (in_recipe recipes (plus o 4)) (falls_nowhere (word_of text o)) (is_no_instruction (word_of text o))
+          before goes_on in
+      sym (ap (in_recipe recipes) at) ∙ out
+
+  -- ### What isn't protected
+
+  pub behind_call : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → is_bl (word_of text o) || is_blr (word_of text o) ≡ true
+      → is_protected text stubs recipes (o + 4) ≡ false
+  behind_call o aligned inside outside call =
+      let next = (asked o aligned inside outside).next in
+      let first = (both _ _ next).0 in
+      let at : plus o 4 ≡ o + 4 = omega only (inside, fits) in
+      sym (ap (is_protected text stubs recipes) at)
+        ∙ refused (is_bl (word_of text o) || is_blr (word_of text o)) (is_protected text stubs recipes (plus o 4))
+          first call
+
+  joined : (a b : Bool) → a ≡ true → b ≡ true → a && b ≡ true
+  joined true true _ _ = refl
+  joined true false _ is = absurd (false≢true is)
+  joined false _ is _ = absurd (false≢true is)
+
+  pub behind_branch : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → is_b (word_of text o)
+          || (is_br (word_of text o) && not (eqb (bit_and (word_of text o / 32) 31) 16)) ≡ true
+      → is_b (word_of text (o + 4)) ≡ true
+      → is_protected text stubs recipes (o + 4) ≡ false
+  behind_branch o aligned inside outside branches slot =
+      let next = (asked o aligned inside outside).next in
+      let second = (both _ _ next).1 in
+      let at : plus o 4 ≡ o + 4 = omega only (inside, fits) in
+      let slot_there : is_b (word_of text (plus o 4)) ≡ true =
+        ap (λ (place : ℕ). is_b (word_of text place)) at ∙ slot in
+      let test : (is_b (word_of text o)
+            || (is_br (word_of text o) && not (eqb (bit_and (word_of text o / 32) 31) 16)))
+          && is_b (word_of text (plus o 4)) ≡ true =
+        joined _ _ branches slot_there in
+      sym (ap (is_protected text stubs recipes) at)
+        ∙ refused _ (is_protected text stubs recipes (plus o 4)) second test
+
+  neither : (shut small : Bool) → shut || not small ≡ false → (shut ≡ false) × (small ≡ true)
+  neither false true _ = (refl, refl)
+  neither false false is = absurd (false≢true (sym is))
+  neither true _ is = absurd (false≢true (sym is))
+
+  pub far_jumps : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → is_far_jump text o ≡ true
+      → (is_protected text stubs recipes (plus (plus o 20) (signed (word_of text (plus o 16)))) ≡ false)
+        × (ltb (plus (plus o 20) (signed (word_of text (plus o 16)))) (length text) ≡ true)
+  far_jumps o aligned inside outside is =
+      let far = (asked o aligned inside outside).far in
+      let jump = (both _ _ far).0 in
+      let to = plus (plus o 20) (signed (word_of text (plus o 16))) in
+      let none_there = refused (is_far_jump text o)
+            (is_protected text stubs recipes to || not (ltb to (length text))) jump is in
+      neither _ _ none_there
+
+  three : (shut small back : Bool) → shut || not small || back ≡ false
+      → (shut ≡ false) × (small ≡ true) × (back ≡ false)
+  three false true false _ = (refl, refl, refl)
+  three false true true is = absurd (false≢true (sym is))
+  three false false _ is = absurd (false≢true (sym is))
+  three true _ _ is = absurd (false≢true (sym is))
+
+  pub far_calls : (o : ℕ) → o % 4 ≡ 0 → o + 4 ≤ length text → in_recipe recipes o ≡ false
+      → is_far_call text o ≡ true
+      → (is_protected text stubs recipes (plus (plus o 24) (signed (word_of text (plus o 20)))) ≡ false)
+        × (ltb (plus (plus o 24) (signed (word_of text (plus o 20)))) (length text) ≡ true)
+        × (is_protected text stubs recipes (plus o 24) ≡ false)
+  far_calls o aligned inside outside is =
+      let far = (asked o aligned inside outside).far in
+      let call = (both _ _ far).1 in
+      let to = plus (plus o 24) (signed (word_of text (plus o 20))) in
+      let none_there = refused (is_far_call text o)
+            (is_protected text stubs recipes to || not (ltb to (length text))
+              || is_protected text stubs recipes (plus o 24)) call is in
+      three _ _ _ none_there
+
+-- ## The image
+
+mod _ {text stubs : List ℕ} {recipes : List (ℕ × ℕ)} (guarded : IsGuarded text stubs recipes)
+    (fits : length text < 2 ^ 47) (image : Image) (base : ℕ)
+    (base_aligned : base % 4 ≡ 0) (base_low : base < 2 ^ 47)
+    -- The image's code is the text, which starts at `base`.
+    (code_is_text : (a : ℕ) → in_range image.code a ≡ true → (o : ℕ) × (a ≡ base + o) × (o < length text))
+    (byte_is : (o n : ℕ) → o < length text → image.bytes (base + o) ≡ some n → get_or text o 0 ≡ n)
+    (is_text : (o : ℕ) → o < length text → image.protected (base + o) ≡ is_protected text stubs recipes o)
+    (end_open : Lands image (base + length text))
+    -- A last word that the text cuts short is no protected place.
+    (tail_open : (o : ℕ) → o % 4 ≡ 0 → o < length text → length text < o + 4
+        → is_protected text stubs recipes o ≡ false) where
+
+  -- A word of the image within the text is the check's word.
+  pub word_at : (o w : ℕ) → o + 4 ≤ length text → w < 2 ^ 32 → HasInsn image (base + o) w → word_of text o ≡ w
+  word_at o w inside small has =
+      let byte : (i : ℕ) → i < 4 → get_or text (o + i) 0 ≡ w / 256 ^ i % 256 =
+        λ i few.
+          byte_is (o + i) (w / 256 ^ i % 256) (omega only (few, inside))
+            (ap image.bytes (omega only []) ∙ has i few) in
+      let b0 : get_or text o 0 ≡ w % 256 =
+        ap (λ (at : ℕ). get_or text at 0) (omega only []) ∙ byte 0 (omega) ∙ (omega only) in
+      let b1 : get_or text (o + 1) 0 ≡ w / 256 % 256 = byte 1 (omega) ∙ (omega only) in
+      let b2 : get_or text (o + 2) 0 ≡ w / 65536 % 256 = byte 2 (omega) ∙ (omega only) in
+      let b3 : get_or text (o + 3) 0 ≡ w / 16777216 % 256 = byte 3 (omega) ∙ (omega only) in
+      is_so (ltb (length text) 4 || ltb (length text - 4) o)
+        (λ out. absurd (grind only (out, inside)))
+        (λ there.
+          let opened : word_of text o ≡ get_or text o 0 + 256 * get_or text (o + 1) 0
+              + 65536 * get_or text (o + 2) 0 + 16777216 * get_or text (o + 3) 0 =
+            ap (λ (b : Bool). cond b 0 (get_or text o 0 + 256 * get_or text (o + 1) 0
+              + 65536 * get_or text (o + 2) 0 + 16777216 * get_or text (o + 3) 0)) there in
+          opened ∙ omega only (b0, b1, b2, b3, small))
+
+  -- What isn't protected in the text, or at its end, the processor may go to.
+  pub lands_at_offset : (o : ℕ) → o ≤ length text
+      → (o < length text → is_protected text stubs recipes o ≡ false) → Lands image (base + o)
+  lands_at_offset o inside clear =
+      is_so (ltb o (length text))
+        (λ small.
+          let below : o < length text = grind only (small) in
+          is_text o below ∙ clear below)
+        (λ not_small.
+          let at_end : o ≡ length text = grind only (not_small, inside) in
+          sym (ap (λ (n : ℕ). image.protected (base + n)) (sym at_end)) ∙ end_open)
+
+  -- A word that may be fetched is an aligned word of the text.
+  pub record Placed (at : ℕ) : Type 0 where
+    pub o : ℕ
+    pub is_at : at ≡ base + o
+    pub aligned : o % 4 ≡ 0
+    pub inside : o + 4 ≤ length text
+
+  pub placed : (at : ℕ) → IsFetched image at → Placed at
+  placed at is =
+      let zeroth : in_range image.code (at + 0) ≡ true = is.1 0 (omega) in
+      let third : in_range image.code (at + 3) ≡ true = is.1 3 (omega) in
+      let (o, first, _) = code_is_text (at + 0) zeroth in
+      let (last, second, small) = code_is_text (at + 3) third in
+      record {
+        o = o;
+        is_at = omega only (first);
+        aligned = omega only (first, is.0, base_aligned);
+        inside = omega only (first, second, small);
+      }
+
+  -- ### `OwnLands`' fields, for a word that isn't a recipe's
+
+  pub after_call : (at w : ℕ) → IsFetched image at
+      → ((o : ℕ) → at ≡ base + o → in_recipe recipes o ≡ false)
+      → w < 2 ^ 32 → HasInsn image at w → is_bl w || is_blr w ≡ true → Lands image (at + 4)
+  after_call at w fetched outside small has call =
+      let here = placed at fetched in
+      let o = here.o in
+      let word : word_of text o ≡ w =
+        word_at o w here.inside small
+          (subst (λ (place : ℕ). HasInsn image place w) here.is_at has) in
+      let test : is_bl (word_of text o) || is_blr (word_of text o) ≡ true =
+        ap (λ (one : ℕ). is_bl one || is_blr one) word ∙ call in
+      let clear = behind_call guarded fits o here.aligned here.inside (outside o here.is_at) test in
+      let lands = lands_at_offset (o + 4) here.inside (λ _. clear) in
+      sym (ap image.protected (omega only (here.is_at))) ∙ lands
+
+  pub after_bl : (at offset : ℕ) → offset < 2 ^ 26 → IsFetched image at
+      → ((o : ℕ) → at ≡ base + o → in_recipe recipes o ≡ false)
+      → HasInsn image at (0x94000000 + offset) → Lands image (at + 4)
+  after_bl at offset few fetched outside has =
+      after_call at (0x94000000 + offset) fetched outside (omega only (few)) has
+        (ap (λ (b : Bool). b || is_blr (0x94000000 + offset)) (bl_is offset few))
+
+  or_true : (b : Bool) → b || true ≡ true
+  or_true true = refl
+  or_true false = refl
+
+  pub after_blr : (at r : ℕ) → r < 32 → IsFetched image at
+      → ((o : ℕ) → at ≡ base + o → in_recipe recipes o ≡ false)
+      → HasInsn image at (0xD63F0000 + r * 2 ^ 5) → Lands image (at + 4)
+  after_blr at r few fetched outside has =
+      let w = 0xD63F0000 + r * 2 ^ 5 in
+      after_call at w fetched outside (omega only (few)) has
+        (ap (λ (b : Bool). is_bl w || b) (blr_is r few) ∙ or_true (is_bl w))
+
+  -- A `B` behind a branch: a jump table's row.
+  behind : (at w offset : ℕ) → IsFetched image at
+      → ((o : ℕ) → at ≡ base + o → in_recipe recipes o ≡ false)
+      → w < 2 ^ 32 → offset < 2 ^ 26 → HasInsn image at w → HasInsn image (at + 4) (0x14000000 + offset)
+      → is_b w || (is_br w && not (eqb (bit_and (w / 32) 31) 16)) ≡ true → Lands image (at + 4)
+  behind at w offset fetched outside small few has second branches =
+      let here = placed at fetched in
+      let o = here.o in
+      let word : word_of text o ≡ w =
+        word_at o w here.inside small
+          (subst (λ (place : ℕ). HasInsn image place w) here.is_at has) in
+      let lands : Lands image (base + (o + 4)) =
+        lands_at_offset (o + 4) here.inside
+          (λ below.
+            is_so (leb (o + 8) (length text))
+              (λ whole.
+                let both_in : o + 4 + 4 ≤ length text = grind only (whole) in
+                let slot : word_of text (o + 4) ≡ 0x14000000 + offset =
+                  word_at (o + 4) (0x14000000 + offset) both_in (omega only (few))
+                    (subst (λ (place : ℕ). HasInsn image place (0x14000000 + offset))
+                      (omega only (here.is_at)) second) in
+                let test : is_b (word_of text o)
+                    || (is_br (word_of text o) && not (eqb (bit_and (word_of text o / 32) 31) 16)) ≡ true =
+                  ap (λ (one : ℕ). is_b one || (is_br one && not (eqb (bit_and (one / 32) 31) 16))) word
+                    ∙ branches in
+                behind_branch guarded fits o here.aligned here.inside (outside o here.is_at) test
+                  (ap is_b slot ∙ b_is offset few))
+              (λ cut.
+                let short : length text < o + 4 + 4 = grind only (cut) in
+                tail_open (o + 4) (omega only (here.aligned)) below short)) in
+      sym (ap image.protected (omega only (here.is_at))) ∙ lands
+
+  pub word_table : (at r offset : ℕ) → r < 31 → ¬ (r ≡ 16) → offset < 2 ^ 26 → IsFetched image at
+      → ((o : ℕ) → at ≡ base + o → in_recipe recipes o ≡ false)
+      → HasInsn image at (0xD61F0000 + r * 2 ^ 5) → HasInsn image (at + 4) (0x14000000 + offset)
+      → Lands image (at + 4)
+  word_table at r offset few other near fetched outside first second =
+      let w = 0xD61F0000 + r * 2 ^ 5 in
+      let small : r < 32 = omega only (few) in
+      let branch : is_br w && not (eqb (bit_and (w / 32) 31) 16) ≡ true =
+        ap (λ (b : Bool). b && not (eqb (bit_and (w / 32) 31) 16)) (br_is r small)
+          ∙ ap not (not_sixteen r small other) in
+      behind at w offset fetched outside (omega only (few)) near first second
+        (ap (λ (b : Bool). is_b w || b) branch ∙ or_true (is_b w))
+
+  pub word_slot : (at first offset : ℕ) → first < 2 ^ 26 → offset < 2 ^ 26 → IsFetched image at
+      → ((o : ℕ) → at ≡ base + o → in_recipe recipes o ≡ false)
+      → HasInsn image at (0x14000000 + first) → HasInsn image (at + 4) (0x14000000 + offset)
+      → Lands image (at + 4)
+  word_slot at first offset few near fetched outside one two =
+      let w = 0x14000000 + first in
+      behind at w offset fetched outside (omega only (few)) near one two
+        (ap (λ (b : Bool). b || (is_br w && not (eqb (bit_and (w / 32) 31) 16))) (b_is first few))
+
+-- ## The forms (`CodeLands`)
+
+mod _ {text stubs : List ℕ} {recipes : List (ℕ × ℕ)} (guarded : IsGuarded text stubs recipes)
+    (fits : length text < 2 ^ 47) (image : Image) (base : ℕ)
+    (base_aligned : base % 4 ≡ 0) (base_low : base < 2 ^ 47)
+    (code_is_text : (a : ℕ) → in_range image.code a ≡ true → (o : ℕ) × (a ≡ base + o) × (o < length text))
+    (byte_is : (o n : ℕ) → o < length text → image.bytes (base + o) ≡ some n → get_or text o 0 ≡ n)
+    (is_text : (o : ℕ) → o < length text → image.protected (base + o) ≡ is_protected text stubs recipes o)
+    (end_open : Lands image (base + length text))
+    (tail_open : (o : ℕ) → o % 4 ≡ 0 → o < length text → length text < o + 4
+        → is_protected text stubs recipes o ≡ false)
+    (linked : Linked)
+    (data_is : (o : ℕ) → o < length text → linked.is_data (base + o) ≡ false → in_recipe recipes o ≡ false)
+    where
+
+  -- No byte of a recipe.
+  abbrev pub Plain : ℕ → Type 0
+  Plain a = (o : ℕ) → a ≡ base + o → in_recipe recipes o ≡ false
+
+  -- A word of the linked text, as the image has it, and what is left of the text behind it.
+  pub record Peeled (a w : ℕ) (rest : List ℕ) : Type 0 where
+    pub word : HasInsn image a w
+    pub fetched : (i : ℕ) → i < 4 → in_range image.code (a + i) ≡ true
+    pub behind : HasText linked.text (a + 4) (code_bytes rest)
+
+  pub peel : (a w : ℕ) (rest : List ℕ) → HasCode image linked
+      → HasText linked.text a (code_bytes (w ∷ rest)) → Peeled a w rest
+  unfolding code_bytes little_endian
+  peel a w rest code here =
+      let seen : (i : ℕ) → i < 4
+          → (image.bytes (a + i) ≡ some (w / 256 ^ i % 256)) × (in_range image.code (a + i) ≡ true) =
+        λ i few. code (a + i) (w / 256 ^ i % 256)
+            (here.byte i (omega only (few)) ∙ ap some (own i few)) in
+      record {
+        word = λ i few. (seen i few).0;
+        fetched = λ i few. (seen i few).1;
+        behind = record {
+          in_user_space = omega only (here.in_user_space);
+          byte = λ i few.
+            subst (λ (place : ℕ). linked.text place ≡ some (get_or (code_bytes rest) i 0))
+              {x = a + suc (suc (suc (suc i)))} (omega only [])
+              (here.byte (suc (suc (suc (suc i)))) (omega only (few)));
+        };
+      }
+    where
+      own : (i : ℕ) → i < 4 → get_or (little_endian 4 w ++ code_bytes rest) i 0 ≡ w / 256 ^ i % 256
+      own zero _ = omega only
+      own (suc zero) _ = omega only
+      own (suc (suc zero)) _ = omega only
+      own (suc (suc (suc zero))) _ = omega only
+      own (suc (suc (suc (suc _)))) never = absurd (omega only never)
+
+  aligned_fetch : (a : ℕ) → a % 4 ≡ 0 → ((i : ℕ) → i < 4 → in_range image.code (a + i) ≡ true)
+      → IsFetched image a
+  aligned_fetch _ aligned there = (aligned, there)
+
+  -- A word that runs on leaves the next one no byte of a recipe.
+  pub goes_on : (a w : ℕ) → IsFetched image a → HasInsn image a w → w < 2 ^ 32 → Plain a
+      → stops w ≡ false → Plain (a + 4)
+  goes_on a w fetched has small outside runs o same =
+      let here = placed guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            a fetched in
+      let word : word_of text here.o ≡ w =
+        word_at guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+          here.o w here.inside small
+          (subst (λ (place : ℕ). HasInsn image place w) here.is_at has) in
+      let next : in_recipe recipes (here.o + 4) ≡ false =
+        runs_on guarded fits here.o here.aligned here.inside (outside here.o here.is_at)
+          (ap stops word ∙ runs) in
+      let is_it : here.o + 4 ≡ o = omega only (same, here.is_at) in
+      sym (ap (in_recipe recipes) is_it) ∙ next
+
+  from_data : (a : ℕ) → IsFetched image a → linked.is_data a ≡ false → Plain a
+  from_data a fetched unmarked o same =
+      let last : in_range image.code (a + 3) ≡ true = fetched.1 3 (omega) in
+      let (there, at, below) = code_is_text (a + 3) last in
+      let inside : o < length text = omega only (at, same, below) in
+      data_is o inside (sym (ap linked.is_data same) ∙ unmarked)
+
+  -- The distance of a far form, as the check reads it.
+  signed_is : (d : ℕ) → d < 2 ^ 32 → sign_extend 32 d ≡ signed d
+  unfolding sign_extend
+  signed_is d small =
+      let low : d % 2 ^ 32 ≡ d = omega only (small) in
+      is_so (ltb d (2 ^ 31))
+        (λ yes. grind only (low, yes))
+        (λ no. grind only (low, no, small))
+
+  -- Where the check's sum of a far form is, the processor's is.
+  moved : (from d place to : ℕ) → from ≡ base + place → place ≤ length text → d < 2 ^ 32
+      → (ahead : ℕ) → ahead ≤ 24 → to ≡ from + ahead
+      → plus (plus place ahead) (signed d) < length text
+      → displace to d ≡ base + plus (plus place ahead) (signed d)
+  moved from d place to is_at inside small ahead near ends below =
+      let same : sign_extend 32 d ≡ signed d = signed_is d small in
+      let sized : signed d < 2 ^ 64 =
+        is_so (ltb d (2 ^ 31))
+          (λ yes. grind only (small, yes))
+          (λ no. grind only (small, no)) in
+      omega only (same, sized, is_at, inside, ends, near, below, base_low, fits)
+
+  -- ### The calls
+
+  call_lands : (from d : ℕ) → from % 4 ≡ 0 → linked.is_data from ≡ false → HasCode image linked
+      → HasText linked.text from (code_bytes [ next_word 3, push_word, 0x94000000 + (d + 4) / 4 % 2 ^ 26 ])
+      → Lands image (from + 12)
+  call_lands from d aligned unmarked code here =
+      let one = peel from (next_word 3) _ code here in
+      let two = peel (from + 4) push_word _ code one.behind in
+      let three = peel (from + 4 + 4) (0x94000000 + (d + 4) / 4 % 2 ^ 26) [] code two.behind in
+      let first = aligned_fetch from aligned one.fetched in
+      let second = aligned_fetch (from + 4) (omega only (aligned)) two.fetched in
+      let third = aligned_fetch (from + 4 + 4) (omega only (aligned)) three.fetched in
+      let outside = from_data from first unmarked in
+      let next = goes_on from (next_word 3) first one.word (omega) outside refl in
+      let last = goes_on (from + 4) push_word second two.word (omega) next refl in
+      let lands = after_bl guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            (from + 4 + 4) ((d + 4) / 4 % 2 ^ 26) (omega) third last three.word in
+      subst (Lands image) (omega only []) lands
+
+  call_register_lands : (from : ℕ) (r : Register) → from % 4 ≡ 0 → linked.is_data from ≡ false → HasCode image linked
+      → HasText linked.text from (code_bytes [ move_word 17 (number r), next_word 3, push_word, 0xD63F0220 ])
+      → Lands image (from + 16)
+  call_register_lands from r aligned unmarked code here =
+      let one = peel from (move_word 17 (number r)) _ code here in
+      let two = peel (from + 4) (next_word 3) _ code one.behind in
+      let three = peel (from + 4 + 4) push_word _ code two.behind in
+      let four = peel (from + 4 + 4 + 4) 0xD63F0220 [] code three.behind in
+      let first = aligned_fetch from aligned one.fetched in
+      let second = aligned_fetch (from + 4) (omega only (aligned)) two.fetched in
+      let third = aligned_fetch (from + 4 + 4) (omega only (aligned)) three.fetched in
+      let fourth = aligned_fetch (from + 4 + 4 + 4) (omega only (aligned)) four.fetched in
+      let outside = from_data from first unmarked in
+      let next = goes_on from (move_word 17 (number r)) first one.word (moves_on r).0 outside (moves_on r).1 in
+      let then_ = goes_on (from + 4) (next_word 3) second two.word (omega) next refl in
+      let last = goes_on (from + 4 + 4) push_word third three.word (omega) then_ refl in
+      let lands = after_call guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            (from + 4 + 4 + 4) 0xD63F0220 fourth last (omega) four.word refl in
+      subst (Lands image) (omega only []) lands
+
+  -- ### The far forms
+
+  -- A word of the image at a place of the text, as the check reads it.
+  read : (a w place : ℕ) → a % 4 ≡ 0 → ((i : ℕ) → i < 4 → in_range image.code (a + i) ≡ true)
+      → HasInsn image a w → w < 2 ^ 32 → a ≡ base + place
+      → (word_of text place ≡ w) × (place + 4 ≤ length text)
+  read a w place aligned there has small is_at =
+      let here = placed guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            a (aligned_fetch a aligned there) in
+      let same : here.o ≡ place = omega only (here.is_at, is_at) in
+      let word : word_of text here.o ≡ w =
+        word_at guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+          here.o w here.inside small
+          (subst (λ (at : ℕ). HasInsn image at w) here.is_at has) in
+      (sym (ap (word_of text) same) ∙ word, subst (λ (o : ℕ). o + 4 ≤ length text) same here.inside)
+
+  -- A place of the text that the check found open.
+  open_lands : (to : ℕ) → ltb to (length text) ≡ true → is_protected text stubs recipes to ≡ false
+      → Lands image (base + to)
+  open_lands to below clear = is_text to (grind only (below)) ∙ clear
+
+  -- From the words alone, as the optimizer's code and Quick's have them.
+  pub far_jump_words : (from d : ℕ) → Plain from → d < 2 ^ 32
+      → ((k : ℕ) → k < 5 → IsFetched image (from + 4 * k))
+      → HasInsn image from (next_word 5) → HasInsn image (from + 4) 0x98000071
+      → HasInsn image (from + 4 + 4) (three_registers 0x8B000000 16 16 17) → HasInsn image (from + 4 + 4 + 4) 0xD61F0200
+      → HasInsn image (from + 4 + 4 + 4 + 4) d
+      → Lands image (displace (from + 20) d)
+  far_jump_words from d outside few fetched has0 has1 has2 has3 has4 =
+      let aligned : from % 4 ≡ 0 = omega only ((fetched 0 (omega)).0) in
+      let at0 : IsFetched image from = subst (IsFetched image) (omega only []) (fetched 0 (omega)) in
+      let at1 : IsFetched image (from + 4) = subst (IsFetched image) (omega only []) (fetched 1 (omega)) in
+      let at2 : IsFetched image (from + 4 + 4) = subst (IsFetched image) (omega only []) (fetched 2 (omega)) in
+      let at3 : IsFetched image (from + 4 + 4 + 4) = subst (IsFetched image) (omega only []) (fetched 3 (omega)) in
+      let at4 : IsFetched image (from + 4 + 4 + 4 + 4) =
+        subst (IsFetched image) (omega only []) (fetched 4 (omega)) in
+      let spot = placed guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            from at0 in
+      let o = spot.o in
+      let is_at = spot.is_at in
+      let w0 = read from (next_word 5) o aligned at0.1 has0 (omega) is_at in
+      let w1 = read (from + 4) 0x98000071 (o + 4) (omega only (aligned)) at1.1 has1 (omega)
+            (omega only (is_at)) in
+      let w2 = read (from + 4 + 4) (three_registers 0x8B000000 16 16 17) (o + 4 + 4) (omega only (aligned))
+            at2.1 has2 (omega) (omega only (is_at)) in
+      let w3 = read (from + 4 + 4 + 4) 0xD61F0200 (o + 4 + 4 + 4) (omega only (aligned)) at3.1 has3
+            (omega) (omega only (is_at)) in
+      let w4 = read (from + 4 + 4 + 4 + 4) d (o + 4 + 4 + 4 + 4) (omega only (aligned)) at4.1 has4
+            (omega only (few)) (omega only (is_at)) in
+      let form : is_far_jump text o ≡ true =
+        four _ _ _ _ _ _ _ _ w0.0
+          (ap (word_of text) (omega only (w0.1, fits)) ∙ w1.0)
+          (ap (word_of text) (omega only (w1.1, fits)) ∙ w2.0)
+          (ap (word_of text) (omega only (w2.1, fits)) ∙ w3.0) in
+      let found = far_jumps guarded fits o spot.aligned spot.inside (outside o is_at) form in
+      let distance : word_of text (plus o 16) ≡ d =
+        ap (word_of text) (omega only (w3.1, fits)) ∙ w4.0 in
+      let read_as : plus (plus o 20) (signed (word_of text (plus o 16))) ≡ plus (plus o 20) (signed d) =
+        ap (λ (w : ℕ). plus (plus o 20) (signed w)) distance in
+      let to = plus (plus o 20) (signed d) in
+      let below : ltb to (length text) ≡ true =
+        sym (ap (λ (t : ℕ). ltb t (length text)) read_as) ∙ found.1 in
+      let clear : is_protected text stubs recipes to ≡ false =
+        sym (ap (is_protected text stubs recipes) read_as) ∙ found.0 in
+      let goes : displace (from + 20) d ≡ base + to =
+        moved from d o (from + 20) is_at (omega only (spot.inside)) few 20 (omega) refl (grind only (below)) in
+      ap image.protected goes ∙ open_lands to below clear
+
+  five_fetched : (from : ℕ) → from % 4 ≡ 0
+      → ((i : ℕ) → i < 4 → in_range image.code (from + i) ≡ true)
+      → ((i : ℕ) → i < 4 → in_range image.code (from + 4 + i) ≡ true)
+      → ((i : ℕ) → i < 4 → in_range image.code (from + 4 + 4 + i) ≡ true)
+      → ((i : ℕ) → i < 4 → in_range image.code (from + 4 + 4 + 4 + i) ≡ true)
+      → ((i : ℕ) → i < 4 → in_range image.code (from + 4 + 4 + 4 + 4 + i) ≡ true)
+      → (k : ℕ) → k < 5 → IsFetched image (from + 4 * k)
+  five_fetched from aligned a b c d e zero _ =
+      (omega only (aligned), λ i few. subst (λ (p : ℕ). in_range image.code p ≡ true) (omega only []) (a i few))
+  five_fetched from aligned a b c d e (suc zero) _ =
+      (omega only (aligned), λ i few. subst (λ (p : ℕ). in_range image.code p ≡ true) (omega only []) (b i few))
+  five_fetched from aligned a b c d e (suc (suc zero)) _ =
+      (omega only (aligned), λ i few. subst (λ (p : ℕ). in_range image.code p ≡ true) (omega only []) (c i few))
+  five_fetched from aligned a b c d e (suc (suc (suc zero))) _ =
+      (omega only (aligned), λ i few. subst (λ (p : ℕ). in_range image.code p ≡ true) (omega only []) (d i few))
+  five_fetched from aligned a b c d e (suc (suc (suc (suc zero)))) _ =
+      (omega only (aligned), λ i few. subst (λ (p : ℕ). in_range image.code p ≡ true) (omega only []) (e i few))
+  five_fetched _ _ _ _ _ _ _ (suc (suc (suc (suc (suc _))))) never = absurd (omega only never)
+
+  far_jump_lands : (from d : ℕ) → from % 4 ≡ 0 → Plain from → d < 2 ^ 32 → HasCode image linked
+      → HasText linked.text from
+          (code_bytes [ next_word 5, 0x98000071, three_registers 0x8B000000 16 16 17, 0xD61F0200, d ])
+      → Lands image (displace (from + 20) d)
+  far_jump_lands from d aligned outside few code here =
+      let one = peel from (next_word 5) [ 0x98000071, three_registers 0x8B000000 16 16 17, 0xD61F0200, d ] code here in
+      let two = peel (from + 4) 0x98000071 _ code one.behind in
+      let three = peel (from + 4 + 4) (three_registers 0x8B000000 16 16 17) _ code two.behind in
+      let four_ = peel (from + 4 + 4 + 4) 0xD61F0200 _ code three.behind in
+      let five = peel (from + 4 + 4 + 4 + 4) d [] code four_.behind in
+      far_jump_words from d outside few
+        (five_fetched from aligned one.fetched two.fetched three.fetched four_.fetched five.fetched)
+        one.word two.word three.word four_.word five.word
+
+  far_call_lands : (from d : ℕ) → from % 4 ≡ 0 → Plain from → d < 2 ^ 32 → HasCode image linked
+      → HasText linked.text from
+          (code_bytes [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD63F0220, d ])
+      → Lands image (displace (from + 24) d) × Lands image (from + 24)
+  far_call_lands from d aligned outside few code here =
+      let one = peel from (next_word 6) _ code here in
+      let two = peel (from + 4) 0x98000091 _ code one.behind in
+      let three = peel (from + 4 + 4) (three_registers 0x8B000000 17 16 17) _ code two.behind in
+      let four_ = peel (from + 4 + 4 + 4) push_word _ code three.behind in
+      let five = peel (from + 4 + 4 + 4 + 4) 0xD63F0220 _ code four_.behind in
+      let six = peel (from + 4 + 4 + 4 + 4 + 4) d [] code five.behind in
+      let spot = placed guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            from (aligned_fetch from aligned one.fetched) in
+      let o = spot.o in
+      let is_at = spot.is_at in
+      let w0 = read from (next_word 6) o aligned one.fetched one.word (omega) is_at in
+      let w1 = read (from + 4) 0x98000091 (o + 4) (omega only (aligned)) two.fetched two.word (omega)
+            (omega only (is_at)) in
+      let w2 = read (from + 4 + 4) (three_registers 0x8B000000 17 16 17) (o + 4 + 4) (omega only (aligned))
+            three.fetched three.word (omega) (omega only (is_at)) in
+      let w3 = read (from + 4 + 4 + 4) push_word (o + 4 + 4 + 4) (omega only (aligned)) four_.fetched four_.word
+            (omega) (omega only (is_at)) in
+      let w4 = read (from + 4 + 4 + 4 + 4) 0xD63F0220 (o + 4 + 4 + 4 + 4) (omega only (aligned)) five.fetched
+            five.word (omega) (omega only (is_at)) in
+      let w5 = read (from + 4 + 4 + 4 + 4 + 4) d (o + 4 + 4 + 4 + 4 + 4) (omega only (aligned)) six.fetched
+            six.word (omega only (few)) (omega only (is_at)) in
+      let form : is_far_call text o ≡ true =
+        pair_of _ _
+          (four _ _ _ _ _ _ _ _ w0.0
+            (ap (word_of text) (omega only (w0.1, fits)) ∙ w1.0)
+            (ap (word_of text) (omega only (w1.1, fits)) ∙ w2.0)
+            (ap (word_of text) (omega only (w2.1, fits)) ∙ w3.0))
+          (same_is _ _
+            (ap (word_of text) (omega only (w3.1, fits)) ∙ w4.0)) in
+      let found = far_calls guarded fits o spot.aligned spot.inside (outside o is_at) form in
+      let distance : word_of text (plus o 20) ≡ d =
+        ap (word_of text) (omega only (w4.1, fits)) ∙ w5.0 in
+      let read_as : plus (plus o 24) (signed (word_of text (plus o 20))) ≡ plus (plus o 24) (signed d) =
+        ap (λ (w : ℕ). plus (plus o 24) (signed w)) distance in
+      let to = plus (plus o 24) (signed d) in
+      let below : ltb to (length text) ≡ true =
+        sym (ap (λ (t : ℕ). ltb t (length text)) read_as) ∙ found.1 in
+      let clear : is_protected text stubs recipes to ≡ false =
+        sym (ap (is_protected text stubs recipes) read_as) ∙ found.0 in
+      let goes : displace (from + 24) d ≡ base + to =
+        moved from d o (from + 24) is_at (omega only (spot.inside)) few 24 (omega) refl (grind only (below)) in
+      let after : o + 24 ≤ length text = omega only (w5.1) in
+      let back : plus o 24 ≡ o + 24 = omega only (after, fits) in
+      let behind : Lands image (base + (o + 24)) =
+        lands_at_offset guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+          (o + 24) after
+          (λ _. sym (ap (is_protected text stubs recipes) back) ∙ found.2) in
+      (ap image.protected goes ∙ open_lands to below clear,
+        sym (ap image.protected (omega only (is_at))) ∙ behind)
+
+  -- ### The veneer's form, which the check finds nowhere outside the recipes
+
+  no_veneer_here : (from low : ℕ) → from % 4 ≡ 0 → Plain from → low < 2 ^ 32 → HasCode image linked
+      → HasText linked.text from (code_bytes [ 0x100000B0, 0x98000071, 0x8B110200, 0x14000002, low ])
+      → HasText linked.text (from + 20) (code_bytes [ 0xD28003F1, 0x9AD12C00 ])
+      → ⊥
+  no_veneer_here from low aligned outside few code here after =
+      let one = peel from 0x100000B0 _ code here in
+      let two = peel (from + 4) 0x98000071 _ code one.behind in
+      let three = peel (from + 4 + 4) 0x8B110200 _ code two.behind in
+      let four_ = peel (from + 4 + 4 + 4) 0x14000002 _ code three.behind in
+      let five = peel (from + 20) 0xD28003F1 _ code after in
+      let six = peel (from + 20 + 4) 0x9AD12C00 [] code five.behind in
+      let spot = placed guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            from (aligned_fetch from aligned one.fetched) in
+      let o = spot.o in
+      let is_at = spot.is_at in
+      let w0 = read from 0x100000B0 o aligned one.fetched one.word (omega) is_at in
+      let w1 = read (from + 4) 0x98000071 (o + 4) (omega only (aligned)) two.fetched two.word (omega)
+            (omega only (is_at)) in
+      let w2 = read (from + 4 + 4) 0x8B110200 (o + 4 + 4) (omega only (aligned)) three.fetched three.word (omega)
+            (omega only (is_at)) in
+      let w3 = read (from + 4 + 4 + 4) 0x14000002 (o + 4 + 4 + 4) (omega only (aligned)) four_.fetched four_.word
+            (omega) (omega only (is_at)) in
+      let w5 = read (from + 20) 0xD28003F1 (o + 20) (omega only (aligned)) five.fetched five.word (omega)
+            (omega only (is_at)) in
+      let w6 = read (from + 20 + 4) 0x9AD12C00 (o + 20 + 4) (omega only (aligned)) six.fetched six.word (omega)
+            (omega only (is_at)) in
+      let form : is_veneer text o ≡ true =
+        pair_of _ _
+          (pair_of _ _
+            (four _ _ _ _ _ _ _ _ w0.0
+              (ap (word_of text) (omega only (w0.1, fits)) ∙ w1.0)
+              (ap (word_of text) (omega only (w1.1, fits)) ∙ w2.0)
+              (ap (word_of text) (omega only (w2.1, fits)) ∙ w3.0))
+            (same_is _ _ (ap (word_of text) (omega only (w3.1, w5.1, fits)) ∙ w5.0)))
+          (same_is _ _ (ap (word_of text) (omega only (w5.1, fits)) ∙ w6.0)) in
+      let none_there = no_veneer_at guarded fits o spot.aligned spot.inside (outside o is_at) in
+      absurd (false≢true (sym none_there ∙ form))
+
+  -- So no code of the linked program jumps by one.
+  pub no_far_jumps : (target : ℕ) (at : Placement) (from to : ℕ) → at.image ≡ linked → HasCode image at.image
+      → JumpsFar target at from to → ⊥
+  unfolding encode code_bytes little_endian
+  no_far_jumps target at from to same code jumps =
+      let loads = jumps.first.code in
+      let load = loads.first in
+      let turn = loads.rest.first in
+      let is_code = subst (λ (l : Linked). HasCode image l) same code in
+      let first_text = subst (λ (l : Linked). HasText l.text from
+            (encode (Relative (LoadAddress Rax) jumps.first.low))) same load.has_text in
+      let after : loads.middle ≡ from + 20 = load.ends ∙ (omega only) in
+      let turn_text = subst (λ (l : Linked). HasText l.text (from + 20) (encode (Rorx Rax 31))) same
+            (subst (λ (place : ℕ). HasText at.image.text place (encode (Rorx Rax 31))) after turn.has_text) in
+      let unmarked : linked.is_data from ≡ false = sym (ap (λ (l : Linked). l.is_data from) same) ∙ load.is_code in
+      let one = peel from 0x100000B0 [ 0x98000071, 0x8B110200, 0x14000002, jumps.first.low ] is_code first_text in
+      no_veneer_here from jumps.first.low load.is_aligned
+        (from_data from (aligned_fetch from load.is_aligned one.fetched) unmarked) load.in_range.0 is_code first_text
+        turn_text
+
+  -- ### Every form
+
+  forms : (i : Instruction) (from to : ℕ) → FitsTypes i → from % 4 ≡ 0 → linked.is_data from ≡ false
+      → HasCode image linked → to ≡ from + length (encode i) → HasText linked.text from (encode i)
+      → LandsAt image i to
+  unfolding encode code_bytes little_endian
+  forms (Relative FarJump d) from to few aligned unmarked code ends here =
+      let one = peel from (next_word 5) [ 0x98000071, three_registers 0x8B000000 16 16 17, 0xD61F0200, d ] code here in
+      let lands = far_jump_lands from d aligned
+            (from_data from (aligned_fetch from aligned one.fetched) unmarked) few code here in
+      ap (λ (t : ℕ). image.protected (displace t d)) ends ∙ lands
+  forms (Relative (FarJumpIf c) d) from to few aligned unmarked code ends here =
+      let one = peel from (0x540000C0 + inverted_code c) [ next_word 5, 0x98000071, three_registers 0x8B000000 16 16 17, 0xD61F0200, d ] code here in
+      let first = aligned_fetch from aligned one.fetched in
+      let next = goes_on from (0x540000C0 + inverted_code c) first one.word (passes_on c).0
+            (from_data from first unmarked) (passes_on c).1 in
+      let lands = far_jump_lands (from + 4) d (omega only (aligned)) next few code one.behind in
+      let is_to : to ≡ from + 4 + 20 = ends ∙ (omega only) in
+      ap (λ (t : ℕ). image.protected (displace t d)) is_to ∙ lands
+  forms (Relative FarCall d) from to few aligned unmarked code ends here =
+      let one = peel from (next_word 6) [ 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD63F0220, d ]
+            code here in
+      let lands = far_call_lands from d aligned
+            (from_data from (aligned_fetch from aligned one.fetched) unmarked) few code here in
+      (ap (λ (t : ℕ). image.protected (displace t d)) ends ∙ lands.0,
+        ap image.protected ends ∙ lands.1)
+  forms (Relative Call d) from to _ aligned unmarked code ends here =
+      ap image.protected ends ∙ call_lands from d aligned unmarked code here
+  forms (CallIndirect r) from to _ aligned unmarked code ends here =
+      ap image.protected ends ∙ call_register_lands from r aligned unmarked code here
+  forms _ _ _ _ _ _ _ _ _ = tt
+
+  pub code_lands : CodeLands image linked
+  code_lands i at from to same code is_ =
+      forms i from to is_.in_range.0 is_.is_aligned
+        (sym (ap (λ (l : Linked). l.is_data from) same) ∙ is_.is_code)
+        (subst (λ (l : Linked). HasCode image l) same code)
+        is_.ends
+        (subst (λ (l : Linked). HasText l.text from (encode i)) same is_.has_text)
+
+  -- ### `OwnLands`, from this and the thunks and the runtime's symbols
+
+  abbrev pub offset_of : (distance : ℕ) → ℕ
+  offset_of distance = (distance + 4) / 4 % 2 ^ 26
+
+  -- The two words of a jump table's row.
+  table_lands : (at : Placement) (from to end distance : ℕ) → at.image ≡ linked → HasCode image at.image
+      → Is (JumpIndirect Rax) at from to → Is (Relative Jump distance) at to end → Lands image to
+  unfolding encode code_bytes little_endian
+  table_lands at from to end distance same code jump row =
+      let is_code = subst (λ (l : Linked). HasCode image l) same code in
+      let first_text = subst (λ (l : Linked). HasText l.text from (encode (JumpIndirect Rax))) same jump.has_text in
+      let second_text = subst (λ (l : Linked). HasText l.text to (encode (Relative Jump distance))) same row.has_text in
+      let one = peel from 0xD61F0000 [] is_code first_text in
+      let two = peel to (0x14000000 + offset_of distance) [] is_code second_text in
+      let next : to ≡ from + 4 = jump.ends ∙ (omega only) in
+      let first = aligned_fetch from jump.is_aligned one.fetched in
+      let second = aligned_fetch to row.is_aligned two.fetched in
+      let lands = word_table guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            from 0 (offset_of distance) (omega) (λ never. absurd (omega only (never))) (omega) first
+            (from_data from first (sym (ap (λ (l : Linked). l.is_data from) same) ∙ jump.is_code))
+            one.word
+            (subst (λ (place : ℕ). HasInsn image place (0x14000000 + offset_of distance)) next two.word) in
+      ap image.protected next ∙ lands
+
+  slot_lands : (at : Placement) (from to end distance other : ℕ) → at.image ≡ linked → HasCode image at.image
+      → Is (Relative Jump distance) at from to → Is (Relative Jump other) at to end → Lands image to
+  unfolding encode code_bytes little_endian
+  slot_lands at from to end distance other same code row next_row =
+      let is_code = subst (λ (l : Linked). HasCode image l) same code in
+      let first_text = subst (λ (l : Linked). HasText l.text from (encode (Relative Jump distance))) same row.has_text in
+      let second_text = subst (λ (l : Linked). HasText l.text to (encode (Relative Jump other))) same next_row.has_text in
+      let one = peel from (0x14000000 + offset_of distance) [] is_code first_text in
+      let two = peel to (0x14000000 + offset_of other) [] is_code second_text in
+      let next : to ≡ from + 4 = row.ends ∙ (omega only) in
+      let first = aligned_fetch from row.is_aligned one.fetched in
+      let lands = word_slot guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+            from (offset_of distance) (offset_of other) (omega) (omega) first
+            (from_data from first (sym (ap (λ (l : Linked). l.is_data from) same) ∙ row.is_code))
+            one.word
+            (subst (λ (place : ℕ). HasInsn image place (0x14000000 + offset_of other)) next two.word) in
+      ap image.protected next ∙ lands
+
+  pub own_lands :
+      ((id : FunctionId) → Lands image (linked.address (Symbol.Thunk id)))
+      → ((symbol : Runtime) → Lands image (linked.address (Symbol.Runtime symbol)))
+      → OwnLands image linked
+  own_lands thunks runtime = record {
+    code = code_lands;
+    thunks = thunks;
+    runtime = runtime;
+    table = table_lands;
+    slot = slot_lands;
+    veneer = λ at from to target same code jumps. absurd (no_far_jumps target at from to same code jumps);
+    after_bl = λ at offset few fetched unmarked has.
+      after_bl guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+        at offset few fetched (from_data at fetched unmarked) has;
+    after_blr = λ at r few fetched unmarked has.
+      after_blr guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+        at r few fetched (from_data at fetched unmarked) has;
+    word_table = λ at r offset few other near fetched unmarked _ first second.
+      word_table guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+        at r offset few other near fetched (from_data at fetched unmarked) first second;
+    word_slot = λ at first_ offset few near fetched unmarked _ one two.
+      word_slot guarded fits image base base_aligned base_low code_is_text byte_is is_text end_open tail_open
+        at first_ offset few near fetched (from_data at fetched unmarked) one two;
+    far_jump = λ at distance few fetched unmarked first_ second third fourth fifth.
+      let here : IsFetched image at = subst (IsFetched image) (omega only []) (fetched 0 (omega)) in
+      let as_third : HasInsn image (at + 4 + 4) 0x8B110210 =
+        subst (λ (place : ℕ). HasInsn image place 0x8B110210) (omega only []) third in
+      let as_fourth : HasInsn image (at + 4 + 4 + 4) 0xD61F0200 =
+        subst (λ (place : ℕ). HasInsn image place 0xD61F0200) (omega only []) fourth in
+      let as_fifth : HasInsn image (at + 4 + 4 + 4 + 4) distance =
+        subst (λ (place : ℕ). HasInsn image place distance) (omega only []) fifth in
+      far_jump_words at distance (from_data at here unmarked) few fetched first_ second as_third as_fourth as_fifth;
+  }

@@ -1,0 +1,209 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Code is no recipe.** A byte of one of the objects' definitions that isn't a recipe, and a byte of the text that the
+-- linked program doesn't call data, are in none of `recipes_of layout written`: the layout's items are apart, and a
+-- recipe that the check knows is a definition's bytes (`RecipeData`).
+
+from std.Path use subst⁻¹
+from Prim.Native.Nat use ◌%◌
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped
+from std.Bool use ◌||◌
+from Rattle.link.specs.Link use is_from_linux
+use Rattle.runtime_theory.specs.Lemmas.Memory.Items as Items
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleLists.Cases use by_test
+from RattleLanguage.Options use any
+from RattleOwnership.References use RefValue
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.MacProgram use table_names
+from Rattle.arm64_darwin.specs.Lemmas.RecipeData use marks, recipe_is_data
+from Rattle.arm64_darwin.specs.Writing use file_of
+from Rattle.base.specs.Text use Bytes, Text
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.specs.Internal.Sections use size_in, start_of
+from Rattle.link.specs.Lemmas.Addresses use items_are_disjoint
+from Rattle.link.specs.Link use definitions_of
+from Rattle.link.types use Text as TextSection
+from Rattle.macho_image.specs.Guarded use in_recipe, is_recipe, place_of
+from Rattle.macho_image.specs.Guarded use in_range as in_span
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime.specs.Stubs use runtime_names, stubs_from
+from RattleLanguage.Bytes use in_range, range
+from native.List use get_or-append, length-append
+use Rattle.arm64_darwin.specs.Lemmas.MacProtected
+from Rattle.link.specs.Internal.Layout use IsLayoutOf
+
+pub recipe_stays : (symbol : Symbol) → is_recipe symbol ≡ true → is_from_linux symbol ≡ false
+recipe_stays (Symbol.Recipe _) _ = refl
+recipe_stays _ never = absurd (cc only never)
+
+-- The runtime's test of a recipe's byte (`is_in_recipe`) is one of where the recipes' symbols are, and nothing else.
+pub same_recipes : (mapped : Mapped) (one other : Symbol → ℕ)
+    → ((symbol : Symbol) → Items.is_recipe mapped symbol ≡ true → one symbol ≡ other symbol)
+    → (address : ℕ) → (list : List Definition)
+    → any (λ (it : Definition). Items.is_recipe mapped (symbol_of it)
+          && in_range (range (one (symbol_of it)) (size_of it.contents)) address) list
+      ≡ any (λ (it : Definition). Items.is_recipe mapped (symbol_of it)
+          && in_range (range (other (symbol_of it)) (size_of it.contents)) address) list
+same_recipes _ _ _ _ _ [] = refl
+same_recipes mapped one other same address (first ∷ more) =
+    let later = same_recipes mapped one other same address more in
+    let here : (Items.is_recipe mapped (symbol_of first)
+            && in_range (range (one (symbol_of first)) (size_of first.contents)) address)
+        ≡ (Items.is_recipe mapped (symbol_of first)
+            && in_range (range (other (symbol_of first)) (size_of first.contents)) address) =
+      by_test (Items.is_recipe mapped (symbol_of first))
+        (λ yes. ap (λ (at : ℕ). Items.is_recipe mapped (symbol_of first)
+              && in_range (range at (size_of first.contents)) address) (same (symbol_of first) yes))
+        (λ no. cc only (no)) in
+    λ i. here i || later i
+
+pub recipe_stays_too : (mapped : Mapped) (symbol : Symbol) → Items.is_recipe mapped symbol ≡ true → is_from_linux symbol ≡ false
+recipe_stays_too _ (Symbol.Recipe _) _ = refl
+recipe_stays_too _ _ never = absurd (cc only never)
+
+mod _ {objects written : List Object} {rest : List (RefValue Text)} {file : Bytes} {process : Process}
+    (linked_file : IsLinked written (table_names (runtime_names ++ rest)) file)
+    (loaded : IsLoaded (file_of file) process)
+    (written_is : definitions_of written ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
+    (none : Definition) (other : RefValue Text) where
+
+  abbrev layout : Layout
+  layout = linked_file.layout
+
+  abbrev text_start : ℕ
+  text_start = start_of layout.sizes TextSection
+
+  abbrev text_size : ℕ
+  text_size = size_in layout.sizes TextSection
+
+  abbrev base : ℕ
+  base = MacProtected.base {objects = objects} linked_file loaded written_is none other
+
+  abbrev recipes : List (ℕ × ℕ)
+  recipes = MacProtected.recipes {objects = objects} linked_file loaded written_is none other
+
+  -- A byte of a recipe is a byte of a definition of one, wherever `address_of` puts those as the layout does.
+  marked_at : (address_of : Symbol → ℕ)
+      → ((symbol : Symbol) → is_recipe symbol ≡ true → address_of symbol ≡ base + address_in layout symbol)
+      → (o : ℕ) → o < text_size → in_recipe recipes o ≡ true
+      → any (marks address_of (base + text_start + o)) (definitions_of written) ≡ true
+  marked_at address_of placed o inside is =
+      let bound = MacProtected.text_is_small {objects = objects} linked_file loaded written_is none other in
+      let small : o < 2 ^ 47 = omega only (inside, bound) in
+      recipe_is_data layout address_of (base + text_start) none written
+        (λ i few recipe at near span.
+          let symbol = symbol_of (get_or (definitions_of written) i none) in
+          let a = address_in layout symbol in
+          let top = MacProtected.address_is_below {objects = objects} linked_file loaded written_is none other symbol in
+          let locals = MacProtected.locals_are_small {objects = objects} linked_file loaded written_is none other in
+          let place : place_of layout symbol ≡ ((2 ^ 64 + a) - text_start) % 2 ^ 64 = refl in
+          let found : in_range (range (base + a) (size_of (get_or (definitions_of written) i none).contents))
+              (base + text_start + at) ≡ true =
+            by_test (leb text_start a)
+              (λ above.
+                let past : text_start ≤ a = grind_qf only (above) in
+                let is_at : place_of layout symbol ≡ a - text_start =
+                  place ∙ omega only (past, top, locals) in
+                grind_qf only (span, is_at, past))
+              (λ below.
+                let under : a < text_start = grind_qf only (below) in
+                let is_at : place_of layout symbol ≡ 2 ^ 64 - (text_start - a) =
+                  place ∙ omega only (under, bound) in
+                let starts : place_of layout symbol ≤ at = grind_qf only (span) in
+                absurd (omega only (starts, is_at, under, near, bound))) in
+          subst (λ (start : ℕ). in_range (range start (size_of (get_or (definitions_of written) i none).contents))
+                (base + text_start + at) ≡ true)
+            (sym (placed symbol recipe)) found)
+        o small is
+
+  -- A byte that no recipe's definition holds is no recipe's.
+  pub unmarked_free : (address_of : Symbol → ℕ)
+      → ((symbol : Symbol) → is_recipe symbol ≡ true → address_of symbol ≡ base + address_in layout symbol)
+      → (o : ℕ) → o < text_size
+      → any (marks address_of (base + text_start + o)) (definitions_of written) ≡ false
+      → in_recipe recipes o ≡ false
+  unmarked_free address_of placed o inside unmarked =
+      by_test (in_recipe recipes o)
+        (λ yes.
+          let marked = marked_at address_of placed o inside yes in
+          absurd (cc only (sym unmarked, marked)))
+        (λ no. no)
+
+  one_of : (test : Definition → Bool) → (list : List Definition) → any test list ≡ true
+      → (i : ℕ) × (i < length list) × (test (get_or list i none) ≡ true)
+  one_of _ [] never = absurd (cc only never)
+  one_of test (first ∷ more) is =
+      by_test (test first)
+        (λ yes. (0, omega only [], yes))
+        (λ no.
+          let later = one_of test more (grind_qf only (no, is)) in
+          (suc later.0, omega only (later.1), later.2))
+
+  -- A byte of one of the objects' definitions that is no recipe.
+  pub code_free : (k : ℕ) → k < length (definitions_of objects)
+      → is_recipe (symbol_of (get_or (definitions_of objects) k none)) ≡ false
+      → (o : ℕ) → o < text_size
+      → address_in layout (symbol_of (get_or (definitions_of objects) k none)) ≤ text_start + o
+      → text_start + o < address_in layout (symbol_of (get_or (definitions_of objects) k none))
+          + size_of (get_or (definitions_of objects) k none).contents
+      → in_recipe recipes o ≡ false
+  code_free k few plain o inside low high =
+      by_test (in_recipe recipes o)
+        (λ yes.
+          let at_layout : Symbol → ℕ = λ symbol. base + address_in layout symbol in
+          let marked = marked_at at_layout (λ _ _. refl) o inside yes in
+          let found = one_of (marks at_layout (base + text_start + o)) (definitions_of written) marked in
+          let j = found.0 in
+          let all = definitions_of objects ++ stubs_from 0 (runtime_names ++ rest) in
+          let is_layout : IsLayoutOf layout all =
+            subst (λ (it : List Definition). IsLayoutOf layout it) written_is linked_file.is_layout in
+          let j_few : j < length all = subst (λ (it : List Definition). j < length it) written_is found.1 in
+          let k_few : k < length all =
+            omega only (few, length-append (definitions_of objects) (stubs_from 0 (runtime_names ++ rest))) in
+          let k_is : get_or all k none ≡ get_or (definitions_of objects) k none =
+            get_or-append (definitions_of objects) (stubs_from 0 (runtime_names ++ rest)) none k few in
+          let j_is : get_or (definitions_of written) j none ≡ get_or all j none =
+            ap (λ (it : List Definition). get_or it j none) written_is in
+          let held : marks at_layout (base + text_start + o) (get_or all j none) ≡ true =
+            sym (ap (marks at_layout (base + text_start + o)) j_is) ∙ found.2 in
+          let it = get_or all j none in
+          let recipe : is_recipe (symbol_of it) ≡ true = grind_qf only (held) in
+          let span : in_range (range (base + address_in layout (symbol_of it)) (size_of it.contents))
+              (base + text_start + o) ≡ true = grind_qf only (held) in
+          let starts : address_in layout (symbol_of it) ≤ text_start + o = grind_qf only (span) in
+          let ends : text_start + o < address_in layout (symbol_of it) + size_of it.contents = grind_qf only (span) in
+          let low_k : address_in layout (symbol_of (get_or all k none)) ≤ text_start + o =
+            subst⁻¹ (λ (d : Definition). address_in layout (symbol_of d) ≤ text_start + o) k_is low in
+          let high_k : text_start + o
+              < address_in layout (symbol_of (get_or all k none)) + size_of (get_or all k none).contents =
+            subst⁻¹ (λ (d : Definition). text_start + o < address_in layout (symbol_of d) + size_of d.contents)
+              k_is high in
+          let differ : j ≡ k → ⊥ =
+            λ same.
+              let one : it ≡ get_or (definitions_of objects) k none =
+                ap (λ (n : ℕ). get_or all n none) same ∙ k_is in
+              let free : is_recipe (symbol_of it) ≡ false =
+                ap (λ (d : Definition). is_recipe (symbol_of d)) one ∙ plain in
+              absurd (cc only (sym free, recipe)) in
+          by_test (ltb j k)
+            (λ before.
+              let apart = items_are_disjoint is_layout j k none (grind_qf only (before)) k_few in
+              absurd (omega only (apart, starts, ends, low_k, high_k)))
+            (λ not_before.
+              by_test (ltb k j)
+                (λ after.
+                  let apart = items_are_disjoint is_layout k j none (grind_qf only (after)) j_few in
+                  absurd (omega only (apart, starts, ends, low_k, high_k)))
+                (λ not_after. absurd (differ (grind_qf only (not_before, not_after))))))
+        (λ no. no)

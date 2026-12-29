@@ -1,0 +1,132 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`main`'s `ensures`, of a process that the source shows.** The source is what a theorem about a whole process follows
+-- on macOS: the verified program, started with the launch's inputs, with no copies. Where a state that it shows has ended
+-- with a status, `main`'s verified `ensures` holds of that status and of the calls shown.
+--
+-- **This says only what `main`'s own verified `ensures` says**, of the status and the calls shown. A program whose `main`
+-- has none gets nothing from it. Where `main`'s proof used a `join` to say something of the status, that is what the run
+-- ends with; nothing here or elsewhere says that a `join` returns.
+--
+-- It is the original's own step from MIR to what is seen (`from_mir` in `refinement/linux/specs/Lemmas/Claim.antt`), which
+-- isn't public there, taken for this source. `ensures` says nothing of a process that is killed, and here as there nothing
+-- says that the process gets to its end.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from Rattle.codegen.specs.Internal.Copies use AreListed
+from Rattle.codegen.specs.Program use code_of
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.linux.specs.Settings use inputs_of
+from RattleBehavior.Behavior use Snapshot, Shows, Status, as_loaded, exited, has_aborted, has_exited, has_returned
+from RattleBehavior.Budget use RuntimeConfig
+from RattleBehavior.Proofs.Behavior use steps_to
+from RattleBehavior.Proofs.Statics use same_steps
+from RattleDenotation.Platform use Event, calls_in
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Guarantee use Claim, MayEndAs, main_call
+from RattleGuarantees.Verified use IsVerified
+from RattleInstances.Declaring use declaring, plain_source
+from RattleInstances.Program use Instances, no_instances
+from RattleInstances.Proofs.ToMir use run
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Syntax use user_abort
+from RattleLanguage.Target use x86_64
+from RattleLinuxInputs.Inputs use Inputs, linux_loader
+from RattleMacos.SystemCalls use macos_calls
+from RattleMachine.Machine use Outcome, State, Steps, halted, running
+from RattleThreads.Runs use IsShown
+from X86User.Linux.Execve.Loaded use Launch
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, ∥∥₁_map
+from std.Bool use true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.arm64_darwin.specs.Lemmas.ProgramSide use launched_source
+from RattleLanguage.Syntax use FunctionId
+from RattleTables.Table use IsIn
+
+same_parts : (a b : List Event) (x y : Event) → a ++ [ x ] ≡ b ++ [ y ] → (a ≡ b) × (x ≡ y)
+same_parts [] [] _ _ same = (refl, grind_qf)
+same_parts [] [ _ ] _ _ never = absurd grind_qf
+same_parts [] (_ ∷ _) _ _ never = absurd grind_qf
+same_parts [ _ ] [] _ _ never = absurd grind_qf
+same_parts (_ ∷ _) [] _ _ never = absurd grind_qf
+same_parts (_ ∷ a) (_ ∷ b) x y same =
+    let rest = same_parts a b x y grind_qf in (grind_qf rest.0, rest.1)
+
+nothing_listed : (all : List FunctionId) → ((id : FunctionId) → IsIn id all → ⊥) → all ≡ []
+nothing_listed [] _ = refl
+nothing_listed (head ∷ _) never = absurd (never head (inl refl))
+
+mod _ {limits : CompilationConfig} (config : RuntimeConfig) {crates : List Crate} {main_id : ℕ}
+    {claim : Inputs → Claim {0, 0}}
+    (verified : IsVerified x86_64 limits macos_calls linux_loader (map code_of crates) main_id claim)
+    (launch : Launch) (given : linux_loader.may_give (inputs_of launch) ≡ true) where
+
+  abbrev its_claim : Claim {0, 0}
+  its_claim = claim (inputs_of launch)
+
+  abbrev EndsWell : State → Type 0
+  EndsWell (halted outcome trace) = MayEndAs its_claim outcome trace
+  EndsWell _ = Unit
+
+  abbrev Ensures : Status → List Event → Type 0
+  Ensures (Status.exited code) shown = its_claim.ensures code shown
+  Ensures _ _ = Unit
+
+  with_same : {a b : ℕ} {before after : List Event}
+      → a ≡ b → before ≡ after → its_claim.ensures a before → its_claim.ensures b after
+  with_same {b} {before} status events holds =
+      subst (its_claim.ensures b) events (subst (λ it. its_claim.ensures it before) status holds)
+
+  as_shown : {state : State} {status : Status} {shown : List Event}
+      → Shows state status shown → EndsWell state → Ensures status shown
+  as_shown (has_returned {code}) it =
+      let same : it.0 ≡ code = grind_qf only it.2 in with_same same refl it.3
+  as_shown (has_exited {code} trace id last has_code) it =
+      let (earlier, final) = same_parts it.0 trace it.1 (Event.requested id last) it.3 in
+      let same : it.2 % 256 ≡ code % 256 =
+        grind_qf only (it.4.is_it ∙ final, has_code, it.4.arguments) in
+      with_same same (ap calls_in earlier) it.5
+  as_shown (has_aborted {kind = user_abort}) _ = tt
+  as_shown _ _ = tt
+
+  ending : (last : State)
+      → ((outcome : Outcome) (trace : List Event) → last ≡ halted outcome trace
+          → ∥ MayEndAs its_claim outcome trace ∥₁)
+      → ∥ EndsWell last ∥₁
+  ending (halted outcome trace) when_halted = when_halted outcome trace refl
+  ending (running _ _) _ = ∣ tt ∣₁
+
+  -- **`main`'s `ensures` holds of what the source shows as ended with a status**, with no copies, as a build with the
+  -- passes over MIR says it (`build/mac/followed`, whose `source_shows` leads there from the program that was built).
+  pub plain_ensures : (seen : Snapshot) → IsShown (plain_source (launched_source limits config crates main_id launch)) seen
+      → (code : ℕ) → seen.status ≡ exited code
+      → ∥ its_claim.ensures code seen.trace ∥₁
+  plain_ensures seen (its_run, time, starts, explains) code ended =
+      let source = launched_source limits config crates main_id launch in
+      let program = source.program in
+      let loaded = as_loaded source.config program in
+      let first = its_run.state 0 in
+      let correct =
+        verified.correct.given (inputs_of launch) (record { is_given = given; starts = (first, starts) }) in
+      let ends_well : ∥ EndsWell (its_run.state time) ∥₁ =
+        ending (its_run.state time)
+          (λ outcome trace is.
+            correct.ends_well outcome trace
+              (first, starts, subst (λ last. Steps loaded first last) is
+                (same_steps program loaded.statics (steps_to (run {program = program} its_run) time)))) in
+      ∥∥₁_map ends_well
+        (λ ends. subst (λ status. Ensures status seen.trace) ended (as_shown explains.0 ends))
+
+  -- The same where the source is said with a list of copies that is empty, as `mac_threads_follow`'s is.
+  pub shown_ensures : (instances : Instances) → AreListed [] instances
+      → (seen : Snapshot) → IsShown (declaring (launched_source limits config crates main_id launch) instances) seen
+      → (code : ℕ) → seen.status ≡ exited code
+      → ∥ its_claim.ensures code seen.trace ∥₁
+  shown_ensures instances listed seen shown code ended =
+      let none : instances ≡ no_instances =
+        λ i callee. nothing_listed (instances callee) (λ id inside. (listed callee id inside).1) i in
+      plain_ensures seen
+        (subst (λ these. IsShown (declaring (launched_source limits config crates main_id launch) these) seen) none shown)
+        code ended

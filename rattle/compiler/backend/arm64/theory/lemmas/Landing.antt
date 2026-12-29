@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From a few facts about the linked image, that what code puts in a register or a call pushes is no protected place
+-- (`Lands`). Used by nothing yet: the host of the code generator has to carry these.
+
+from Arm64.Decode use Instr, branch, decode, richer
+from Arm64.Richer use call, call_register
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_call_to
+from Rattle.arm64_processor.specs.Lemmas.Steps use HasWords, then
+from Rattle.assembler.specs.Encoding use words_of
+from Rattle.assembler.specs.Follows use Lands
+from Rattle.assembler.specs.Instructions use CallIndirect, Register
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.assembler.specs.Machine use Core, set_register
+from Rattle.assembler.specs.Lemmas.Running use set_register-same
+from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
+from RattleFunction.Processor use Image
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, subst⁻¹, ◌≡◌
+
+-- ## What a host owes
+
+-- The symbols that code goes to through a register, besides functions: each but those that stand for libSystem's.
+abbrev pub is_target : Symbol → Bool
+is_target (Symbol.Thunk _) = true
+is_target (Symbol.Runtime Runtime.Overflow) = true
+is_target _ = false
+
+-- After these, code goes on where it was sent from: B, BL and BLR.
+abbrev pub is_left : Instr → Bool
+is_left (branch _) = true
+is_left (richer (call _)) = true
+is_left (richer (call_register _)) = true
+is_left _ = false
+
+-- What keeps the protected places out of a register: they are no symbol of `is_target`, no function but the stubs that
+-- the start and the threads call, and follow no B, BL or BLR.
+pub record Guards (linked : Linked) (image : Image) (is_stub_id : ℕ → Bool) : Type 0 where
+  pub targets : (symbol : Symbol) → is_target symbol ≡ true → Lands image (linked.address symbol)
+  pub functions : (id : ℕ) → is_stub_id id ≡ false → Lands image (linked.address (Symbol.Function id))
+  pub behind : (at word : ℕ) (i : Instr) → HasWord image at word → decode word ≡ some i → is_left i ≡ true
+      → Lands image (at + 4)
+
+-- ## What the code generator's side gives
+
+-- At the site of a call through a descriptor, `rax` has the address of a symbol.
+pub symbol_entry : {linked : Linked} {image : Image} {is_stub_id : ℕ → Bool} (guards : Guards linked image is_stub_id)
+    (symbol : Symbol) (t : Core)
+    → is_target symbol ≡ true
+    → Lands image ((set_register Register.Rax (linked.address symbol) t).register Register.Rax)
+symbol_entry {linked} {image} guards symbol t used =
+    subst⁻¹ (Lands image) (set_register-same Register.Rax (linked.address symbol) t)
+      (guards.targets symbol used)
+
+-- A return goes to the place after a call, which the code of the call shows.
+pub back_lands : {linked : Linked} {image : Image} {is_stub_id : ℕ → Bool} (guards : Guards linked image is_stub_id)
+    (r : Register) (pc : ℕ)
+    → HasWords image pc (words_of (CallIndirect r))
+    → Lands image (pc + 16)
+back_lands {image = image} guards r pc (then _ (then _ (then _ (then fourth _)))) =
+    subst⁻¹ (Lands image) (omega only [])
+      (guards.behind (pc + 4 + 4 + 4) 0xD63F0220 _ fourth is_call_to refl)

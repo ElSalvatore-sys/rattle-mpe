@@ -12,20 +12,20 @@
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌
 from Rattle.arm64_order.specs.Graph use Graph
-from Rattle.arm64_order.specs.Lemmas.Calls use macos, moved_count, moved_error, op_of, to_read, to_report, to_write
+from Rattle.arm64_order.specs.Lemmas.Calls use Op, accesses_of, answers, call_access, with_empty, to_call, to_part, is_part, part_call, part_index, part_is, part_numbers, first_part_op, reads_part, sent_access, answered_is, call_base, call_numbered, call_op, is_answered, macos, moved_count, moved_error, op_of, to_read, to_report, to_write
 from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts, nobody, one_more
 from Rattle.arm64_order.specs.Lemmas.Granting use opens, same_opens, gates
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Run, gave, got, state_is
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, does
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, after as after_op, does, in_kind
 from Rattle.arm64_order.specs.Lemmas.Paired use Races, could
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, all_below, all_same, both_true, code, covered, does_load, does_order, finds, first_rises, found_value, in_all, in_the_step, knows_it, loads, not_both, own, puts, same_state, state, state_first, state_next, stores, touches, written
+    Does, Parts, all_below, all_same, both_true, code, covered, does_load, does_order, finds, first_rises, fits_it, fits_step, found_value, in_all, in_the_step, knows_it, loads, not_both, own, puts, same_state, state, state_first, state_next, stores, touches, written
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Allowed, Code, History, SameBelow, State, and_next, at_first, begins, gave_before, gave_below, gave_here, giving, gives_here, memory_after, or_else, run, slot_here, slot_there, step, then, writes_here
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use
-    MoveKind, heard_for, asks_then_hears, by_read, by_report, by_write, received_of, result_for, result_of_transfer, heard_at, says_move, says_nothing, joined_nothing, joined_twice, move_of, move_transfer, move_word, said_at, said_before,
-    said_at_is, said_before_more, said_before_none, thread_says, turns_say, turns_say_more, turns_say_none
+    call_filled, after_part, after_part_of, by_part, is_late, says_late, no_part_moves, part_move, move_of_word, MoveKind, heard_for, asks_then_hears, by_call, by_read, by_report, by_write, received_of, result_for, result_of_transfer, heard_at, says_move, says_nothing, joined_nothing, joined_twice, move_of, move_transfer, move_word, said_at, said_before,
+    said_at_is, said_before_more, said_before_none, said_from, said_from_next, said_from_none, thread_says, turns_say, turns_say_more, turns_say_none
 from RattleDenotation.Platform use Event, replied, requested, map_refused, spawn_refused
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleThreads.Kernel use Transfer, bytes_in, in_ranges, request_for, sent_from
@@ -33,10 +33,13 @@ from native.Bool use eqb, leb, ltb
 from native.Decide use dec_lt, ℕ_discrete
 from native.List use take
 from RattleIntegers.Integer use ℤ, pos, negsuc
+from Arm64.Execute use reads as reads_at
+from Rattle.arm64_order.specs.Lemmas.ByShape use
+    NamedCall, c_close, c_lseek, c_fsync, c_ftruncate, c_flock, c_dup2, c_fchmod, c_fchown, c_fchdir, c_fcntl, c_socket, c_listen, c_shutdown, c_kqueue, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, c_pwrite, c_sendto, c_nanosleep, c_fstat, c_pipe, c_socketpair, c_proc_pidpath, c_fcopyfile, c_setsockopt, c_futimens, c_sigprocmask, c_ioctl, c_bind, c_connect, fills_of, sends_of, part_of, parts_of, long_at, int_at
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some
+from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The events of one thread
@@ -49,9 +52,23 @@ of_thread i (replied j exchange ∷ events) = cond (eqb j i) (replied j exchange
 of_thread i (map_refused _ ∷ events) = of_thread i events
 of_thread i (spawn_refused _ ∷ events) = of_thread i events
 
--- The call that these registers are at moves no byte: it is no `write` and no `read`, or it asks for none.
+-- The bytes that a call of this kind asks for. A call by name that touches no memory asks for none.
+-- How many bytes a call by name sends: those of the buffer that it only reads, if it has one.
+abbrev pub sent_size : Option (ℕ × ℕ) → ℕ
+sent_size none = 0
+sent_size (some buffer) = buffer.1 % 2 ^ 64
+
+abbrev pub bytes_asked : MoveKind → Registers → ℕ
+bytes_asked by_write s = s.x 2 % 2 ^ 64
+bytes_asked by_read s = s.x 2 % 2 ^ 64
+bytes_asked (by_call c) s = sent_size (sends_of c s)
+bytes_asked (by_part c k _) s = sent_size (part_of c k s)
+bytes_asked by_report s = s.x 2 % 2 ^ 64
+
+-- The call that these registers are at moves no byte: it is no `write` and no `read`, or it asks for none, or it is a call by name
+-- that touches no memory.
 abbrev pub asks_nothing : (word_at : (address : ℕ) → ℕ) → Registers → Type 0
-asks_nothing word_at s = (kind : MoveKind) → word_at s.pc ≡ move_word kind → s.x 2 % 2 ^ 64 ≡ 0
+asks_nothing word_at s = (kind : MoveKind) → word_at s.pc ≡ move_word kind → bytes_asked kind s ≡ 0
 
 -- The first `count` of `said`, one after the other.
 abbrev pub upto : (said : ℕ → List Event) → (count : ℕ) → List Event
@@ -60,16 +77,29 @@ upto said (suc n) = upto said n ++ said n
 
 -- **What thread `t` of the run asked of the system in its first `count` steps**, as the process's thread `i`: the registers are those of
 -- the run before the step, and the memory that a `write` sends is what the step's own loads read.
+--
+-- **A call by name with more than one buffer** (`is_part`: `sendto` and `nanosleep`) is more than one step of the thread, one for each buffer, and it
+-- is said at the first. Its first buffer is what that step's loads read. The bytes of a later buffer are `rest t n`, of this thread and
+-- this step. What `rest` is equal to is said where the thread's later step has run (`RunSaid`'s `rest_is`); of a call that the run cuts
+-- between its steps **nothing is said of those bytes**.
 abbrev pub run_call : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) → Registers} {parts : Parts} (g : Graph)
-    (r : Run (arm64 word_at) start parts g) (t i n : ℕ) → List Event
-run_call word_at g r t i n = heard_at word_at i (r.before t n) (λ a. g.value (g.source (r.load t n a)))
+    (r : Run (arm64 word_at) start parts g) (rest : (t n a : ℕ) → ℕ) (t i n : ℕ) → List Event
+run_call word_at g r rest t i n =
+    cond (is_part (word_at (r.before t n).pc))
+      (heard_at word_at i (r.before t n)
+          (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a)
+              (g.value (g.source (r.load t n a))) (rest t n a)))
+      (heard_at word_at i (r.before t n) (λ a. g.value (g.source (r.load t n a))))
+
+the : (A : Type 0) → A → A
+the _ a = a
 
 abbrev no_events : List Event
 no_events = []
 
 abbrev pub run_says : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) → Registers} {parts : Parts} (g : Graph)
-    (r : Run (arm64 word_at) start parts g) (t i count : ℕ) → List Event
-run_says word_at g r t i count = upto (run_call word_at g r t i) count
+    (r : Run (arm64 word_at) start parts g) (rest : (t n a : ℕ) → ℕ) (t i count : ℕ) → List Event
+run_says word_at g r rest t i count = upto (run_call word_at g r rest t i) count
 
 pub of_joined : (i : ℕ) (one two : List Event) → of_thread i (one ++ two) ≡ of_thread i one ++ of_thread i two
 of_joined _ [] _ = refl
@@ -86,6 +116,36 @@ of_joined i (replied j exchange ∷ one) two = keep (eqb j i) (of_joined i one t
 of_joined i (map_refused _ ∷ one) two = of_joined i one two
 of_joined i (spawn_refused _ ∷ one) two = of_joined i one two
 
+-- What the threads below `k` say one after another has under `i` what thread `t` says, if it is the only one that says anything there.
+pub only_thread : (i t : ℕ) (say all : ℕ → List Event) → all 0 ≡ [] → ((k : ℕ) → all (suc k) ≡ all k ++ say k)
+    → ((u : ℕ) → ¬ (u ≡ t) → of_thread i (say u) ≡ []) → (k : ℕ) → of_thread i (all k) ≡ cond (ltb t k) (of_thread i (say t)) []
+only_thread i t say all none_said more others zero =
+    ap (of_thread i) none_said ∙ sym (ap (λ b. cond b (of_thread i (say t)) []) (let it : ltb t 0 ≡ false = grind only in it))
+only_thread i t say all none_said more others (suc k) =
+    ap (of_thread i) (more k) ∙ of_joined i (all k) (say k)
+    ∙ ap (λ events. events ++ of_thread i (say k)) (only_thread i t say all none_said more others k)
+    ∙ elim (ℕ_discrete k t) [
+      | yes same ↦
+          let before : ltb t k ≡ false = grind only (same) in
+          let after : ltb t (suc k) ≡ true = grind only (same) in
+          ap (λ b. cond b (of_thread i (say t)) [] ++ of_thread i (say k)) before
+          ∙ ap (λ u. of_thread i (say u)) same
+          ∙ sym (ap (λ b. cond b (of_thread i (say t)) []) after)
+      | no other ↦
+          let same : ltb t (suc k) ≡ ltb t k = grind only (other) in
+          ap (λ events. cond (ltb t k) (of_thread i (say t)) [] ++ events) (others k other)
+          ∙ joined_nothing _
+          ∙ sym (ap (λ b. cond b (of_thread i (say t)) []) same)
+    ]
+
+pub no_thread : (i : ℕ) (say all : ℕ → List Event) → all 0 ≡ [] → ((k : ℕ) → all (suc k) ≡ all k ++ say k)
+    → ((u : ℕ) → of_thread i (say u) ≡ []) → (k : ℕ) → of_thread i (all k) ≡ []
+no_thread i say all none_said more silent zero = ap (of_thread i) none_said
+no_thread i say all none_said more silent (suc k) =
+    ap (of_thread i) (more k) ∙ of_joined i (all k) (say k)
+    ∙ ap (λ events. events ++ of_thread i (say k)) (no_thread i say all none_said more silent k)
+    ∙ silent k
+
 pub heard_joined : (trace events : List Event) → Rattle.arm64_theorems.specs.Lemmas.Landed.heard_after trace events ≡ trace ++ events
 heard_joined trace [] = sym (joined_nothing trace)
 heard_joined trace (event ∷ events) = heard_joined (trace ++ [ event ]) events ∙ joined_twice trace [ event ] events
@@ -97,49 +157,82 @@ kind_in _ (some kind) = kind
 word_of_move : (word : ℕ) (kind : MoveKind) → move_of word ≡ some kind → word ≡ move_word kind
 word_of_move word kind is = write (eqb word to_write) refl
   where
+    part_word : eqb word to_write ≡ false → eqb word to_read ≡ false → eqb word to_report ≡ false → is_answered word ≡ false
+        → (b : Bool) → is_part word ≡ b → word ≡ move_word kind
+    part_word _ _ _ _ true shaped =
+        let number = part_is word shaped in
+        let kept : ¬ (¬ (part_index word < parts_of (part_call word))) = λ isnt. isnt number.1 in
+        let found : move_of word ≡ some (by_part (part_call word) (part_index word) kept) =
+          ap move_of number.0 ∙ move_of_word (by_part (part_call word) (part_index word) kept) in
+        subst (λ (k : MoveKind). word ≡ move_word k) (ap (kind_in (by_part (part_call word) (part_index word) kept)) (sym found ∙ is))
+          number.0
+    part_word not_write not_read not_report not_answered false not_part =
+        let found : move_of word ≡ none =
+          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))) not_write
+          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word)))) not_read
+          ∙ ap (λ b. cond b (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))) not_report
+          ∙ ap (λ b. cond b (some (by_call (call_numbered (word - call_base)))) (part_move word)) not_answered
+          ∙ no_part_moves word not_part in
+        absurd (none-ne-some _ (sym found ∙ is))
+
+    answered : eqb word to_write ≡ false → eqb word to_read ≡ false → eqb word to_report ≡ false → (b : Bool) → is_answered word ≡ b
+        → word ≡ move_word kind
+    answered not_write not_read not_report true held =
+        let found : move_of word ≡ some (by_call (call_numbered (word - call_base))) =
+          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))) not_write
+          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word)))) not_read
+          ∙ ap (λ b. cond b (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))) not_report
+          ∙ ap (λ b. cond b (some (by_call (call_numbered (word - call_base)))) (part_move word)) held in
+        subst (λ k. word ≡ move_word k) (ap (kind_in (by_call (call_numbered (word - call_base)))) (sym found ∙ is))
+          (answered_is word held)
+    answered not_write not_read not_report false not_answered = part_word not_write not_read not_report not_answered (is_part word) refl
+
     report : eqb word to_write ≡ false → eqb word to_read ≡ false → (b : Bool) → eqb word to_report ≡ b → word ≡ move_word kind
     report not_write not_read true yes_report =
         let found : move_of word ≡ some by_report =
-          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) none))) not_write
-          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) none)) not_read
-          ∙ ap (λ b. cond b (some by_report) none) yes_report in
+          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))) not_write
+          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word)))) not_read
+          ∙ ap (λ b. cond b (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))) yes_report in
         subst (λ k. word ≡ move_word k) (ap (kind_in by_report) (sym found ∙ is)) (grind_qf only (yes_report))
-    report not_write not_read false not_report =
-        let found : move_of word ≡ none =
-          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) none))) not_write
-          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) none)) not_read
-          ∙ ap (λ b. cond b (some by_report) none) not_report in
-        absurd (none-ne-some _ (sym found ∙ is))
+    report not_write not_read false not_report = answered not_write not_read not_report (is_answered word) refl
 
     read : eqb word to_write ≡ false → (b : Bool) → eqb word to_read ≡ b → word ≡ move_word kind
     read not_write true yes_read =
         let found : move_of word ≡ some by_read =
-          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) none))) not_write
-          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) none)) yes_read in
+          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))) not_write
+          ∙ ap (λ b. cond b (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word)))) yes_read in
         subst (λ k. word ≡ move_word k) (ap (kind_in by_read) (sym found ∙ is)) (grind_qf only (yes_read))
     read not_write false not_read = report not_write not_read (eqb word to_report) refl
 
     write : (b : Bool) → eqb word to_write ≡ b → word ≡ move_word kind
     write true yes_write =
         let found : move_of word ≡ some by_write =
-          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) none))) yes_write in
+          ap (λ b. cond b (some by_write) (cond (eqb word to_read) (some by_read) (cond (eqb word to_report) (some by_report) (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))) yes_write in
         subst (λ k. word ≡ move_word k) (ap (kind_in by_write) (sym found ∙ is)) (grind_qf only (yes_write))
     write false not_write = read not_write (eqb word to_read) refl
 
--- A call says nothing, or what a call of one of the kinds says.
+-- A call says nothing, or what a call of one of the kinds says. A later word of a call by name with more than one buffer says
+-- nothing (`is_late`).
 heard_cases : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers)
     → ((memory : ℕ → ℕ) → heard_at word_at label s memory ≡ [])
-      ⊎ ((kind : MoveKind) × (move_of (word_at s.pc) ≡ some kind)
+      ⊎ ((kind : MoveKind) × (move_of (word_at s.pc) ≡ some kind) × (is_late kind ≡ false)
           × ((memory : ℕ → ℕ) → heard_at word_at label s memory ≡ asks_then_hears label kind s memory))
 heard_cases word_at label s = go (move_of (word_at s.pc)) refl
   where
     go : (o : Option MoveKind) → move_of (word_at s.pc) ≡ o
         → ((memory : ℕ → ℕ) → heard_at word_at label s memory ≡ [])
-          ⊎ ((kind : MoveKind) × (move_of (word_at s.pc) ≡ some kind)
+          ⊎ ((kind : MoveKind) × (move_of (word_at s.pc) ≡ some kind) × (is_late kind ≡ false)
               × ((memory : ℕ → ℕ) → heard_at word_at label s memory ≡ asks_then_hears label kind s memory))
     go none is = inl (λ memory. says_nothing word_at label s memory (word_at s.pc) refl is)
-    go (some kind) is =
-        inr (kind, is, λ memory. sym (says_move word_at label s memory kind (word_of_move (word_at s.pc) kind is)))
+    go (some kind) is = late (is_late kind) refl
+      where
+        late : (b : Bool) → is_late kind ≡ b
+            → ((memory : ℕ → ℕ) → heard_at word_at label s memory ≡ [])
+              ⊎ ((other : MoveKind) × (move_of (word_at s.pc) ≡ some other) × (is_late other ≡ false)
+                  × ((memory : ℕ → ℕ) → heard_at word_at label s memory ≡ asks_then_hears label other s memory))
+        late true it = inl (λ memory. says_late word_at label s memory kind (word_of_move (word_at s.pc) kind is) it)
+        late false it =
+            inr (kind, is, it, λ memory. sym (says_move word_at label s memory kind (word_of_move (word_at s.pc) kind is) it))
 
 -- The events of one call carry its thread's number.
 of_heard : (word_at : (address : ℕ) → ℕ) (i label : ℕ) (s : Registers) (memory : ℕ → ℕ)
@@ -149,9 +242,9 @@ of_heard word_at i label s memory = elim (heard_cases word_at label s) [
         ap (of_thread i) (nothing memory)
         ∙ sym (ap (λ events. cond (eqb label i) events no_events) (nothing memory) ∙ both (eqb label i))
     | inr said ↦
-        ap (of_thread i) (said.2 memory)
+        ap (of_thread i) (said.3 memory)
         ∙ two said.0 (eqb label i) refl
-        ∙ sym (ap (λ events. cond (eqb label i) events no_events) (said.2 memory))
+        ∙ sym (ap (λ events. cond (eqb label i) events no_events) (said.3 memory))
   ]
   where
     both : (b : Bool) → cond b no_events no_events ≡ no_events
@@ -219,7 +312,15 @@ heard_is word_at label s memory = go (move_of (word_at s.pc)) refl
   where
     go : (o : Option MoveKind) → move_of (word_at s.pc) ≡ o → heard_at word_at label s memory ≡ heard_for label o s memory
     go none is = says_nothing word_at label s memory (word_at s.pc) refl is
-    go (some kind) is = sym (says_move word_at label s memory kind (word_of_move (word_at s.pc) kind is))
+    go (some kind) is = late (is_late kind) refl
+      where
+        late : (b : Bool) → is_late kind ≡ b → heard_at word_at label s memory ≡ heard_for label (some kind) s memory
+        late true it =
+            says_late word_at label s memory kind (word_of_move (word_at s.pc) kind is) it
+            ∙ sym (ap (λ (b : Bool). cond b no_events (asks_then_hears label kind s memory)) it)
+        late false it =
+            sym (says_move word_at label s memory kind (word_of_move (word_at s.pc) kind is) it)
+            ∙ sym (ap (λ (b : Bool). cond b no_events (asks_then_hears label kind s memory)) it)
 
 pub upto_same : (one other : ℕ → List Event) → ((n : ℕ) → one n ≡ other n) → (count : ℕ) → upto one count ≡ upto other count
 upto_same _ _ _ zero = refl
@@ -228,38 +329,407 @@ upto_same one other same (suc count) =
 
 -- ## What the kinds of call load
 
--- **A byte that a call sends is loaded by its step.** A further kind of call that sends adds a case here and in the next lemma.
-sent_is_loaded : (kind : MoveKind) (s : Registers) (a : ℕ) → in_ranges (move_transfer kind s).sent a ≡ true
-    → (does (op_of (move_word kind)) s ≡ loads false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
-      × (s.x 1 % 2 ^ 64 ≤ a) × (a < s.x 1 % 2 ^ 64 + s.x 2 % 2 ^ 64)
-sent_is_loaded by_write s a sent =
-    let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (sent) in
-    (refl, grind_qf only (inside), grind_qf only (inside))
-sent_is_loaded by_read _ _ never = absurd (false≢true never)
-sent_is_loaded by_report s a sent =
-    let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (sent) in
-    (refl, grind_qf only (inside), grind_qf only (inside))
+-- **A byte that a call sends is loaded by a step of its thread.** A further kind of call that sends adds a case here and in the next
+-- lemmas.
+-- A call by name that only reads a buffer fills none.
+sends_fills : (c : NamedCall) (s : Registers) (buffer : ℕ × ℕ) → sends_of c s ≡ some buffer → fills_of c s ≡ none
+sends_fills c_close _ _ is = absurd (none-ne-some _ is)
+sends_fills c_lseek _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fsync _ _ is = absurd (none-ne-some _ is)
+sends_fills c_ftruncate _ _ is = absurd (none-ne-some _ is)
+sends_fills c_flock _ _ is = absurd (none-ne-some _ is)
+sends_fills c_dup2 _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fchmod _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fchown _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fcopyfile _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fchdir _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fcntl _ _ is = absurd (none-ne-some _ is)
+sends_fills c_socket _ _ is = absurd (none-ne-some _ is)
+sends_fills c_listen _ _ is = absurd (none-ne-some _ is)
+sends_fills c_shutdown _ _ is = absurd (none-ne-some _ is)
+sends_fills c_kqueue _ _ is = absurd (none-ne-some _ is)
+sends_fills c_getpid _ _ is = absurd (none-ne-some _ is)
+sends_fills c_getuid _ _ is = absurd (none-ne-some _ is)
+sends_fills c_getentropy _ _ is = absurd (none-ne-some _ is)
+sends_fills c_clock_gettime _ _ is = absurd (none-ne-some _ is)
+sends_fills c_pread _ _ is = absurd (none-ne-some _ is)
+sends_fills c_pwrite _ _ _ = refl
+sends_fills c_sendto _ _ _ = refl
+sends_fills c_nanosleep _ _ is = absurd (none-ne-some _ is)
+sends_fills c_fstat _ _ is = absurd (none-ne-some _ is)
+sends_fills c_pipe _ _ is = absurd (none-ne-some _ is)
+sends_fills c_socketpair _ _ is = absurd (none-ne-some _ is)
+sends_fills c_proc_pidpath _ _ is = absurd (none-ne-some _ is)
+sends_fills c_setsockopt _ _ _ = refl
+sends_fills c_futimens _ _ _ = refl
+sends_fills c_sigprocmask _ _ _ = refl
+sends_fills c_bind _ _ _ = refl
+sends_fills c_connect _ _ _ = refl
+sends_fills c_ioctl s buffer is = by_command (eqb (s.x 1 % 2 ^ 64) 0x4048_7413) refl
+  where
+    by_command : (tio : Bool) → eqb (s.x 1 % 2 ^ 64) 0x4048_7413 ≡ tio → fills_of c_ioctl s ≡ none
+    by_command false isnt = rw (isnt) refl
+    by_command true is_tio =
+        let command : s.x 1 % 2 ^ 64 ≡ 0x4048_7413 = grind only (is_tio) in
+        let other : eqb (s.x 1 % 2 ^ 64) 0x8004_667e ≡ false = rw (command) refl in
+        let empty : sends_of c_ioctl s ≡ none = rw (other) refl in
+        absurd (none-ne-some _ (sym empty ∙ is))
 
-move_has_first_byte : (kind : MoveKind) (s : Registers) (limit : ℕ) → ¬ (s.x 2 % 2 ^ 64 ≡ 0) → s.x 1 % 2 ^ 64 < limit
-    → in_all limit (does (op_of (move_word kind)) s) (s.x 1 % 2 ^ 64) ≡ true
-move_has_first_byte by_write s limit some_bytes low =
+-- The word that a thread calls such a function with loads that buffer.
+call_loads : (c : NamedCall) (s : Registers) (buffer : ℕ × ℕ) → sends_of c s ≡ some buffer
+    → does (op_of (to_call c)) s ≡ loads false (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)
+call_loads c s buffer is =
+    let access : accesses_of (answers c) s ≡ some (reads_at (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) =
+      ap (λ (filled : Option (ℕ × ℕ)). with_empty c (call_access filled (sends_of c s))) (sends_fills c s buffer is)
+      ∙ ap (λ (read : Option (ℕ × ℕ)). with_empty c (call_access none read)) is in
+    ap (λ (op : Option Op). does op s) (call_op c) ∙ ap (in_kind (answers c)) access
+
+-- And an earlier word of a call with more than one buffer loads its part.
+part_loads : (c : NamedCall) (k : ℕ) (s : Registers) (buffer : ℕ × ℕ) → k < parts_of c → part_of c k s ≡ some buffer
+    → does (op_of (to_part c k)) s ≡ loads false (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)
+part_loads c k s buffer low is =
+    ap (λ (op : Option Op). does op s) (first_part_op c k low)
+    ∙ ap (in_kind (reads_part c k)) (ap sent_access is)
+
+-- `sendto` and `nanosleep` have more than one buffer, and two each.
+nothing_is_below : (k : ℕ) → k < 0 → ⊥
+nothing_is_below _ low = absurd (omega only (low))
+
+one_is_not_zero : (n : ℕ) → n ≡ 1 → n ≡ 0 → ⊥
+one_is_not_zero n one zero_ = absurd (omega only (one, zero_))
+
+only_parts : (c : NamedCall) {k : ℕ} → k < parts_of c → (c ≡ c_sendto) ⊎ (c ≡ c_nanosleep)
+only_parts c_close low = absurd (nothing_is_below _ low)
+only_parts c_lseek low = absurd (nothing_is_below _ low)
+only_parts c_fsync low = absurd (nothing_is_below _ low)
+only_parts c_ftruncate low = absurd (nothing_is_below _ low)
+only_parts c_flock low = absurd (nothing_is_below _ low)
+only_parts c_dup2 low = absurd (nothing_is_below _ low)
+only_parts c_fchmod low = absurd (nothing_is_below _ low)
+only_parts c_fchown low = absurd (nothing_is_below _ low)
+only_parts c_fcopyfile low = absurd (nothing_is_below _ low)
+only_parts c_fchdir low = absurd (nothing_is_below _ low)
+only_parts c_fcntl low = absurd (nothing_is_below _ low)
+only_parts c_socket low = absurd (nothing_is_below _ low)
+only_parts c_listen low = absurd (nothing_is_below _ low)
+only_parts c_fstat low = absurd (nothing_is_below _ low)
+only_parts c_pipe low = absurd (nothing_is_below _ low)
+only_parts c_socketpair low = absurd (nothing_is_below _ low)
+only_parts c_proc_pidpath low = absurd (nothing_is_below _ low)
+only_parts c_setsockopt low = absurd (nothing_is_below _ low)
+only_parts c_futimens low = absurd (nothing_is_below _ low)
+only_parts c_sigprocmask low = absurd (nothing_is_below _ low)
+only_parts c_ioctl low = absurd (nothing_is_below _ low)
+only_parts c_bind low = absurd (nothing_is_below _ low)
+only_parts c_connect low = absurd (nothing_is_below _ low)
+only_parts c_shutdown low = absurd (nothing_is_below _ low)
+only_parts c_kqueue low = absurd (nothing_is_below _ low)
+only_parts c_getpid low = absurd (nothing_is_below _ low)
+only_parts c_getuid low = absurd (nothing_is_below _ low)
+only_parts c_getentropy low = absurd (nothing_is_below _ low)
+only_parts c_clock_gettime low = absurd (nothing_is_below _ low)
+only_parts c_pread low = absurd (nothing_is_below _ low)
+only_parts c_pwrite low = absurd (nothing_is_below _ low)
+only_parts c_sendto _ = inl refl
+only_parts c_nanosleep _ = inr refl
+
+whole_part : (c : NamedCall) (s : Registers) → parts_of c ≡ 0 → part_of c 0 s ≡ none
+whole_part c_close _ _ = refl
+whole_part c_lseek _ _ = refl
+whole_part c_fsync _ _ = refl
+whole_part c_ftruncate _ _ = refl
+whole_part c_flock _ _ = refl
+whole_part c_dup2 _ _ = refl
+whole_part c_fchmod _ _ = refl
+whole_part c_fchown _ _ = refl
+whole_part c_fcopyfile _ _ = refl
+whole_part c_fchdir _ _ = refl
+whole_part c_fcntl _ _ = refl
+whole_part c_socket _ _ = refl
+whole_part c_listen _ _ = refl
+whole_part c_fstat _ _ = refl
+whole_part c_pipe _ _ = refl
+whole_part c_socketpair _ _ = refl
+whole_part c_proc_pidpath _ _ = refl
+whole_part c_setsockopt _ _ = refl
+whole_part c_futimens _ _ = refl
+whole_part c_sigprocmask _ _ = refl
+whole_part c_ioctl _ _ = refl
+whole_part c_bind _ _ = refl
+whole_part c_connect _ _ = refl
+whole_part c_shutdown _ _ = refl
+whole_part c_kqueue _ _ = refl
+whole_part c_getpid _ _ = refl
+whole_part c_getuid _ _ = refl
+whole_part c_getentropy _ _ = refl
+whole_part c_clock_gettime _ _ = refl
+whole_part c_pread _ _ = refl
+whole_part c_pwrite _ _ = refl
+whole_part c_sendto _ is = absurd (one_is_not_zero (parts_of c_sendto) refl is)
+whole_part c_nanosleep _ is = absurd (one_is_not_zero (parts_of c_nanosleep) refl is)
+
+-- A kind whose one word loads all that the call sends.
+abbrev is_whole : MoveKind → Bool
+is_whole by_write = true
+is_whole by_read = true
+is_whole by_report = true
+is_whole (by_call c) = eqb (parts_of c) 0
+is_whole (by_part _ _ _) = false
+
+abbrev Loaded : (kind : MoveKind) (s : Registers) (a : ℕ) → Type 0
+Loaded kind s a = (address : ℕ) × (size : ℕ) × (does (op_of (move_word kind)) s ≡ loads false address size)
+    × (address ≤ a) × (a < address + size) × (address < 2 ^ 64) × (size < 2 ^ 64) × (bytes_asked kind s ≡ size)
+
+sent_is_loaded : (kind : MoveKind) (s : Registers) (a : ℕ) → is_whole kind ≡ true
+    → in_ranges (move_transfer kind s).sent a ≡ true → Loaded kind s a
+sent_is_loaded by_write s a _ sent =
+    let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (sent) in
+    (s.x 1 % 2 ^ 64, s.x 2 % 2 ^ 64, refl, grind_qf only (inside), grind_qf only (inside), omega, omega, refl)
+sent_is_loaded by_read _ _ _ never = absurd (false≢true never)
+sent_is_loaded (by_part _ _ _) _ _ never _ = absurd (false≢true never)
+sent_is_loaded (by_call c) s a whole sent =
+    by (sends_of c s) refl
+      (ap (λ (part : Option (ℕ × ℕ)). in_ranges (call_filled part ++ call_filled (sends_of c s)) a)
+          (sym (whole_part c s (let it : parts_of c ≡ 0 = grind only (whole) in it))) ∙ sent)
+  where
+    by : (o : Option (ℕ × ℕ)) → sends_of c s ≡ o → in_ranges (call_filled (sends_of c s)) a ≡ true → Loaded (by_call c) s a
+    by none is here =
+        absurd (false≢true (ap (λ (read : Option (ℕ × ℕ)). in_ranges (call_filled read) a) (sym is) ∙ here))
+    by (some buffer) is here =
+        let as_said : in_ranges (call_filled (some buffer)) a ≡ true =
+          ap (λ (read : Option (ℕ × ℕ)). in_ranges (call_filled read) a) (sym is) ∙ here in
+        let inside : in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true = grind_qf only (as_said) in
+        (buffer.0 % 2 ^ 64, buffer.1 % 2 ^ 64, call_loads c s buffer is, grind_qf only (inside), grind_qf only (inside), omega, omega,
+          ap sent_size is)
+sent_is_loaded by_report s a _ sent =
+    let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (sent) in
+    (s.x 1 % 2 ^ 64, s.x 2 % 2 ^ 64, refl, grind_qf only (inside), grind_qf only (inside), omega, omega, refl)
+
+nothing_sent : (kind : MoveKind) (s : Registers) (a : ℕ) → is_whole kind ≡ true → in_ranges (move_transfer kind s).sent a ≡ true
+    → bytes_asked kind s ≡ 0 → ⊥
+nothing_sent kind s a whole sent none_asked =
+    let loaded = sent_is_loaded kind s a whole sent in
+    let empty : loaded.1 ≡ 0 = sym loaded.7 ∙ none_asked in
+    absurd (omega only (loaded.3, loaded.4, empty))
+
+-- A kind's word that asks for a byte loads one, below any limit that all addresses are below.
+abbrev LoadsByte : (kind : MoveKind) (s : Registers) (limit : ℕ) → Type 0
+LoadsByte kind s limit = (address : ℕ) × (address < limit) × (in_all limit (does (op_of (move_word kind)) s) address ≡ true)
+
+loading_byte : (kind : MoveKind) (s : Registers) (limit address size : ℕ) → address < limit → ¬ (size ≡ 0)
+    → does (op_of (move_word kind)) s ≡ loads false address size → LoadsByte kind s limit
+loading_byte kind s limit address size low some_ is =
+    (address, low,
+      ap (λ d. in_all limit d address) is
+      ∙ (let it : in_all limit (loads false address size) address ≡ true = grind_qf only (low, some_) in it))
+
+move_loads_a_byte : (kind : MoveKind) (s : Registers) (limit : ℕ) → 2 ^ 64 ≤ limit → ¬ (bytes_asked kind s ≡ 0)
+    → LoadsByte kind s limit
+move_loads_a_byte by_write s limit high some_bytes =
+    loading_byte by_write s limit (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64) (omega only (high, the (s.x 1 % 2 ^ 64 < 2 ^ 64) omega))
+        some_bytes refl
+move_loads_a_byte by_read s limit high some_bytes =
     let address : ℕ = s.x 1 % 2 ^ 64 in
     let size : ℕ = s.x 2 % 2 ^ 64 in
-    let is : does (op_of to_write) s ≡ loads false address size = refl in
-    ap (λ d. in_all limit d address) is
-    ∙ (let it : in_all limit (loads false address size) address ≡ true = grind_qf only (low, some_bytes) in it)
-move_has_first_byte by_read s limit some_bytes low =
-    let address : ℕ = s.x 1 % 2 ^ 64 in
-    let size : ℕ = s.x 2 % 2 ^ 64 in
+    let low : address < limit = omega only (high, the (address < 2 ^ 64) omega) in
     let is : does (op_of to_read) s ≡ stores false address size = refl in
-    ap (λ d. in_all limit d address) is
-    ∙ (let it : in_all limit (stores false address size) address ≡ true = grind_qf only (low, some_bytes) in it)
-move_has_first_byte by_report s limit some_bytes low =
-    let address : ℕ = s.x 1 % 2 ^ 64 in
-    let size : ℕ = s.x 2 % 2 ^ 64 in
-    let is : does (op_of to_report) s ≡ loads false address size = refl in
-    ap (λ d. in_all limit d address) is
-    ∙ (let it : in_all limit (loads false address size) address ≡ true = grind_qf only (low, some_bytes) in it)
+    (address, low,
+      ap (λ d. in_all limit d address) is
+      ∙ (let it : in_all limit (stores false address size) address ≡ true = grind_qf only (low, some_bytes) in it))
+move_loads_a_byte by_report s limit high some_bytes =
+    loading_byte by_report s limit (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64) (omega only (high, the (s.x 1 % 2 ^ 64 < 2 ^ 64) omega))
+        some_bytes refl
+move_loads_a_byte (by_call c) s limit high some_bytes = by (sends_of c s) refl
+  where
+    by : (o : Option (ℕ × ℕ)) → sends_of c s ≡ o → LoadsByte (by_call c) s limit
+    by none is = absurd (some_bytes (ap sent_size is))
+    by (some buffer) is =
+        let address : ℕ = buffer.0 % 2 ^ 64 in
+        loading_byte (by_call c) s limit address (buffer.1 % 2 ^ 64) (omega only (high, the (address < 2 ^ 64) omega))
+            (λ empty. some_bytes (ap sent_size is ∙ empty)) (call_loads c s buffer is)
+move_loads_a_byte (by_part c k kept) s limit high some_bytes = by (part_of c k s) refl
+  where
+    there : k < parts_of c
+    there = elim (dec_lt k (parts_of c)) [ | yes it ↦ it | no isnt ↦ absurd (kept isnt) ]
+
+    by : (o : Option (ℕ × ℕ)) → part_of c k s ≡ o → LoadsByte (by_part c k kept) s limit
+    by none is = absurd (some_bytes (ap sent_size is))
+    by (some buffer) is =
+        let address : ℕ = buffer.0 % 2 ^ 64 in
+        loading_byte (by_part c k kept) s limit address (buffer.1 % 2 ^ 64) (omega only (high, the (address < 2 ^ 64) omega))
+            (λ empty. some_bytes (ap sent_size is ∙ empty)) (part_loads c k s buffer there is)
+
+-- The kind of a word that is no earlier word of a call, and that says something, loads all that it sends.
+whole_kind : (word : ℕ) (kind : MoveKind) → word ≡ move_word kind → is_late kind ≡ false → is_part word ≡ false
+    → is_whole kind ≡ true
+whole_kind _ by_write _ _ _ = refl
+whole_kind _ by_read _ _ _ = refl
+whole_kind _ by_report _ _ _ = refl
+whole_kind _ (by_call c) _ early _ =
+    let none_ : parts_of c ≡ 0 = grind only (early) in
+    grind only (none_)
+whole_kind word (by_part c k kept) is _ not_part =
+    let there : k < parts_of c = elim (dec_lt k (parts_of c)) [ | yes it ↦ it | no isnt ↦ absurd (kept isnt) ] in
+    let numbers = part_numbers c k in
+    let shaped : is_part (to_part c k) ≡ true =
+      let number : to_part (part_call (to_part c k)) (part_index (to_part c k)) ≡ to_part c k =
+        ap (λ call. to_part call (part_index (to_part c k))) numbers.0 ∙ ap (λ part. to_part c part) numbers.1 in
+      let below : part_index (to_part c k) < parts_of (part_call (to_part c k)) =
+        subst⁻¹ (λ x. part_index (to_part c k) < parts_of x) numbers.0 (subst⁻¹ (λ x. x < parts_of c) numbers.1 there) in
+      let same : eqb (to_part c k) (to_part (part_call (to_part c k)) (part_index (to_part c k))) ≡ true =
+        grind only (number) in
+      let under : ltb (part_index (to_part c k)) (parts_of (part_call (to_part c k))) ≡ true = grind_qf only (below) in
+      rw (same, under) refl in
+    absurd (false≢true (sym not_part ∙ ap is_part is ∙ shaped))
+
+-- No call has more than one earlier word, so far.
+first_index : (c : NamedCall) (k : ℕ) → k < parts_of c → k ≡ 0
+first_index c_close k low = omega only (low)
+first_index c_lseek k low = omega only (low)
+first_index c_fsync k low = omega only (low)
+first_index c_ftruncate k low = omega only (low)
+first_index c_flock k low = omega only (low)
+first_index c_dup2 k low = omega only (low)
+first_index c_fchmod k low = omega only (low)
+first_index c_fchown k low = omega only (low)
+first_index c_fcopyfile k low = omega only (low)
+first_index c_fchdir k low = omega only (low)
+first_index c_fcntl k low = omega only (low)
+first_index c_socket k low = omega only (low)
+first_index c_listen k low = omega only (low)
+first_index c_fstat k low = omega only (low)
+first_index c_pipe k low = omega only (low)
+first_index c_socketpair k low = omega only (low)
+first_index c_proc_pidpath k low = omega only (low)
+first_index c_setsockopt k low = omega only (low)
+first_index c_futimens k low = omega only (low)
+first_index c_sigprocmask k low = omega only (low)
+first_index c_ioctl k low = omega only (low)
+first_index c_bind k low = omega only (low)
+first_index c_connect k low = omega only (low)
+first_index c_shutdown k low = omega only (low)
+first_index c_kqueue k low = omega only (low)
+first_index c_getpid k low = omega only (low)
+first_index c_getuid k low = omega only (low)
+first_index c_getentropy k low = omega only (low)
+first_index c_clock_gettime k low = omega only (low)
+first_index c_pread k low = omega only (low)
+first_index c_pwrite k low = omega only (low)
+first_index c_sendto k low = omega only (low)
+first_index c_nanosleep k low = omega only (low)
+
+-- A byte of the first buffer of a call with more than one is loaded by the call's first word.
+abbrev FirstLoad : (word : ℕ) (s : Registers) (a : ℕ) → Type 0
+FirstLoad word s a = (address : ℕ) × (size : ℕ) × (does (op_of word) s ≡ loads false address size)
+    × (address ≤ a) × (a < address + size) × (address < 2 ^ 64) × (size < 2 ^ 64)
+
+first_range : (word : ℕ) (s : Registers) (a : ℕ) → is_part word ≡ true
+    → in_ranges (call_filled (part_of (part_call word) 0 s)) a ≡ true → FirstLoad word s a
+first_range word s a shaped inside = by (part_of (part_call word) 0 s) refl
+  where
+    number : (word ≡ to_part (part_call word) (part_index word)) × (part_index word < parts_of (part_call word))
+    number = part_is word shaped
+
+    none_below : 0 < parts_of (part_call word)
+    none_below = omega only (number.1)
+
+    by : (o : Option (ℕ × ℕ)) → part_of (part_call word) 0 s ≡ o → FirstLoad word s a
+    by none is =
+        absurd (false≢true (ap (λ (part : Option (ℕ × ℕ)). in_ranges (call_filled part) a) (sym is) ∙ inside))
+    by (some buffer) is =
+        let as_said : in_ranges (call_filled (some buffer)) a ≡ true =
+          ap (λ (part : Option (ℕ × ℕ)). in_ranges (call_filled part) a) (sym is) ∙ inside in
+        let within_ : in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true = grind_qf only (as_said) in
+        let first_word : word ≡ to_part (part_call word) 0 =
+          number.0 ∙ ap (λ k. to_part (part_call word) k) (first_index (part_call word) (part_index word) number.1) in
+        (buffer.0 % 2 ^ 64, buffer.1 % 2 ^ 64,
+          ap (λ w. does (op_of w) s) first_word ∙ part_loads (part_call word) 0 s buffer none_below is,
+          grind_qf only (within_), grind_qf only (within_), omega, omega)
+
+-- Of a byte that one of two buffers has: what is said where it isn't in the first matters only where it is in the second.
+outside_first : (b : Bool) {own one other : ℕ} → (b ≡ false → one ≡ other) → cond b own one ≡ cond b own other
+outside_first true _ = refl
+outside_first false same = same refl
+
+either_buffer : (first second : Option (ℕ × ℕ)) (a own one other : ℕ)
+    → in_ranges (call_filled first ++ call_filled second) a ≡ true
+    → ((buffer : ℕ × ℕ) → second ≡ some buffer → in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true → one ≡ other)
+    → cond (in_ranges (call_filled first) a) own one ≡ cond (in_ranges (call_filled first) a) own other
+either_buffer none none _ _ _ _ never _ = absurd (false≢true never)
+either_buffer none (some buffer) _ _ _ _ sent same = same buffer refl (grind_qf only (sent))
+either_buffer (some f) none a _ _ _ sent _ =
+    outside_first (in_ranges (call_filled (some f)) a) (λ outside. absurd (false≢true (grind_qf only (sent, outside))))
+either_buffer (some f) (some buffer) a _ _ _ sent same =
+    outside_first (in_ranges (call_filled (some f)) a) (λ outside. same buffer refl (grind_qf only (sent, outside)))
+
+-- An earlier word of a call by name with more than one buffer changes no register but the place.
+next_of_part : (word_at : (address : ℕ) → ℕ) (s : Registers) (c : NamedCall) (k : ℕ) (found : ℕ → ℕ)
+    → op_of (word_at s.pc) ≡ some (reads_part c k) → (arm64 word_at).next s found ≡ record s { pc = s.pc + 2 ^ 64 }
+next_of_part _ s _ _ found is = ap (λ (op : Option Op). (after_op op s found).registers) is
+
+below_one : (n : ℕ) → n ≡ 1 → 0 < n
+below_one n one = omega only (one)
+
+-- A call with more than one buffer has one part.
+one_part : (c : NamedCall) {k : ℕ} → k < parts_of c → parts_of c ≡ 1
+one_part c low = elim (only_parts c low) [
+  | inl is ↦ ap parts_of is ∙ the (parts_of c_sendto ≡ 1) refl
+  | inr is ↦ ap parts_of is ∙ the (parts_of c_nanosleep ≡ 1) refl
+]
+
+-- The word after its first is the call's own.
+after_the_first : (c : NamedCall) → parts_of c ≡ 1 → (d : Dec (1 < parts_of c)) → move_word (after_part_of c 0 d) ≡ to_call c
+after_the_first _ _ (no _) = refl
+after_the_first c one (yes more) =
+    let top : (n : ℕ) → n ≡ 1 → 1 < n → ⊥ = λ n one below. absurd (omega only (one, below)) in
+    absurd (top (parts_of c) one more)
+
+-- The place is no part of where a call's buffers are.
+sends_moved : (c : NamedCall) (s : Registers) → sends_of c (record s { pc = s.pc + 2 ^ 64 }) ≡ sends_of c s
+sends_moved c_close _ = refl
+sends_moved c_lseek _ = refl
+sends_moved c_fsync _ = refl
+sends_moved c_ftruncate _ = refl
+sends_moved c_flock _ = refl
+sends_moved c_dup2 _ = refl
+sends_moved c_fchmod _ = refl
+sends_moved c_fchown _ = refl
+sends_moved c_fcopyfile _ = refl
+sends_moved c_fchdir _ = refl
+sends_moved c_fcntl _ = refl
+sends_moved c_socket _ = refl
+sends_moved c_listen _ = refl
+sends_moved c_fstat _ = refl
+sends_moved c_pipe _ = refl
+sends_moved c_socketpair _ = refl
+sends_moved c_proc_pidpath _ = refl
+sends_moved c_setsockopt _ = refl
+sends_moved c_futimens _ = refl
+sends_moved c_sigprocmask _ = refl
+sends_moved c_ioctl _ = refl
+sends_moved c_bind _ = refl
+sends_moved c_connect _ = refl
+sends_moved c_shutdown _ = refl
+sends_moved c_kqueue _ = refl
+sends_moved c_getpid _ = refl
+sends_moved c_getuid _ = refl
+sends_moved c_getentropy _ = refl
+sends_moved c_clock_gettime _ = refl
+sends_moved c_pread _ = refl
+sends_moved c_pwrite _ = refl
+sends_moved c_sendto _ = refl
+sends_moved c_nanosleep _ = refl
+
+-- A buffer of no byte has none.
+empty_part : (part : Option (ℕ × ℕ)) (a : ℕ) → sent_size part ≡ 0 → in_ranges (call_filled part) a ≡ true → ⊥
+empty_part none _ _ never = false≢true never
+empty_part (some buffer) a none_ inside =
+    let within_ : in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true = grind_qf only (inside) in
+    let size : ℕ = buffer.1 % 2 ^ 64 in
+    let zero_ : size ≡ 0 = none_ in
+    let from : buffer.0 % 2 ^ 64 ≤ a = grind_qf only (within_) in
+    let to : a < buffer.0 % 2 ^ 64 + size = grind_qf only (within_) in
+    absurd (omega only (from, to, zero_))
 
 -- What a call asks depends on memory only in the bytes that it sends.
 ranges_alike : (parts : List Range) (one other : ℕ → ℕ) → ((a : ℕ) → in_ranges parts a ≡ true → one a ≡ other a)
@@ -283,12 +753,13 @@ ranges_alike (part ∷ parts) one other same =
         ∙ ap (λ tail. other from ∷ tail) (bytes_alike (suc from) size later)
 
 heard_alike : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers) (one other : ℕ → ℕ)
-    → ((kind : MoveKind) → move_of (word_at s.pc) ≡ some kind → (a : ℕ) → in_ranges (move_transfer kind s).sent a ≡ true → one a ≡ other a)
+    → ((kind : MoveKind) → move_of (word_at s.pc) ≡ some kind → is_late kind ≡ false
+        → (a : ℕ) → in_ranges (move_transfer kind s).sent a ≡ true → one a ≡ other a)
     → heard_at word_at label s one ≡ heard_at word_at label s other
 heard_alike word_at label s one other same = elim (heard_cases word_at label s) [
     | inl nothing ↦ nothing one ∙ sym (nothing other)
     | inr said ↦
-        said.2 one
+        said.3 one
         ∙ ap (λ sent.
             [ requested label (request_for (move_transfer said.0 s) sent),
               replied label (record {
@@ -296,8 +767,8 @@ heard_alike word_at label s one other same = elim (heard_cases word_at label s) 
                   received = received_of (move_transfer said.0 s) s;
                   result = result_for said.0 s;
                 }) ])
-          (ranges_alike (move_transfer said.0 s).sent one other (same said.0 said.1))
-        ∙ sym (said.2 other)
+          (ranges_alike (move_transfer said.0 s).sent one other (same said.0 said.1 said.2))
+        ∙ sym (said.3 other)
   ]
 
 -- The first `count` of those that `pick` picks.
@@ -342,6 +813,128 @@ gives_next : (code : Code) (first : (address : ℕ) → ℕ) (c : ℕ) (s : Stat
     → giving code first c s a ≡ s.memory a
 unfolding giving
 gives_next _ _ c s a reads = ap (λ b. cond b (s.memory a) 0) reads
+
+-- ## The later buffers of a call with more than one
+
+-- What memory has before thread `t`'s turn at slot `j`, of the turns `list`: `at_end`, if `t` has no turn there.
+abbrev pub at_turn : (words : Code) (ram at_end : (address : ℕ) → ℕ) (t j : ℕ) → List ℕ → (a : ℕ) → ℕ
+at_turn _ _ at_end _ _ [] a = at_end a
+at_turn words ram at_end t j (c ∷ before) a =
+    cond (eqb c t && eqb ((run words ram before).slot t) j) ((run words ram before).memory a)
+      (at_turn words ram at_end t j before a)
+
+-- The bytes of the later buffers of a call of thread `t` whose first step is `n` (`run_call`): what memory has at that step's first
+-- turn, among `turns`. A call whose later step the run didn't come to has here what memory has, and nothing is claimed of it.
+abbrev pub rest_of : (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (wide : Parts) (ram : (address : ℕ) → ℕ)
+    (turns : List ℕ) (t n a : ℕ) → ℕ
+rest_of word_at start wide ram turns t n a =
+    at_turn (code (arm64 word_at) start wide) ram (run (code (arm64 word_at) start wide) ram turns).memory t (wide.first t n) turns a
+
+-- ## All that a finished call sends is the run's loads
+
+-- The step after the first step of a call with more than one buffer: the run's registers there are those of the first with the
+-- place four bytes on, and its word is the call's own.
+second_step : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) → Registers} {parts : Parts} (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
+    (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+        → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
+    → (t n : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
+    → (r.before t (suc n) ≡ record (r.before t n) { pc = (r.before t n).pc + 2 ^ 64 })
+      × (word_at (r.before t (suc n)).pc ≡ to_call (part_call (word_at (r.before t n).pc)))
+second_step word_at g r is_run in_parts t n shaped ran =
+    let s : Registers = r.before t n in
+    let number = part_is (word_at s.pc) shaped in
+    let call : NamedCall = part_call (word_at s.pc) in
+    let first_word : word_at s.pc ≡ to_part call 0 =
+      number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at s.pc)) number.1) in
+    let one : parts_of call ≡ 1 = one_part call number.1 in
+    let low : 0 < parts_of call = below_one (parts_of call) one in
+    let first_op : op_of (word_at s.pc) ≡ some (reads_part call 0) = ap op_of first_word ∙ first_part_op call 0 low in
+    let next_is : r.before t (suc n) ≡ record s { pc = s.pc + 2 ^ 64 } =
+      is_run.goes_on t n (is_run.from_the_start t (suc n) n ran omega) ∙ next_of_part word_at s call 0 _ first_op in
+    (next_is,
+      ap (λ (s : Registers). word_at s.pc) next_is
+      ∙ in_parts s.pc call 0 low first_word
+      ∙ after_the_first call one (dec_lt 1 (parts_of call)))
+
+-- **A finished `sendto` whose second step asks for no byte has an empty second buffer.** With `asks_nothing` of the first step,
+-- which speaks of the first buffer, that is all that the call sends. Of a call that the run cuts between the two steps nothing is
+-- said of the second buffer.
+pub second_silent : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) → Registers} {parts : Parts} (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
+    (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+        → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
+    → (t n : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n) → asks_nothing word_at (r.before t (suc n))
+    → sent_size (sends_of (part_call (word_at (r.before t n).pc)) (r.before t n)) ≡ 0
+second_silent word_at g r is_run in_parts t n shaped ran silent =
+    let second = second_step word_at g r is_run in_parts t n shaped ran in
+    let call : NamedCall = part_call (word_at (r.before t n).pc) in
+    ap sent_size (sym (sends_moved call (r.before t n)) ∙ ap (sends_of call) (sym second.0)) ∙ silent (by_call call) second.1
+
+-- A `sendto` whose thread ran the step after its first one: no byte that it sends is from anywhere but the loads of those two
+-- steps.
+pub said_of_loads : (word_at : (address : ℕ) → ℕ) {start : (thread : ℕ) → Registers} {parts : Parts} (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (high : 2 ^ 65 ≤ parts.limit)
+    (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+        → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
+    → (rest : (t n a : ℕ) → ℕ) → (t i n : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
+    → ((a : ℕ) → does_load ((arm64 word_at).does (r.before t (suc n)))
+            && in_all parts.limit ((arm64 word_at).does (r.before t (suc n))) a ≡ true
+        → rest t n a ≡ g.value (g.source (r.load t (suc n) a)))
+    → run_call word_at g r rest t i n
+      ≡ heard_at word_at i (r.before t n)
+          (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a)
+              (g.value (g.source (r.load t n a))) (g.value (g.source (r.load t (suc n) a))))
+said_of_loads word_at {parts = parts} g r is_run high in_parts rest t i n shaped ran is_rest =
+    let s : Registers = r.before t n in
+    let number = part_is (word_at s.pc) shaped in
+    let call : NamedCall = part_call (word_at s.pc) in
+    let first_word : word_at s.pc ≡ to_part call 0 =
+      number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at s.pc)) number.1) in
+    let low : 0 < parts_of call = below_one (parts_of call) (one_part call number.1) in
+    let second = second_step word_at g r is_run in_parts t n shaped ran in
+    let next_is = second.0 in
+    let second_word = second.1 in
+    -- A byte of the second buffer is one that the second step loads. (`nanosleep` sends none there.)
+    let loaded : (buffer : ℕ × ℕ) → sends_of call s ≡ some buffer → (a : ℕ)
+          → in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true
+          → rest t n a ≡ g.value (g.source (r.load t (suc n) a)) =
+      λ buffer is a inside.
+        let address : ℕ = buffer.0 % 2 ^ 64 in
+        let size : ℕ = buffer.1 % 2 ^ 64 in
+        let is_next : sends_of call (r.before t (suc n)) ≡ some buffer =
+          ap (sends_of call) next_is ∙ sends_moved call s ∙ is in
+        let does_it : (arm64 word_at).does (r.before t (suc n)) ≡ loads false address size =
+          ap (λ w. does (op_of w) (r.before t (suc n))) second_word ∙ call_loads call (r.before t (suc n)) buffer is_next in
+        let from : address ≤ a = grind_qf only (inside) in
+        let to : a < address + size = grind_qf only (inside) in
+        let small_address : address < 2 ^ 64 = omega in
+        let small_size : size < 2 ^ 64 = omega in
+        let below : a < parts.limit = omega only (to, small_address, small_size, high) in
+        let in_it : in_all parts.limit ((arm64 word_at).does (r.before t (suc n))) a ≡ true =
+          ap (λ d. in_all parts.limit d a) does_it
+          ∙ (let it : in_all parts.limit (loads false address size) a ≡ true = grind_qf only (from, to, below) in it) in
+        let loads_it : does_load ((arm64 word_at).does (r.before t (suc n))) ≡ true = ap does_load does_it in
+        is_rest a (rw (loads_it, in_it) refl) in
+    let kept : ¬ (¬ (0 < parts_of call)) = λ isnt. isnt low in
+    ap (λ (b : Bool). cond b
+        (heard_at word_at i s
+          (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at s.pc)) 0 s)) a)
+              (g.value (g.source (r.load t n a))) (rest t n a)))
+        (heard_at word_at i s (λ a. g.value (g.source (r.load t n a))))) shaped
+    ∙ heard_alike word_at i s
+        (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at s.pc)) 0 s)) a)
+            (g.value (g.source (r.load t n a))) (rest t n a))
+        (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at s.pc)) 0 s)) a)
+            (g.value (g.source (r.load t n a))) (g.value (g.source (r.load t (suc n) a))))
+        (λ kind move _ a sent.
+          let is_kind : kind ≡ by_part call 0 kept =
+            some-injective _ _ (sym move ∙ ap move_of first_word ∙ move_of_word (by_part call 0 kept)) in
+          let all_sent : in_ranges (move_transfer (by_part call 0 kept) s).sent a ≡ true =
+            subst (λ (k : MoveKind). in_ranges (move_transfer k s).sent a ≡ true) is_kind sent in
+          either_buffer (part_of call 0 s) (sends_of call s) a (g.value (g.source (r.load t n a)))
+            (rest t n a) (g.value (g.source (r.load t (suc n) a))) all_sent
+            (λ buffer is inside. loaded buffer is a inside))
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts wide : Parts)
     -- The slot among the wider pieces of each given one.
@@ -445,7 +1038,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       (wslot t s, is_done t s under (subst⁻¹ (r.ran t) step ran), number, from, to, touched)
 
   -- **The run's registers at each step are those of the turns.**
-  registers : (t n : ℕ) → ((m : ℕ) → m < n → r.ran t m) → state (arm64 word_at) start wide t n (ran_history t) ≡ r.before t n
+  pub registers : (t n : ℕ) → ((m : ℕ) → m < n → r.ran t m) → state (arm64 word_at) start wide t n (ran_history t) ≡ r.before t n
   registers t zero _ = state_first (arm64 word_at) start wide t (ran_history t) ∙ sym (is_run.begins t)
   registers t (suc n) all =
       state_next (arm64 word_at) start wide t n (ran_history t)
@@ -554,70 +1147,101 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
   -- ## The bytes that a call sends
 
-  -- Thread `t` is in step `n`, a call that loads, at slot `q`: in turns that found below the step's first slot what the run found, its
-  -- next access only loads.
-  mod _ (t n : ℕ) (all : (m : ℕ) → m < n → r.ran t m) (address size : ℕ)
-      (is_call : (arm64 word_at).does (r.before t n) ≡ loads false address size) where
-    state_at : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (m : ℕ) → m ≤ n
-        → state (arm64 word_at) start wide t m h ≡ state (arm64 word_at) start wide t m (ran_history t)
-    state_at h like m under =
-        same_state (arm64 word_at) start wide t m (wide.first t n) h (ran_history t) (first_rises wide t m n under) like
+  -- Thread `t` is in the steps from `n` to `last`, which only load: in turns that found below the first slot of step `n` what the
+  -- run found, the thread stands at each of those steps as in the run (`states`), and its next access only loads.
+  mod _ (t n last : ℕ) (all : (m : ℕ) → m < last → r.ran t m)
+      (states : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (m : ℕ) → m ≤ last
+          → state (arm64 word_at) start wide t m h ≡ r.before t m)
+      (loading : (m : ℕ) → n ≤ m → m ≤ last
+          → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t m) ≡ loads false address size)) where
+    does_at : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ) → wide.number t q ≤ last
+        → (arm64 word_at).does (state (arm64 word_at) start wide t (wide.number t q) h)
+          ≡ (arm64 word_at).does (r.before t (wide.number t q))
+    does_at h like q under = ap (arm64 word_at).does (states h like (wide.number t q) under)
 
-    does_at_slot : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ) → wide.number t q ≡ n
-        → (arm64 word_at).does (state (arm64 word_at) start wide t (wide.number t q) h) ≡ loads false address size
-    does_at_slot h like q number =
-        ap (λ m. (arm64 word_at).does (state (arm64 word_at) start wide t m h)) number
-        ∙ ap (arm64 word_at).does (state_at h like n omega ∙ registers t n all)
-        ∙ is_call
+    reads_same : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ) → wide.number t q ≤ last → (a : ℕ)
+        → words.reads t q h a ≡ words.reads t q (ran_history t) a
+    reads_same h like q under a =
+        ap (λ d. does_load d && touches wide.limit d (wide.offset t q) (wide.size t q) a)
+          (does_at h like q under ∙ sym (does_at (ran_history t) (λ _ _ _. refl) q under))
 
-    reads_here : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ) → wide.number t q ≡ n → (a : ℕ)
-        → words.reads t q h a ≡ does_load (loads false address size)
-              && touches wide.limit (loads false address size) (wide.offset t q) (wide.size t q) a
-    reads_here h like q number a =
-        ap (λ d. does_load d && touches wide.limit d (wide.offset t q) (wide.size t q) a) (does_at_slot h like q number)
-
-    writes_nothing : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ) → wide.number t q ≡ n → (a : ℕ)
-        → words.writes t q h a ≡ none
-    writes_nothing h like q number a =
-        let at : state (arm64 word_at) start wide t (wide.number t q) h ≡ r.before t n =
-          ap (λ m. state (arm64 word_at) start wide t m h) number ∙ state_at h like n omega ∙ registers t n all in
+    writes_nothing : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ)
+        → n ≤ wide.number t q → wide.number t q ≤ last → (a : ℕ) → words.writes t q h a ≡ none
+    writes_nothing h like q low under a =
+        let m : ℕ = wide.number t q in
+        let loaded = loading m low under in
+        let at : state (arm64 word_at) start wide t (wide.number t q) h ≡ r.before t m = states h like m under in
         ap (λ s. written (arm64 word_at) start wide t q s h a) at
         ∙ ap (λ d. puts d (covered (arm64 word_at) start wide t q d a)
-              ((arm64 word_at).leaves (r.before t n) (own (arm64 word_at) start wide t q d h) a)
-              (own (arm64 word_at) start wide t q d h a)) is_call
+              ((arm64 word_at).leaves (r.before t m) (own (arm64 word_at) start wide t q d h) a)
+              (own (arm64 word_at) start wide t q d h a)) loaded.2
 
-    is_plain : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ) → wide.number t q ≡ n
-        → words.is_atomic t q h ≡ false
-    is_plain h like q number = ap does_order (does_at_slot h like q number)
+    is_plain : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (q : ℕ)
+        → n ≤ wide.number t q → wide.number t q ≤ last → words.is_atomic t q h ≡ false
+    is_plain h like q low under =
+        ap does_order (does_at h like q under ∙ (loading (wide.number t q) low under).2)
 
-    can_go : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (p : ℕ) → wide.number t p ≡ n → p < final.slot t
-        → (q : ℕ) → wide.number t q ≡ n → q < wide.first t (suc n) → words.can t q h ≡ true
-    can_go h like p number done q number_q under =
+    -- A slot from the first of step `n` to one of step `last` is of one of those steps.
+    bounds : (p : ℕ) → wide.number t p ≡ last → p < final.slot t → (q : ℕ) → wide.first t n ≤ q → q ≤ p
+        → (n ≤ wide.number t q) × (wide.number t q ≤ last)
+    bounds p number done q from under =
+        (elim (dec_lt (wide.number t q) n) [
+          | yes before_it ↦
+              let inside : q < wide.first t (suc (wide.number t q)) = in_its_step t q (omega only (under, done)) in
+              let rise = first_rises wide t (suc (wide.number t q)) n (omega only (before_it)) in
+              absurd (omega only (inside, rise, from))
+          | no not_before ↦ omega only (not_before)
+        ],
+         subst (λ x. wide.number t q ≤ x) number (wide.numbers_rise t q p under))
+
+    fewer_below : (count fewer : ℕ) (test : ℕ → Bool) → fewer ≤ count → all_below count test ≡ true → all_below fewer test ≡ true
+    unfolding all_below
+    fewer_below zero fewer test under it =
+        let is : fewer ≡ 0 = omega only (under) in
+        ap (λ x. all_below x test) is ∙ it
+    fewer_below (suc count) fewer test under it = go (ℕ_discrete fewer (suc count))
+        (λ other. fewer_below count fewer test (omega only (under, other)) (both_true _ _ it).1)
+      where
+        go : Dec (fewer ≡ suc count) → ((¬ (fewer ≡ suc count)) → all_below fewer test ≡ true) → all_below fewer test ≡ true
+        go (yes is) _ = ap (λ x. all_below x test) is ∙ it
+        go (no other) earlier = earlier other
+
+    can_go : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (p : ℕ) → wide.number t p ≡ last → p < final.slot t
+        → (q : ℕ) → wide.first t n ≤ q → q ≤ p → words.can t q h ≡ true
+    can_go h like p number done q from under =
         let could_p = could words ram turns may t p done in
-        let at_p : all_below (suc n) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m (ran_history t)))
-              && ltb p (wide.first t (suc n)) ≡ true =
+        let at_p : all_below (suc last) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m (ran_history t)))
+              && ltb p (wide.first t (suc last)) ≡ true =
           sym (ap (λ x. all_below (suc x) (λ m. knows_it (arm64 word_at) start wide t m
                   (state (arm64 word_at) start wide t m (ran_history t))) && ltb p (wide.first t (suc x))) number) ∙ could_p in
-        let known : all_below (suc n) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m (ran_history t)))
+        let known : all_below (suc last) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m (ran_history t)))
               ≡ true = (both_true _ _ at_p).0 in
-        let now : all_below (suc n) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m h)) ≡ true =
-          all_same (suc n) _ _ (λ m low. ap (knows_it (arm64 word_at) start wide t m) (state_at h like m (omega only low))) ∙ known in
-        let below : ltb q (wide.first t (suc n)) ≡ true = grind_qf only (under) in
-        ap (λ x. all_below (suc x) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m h))
-              && ltb q (wide.first t (suc x))) number_q
-        ∙ rw (now, below) refl
+        let high : wide.number t q ≤ last = (bounds p number done q from under).1 in
+        let known_q = fewer_below (suc last) (suc (wide.number t q)) _ (omega only (high)) known in
+        let now : all_below (suc (wide.number t q)) (λ m. knows_it (arm64 word_at) start wide t m (state (arm64 word_at) start wide t m h))
+              ≡ true =
+          all_same (suc (wide.number t q)) _ _ (λ m low. ap (knows_it (arm64 word_at) start wide t m)
+              (states h like m (omega only (low, high)) ∙ sym (states (ran_history t) (λ _ _ _. refl) m (omega only (low, high)))))
+          ∙ known_q in
+        let inside : q < wide.first t (suc (wide.number t q)) = in_its_step t q (omega only (under, done)) in
+        let below : ltb q (wide.first t (suc (wide.number t q))) ≡ true = grind_qf only (inside) in
+        rw (now, below) refl
 
   -- **No other thread stores into a byte that a call still has to load**: what memory has at the call's first turn, its loads read. Such
   -- a store would be a race, as this thread's turns up to that load could be taken first.
-  mod _ (before : List ℕ) (t n p a : ℕ) (onwards : Extends (t ∷ before) turns) (all : (m : ℕ) → m < n → r.ran t m)
-      (address size : ℕ) (is_call : (arm64 word_at).does (r.before t n) ≡ loads false address size)
-      (first : wide.first t n ≡ (after before).slot t) (number : wide.number t p ≡ n) (done : p < final.slot t)
+  mod _ (before : List ℕ) (t n last p a : ℕ) (onwards : Extends (t ∷ before) turns) (all : (m : ℕ) → m < last → r.ran t m)
+      (rises_to : n ≤ last)
+      (states : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (m : ℕ) → m ≤ last
+          → state (arm64 word_at) start wide t m h ≡ r.before t m)
+      (loading : (m : ℕ) → n ≤ m → m ≤ last
+          → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t m) ≡ loads false address size))
+      (first : wide.first t n ≡ (after before).slot t) (number : wide.number t p ≡ last) (done : p < final.slot t)
       (reads_it : words.reads t p (ran_history t) a ≡ true) where
     p_from : wide.first t n ≤ p
-    p_from = subst (λ m. wide.first t m ≤ p) number (wide.is_begun t p)
-
-    p_to : p < wide.first t (suc n)
-    p_to = subst (λ m. p < wide.first t (suc m)) number (in_its_step t p done)
+    p_from =
+        let rise = first_rises wide t n (wide.number t p) (subst⁻¹ (λ m. n ≤ m) number rises_to) in
+        let begun = wide.is_begun t p in
+        omega only (rise, begun)
 
     whole : Extends before turns
     whole = shorter t onwards
@@ -663,10 +1287,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
         let q : ℕ = (after now).slot t in
         let early = kept_since (extends_on begun so_far.onto) t in
         let from : wide.first t n ≤ q = omega only (first, early.0) in
-        let under : q < wide.first t (suc n) = let is = so_far.at in let top = p_to in omega only (is, low, top) in
-        let number_q : wide.number t q ≡ n = wide.is_in t n q from under in
+        let under : q ≤ p = let is = so_far.at in omega only (is, low) in
+        let of_step = bounds t n last all states loading p number done q from under in
         let can : words.can t q ((after now).gave t) ≡ true =
-          can_go t n all address size is_call ((after now).gave t) so_far.found p number done q number_q under in
+          can_go t n last all states loading ((after now).gave t) so_far.found p number done q from under in
         let history_below : SameBelow (and_next words ram t (after now)) ((after now).gave t) q =
           λ i b below. ap (λ h. h i b) (sym (gave_here words ram t (after now)))
               ∙ ap (λ x. x.gave t i b) (sym (stepped t now))
@@ -678,7 +1302,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
               ∙ memory_after words ram t (after now) b
               ∙ ap (λ o. or_else o ((after now).memory b))
                   (sym (writes_here words ram t (after now) b)
-                    ∙ writes_nothing t n all address size is_call (and_next words ram t (after now)) history q number_q b) in
+                    ∙ writes_nothing t n last all states loading (and_next words ram t (after now)) history q of_step.0 of_step.1 b) in
         record {
           more = t ∷ now;
           onto = later t so_far.onto;
@@ -735,8 +1359,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
         mine is under =
             let q : ℕ = (after list).slot t in
             let from : wide.first t n ≤ q = omega only (first, early) in
-            let below_top : q < wide.first t (suc n) = let top = p_to in omega only (under, top) in
-            let number_q : wide.number t q ≡ n = wide.is_in t n q from below_top in
+            let of_step = bounds t n last all states loading p number done q from under in
             let history : SameBelow (and_next words ram t (after list)) (ran_history t) (wide.first t n) =
               λ i b below. ap (λ h. h i b) (sym (gave_here words ram t (after list)))
                   ∙ ap (λ x. x.gave t i b) (sym (stepped t list))
@@ -747,7 +1370,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
               ∙ memory_after words ram t (after list) a
               ∙ ap (λ o. or_else o ((after list).memory a))
                   (sym (writes_here words ram t (after list) a)
-                    ∙ writes_nothing t n all address size is_call (and_next words ram t (after list)) history q number_q a)
+                    ∙ writes_nothing t n last all states loading (and_next words ram t (after list)) history q of_step.0 of_step.1 a)
               ∙ held.0 under in
             let next : (after (t ∷ list)).slot t ≡ suc q = ap (λ x. x.slot t) (stepped t list) ∙ slot_here words ram t (after list) in
             let both : Holds (t ∷ list) =
@@ -755,10 +1378,8 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
                λ past.
                   let at_p : q ≡ p = omega only (past, next, under) in
                   let reads : words.reads t q ((after list).gave t) a ≡ true =
-                    reads_here t n all address size is_call ((after list).gave t) found q number_q a
-                    ∙ ap (λ x. does_load (loads false address size)
-                          && touches wide.limit (loads false address size) (wide.offset t x) (wide.size t x) a) at_p
-                    ∙ sym (reads_here t n all address size is_call (ran_history t) (λ _ _ _. refl) p number a)
+                    reads_same t n last all states loading ((after list).gave t) found q of_step.1 a
+                    ∙ ap (λ x. words.reads t x (ran_history t) a) at_p
                     ∙ reads_it in
                   ap (λ x. (after (t ∷ list)).gave t x a) (sym at_p)
                   ∙ ap (λ x. x.gave t q a) (stepped t list)
@@ -792,20 +1413,21 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
                       (and_next_same words ram c (after now) (after list) kept.0 kept.1 taken.memory)
                   ∙ ap (λ j. words.writes c j (and_next words ram c (after list)) a) kept.0
                   ∙ is in
+                let of_p = bounds t n last all states loading p number done p p_from (let it : p ≤ p = omega in it) in
                 let reads : words.reads t p ((after now).gave t) a ≡ true =
-                  reads_here t n all address size is_call ((after now).gave t) taken.found p number a
-                  ∙ sym (reads_here t n all address size is_call (ran_history t) (λ _ _ _. refl) p number a)
+                  reads_same t n last all states loading ((after now).gave t) taken.found p of_p.1 a
                   ∙ reads_it in
                 let plain : words.is_atomic t ((after now).slot t) ((after now).gave t) ≡ false =
                   ap (λ j. words.is_atomic t j ((after now).gave t)) at_p
-                  ∙ is_plain t n all address size is_call ((after now).gave t) taken.found p number in
+                  ∙ is_plain t n last all states loading ((after now).gave t) taken.found p of_p.0 of_p.1 in
                 let can_c : words.can c ((after now).slot c) ((after now).gave c) ≡ true =
                   ap (λ j. words.can c j ((after now).gave c)) kept.0
                   ∙ ap (λ h. words.can c ((after list).slot c) h) kept.1
                   ∙ could_c in
                 let can_t : words.can t ((after now).slot t) ((after now).gave t) ≡ true =
                   ap (λ j. words.can t j ((after now).gave t)) at_p
-                  ∙ can_go t n all address size is_call ((after now).gave t) taken.found p number done p number p_to in
+                  ∙ can_go t n last all states loading ((after now).gave t) taken.found p number done p p_from
+                      (let it : p ≤ p = omega in it) in
                 let race : Races words ram (after now) = record {
                   one = c;
                   other = t;
@@ -841,11 +1463,86 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     unwritten : (after before).memory a ≡ final.gave t p a
     unwritten = sym ((holds turns whole here).1 done)
 
+  none_taken : (t : ℕ) → (after []).slot t ≡ 0
+  unfolding run begins
+  none_taken _ = refl
+
+  -- ## The later buffers of a call with more than one
+
+  abbrev rest_here : (t n a : ℕ) → ℕ
+  rest_here t n a = rest_of word_at start wide ram turns t n a
+
+  turn_here : (t j : ℕ) (before list : List ℕ) → Extends (t ∷ before) list → (after before).slot t ≡ j
+      → (a : ℕ) → at_turn words ram final.memory t j list a ≡ (after before).memory a
+  turn_here t j before _ here is a =
+      let ours : eqb t t && eqb ((after before).slot t) j ≡ true = grind only (is) in
+      ap (λ b. cond b ((after before).memory a) (at_turn words ram final.memory t j before a)) ours
+  turn_here t j before _ (later {list} c rest) is a =
+      let since = kept_since rest t in
+      let next : (after (t ∷ before)).slot t ≡ suc ((after before).slot t) =
+        ap (λ x. x.slot t) (stepped t before) ∙ slot_here words ram t (after before) in
+      let at_now : ℕ = (after list).slot t in
+      let past : ¬ (at_now ≡ j) = λ same. absurd (omega only (since.0, next, is, same)) in
+      let other : eqb c t && eqb ((after list).slot t) j ≡ false = grind only (past) in
+      ap (λ b. cond b ((after list).memory a) (at_turn words ram final.memory t j list a)) other ∙ turn_here t j before list rest is a
+
+  no_turn_there : (t j : ℕ) (list : List ℕ) → Extends list turns → final.slot t ≤ j
+      → (a : ℕ) → at_turn words ram final.memory t j list a ≡ final.memory a
+  no_turn_there _ _ [] _ _ _ = refl
+  no_turn_there t j (c ∷ before) onwards past a =
+      go (ℕ_discrete c t) (no_turn_there t j before (shorter c onwards) past a)
+    where
+      rest : Extends before turns
+      rest = shorter c onwards
+
+      go : Dec (c ≡ t) → at_turn words ram final.memory t j before a ≡ final.memory a → at_turn words ram final.memory t j (c ∷ before) a ≡ final.memory a
+      go (no other) ih =
+          let not_it : eqb c t && eqb ((after before).slot t) j ≡ false = grind only (other) in
+          ap (λ b. cond b ((after before).memory a) (at_turn words ram final.memory t j before a)) not_it
+          ∙ ih
+      go (yes is) ih =
+          let since = kept_since onwards t in
+          let next : (after (c ∷ before)).slot t ≡ suc ((after before).slot t) =
+            ap (λ x. x.slot t) (stepped c before)
+            ∙ ap (λ x. (step words ram c (after before)).slot x) (sym is)
+            ∙ slot_here words ram c (after before)
+            ∙ ap (λ x. suc ((after before).slot x)) is in
+          let at_before : ℕ = (after before).slot t in
+          let elsewhere : ¬ (at_before ≡ j) = λ same. absurd (omega only (since.0, next, past, same)) in
+          let not_it : eqb c t && eqb ((after before).slot t) j ≡ false = grind only (elsewhere) in
+          ap (λ b. cond b ((after before).memory a) (at_turn words ram final.memory t j before a)) not_it
+          ∙ ih
+
+  turn_at : (t j : ℕ) (list : List ℕ) → Extends list turns → j < (after list).slot t
+      → (before : List ℕ) × Extends (t ∷ before) turns × ((after before).slot t ≡ j)
+  turn_at t j [] _ under = absurd (omega only (under, none_taken t))
+  turn_at t j (c ∷ before) onwards under =
+      go (dec_lt j ((after before).slot t)) (turn_at t j before (shorter c onwards))
+    where
+      go : Dec (j < (after before).slot t)
+          → ((j < (after before).slot t) → (found : List ℕ) × Extends (t ∷ found) turns × ((after found).slot t ≡ j))
+          → (found : List ℕ) × Extends (t ∷ found) turns × ((after found).slot t ≡ j)
+      go (yes earlier) ih = ih earlier
+      go (no not_earlier) _ = whose (ℕ_discrete t c)
+        where
+          whose : Dec (t ≡ c) → (found : List ℕ) × Extends (t ∷ found) turns × ((after found).slot t ≡ j)
+          whose (yes is) =
+              let next : (after (c ∷ before)).slot t ≡ suc ((after before).slot t) =
+                ap (λ x. x.slot t) (stepped c before)
+                ∙ ap (λ x. (step words ram c (after before)).slot x) is
+                ∙ slot_here words ram c (after before)
+                ∙ ap (λ x. suc ((after before).slot x)) (sym is) in
+              (before, subst⁻¹ (λ x. Extends (x ∷ before) turns) is onwards, omega only (under, next, not_earlier))
+          whose (no other) =
+              let same : (after (c ∷ before)).slot t ≡ (after before).slot t =
+                ap (λ x. x.slot t) (stepped c before) ∙ slot_there words ram c (after before) t other in
+              absurd (omega only (under, same, not_earlier))
+
   -- ## One thread's turns
 
   -- What the steps below `count` ask whose first slot is `j`, of the run.
   abbrev real_before : (i t j count : ℕ) → List Event
-  real_before i t j count = upto (λ m. cond (eqb (wide.first t m) j) (run_call word_at g r t i m) []) count
+  real_before i t j count = upto (λ m. cond (eqb (wide.first t m) j) (run_call word_at g r rest_here t i m) []) count
 
   -- What thread `t` of the run asks in its turns below `count`.
   abbrev run_turns : (i t count : ℕ) → List Event
@@ -853,7 +1550,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   run_turns i t (suc j) = run_turns i t j ++ real_before i t j (suc (wide.number t j))
 
   -- The steps that those turns go through.
-  abbrev steps_of : (t count : ℕ) → ℕ
+  abbrev pub steps_of : (t count : ℕ) → ℕ
   steps_of _ zero = 0
   steps_of t (suc j) = suc (wide.number t j)
 
@@ -886,7 +1583,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
       this : (b : Bool) → eqb (wide.first t count) j ≡ b
           → cond b (heard_at word_at i (state (arm64 word_at) start wide t count ((after before).gave t)) (after before).memory) []
-            ≡ cond b (run_call word_at g r t i count) []
+            ≡ cond b (run_call word_at g r rest_here t i count) []
       this false _ = refl
       this true is =
           let first : wide.first t count ≡ j = grind only (is) in
@@ -896,39 +1593,100 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
           let at : state (arm64 word_at) start wide t count ((after before).gave t) ≡ r.before t count =
             same_state (arm64 word_at) start wide t count (wide.first t count) _ _ omega found
             ∙ registers t count (λ m less. all m (omega only less)) in
+          let states : (h : History) → SameBelow h (ran_history t) (wide.first t count) → (m : ℕ) → m ≤ count
+                → state (arm64 word_at) start wide t m h ≡ r.before t m =
+            λ h like m under.
+              same_state (arm64 word_at) start wide t m (wide.first t count) h (ran_history t)
+                  (first_rises wide t m count under) like
+              ∙ registers t m (λ k less. all k (omega only (less, under))) in
+          -- A byte that this step loads: memory before the turns has what the run's load of it found.
+          let loaded_here : (a address size : ℕ) → (arm64 word_at).does (r.before t count) ≡ loads false address size
+                → address ≤ a → a < address + size → address < 2 ^ 64 → size < 2 ^ 64
+                → (after before).memory a ≡ g.value (g.source (r.load t count a)) =
+            λ a address size is_call from to small_address small_size.
+              let below : a < parts.limit = omega only (to, small_address, small_size, high) in
+              let inside : in_all parts.limit ((arm64 word_at).does (r.before t count)) a ≡ true =
+                ap (λ d. in_all parts.limit d a) is_call
+                ∙ (let it : in_all parts.limit (loads false address size) a ≡ true = grind_qf only (from, to, below) in it) in
+              let loads_it : does_load ((arm64 word_at).does (r.before t count)) ≡ true = ap does_load is_call in
+              let at_slot = slot_of t count a (all count omega) loads_it inside in
+              let p : ℕ = at_slot.0 in
+              let loading : (m : ℕ) → count ≤ m → m ≤ count
+                    → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t m) ≡ loads false address size) =
+                λ m low under. (address, size,
+                    ap (λ k. (arm64 word_at).does (r.before t k)) (the (m ≡ count) omega) ∙ is_call) in
+              let reads : words.reads t p (ran_history t) a ≡ true =
+                ap (λ d. does_load d && touches wide.limit d (wide.offset t p) (wide.size t p) a)
+                  (ap (arm64 word_at).does
+                    (ap (λ m. state (arm64 word_at) start wide t m (ran_history t)) at_slot.2
+                      ∙ states (ran_history t) (λ _ _ _. refl) count omega))
+                ∙ rw (loads_it, at_slot.5) refl in
+              unwritten before t count count p a onwards (λ m less. all m (omega only less)) omega states loading first
+                  at_slot.2 at_slot.1 reads
+              ∙ piece_gave t count a p all at_slot.3 at_slot.4 (rw (loads_it, at_slot.5) refl) in
+          -- One word of the call, or the first of several.
+          let shape : (b : Bool) → is_part (word_at (r.before t count).pc) ≡ b
+                → heard_at word_at i (r.before t count) (after before).memory
+                  ≡ run_call word_at g r rest_here t i count =
+            λ b shaped. one_or_more b shaped loaded_here in
           ap (λ s. heard_at word_at i s (after before).memory) at
-          ∙ heard_alike word_at i (r.before t count) (after before).memory (λ a. g.value (g.source (r.load t count a)))
-              (λ kind move a sent.
-                let word : word_at (r.before t count).pc ≡ move_word kind = word_of_move _ kind move in
-                let loaded = sent_is_loaded kind (r.before t count) a sent in
-                let address : ℕ = (r.before t count).x 1 % 2 ^ 64 in
-                let size : ℕ = (r.before t count).x 2 % 2 ^ 64 in
-                let is_call : (arm64 word_at).does (r.before t count) ≡ loads false address size =
-                  ap (λ w. does (op_of w) (r.before t count)) word ∙ loaded.0 in
-                let small_address : address < 2 ^ 64 = omega in
-                let small_size : size < 2 ^ 64 = omega in
-                let below : a < parts.limit = let top = loaded.2 in omega only (top, small_address, small_size, high) in
-                let inside : in_all parts.limit ((arm64 word_at).does (r.before t count)) a ≡ true =
-                  ap (λ d. in_all parts.limit d a) is_call
-                  ∙ (let from = loaded.1 in let to = loaded.2 in
-                      let it : in_all parts.limit (loads false address size) a ≡ true = grind_qf only (from, to, below) in it) in
-                let loads_it : does_load ((arm64 word_at).does (r.before t count)) ≡ true = ap does_load is_call in
-                let at_slot = slot_of t count a (all count omega) loads_it inside in
-                let p : ℕ = at_slot.0 in
-                let reads : words.reads t p (ran_history t) a ≡ true =
-                  reads_here t count (λ m less. all m (omega only less)) address size is_call (ran_history t) (λ _ _ _. refl) p at_slot.2 a
-                  ∙ ap (λ d. does_load d && touches wide.limit d (wide.offset t p) (wide.size t p) a) (sym is_call)
-                  ∙ rw (loads_it, at_slot.5) refl in
-                unwritten before t count p a onwards (λ m less. all m (omega only less)) address size is_call first at_slot.2
-                    at_slot.1 reads
-                ∙ piece_gave t count a p all at_slot.3 at_slot.4 (rw (loads_it, at_slot.5) refl))
+          ∙ shape (is_part (word_at (r.before t count).pc)) refl
+        where
+          word : ℕ
+          word = word_at (r.before t count).pc
+
+          one_or_more : (b : Bool) → is_part word ≡ b
+              → ((a address size : ℕ) → (arm64 word_at).does (r.before t count) ≡ loads false address size
+                  → address ≤ a → a < address + size → address < 2 ^ 64 → size < 2 ^ 64
+                  → (after before).memory a ≡ g.value (g.source (r.load t count a)))
+              → heard_at word_at i (r.before t count) (after before).memory ≡ run_call word_at g r rest_here t i count
+          one_or_more false not_part loaded_here =
+              heard_alike word_at i (r.before t count) (after before).memory (λ a. g.value (g.source (r.load t count a)))
+                (λ kind move early a sent.
+                  let is : word ≡ move_word kind = word_of_move _ kind move in
+                  let whole : is_whole kind ≡ true = whole_kind word kind is early not_part in
+                  let loaded = sent_is_loaded kind (r.before t count) a whole sent in
+                  let is_call : (arm64 word_at).does (r.before t count) ≡ loads false loaded.0 loaded.1 =
+                    ap (λ w. does (op_of w) (r.before t count)) is ∙ loaded.2 in
+                  loaded_here a loaded.0 loaded.1 is_call loaded.3 loaded.4 loaded.5 loaded.6)
+              ∙ sym (ap (λ (b : Bool). cond b
+                  (heard_at word_at i (r.before t count)
+                    (λ a. cond (in_ranges (call_filled (part_of (part_call word) 0 (r.before t count))) a)
+                        (g.value (g.source (r.load t count a))) (rest_here t count a)))
+                  (heard_at word_at i (r.before t count) (λ a. g.value (g.source (r.load t count a))))) not_part)
+          one_or_more true shaped loaded_here =
+              let first : wide.first t count ≡ (after before).slot t = grind only (is) in
+              heard_alike word_at i (r.before t count) (after before).memory
+                (λ a. cond (in_ranges (call_filled (part_of (part_call word) 0 (r.before t count))) a)
+                    (g.value (g.source (r.load t count a))) (rest_here t count a))
+                (λ _ _ _ a _.
+                  let later_ : (after before).memory a ≡ rest_here t count a =
+                    sym (ap (λ j. at_turn words ram final.memory t j turns a) first ∙ turn_here t ((after before).slot t) before turns onwards refl a) in
+                  by_range a later_ (in_ranges (call_filled (part_of (part_call word) 0 (r.before t count))) a) refl)
+              ∙ sym (ap (λ (b : Bool). cond b
+                  (heard_at word_at i (r.before t count)
+                    (λ a. cond (in_ranges (call_filled (part_of (part_call word) 0 (r.before t count))) a)
+                        (g.value (g.source (r.load t count a))) (rest_here t count a)))
+                  (heard_at word_at i (r.before t count) (λ a. g.value (g.source (r.load t count a))))) shaped)
+            where
+              by_range : (a : ℕ) → (after before).memory a ≡ rest_here t count a
+                  → (b : Bool) → in_ranges (call_filled (part_of (part_call word) 0 (r.before t count))) a ≡ b
+                  → (after before).memory a
+                    ≡ cond (in_ranges (call_filled (part_of (part_call word) 0 (r.before t count))) a)
+                        (g.value (g.source (r.load t count a))) (rest_here t count a)
+              by_range a later_ false outside =
+                  later_ ∙ sym (ap (λ (c : Bool). cond c (g.value (g.source (r.load t count a))) (rest_here t count a)) outside)
+              by_range a _ true inside =
+                  let found = first_range word (r.before t count) a shaped inside in
+                  loaded_here a found.0 found.1 found.2 found.3 found.4 found.5 found.6
+                  ∙ sym (ap (λ (c : Bool). cond c (g.value (g.source (r.load t count a))) (rest_here t count a)) inside)
 
   -- The events of the steps before those that the turns go through.
-  run_turns_is : (i t count : ℕ) → count ≤ final.slot t → run_turns i t count ≡ run_says word_at g r t i (steps_of t count)
+  run_turns_is : (i t count : ℕ) → count ≤ final.slot t → run_turns i t count ≡ run_says word_at g r rest_here t i (steps_of t count)
   run_turns_is _ _ zero _ = refl
   run_turns_is i t (suc j) low =
       ap (λ events. events ++ real_before i t j (suc (wide.number t j))) (run_turns_is i t j (omega only (low)))
-      ∙ upto_rest (run_call word_at g r t i) (λ m. eqb (wide.first t m) j) (steps_of t j) (suc (wide.number t j))
+      ∙ upto_rest (run_call word_at g r rest_here t i) (λ m. eqb (wide.first t m) j) (steps_of t j) (suc (wide.number t j))
           (rising j refl) (earlier j refl low) (now j refl low)
     where
       rising : (k : ℕ) → k ≡ j → steps_of t k ≤ suc (wide.number t j)
@@ -999,9 +1757,30 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       both true = refl
       both false = refl
 
-  none_taken : (t : ℕ) → (after []).slot t ≡ 0
-  unfolding run begins
-  none_taken _ = refl
+  -- What a walk says under the number that it is said for, and under no other.
+  pub walk_labelled : (i label t : ℕ) (memory : ℕ → ℕ) (h : History) (n count : ℕ)
+      → of_thread i (said_from word_at start wide label t memory h n count)
+        ≡ cond (eqb label i) (said_from word_at start wide label t memory h n count) []
+  walk_labelled i label t memory h n zero =
+      ap (of_thread i) (said_from_none word_at start wide label t memory h n)
+      ∙ sym (ap (λ events. cond (eqb label i) events []) (said_from_none word_at start wide label t memory h n) ∙ either (eqb label i))
+    where
+      either : (b : Bool) → cond b no_events [] ≡ []
+      either true = refl
+      either false = refl
+  walk_labelled i label t memory h n (suc count) =
+      let called = heard_at word_at label (state (arm64 word_at) start wide t n h) memory in
+      let rest = said_from word_at start wide label t memory h (suc n) count in
+      ap (of_thread i) (said_from_next word_at start wide label t memory h n count)
+      ∙ of_joined i called rest
+      ∙ ap (λ events. events ++ of_thread i rest) (of_heard word_at i label (state (arm64 word_at) start wide t n h) memory)
+      ∙ ap (λ events. cond (eqb label i) called [] ++ events) (walk_labelled i label t memory h (suc n) count)
+      ∙ both (eqb label i)
+      ∙ sym (ap (λ events. cond (eqb label i) events []) (said_from_next word_at start wide label t memory h n count))
+    where
+      both : (b : Bool) {x y : List Event} → cond b x [] ++ cond b y [] ≡ cond b (x ++ y) []
+      both true = refl
+      both false = refl
 
   -- A thread of the code that doesn't have the number `i` puts nothing under it.
   said_elsewhere : (i c : ℕ) (name : (thread : ℕ) → Option ℕ) (s : State) → ¬ (name c ≡ some i)
@@ -1068,20 +1847,19 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
   -- A step past those that the turns go through asks for no byte.
   past_asks_nothing : (t n : ℕ) → r.ran t n → steps_of t (final.slot t) ≤ n → asks_nothing word_at (r.before t n)
-  past_asks_nothing t n ran past kind word = go (ℕ_discrete ((r.before t n).x 2 % 2 ^ 64) 0)
+  past_asks_nothing t n ran past kind word = go (ℕ_discrete (bytes_asked kind (r.before t n)) 0)
     where
       s : Registers
       s = r.before t n
 
-      go : Dec (s.x 2 % 2 ^ 64 ≡ 0) → s.x 2 % 2 ^ 64 ≡ 0
+      go : Dec (bytes_asked kind s ≡ 0) → bytes_asked kind s ≡ 0
       go (yes it) = it
       go (no some_bytes) =
-          let address : ℕ = s.x 1 % 2 ^ 64 in
-          let small : address < 2 ^ 64 = omega in
-          let below : address < parts.limit = omega only (small, high) in
+          let loads_one = move_loads_a_byte kind s parts.limit (omega only (high)) some_bytes in
+          let address : ℕ = loads_one.0 in
+          let below : address < parts.limit = loads_one.1 in
           let inside : in_all parts.limit ((arm64 word_at).does s) address ≡ true =
-            ap (λ w. in_all parts.limit (does (op_of w) s) address) word
-            ∙ move_has_first_byte kind s parts.limit some_bytes below in
+            ap (λ w. in_all parts.limit (does (op_of w) s) address) word ∙ loads_one.2 in
           let has = is_run.has_all t n address ran inside in
           let piece : ℕ = r.piece_of t n address in
           let step : parts.number t piece ≡ n = parts.is_in t n piece has.0 has.1 in
@@ -1098,6 +1876,265 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
               let rise = wide.numbers_rise t w j (omega only (under, is)) in
               omega only (low, last, rise, number)
 
+  -- ## Past a thread's last turn
+
+  -- A step that ran and has no piece before the thread's slot.
+  no_piece : (t n s : ℕ) → r.ran t n → parts.first t n ≤ s → s < parts.first t (suc n) → final.slot t ≤ wide.first t n → ⊥
+  no_piece t n s ran from to past =
+      let step : parts.number t s ≡ n = parts.is_in t n s from to in
+      let under : s < parts.first t (suc (parts.number t s)) = subst⁻¹ (λ m. s < parts.first t (suc m)) step to in
+      let taken : wslot t s < final.slot t = is_done t s under (subst⁻¹ (r.ran t) step ran) in
+      let number : wide.number t (wslot t s) ≡ n = (wide_old t s under).0 ∙ step in
+      let begun : wide.first t n ≤ wslot t s = subst (λ m. wide.first t m ≤ wslot t s) number (wide.is_begun t (wslot t s)) in
+      absurd (omega only (taken, begun, past))
+
+  -- A step before the one where the turns leave the thread begins before its slot.
+  not_above : (t n : ℕ) → n < steps_of t (final.slot t) → wide.first t n ≡ final.slot t → ⊥
+  not_above t n less stands = beyond (final.slot t) refl
+    where
+      beyond : (slots : ℕ) → slots ≡ final.slot t → ⊥
+      beyond zero is =
+          let low : n < 0 = subst (λ x. n < steps_of t x) (sym is) less in
+          absurd (omega only (low))
+      beyond (suc j) is =
+          let low : n < suc (wide.number t j) = subst (λ x. n < steps_of t x) (sym is) less in
+          let upper = first_rises wide t n (wide.number t j) (omega only (low)) in
+          let begun = wide.is_begun t j in
+          absurd (omega only (upper, begun, stands, is))
+
+  -- The steps from there to `count` begin at the thread's slot: a piece of one of them would be a taken slot.
+  stays_from : (t count : ℕ) → ((n : ℕ) → n < count → r.ran t n)
+      → ((n : ℕ) → steps_of t (final.slot t) ≤ n → n < count → parts.first t (suc n) ≡ parts.first t n
+          → wide.first t (suc n) ≡ wide.first t n)
+      → (from : ℕ) → from ≡ steps_of t (final.slot t) → wide.first t from ≡ final.slot t
+      → (more n : ℕ) → from + more ≡ n → n ≤ count → wide.first t n ≡ final.slot t
+  stays_from t _ _ _ from _ stands zero n is _ = subst (λ m. wide.first t m ≡ final.slot t) (the (from ≡ n) omega) stands
+  stays_from _ _ _ _ _ _ _ (suc _) zero is _ = absurd (omega only (is))
+  stays_from t count ran flat from from_is stands (suc more) (suc n) is under =
+      let before : wide.first t n ≡ final.slot t =
+        stays_from t count ran flat from from_is stands more n (omega only (is)) (omega only (under)) in
+      let above : steps_of t (final.slot t) ≤ n =
+        elim (dec_lt n (steps_of t (final.slot t))) [
+          | yes less ↦ absurd (not_above t n less before)
+          | no never ↦ omega only (never)
+        ] in
+      let empty : parts.first t (suc n) ≡ parts.first t n =
+        elim (ℕ_discrete (parts.first t (suc n)) (parts.first t n)) [
+          | yes it ↦ it
+          | no other ↦
+              let rise = parts.rises t n in
+              absurd (no_piece t n (parts.first t n) (ran n (omega only (under))) omega (omega only (rise, other))
+                  (omega only (before)))
+        ] in
+      flat n above (omega only (under)) empty ∙ before
+
+  -- `said_from` takes the steps from the front; this takes the last one off its end.
+  said_front : (i t : ℕ) (memory : ℕ → ℕ) (k at : ℕ)
+      → said_from word_at start wide i t memory (ran_history t) at (suc k)
+        ≡ said_from word_at start wide i t memory (ran_history t) at k
+          ++ heard_at word_at i (state (arm64 word_at) start wide t (at + k) (ran_history t)) memory
+  said_front i t memory zero at =
+      said_from_next word_at start wide i t memory (ran_history t) at 0
+      ∙ ap (λ events. heard_at word_at i (state (arm64 word_at) start wide t at (ran_history t)) memory ++ events)
+          (said_from_none word_at start wide i t memory (ran_history t) (suc at))
+      ∙ joined_nothing _
+      ∙ sym (ap (λ m. heard_at word_at i (state (arm64 word_at) start wide t m (ran_history t)) memory)
+          (the (at + 0 ≡ at) omega))
+      ∙ sym (ap (λ events. events ++ heard_at word_at i (state (arm64 word_at) start wide t (at + 0) (ran_history t)) memory)
+          (said_from_none word_at start wide i t memory (ran_history t) at))
+  said_front i t memory (suc k) at =
+      said_from_next word_at start wide i t memory (ran_history t) at (suc k)
+      ∙ ap (λ events. heard_at word_at i (state (arm64 word_at) start wide t at (ran_history t)) memory ++ events)
+          (said_front i t memory k (suc at))
+      ∙ sym (joined_twice (heard_at word_at i (state (arm64 word_at) start wide t at (ran_history t)) memory) _ _)
+      ∙ ap (λ events. events ++ heard_at word_at i (state (arm64 word_at) start wide t (suc at + k) (ran_history t)) memory)
+          (sym (said_from_next word_at start wide i t memory (ran_history t) at k))
+      ∙ ap (λ m. said_from word_at start wide i t memory (ran_history t) at (suc k)
+            ++ heard_at word_at i (state (arm64 word_at) start wide t m (ran_history t)) memory)
+          (the (suc at + k ≡ at + suc k) omega)
+
+  -- A step that the turns have begun is among those counted where the turns leave the thread.
+  pub begun_before : (t m : ℕ) → wide.first t m < final.slot t → m < steps_of t (final.slot t)
+  begun_before t m begun = go (final.slot t) refl
+    where
+      go : (slots : ℕ) → slots ≡ final.slot t → m < steps_of t slots
+      go zero is = absurd (omega only (is, begun))
+      go (suc j) is =
+          let n : ℕ = wide.number t j in
+          let inside : j < wide.first t (suc n) = in_its_step t j (omega only (is)) in
+          elim (dec_lt m (suc n)) [
+            | yes under ↦ under
+            | no past ↦
+                let up : wide.first t (suc n) ≤ wide.first t m = first_rises wide t (suc n) m (omega only past) in
+                absurd (omega only (up, inside, begun, is))
+          ]
+
+  -- A step past those that the turns go through begins no earlier than the thread's slot.
+  past_first : (t n : ℕ) → steps_of t (final.slot t) ≤ n → final.slot t ≤ wide.first t n
+  past_first t n past = go (final.slot t) refl
+    where
+      go : (slots : ℕ) → slots ≡ final.slot t → slots ≤ wide.first t n
+      go zero _ = omega
+      go (suc j) is =
+          let low : steps_of t (suc j) ≤ n = subst (λ x. steps_of t x ≤ n) (sym is) past in
+          let last : steps_of t (suc j) ≡ suc (wide.number t j) = refl in
+          let inside : j < wide.first t (suc (wide.number t j)) = in_its_step t j (omega only (is)) in
+          let rise = first_rises wide t (suc (wide.number t j)) n (omega only (low, last)) in
+          omega only (inside, rise)
+
+  -- What a step past the thread's last turn says, with memory as the turns leave it: what the run's call asks. It asks for no byte,
+  -- and the later buffers of a call with more than one are what memory has.
+  past_said : (i t n : ℕ) (memory : ℕ → ℕ) → ((a : ℕ) → memory a ≡ final.memory a) → asks_nothing word_at (r.before t n)
+      → final.slot t ≤ wide.first t n → (b : Bool) → is_part (word_at (r.before t n).pc) ≡ b
+      → heard_at word_at i (r.before t n) memory ≡ run_call word_at g r rest_here t i n
+  past_said i t n memory ends silent past false not_part =
+      heard_alike word_at i (r.before t n) memory (λ a. g.value (g.source (r.load t n a)))
+        (λ kind move early a sent.
+          let is : word_at (r.before t n).pc ≡ move_word kind = word_of_move _ kind move in
+          let whole : is_whole kind ≡ true = whole_kind _ kind is early not_part in
+          absurd (nothing_sent kind (r.before t n) a whole sent (silent kind is)))
+      ∙ sym (ap (λ (b : Bool). cond b
+          (heard_at word_at i (r.before t n)
+            (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a)
+                (g.value (g.source (r.load t n a))) (rest_here t n a)))
+          (heard_at word_at i (r.before t n) (λ a. g.value (g.source (r.load t n a))))) not_part)
+  past_said i t n memory ends silent past true shaped =
+      heard_alike word_at i (r.before t n) memory
+        (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a)
+            (g.value (g.source (r.load t n a))) (rest_here t n a))
+        (λ _ _ _ a _. by a (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a) refl)
+      ∙ sym (ap (λ (b : Bool). cond b
+          (heard_at word_at i (r.before t n)
+            (λ a. cond (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a)
+                (g.value (g.source (r.load t n a))) (rest_here t n a)))
+          (heard_at word_at i (r.before t n) (λ a. g.value (g.source (r.load t n a))))) shaped)
+    where
+      by : (a : ℕ) → (b : Bool) → in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a ≡ b
+          → memory a ≡ cond (in_ranges (call_filled (part_of (part_call (word_at (r.before t n).pc)) 0 (r.before t n))) a)
+              (g.value (g.source (r.load t n a))) (rest_here t n a)
+      by a false outside =
+          ends a
+          ∙ sym (no_turn_there t (wide.first t n) turns here past a)
+          ∙ sym (ap (λ (c : Bool). cond c (g.value (g.source (r.load t n a))) (rest_here t n a)) outside)
+      by a true inside =
+          let number = part_is (word_at (r.before t n).pc) shaped in
+          let part : ℕ = part_index (word_at (r.before t n).pc) in
+          let call : NamedCall = part_call (word_at (r.before t n).pc) in
+          let kept : ¬ (¬ (part < parts_of call)) = λ isnt. isnt number.1 in
+          let found = first_range (word_at (r.before t n).pc) (r.before t n) a shaped inside in
+          let first_word : word_at (r.before t n).pc ≡ to_part call 0 =
+            number.0 ∙ ap (λ k. to_part call k) (first_index call part number.1) in
+          let none_below : 0 < parts_of call = omega only (number.1) in
+          let none_asked : sent_size (part_of call 0 (r.before t n)) ≡ 0 =
+            silent (by_part call 0 (λ isnt. isnt none_below)) first_word in
+          absurd (empty_part (part_of call 0 (r.before t n)) a none_asked inside)
+
+  -- What the run's calls ask from there on is what the walk says.
+  said_onward : (i t count : ℕ) (memory : ℕ → ℕ) → ((n : ℕ) → n < count → r.ran t n)
+      → ((a : ℕ) → memory a ≡ final.memory a)
+      → (from : ℕ) → from ≡ steps_of t (final.slot t) → (more n : ℕ) → from + more ≡ n → n ≤ count
+      → run_says word_at g r rest_here t i n ≡ run_says word_at g r rest_here t i from
+        ++ said_from word_at start wide i t memory (ran_history t) from more
+  said_onward i t _ memory _ _ from _ zero n same _ =
+      ap (run_says word_at g r rest_here t i) (the (n ≡ from) omega)
+      ∙ sym (ap (λ events. run_says word_at g r rest_here t i from ++ events)
+          (said_from_none word_at start wide i t memory (ran_history t) from)
+          ∙ joined_nothing (run_says word_at g r rest_here t i from))
+  said_onward _ _ _ _ _ _ _ _ (suc _) zero same _ = absurd (omega only (same))
+  said_onward i t count memory ran ends from is (suc more) (suc n) same under =
+      let at : state (arm64 word_at) start wide t n (ran_history t) ≡ r.before t n =
+        registers t n (λ m under'. ran m (omega only (under', under))) in
+      let silent : asks_nothing word_at (r.before t n) =
+        past_asks_nothing t n (ran n (omega only (under))) (omega only (same, is)) in
+      let last : heard_at word_at i (state (arm64 word_at) start wide t (from + more) (ran_history t)) memory
+          ≡ run_call word_at g r rest_here t i n =
+        ap (λ m. heard_at word_at i (state (arm64 word_at) start wide t m (ran_history t)) memory)
+            (the (from + more ≡ n) omega)
+        ∙ ap (λ s. heard_at word_at i s memory) at
+        ∙ past_said i t n memory ends silent (past_first t n (omega only (same, is))) (is_part (word_at (r.before t n).pc)) refl in
+      ap (λ events. events ++ run_call word_at g r rest_here t i n)
+          (said_onward i t count memory ran ends from is more n (omega only (same)) (omega only (under)))
+      ∙ joined_twice (run_says word_at g r rest_here t i from)
+          (said_from word_at start wide i t memory (ran_history t) from more) (run_call word_at g r rest_here t i n)
+      ∙ ap (λ events. run_says word_at g r rest_here t i from ++ events)
+          (ap (λ tail. said_from word_at start wide i t memory (ran_history t) from more ++ tail) (sym last)
+            ∙ sym (said_front i t memory more from))
+
+  -- **A thread's steps from where its turns leave it**, up to `count`: its slot stays, the walk past the last access takes each of
+  -- them, and what they say is what the run's calls ask. `flat` says that no empty piece was added to them.
+  pub record Onward (t count : ℕ) : Type 0 where
+    pub at_count : state (arm64 word_at) start wide t count (ran_history t) ≡ r.before t count
+    pub from_here : wide.first t (steps_of t (final.slot t)) ≡ final.slot t
+    pub before_here : (n : ℕ) → n < steps_of t (final.slot t) → wide.first t n < final.slot t
+    pub to_here : wide.first t count ≡ wide.first t (steps_of t (final.slot t))
+    pub walks : (n : ℕ) → steps_of t (final.slot t) ≤ n → n < count
+        → knows_it (arm64 word_at) start wide t n (state (arm64 word_at) start wide t n (ran_history t)) ≡ true
+    pub said : (i : ℕ) (memory : ℕ → ℕ) → ((a : ℕ) → memory a ≡ final.memory a)
+        → run_says word_at g r rest_here t i count
+          ≡ run_says word_at g r rest_here t i (steps_of t (final.slot t))
+            ++ said_from word_at start wide i t memory (ran_history t) (steps_of t (final.slot t)) (count - steps_of t (final.slot t))
+
+  -- Also of a thread that has had no turn: it goes from its first step.
+  pub onward : (t count : ℕ) → ((n : ℕ) → n < count → r.ran t n)
+      → ((n : ℕ) → r.ran t n → wide.first t n < final.slot t → wide.first t (suc n) ≤ final.slot t) → steps_of t (final.slot t) ≤ count
+      → ((n : ℕ) → steps_of t (final.slot t) ≤ n → n < count → parts.first t (suc n) ≡ parts.first t n
+          → wide.first t (suc n) ≡ wide.first t n)
+      → Onward t count
+  onward t count ran whole low flat = go (final.slot t) refl
+    where
+      from : ℕ
+      from = steps_of t (final.slot t)
+
+      build : wide.first t from ≡ final.slot t → ((n : ℕ) → n < from → wide.first t n < final.slot t) → Onward t count
+      build from_here before_here =
+          let stays : (n : ℕ) → from ≤ n → n ≤ count → wide.first t n ≡ final.slot t =
+            λ n above top. stays_from t count ran flat from refl from_here (n - from) n (omega only (above)) top in
+          record {
+            at_count = registers t count (λ m less. ran m less);
+            from_here = from_here;
+            before_here = before_here;
+            to_here = stays count low omega ∙ sym from_here;
+            walks = λ n above less.
+                let at : state (arm64 word_at) start wide t n (ran_history t) ≡ r.before t n =
+                  registers t n (λ m under'. ran m (omega only (under', less))) in
+                let stands : wide.first t n ≡ final.slot t = stays n above (omega only (less)) in
+                let d : Does = (arm64 word_at).does (r.before t n) in
+                let fits : fits_step wide t n d ≡ true =
+                  fits_it wide t n d
+                    (λ orders.
+                      let alone = is_run.orders_alone t n (ran n less) orders in
+                      absurd (no_piece t n (parts.first t n) (ran n less) omega (omega only (alone)) (omega only (stands))))
+                    (λ a inside'.
+                      let has = is_run.has_all t n a (ran n less)
+                          (subst (λ l. in_all l d a ≡ true) limit_is inside') in
+                      absurd (no_piece t n (r.piece_of t n a) (ran n less) has.0 has.1 (omega only (stands)))) in
+                ap (λ s. knows_it (arm64 word_at) start wide t n s) at
+                ∙ rw (is_run.is_known t n (ran n less), fits) refl;
+            said = λ i memory ends. said_onward i t count memory ran ends from refl (count - from) count (omega only (low)) omega;
+          }
+
+      go : (slots : ℕ) → slots ≡ final.slot t → Onward t count
+      go zero is =
+          let from_is : from ≡ 0 = ap (steps_of t) (sym is) in
+          build (ap (wide.first t) from_is ∙ wide.is_first t ∙ is)
+              (λ n less. absurd (omega only (less, from_is)))
+      go (suc j) is =
+          let from_is : from ≡ suc (wide.number t j) = ap (steps_of t) (sym is) in
+          let under : j < final.slot t = omega only (is) in
+          let number_here = wide.is_begun t j in
+          let inside = in_its_step t j under in
+          let stepped : r.ran t (wide.number t j) =
+            is_run.from_the_start t (wide.number t j) (wide.number t j) (only_ran t j (omega only (is))) omega in
+          let from_here : wide.first t from ≡ final.slot t =
+            let upper : wide.first t from ≤ final.slot t =
+              subst⁻¹ (λ m. wide.first t m ≤ final.slot t) from_is (whole (wide.number t j) stepped (omega only (number_here, under))) in
+            let lower : final.slot t ≤ wide.first t from =
+              subst⁻¹ (λ m. final.slot t ≤ wide.first t m) from_is (omega only (inside, is)) in
+            omega only (upper, lower) in
+          build from_here (λ n less.
+              let upper = first_rises wide t n (wide.number t j) (omega only (less, from_is)) in
+              omega only (upper, number_here, under))
+
   -- ## What the run's threads asked
 
   -- **Each thread of the run that has a number has under it exactly what its calls in the run ask**, in its order, up to calls of no bytes
@@ -1105,7 +2142,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   pub thread_asked : (name : (thread : ℕ) → Option ℕ) → ((c t i : ℕ) → name c ≡ some i → name t ≡ some i → c ≡ t)
       → (t i : ℕ) → name t ≡ some i
       → (count : ℕ) × ((n : ℕ) → n < count → r.ran t n) × ((n : ℕ) → r.ran t n → count ≤ n → asks_nothing word_at (r.before t n))
-        × (of_thread i (turns_say word_at start wide ram name turns) ≡ run_says word_at g r t i count)
+        × (of_thread i (turns_say word_at start wide ram name turns) ≡ run_says word_at g r rest_here t i count)
   thread_asked name one_to_one t i named =
       (steps_of t (final.slot t),
        counted (final.slot t) refl,
@@ -1118,6 +2155,11 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
       counted (suc j) is n under =
           is_run.from_the_start t (wide.number t j) n (only_ran t j (omega only (is))) (omega only (under))
 
+  pub thread_asked_count : (name : (thread : ℕ) → Option ℕ) (one_to_one : (c t i : ℕ) → name c ≡ some i → name t ≡ some i → c ≡ t)
+      (t i : ℕ) (named : name t ≡ some i) → (thread_asked name one_to_one t i named).0 ≡ steps_of t (final.slot t)
+  unfolding thread_asked
+  thread_asked_count _ _ _ _ _ = refl
+
   -- A thread without a number has had no turn, and asks for no byte.
   pub unnamed_asked : (t : ℕ) → final.slot t ≡ 0 → (n : ℕ) → r.ran t n → asks_nothing word_at (r.before t n)
   unnamed_asked t idle n ran =
@@ -1127,3 +2169,149 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   pub others_asked : (name : (thread : ℕ) → Option ℕ) (i : ℕ) → ((t : ℕ) → name t ≡ some i → ⊥)
       → of_thread i (turns_say word_at start wide ram name turns) ≡ []
   others_asked name i never = no_turns_for i name never turns
+
+  -- Each of two steps that only load does.
+  one_of : (t n m : ℕ)
+      → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t n) ≡ loads false address size)
+      → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t (suc n)) ≡ loads false address size)
+      → Dec (m ≡ suc n) → n ≤ m → m ≤ suc n
+      → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t m) ≡ loads false address size)
+  one_of t n m _ second (yes is) _ _ =
+      (second.0, second.1, ap (λ k. (arm64 word_at).does (r.before t k)) is ∙ second.2)
+  one_of t n m first _ (no other) from under =
+      (first.0, first.1, ap (λ k. (arm64 word_at).does (r.before t k)) (the (m ≡ n) (omega only (other, from, under))) ∙ first.2)
+
+  -- The turns' registers at the step after a word that changes none but the place are the run's, whatever it was found to load.
+  states_two : (t n : ℕ) → r.ran t (suc n)
+      → ((found : ℕ → ℕ) → (arm64 word_at).next (r.before t n) found
+          ≡ record (r.before t n) { pc = (r.before t n).pc + 2 ^ 64 })
+      → (h : History) → SameBelow h (ran_history t) (wide.first t n) → (m : ℕ) → m ≤ suc n → Dec (m ≡ suc n)
+      → state (arm64 word_at) start wide t m h ≡ r.before t m
+  states_two t n ran goes h like m under which = by which
+    where
+      earlier : (k : ℕ) → k ≤ n → state (arm64 word_at) start wide t k h ≡ r.before t k
+      earlier k low =
+          same_state (arm64 word_at) start wide t k (wide.first t n) h (ran_history t) (first_rises wide t k n low) like
+          ∙ registers t k (λ j less. is_run.from_the_start t (suc n) j ran (omega only (less, low)))
+
+      by : Dec (m ≡ suc n) → state (arm64 word_at) start wide t m h ≡ r.before t m
+      by (no other) = earlier m (omega only (other, under))
+      by (yes is) =
+          let ran_n : r.ran t n = is_run.from_the_start t (suc n) n ran omega in
+          let here_ : state (arm64 word_at) start wide t (suc n) h ≡ r.before t (suc n) =
+            state_next (arm64 word_at) start wide t n h
+            ∙ ap (λ s. (arm64 word_at).next s (finds (arm64 word_at) start wide t n s h)) (earlier n omega)
+            ∙ goes _
+            ∙ sym (is_run.goes_on t n ran_n ∙ goes _) in
+          ap (λ k. state (arm64 word_at) start wide t k h) is ∙ here_ ∙ ap (r.before t) (sym is)
+
+  -- ## A call with more than one buffer whose later step ran
+
+  sendto_rest : (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+          → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
+      → (t n a : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
+      → does_load ((arm64 word_at).does (r.before t (suc n))) && in_all parts.limit ((arm64 word_at).does (r.before t (suc n))) a
+          ≡ true
+      → part_call (word_at (r.before t n).pc) ≡ c_sendto
+      → rest_here t n a ≡ g.value (g.source (r.load t (suc n) a))
+  sendto_rest in_parts t n a shaped ran loads_it is_sent =
+      let number = part_is (word_at (r.before t n).pc) shaped in
+      let call : NamedCall = part_call (word_at (r.before t n).pc) in
+      let first_word : word_at (r.before t n).pc ≡ to_part c_sendto 0 =
+        number.0 ∙ ap (λ k. to_part call k) (first_index call (part_index (word_at (r.before t n).pc)) number.1)
+        ∙ ap (λ c. to_part c 0) is_sent in
+      let all : (m : ℕ) → m ≤ suc n → r.ran t m = λ m under. is_run.from_the_start t (suc n) m ran under in
+      let low : 0 < parts_of c_sendto = below_one (parts_of c_sendto) refl in
+      let first_op : op_of (word_at (r.before t n).pc) ≡ some (reads_part c_sendto 0) =
+        ap op_of first_word ∙ first_part_op c_sendto 0 low in
+      let bumped : Registers = record (r.before t n) { pc = (r.before t n).pc + 2 ^ 64 } in
+      let goes : (found : ℕ → ℕ) → (arm64 word_at).next (r.before t n) found ≡ bumped =
+        λ found. next_of_part word_at (r.before t n) c_sendto 0 found first_op in
+      let next_is : r.before t (suc n) ≡ bumped =
+        is_run.goes_on t n (is_run.from_the_start t (suc n) n ran omega) ∙ goes _ in
+      let second_word : word_at (r.before t (suc n)).pc ≡ to_call c_sendto =
+        ap (λ (s : Registers). word_at s.pc) next_is
+        ∙ in_parts (r.before t n).pc c_sendto 0 low first_word
+        ∙ after_the_first c_sendto refl (dec_lt 1 (parts_of c_sendto)) in
+      let second : (address : ℕ) × (size : ℕ)
+            × ((arm64 word_at).does (r.before t (suc n)) ≡ loads false address size) =
+        sendto_loads (word_at (r.before t (suc n)).pc) second_word (r.before t (suc n)) in
+      let first : (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t n) ≡ loads false address size) =
+        ((r.before t n).x 1 % 2 ^ 64, (r.before t n).x 2 % 2 ^ 64,
+          ap (λ w. does (op_of w) (r.before t n)) first_word
+          ∙ part_loads c_sendto 0 (r.before t n) ((r.before t n).x 1, (r.before t n).x 2) low refl) in
+      let loading : (m : ℕ) → n ≤ m → m ≤ suc n
+            → (address : ℕ) × (size : ℕ) × ((arm64 word_at).does (r.before t m) ≡ loads false address size) =
+        λ m from under. one_of t n m first second (ℕ_discrete m (suc n)) from under in
+      let states : (h : History) → SameBelow h (ran_history t) (wide.first t n) → (m : ℕ) → m ≤ suc n
+            → state (arm64 word_at) start wide t m h ≡ r.before t m =
+        λ h like m under. states_two t n ran goes h like m under (ℕ_discrete m (suc n)) in
+      let both = both_true _ _ loads_it in
+      let at_slot = slot_of t (suc n) a ran both.0 both.1 in
+      let p : ℕ = at_slot.0 in
+      let rise = first_rises wide t n (suc n) omega in
+      let begins_ : wide.first t n < final.slot t = omega only (rise, at_slot.3, at_slot.1) in
+      let at_first_turn = turn_at t (wide.first t n) turns here begins_ in
+      let before : List ℕ = at_first_turn.0 in
+      let onwards : Extends (t ∷ before) turns = at_first_turn.1 in
+      let slot_is : (after before).slot t ≡ wide.first t n = at_first_turn.2 in
+      let reads : words.reads t p (ran_history t) a ≡ true =
+        ap (λ d. does_load d && touches wide.limit d (wide.offset t p) (wide.size t p) a)
+          (ap (arm64 word_at).does
+            (ap (λ m. state (arm64 word_at) start wide t m (ran_history t)) at_slot.2
+              ∙ states (ran_history t) (λ _ _ _. refl) (suc n) omega))
+        ∙ rw (both.0, at_slot.5) refl in
+      turn_here t (wide.first t n) before turns onwards slot_is a
+      ∙ unwritten before t n (suc n) p a onwards (λ m less. all m (omega only less)) omega states loading (sym slot_is)
+          at_slot.2 at_slot.1 reads
+      ∙ piece_gave t (suc n) a p all at_slot.3 at_slot.4 (rw (both.0, at_slot.5) refl)
+    where
+      sendto_loads : (word : ℕ) → word ≡ to_call c_sendto → (s : Registers)
+          → (address : ℕ) × (size : ℕ) × (does (op_of word) s ≡ loads false address size)
+      sendto_loads word is s = null_or (eqb (long_at s 4) 0) refl
+        where
+          access : (address size : ℕ) → accesses_of (answers c_sendto) s ≡ some (reads_at address size)
+              → does (op_of word) s ≡ loads false address size
+          access address size has =
+              ap (λ w. does (op_of w) s) is ∙ ap (λ (op : Option Op). does op s) (call_op c_sendto)
+              ∙ ap (in_kind (answers c_sendto)) has
+
+          null_or : (b : Bool) → eqb (long_at s 4) 0 ≡ b
+              → (address : ℕ) × (size : ℕ) × (does (op_of word) s ≡ loads false address size)
+          null_or true null =
+              (0, 0, access 0 0 (ap (λ (read : Option (ℕ × ℕ)). with_empty c_sendto (call_access none read))
+                  (ap (λ b. cond b none (some (s.x 4, int_at s 5))) null)))
+          null_or false other =
+              (s.x 4 % 2 ^ 64, int_at s 5 % 2 ^ 64,
+                access (s.x 4 % 2 ^ 64) (int_at s 5 % 2 ^ 64)
+                  (ap (λ (read : Option (ℕ × ℕ)). with_empty c_sendto (call_access none read))
+                    (ap (λ b. cond b none (some (s.x 4, int_at s 5))) other)))
+
+  -- **Its later buffer is what that step's loads read.** The step after the call's first one only loads, the run's registers there
+  -- are those of the first with the place four bytes on, and a store of another thread into a byte that it loads, after the first
+  -- step's first turn, would be a race.
+  pub rest_is : (in_parts : (a : ℕ) (c : NamedCall) (k : ℕ) → k < parts_of c → word_at a ≡ to_part c k
+          → word_at (a + 2 ^ 64) ≡ move_word (after_part c k))
+      → (t n a : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
+      → does_load ((arm64 word_at).does (r.before t (suc n))) && in_all parts.limit ((arm64 word_at).does (r.before t (suc n))) a
+          ≡ true
+      → rest_here t n a ≡ g.value (g.source (r.load t (suc n) a))
+  rest_is in_parts t n a shaped ran loads_it =
+      let number = part_is (word_at (r.before t n).pc) shaped in
+      let call : NamedCall = part_call (word_at (r.before t n).pc) in
+      elim (only_parts call number.1) [
+        | inl is_sent ↦ sendto_rest in_parts t n a shaped ran loads_it is_sent
+        -- `nanosleep`'s second step loads nothing: it stores the time left.
+        | inr is_slept ↦
+            let second = second_step word_at g r is_run in_parts t n shaped ran in
+            let word : word_at (r.before t (suc n)).pc ≡ to_call c_nanosleep = second.1 ∙ ap to_call is_slept in
+            let no_load : does_load ((arm64 word_at).does (r.before t (suc n))) ≡ false =
+              sleep_stores (word_at (r.before t (suc n)).pc) word (r.before t (suc n)) in
+            absurd (false≢true (sym no_load ∙ (both_true _ _ loads_it).0))
+      ]
+    where
+      sleep_stores : (word : ℕ) → word ≡ to_call c_nanosleep → (s : Registers) → does_load (does (op_of word) s) ≡ false
+      sleep_stores word is s =
+          ap (λ w. does_load (does (op_of w) s)) is ∙ ap (λ (op : Option Op). does_load (does op s)) (call_op c_nanosleep)
+
+

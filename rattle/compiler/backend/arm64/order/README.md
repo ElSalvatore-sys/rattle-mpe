@@ -182,7 +182,9 @@ no theorem says which programs keep to these calls. We read the list off the wor
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
-has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. `lemmas/Meets.antt` has
+has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. A run that has the registers of a pair
+in one piece asks more than Arm gives (each register would depend on what either half depends on), so a pair is to be cut at its registers;
+bytes of two pieces may still be `is_one`. `lemmas/Meets.antt` has
 an LDP of two.
 
 Only runs that threads can really have count (`can` in `Threads`). How each step falls into accesses is given for the one run on ARM64, so
@@ -431,7 +433,8 @@ none of it**. From there it is proved, for these two threads:
 - *No order of turns has a race* (`no_races`), and nothing is said beforehand of which call comes first. The kernel's answer is where it would like to
   map, and the table that the call finds decides. So the second thread gets the page only in the orders where the first has given it back.
 - *The new owner loads 0*, in turns (`new_page_is_zero`) and in every run that Arm's rules allow (`new_page_on_arm64`). The last takes a graph that has
-  these words' events, and nobody has drawn a whole one: it would have an event for each byte of the table. The orders in turns are there.
+  these words' events, and nobody has drawn a whole one for these two threads. [`WitnessHandover.antt`](lemmas/WitnessHandover.antt) has a whole graph, formed
+  and allowed, of one run that hands a page over in the same way between a thread and one that it starts, and loads 0 there.
 - *The page does go over* in one order (`goes_over`, `is_given_there`, `loads_zero_there`). The byte was 7 before, and then whatever the kernel left.
 - *A mapping is given whole or not at all* (`refused_whole`). If one of several pages is taken, none is given and the table is as it was.
 
@@ -502,8 +505,9 @@ Some limits:
 - the process gives pages of 4 KiB, as the original has them, and the kernel ones of 16 KiB. The rest of the last page is no thread's in the process, though macOS lets it be used,
 - a call that fails to unmap is taken to have lost its pages in the process, though not in the table. The original's machine lets the system do either, so a safe
   source can't count on them,
-- **a whole ARM64 graph is shown for an unmapping only**, by a kernel with a page of one byte and a table of two (`tiny`, in `Both`). For a mapping, the
-  premises are shown met in orders of turns (`Mapped`).
+- **whole ARM64 graphs are of runs that take turns.** With macOS's sizes: `WitnessUnmap` (one thread maps, unmaps and maps again) and `WitnessHandover`
+  (a page from one thread to another). With the small kernel `tiny` (a page of one byte, a table of two): `Both`. For the two threads of `Mapped`, the
+  premises are shown met in orders of turns only.
 
 What the allocator hands from thread to thread without a call is listed in [`HANDOVERS.md`](HANDOVERS.md), and isn't proved.
 
@@ -514,6 +518,10 @@ and not about the processor. A call lies between two `DMB ISH`, and LDAR, STLR a
 are of aligned words.
 
 ## What is still open
+
+The first two points are about the older way, through `are_shared` and the protocol of a table. The theorems about a built program
+with threads (`mac_threads_follow` and those for `-O3` and `--dev`) don't go that way: they take every access of a run, and have no
+premise about tables.
 
 - **It isn't joined to `arm64_implements`.** `are_shared` takes as given that each swap keeps to the protocol. The proofs
   about code show that for one thread, whatever others do to the tables by the same rules. Putting the threads
@@ -526,7 +534,8 @@ are of aligned words.
   a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
   to do that.
 - **How a thread starts.** `pthread_create_starts` in `Graph` orders what the caller did before a granted call before everything
-  that the new thread does. It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
+  that the new thread does, and before what the threads do that it starts, and so on: also through a thread that loads and stores
+  nothing before it starts another. No thread started itself through others (`starts_end`). It isn't a rule of Arm's: it is assumed of macOS, from what POSIX and C11 promise (assumption 22 in
   [darwin](../darwin/README.md#what-is-assumed)). Nothing is assumed of what the caller does after the call: the theorem takes that
   from the runtime's own `DMB ISH` before it (`barrier_at`). It asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see

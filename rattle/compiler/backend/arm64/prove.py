@@ -81,7 +81,7 @@ codegen {B}codegen core hosted layout tables table_linking recipes x64_refinemen
 mir_library {B}bodies core foreign layout codegen object base memo encoding goal_lemmas std_lemmas limits mir pool std
 evidence {B}passes/common/evidence core goal_lemmas std
 lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
-mac_objects {B}build/mac core codegen x64_linking lanes object runtime base goal_lemmas limits pool std
+mac_objects {B}build/mac core codegen x64_linking lanes object assembler runtime base goal_lemmas limits mir pool std
 arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems mac_objects base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
@@ -120,7 +120,7 @@ THEOREMS = {
     "mir_library": ["its functions meet their contracts"],
     "lanes": ["its functions meet their contracts"],
     "mac_objects": ["its functions meet their contracts"],
-    "arm64_darwin": ["prepared_at_main", "built_run_from_dyld", "built_threads_from_dyld", "safe_at_any_size", "followed_at", "built_run_from_mac_launch", "built_threads_from_mac_launch", "endless_follows", "mac_threads_follow", "words_are", "spawn_from_run", "guard_turns", "at_least_a_page", "size_in_range", "ran_is_launched", "keeps_at_any_size", "built_at_size", "linked_built", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "has_stubs_allowing", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_named_vectored", "does_named_send", "does_named_receive", "endless_theorem", "built_fair_run_from_mac_launch", "mac_program_follows", "mac_fair_program_follows", "theorem_applies", "holds_together", "fair_theorem_applies", "threads_theorem_applies", "covered_keeps", "some_behavior", "darwin_extends", "assumed_extends", "behaves_extends", "unbounded_assumes_false"],
+    "arm64_darwin": ["mac_held_threads_follow", "mac_declared_program_follows", "mac_declared_fair_program_follows", "prepared_at_main", "built_run_from_dyld", "built_threads_from_dyld", "safe_at_any_size", "followed_at", "built_run_from_mac_launch", "built_threads_from_mac_launch", "endless_follows", "mac_threads_follow", "mac_threads_follow_of_build", "words_are", "spawn_from_run", "guard_turns", "at_least_a_page", "size_in_range", "ran_is_launched", "keeps_at_any_size", "built_at_size", "linked_built", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "loads_main", "swaps_and_goes", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "source_theorem", "handed_starts", "does_listed", "does_named_read", "does_named_write", "does_named_exit", "does_covered_row", "six_words", "runs_ending", "named_program_follows_at_main", "keeps_by_check", "has_named_stubs", "has_stubs_allowing", "does_report", "runs_report", "macos_ignore_trace", "report_agrees", "report_refers", "report_code", "has_report", "by_name_refers", "by_name_code", "witness_keeps", "start_runs", "main_follows", "every_run_from_dyld", "fair_runs_from_main", "threads_chain_from_dyld", "serves_pages", "mac_covers", "is_what_the_start_picks", "map_is_linked", "unmap_is_linked", "remap_is_linked", "wait_is_linked", "wake_is_linked", "does_named_vectored", "does_named_send", "does_named_receive", "endless_theorem", "built_fair_run_from_mac_launch", "mac_program_follows", "mac_fair_program_follows", "theorem_applies", "holds_together", "fair_theorem_applies", "threads_theorem_applies", "built_turns_meet", "built_endless_meets", "built_endless_classical", "first_turn_taken", "new_thread_followed", "threads_turns_apply", "covered_keeps", "some_behavior", "darwin_extends", "assumed_extends", "behaves_extends", "unbounded_assumes_false"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -449,7 +449,7 @@ class Proof:
 
     def theorem(self, crate):
         build = f"{self.src}/{CRATES[crate][0]}/BUILD.bazel"
-        if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
+        if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
         self.typing(crate)
@@ -745,6 +745,10 @@ def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor
 # About several threads: what `arm64_theorems` says of accesses, pages and turns. Each names the module that has to refuse it.
 WRONG_RACES = [
     # Several accesses in one instruction.
+    ("a `pwrite`'s bytes aren't on the trace", [('++ call_filled (sends_of c s); unshown = 0;', '; unshown = 0;')], "InProcess"),
+    ("between the two words of a `sendto` the kernel holds the first buffer only", [
+        ("move_transfer (by_part c _ _) s = called_of c s",
+         "move_transfer (by_part c _ _) s = record (called_of c s) { sent = call_filled (part_of c 0 s) }")], "InProcess"),
     ("the report's message isn't on the trace", [('name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [ buffer_of s ];', 'name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [];')], "InProcess"),
     ("an atomic access in several pieces", [("    → ¬ Orders i\n    → (action", "    → ¬ ⊥\n    → (action")], "Acting"),
     ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
@@ -814,6 +818,10 @@ WRONG_RACES = [
     ("a plain access of MIR is said to be an atomic", [("BuiltinAnswer, atomic, fence, on_world", "BuiltinAnswer, atomic, fence, on_world, plain"),
         ("IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\n", "IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\nIsAtAtomic (at_builtin (on_world (plain _)) _ _) = Unit\n")], "InCode"),
     ("a system may add an atomic access of its own", [("    → arm64_chip.MayRun image (Processor.atomic access) cpu\n\nmod", "    → cpu ≡ cpu\n\nmod")], "InCode"),
+    # A call by name that touches no memory, past which a run is followed.
+    ("a call by name is told another result than the run has", [("result_for (by_call c) s = result_for_call c s", "result_for (by_call c) s = pos 0")], "InProcess"),
+    ("a call by name isn't on the trace", [("(some by_report)\n      (cond (is_answered word) (some (by_call (call_numbered (word - call_base)))) (part_move word))))",
+                                          "(some by_report)\n      (cond (is_answered word) none (part_move word))))")], "InProcess"),
 ]
 
 
@@ -978,7 +986,7 @@ WRONG_SYSTEM = [
     ("a spawn that leaves the mapping's start by a plain STR", "Spawning", [("0xC89FFD28,", "0xF9000128,")], "Handing"),
     ("a spawn that leaves the mapping's start where the argument is", "Spawning", [("0x91004069,", "0x91002069,")], "Handing"),
     ("a new thread that may begin without room", "../specs/Threads", [("→ HasRoom may_call child.sp", "→ HasRoom may_call parent.sp")], "Promise"),
-    ("a start that may move SP at one word more", "../specs/Turning", [("    || eqb address (stack + 132) && eqb (to + 80) from\n", "    || eqb address (stack + 132) && eqb (to + 80) from\n    || eqb address 0\n")], "Moving"),
+    ("a start that may move SP at one word more", "../specs/Turning", [("    || eqb address (stack + 140) && eqb (to + 80) from\n", "    || eqb address (stack + 140) && eqb (to + 80) from\n    || eqb address 0\n")], "Moving"),
     ("a start whose sizes may move SP by 64 bytes and not 128", "../specs/Turning", [("eqb address sizes && eqb (to + 128) from", "eqb address sizes && eqb (to + 64) from")], "Moving"),
     ("an item of the program held 4 bytes after its symbol's address", "MacProgram",
      [("there.image.program.base\n        (get_or (definitions_of objects) k default)\n",
@@ -995,7 +1003,42 @@ WRONG_SYSTEM = [
     ("a `pwritev` that writes at the file's position", "../specs/Listed", listed_words("pwritev", "find_vectored (false, at_cursor) word", False), "NamedListed"),
     ("a `recvmsg` that stores nothing into the listed buffers", "../specs/Listed", listed_words("recvmsg", "find_message false word", False), "NamedListed"),
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
+    # `__fcntl`'s stub serves commands that write memory too (`F_GETPATH` writes 1024 bytes).
+    ("a stub of the list answered as another call", "CallPlaces",
+     [("cond (eqb a (stub_of (call_text c))) (some c) (called_in rest a)",
+       "cond (eqb a (stub_of (call_text c))) (some c_getuid) (called_in rest a)")], "CallPlaces"),
+    ("an `F_GETPATH` that fills a byte less than it may", "CalledByRow",
+     [("filled = [ range (s.x 2 % 2 ^ 64) (1024 % 2 ^ 64) ]; lent = none;", "filled = [ range (s.x 2 % 2 ^ 64) (1023 % 2 ^ 64) ]; lent = none;")], "CalledByRow"),
+    ("an `ioctl` of `FIONBIO` that reads a byte less than C does", "CalledByRow",
+     [("Kind.wide, Kind.input (Extent.fixed 4) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);",
+       "Kind.wide, Kind.input (Extent.fixed 3) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);")], "CalledByRow"),
+    ("a `futimens` that reads a byte less than its two times", "CalledByRow",
+     [("Kind.input (Extent.fixed 32) false ]; test = Table.Test.anything;", "Kind.input (Extent.fixed 31) false ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `fstat` that fills a byte less than its `struct stat`", "CalledByRow",
+     [("Kind.output (Extent.fixed 144) true ]; test = Table.Test.anything;",
+       "Kind.output (Extent.fixed 143) true ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `socketpair` whose descriptors the kernel only reads, so another thread may too during the call", "CalledByRow",
+     [("Kind.output (Extent.fixed 8) true ]; test = Table.Test.plain_socket;",
+       "Kind.input (Extent.fixed 8) false ]; test = Table.Test.plain_socket;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
+    # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
+    # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
+    ("the check lets a mapping call through without the barrier after it", "../../../macho/image/specs/Guarded",
+     [("      || eqb (word_of text (plus at 4)) DMB\n", "      || true\n")], "ImageChecked"),
+    ("the check takes a mapping call without the barrier before it", "../../../macho/image/specs/Guarded",
+     [("leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB\n",
+       "leb 4 at && is_bl (word_of text at)\n      && (eqb (word_of text (at - 4)) DMB || not (eqb (plus at (distance_of (word_of text at) 67108864)) (get_or stubs 3 0)))\n")], "ImageChecked"),
+    ("a `DMB ISH` alone at a protected place counts as a place to stand", "ImageChecked",
+     [("(eqb (W a) DMB && calls (decode (W (a + 4))))", "eqb (W a) DMB"),
+      # The proof that the test is the record's follows: of what may stand there, a lone barrier could only be a call.
+      ("""          | inr both_ ↦
+                let parts = both _ _ both_ in
+                inr (inr (inl (same_of _ _ parts.0, call_of _ parts.1)))
+""", "          | inr both_ ↦ inl both_\n")], "ImageChecked"),
+    ("the quiet functions answered at libSystem's own addresses", "CallPlaces",
+     [("with_stops (gave_at (at_stubs quiet) a)", "with_stops (gave_at quiet a)")], "CallPlaces"),
+    ("the other called stubs left without a stand-in", "CallPlaces",
+     [("with_stops none stop = cond stop (some 256) none", "with_stops none stop = none")], "CallPlaces"),
 ]
 
 
@@ -1098,6 +1141,10 @@ def wrong_in(tree, proof, crate, variants):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at = changed(tree, file, edits)
+        # The text check's specs are another crate's, whose contracts have to be of the changed text.
+        if file.startswith("../macho/"):
+            code, said = Proof(tree, keep).contracts("macho_image")
+            if code: raise Surprise(f"{name}: refused already in macho_image:\n{said[:3000]}")
         code, said = Proof(tree, keep).contracts(crate)
         shown = module and code and shows_in(module, said, text_in(tree))
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
@@ -1442,7 +1489,7 @@ WRONG_CODE = [
 # What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
 WRONG_MACOS = [
     ("a failed report is told with another error than `EIO`", "theorems/lemmas/InProcess.antt", [("told_as_report (negsuc _) = negsuc 4", "told_as_report (negsuc _) = negsuc 5")], "Replying"),
-    ("a report to another descriptor than 2 is a right call", "darwin/lemmas/Strict.antt", [("(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 2) true)", "(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 1) true)")], "Strict"),
+    ("a report to another descriptor than 2 is a right call", "darwin/lemmas/Strict.antt", [("(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 2)\n", "(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 1)\n")], "Strict"),
     ("Linux's row for `write` is asked of the Mac's host", "darwin/lemmas/Replying.antt", [('→ system_calls "write" ≡ some mac_write)', '→ system_calls "write" ≡ some (call_of write_row))')], "Replying"),
     ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x100002A2, 0xD5033BBF, 0,", "0x100002A2, 0xD503201F, 0,")], "ThreadBarriers"),
     ("no barrier before the `munmap` of a start that failed", "darwin/lemmas/Spawning.antt", [("0xA97E0660, 0xD5033BBF, 0,", "0xA97E0660, 0xD503201F, 0,")], "ThreadBarriers"),
@@ -1458,15 +1505,15 @@ WRONG_MACOS = [
         ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×")], "Loosest"),
     ("a place of another function is a start of a thread", "darwin/lemmas/Chosen.antt", [
         ("(cond (is_other a) call_of_others (", "(cond (is_other a) to_create ("), ("others_here : chosen a ≡ call_of_others", "others_here : chosen a ≡ to_create"),
-        ("isn't call_of_others is refl second", "isn't to_create is refl second")], "Chosen"),
+        ("isn't call_of_others is refl (omega only) second", "isn't to_create is refl (omega only) second")], "Chosen"),
     ("a place of `mmap` is a start of a thread", "darwin/lemmas/Chosen.antt", [
         ("cond (is_map a) to_take (", "cond (is_map a) to_create ("), ("maps_here : chosen a ≡ to_take", "maps_here : chosen a ≡ to_create"),
-        ("isn't to_take is refl second", "isn't to_create is refl second")], "Chosen"),
+        ("isn't to_take is refl (omega only) second", "isn't to_create is refl (omega only) second")], "Chosen"),
     ("a place of the mapping call is a closing of pages", "darwin/lemmas/Chosen.antt", [
         ("(cond (is_mapping a) to_map\n", "(cond (is_mapping a) to_close\n"), ("mapping_here : chosen a ≡ to_map", "mapping_here : chosen a ≡ to_close"),
-        ("isn't to_map is refl second", "isn't to_close is refl second")], "Chosen"),
+        ("isn't to_map is refl (omega only) second", "isn't to_close is refl (omega only) second")], "Chosen"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear (", "to_give (cond (eqb first to_take) to_give (")], "Chosen"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) (quiet_word (gave_at a))", "(word_there a % 2 ^ 32) 0xD503201F")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(called_word (is_called a) (said_quiet (gave_at a) (cond (has_code a) (word_there a % 2 ^ 32) 0)", "(called_word (is_called a) (said_quiet (gave_at a) (cond (has_code a) (word_there a % 2 ^ 32) 0xD503201F)")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
     ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
@@ -1486,7 +1533,6 @@ WRONG_MACOS = [
     ("the new thread's argument is taken from X2", "darwin/lemmas/Starting.antt", [
         ("of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega) in",
          "of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega) in")], "Starting"),
-    ("a started thread's turn at its gate isn't counted", "darwin/lemmas/Sourced.antt", [("skip_of (suc _) = 1", "skip_of (suc _) = 0")], "Sourced"),
     ("a load is looked for at its slot among the given pieces", "darwin/lemmas/Sourced.antt", [
         ("wide_slot t s = s + more_of word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_deps cl_formed cl_allowed\n        size is_size cl_asked all_started t (suc (parts.number t s))",
          "wide_slot t s = s")], "Sourced"),
@@ -1496,9 +1542,39 @@ WRONG_MACOS = [
     ("a step past those that ran is counted", "darwin/lemmas/Sourced.antt", [
         ("((n : ℕ) → n < count → r.ran t n)", "((n : ℕ) → n ≤ count → r.ran t n)")], "Sourced"),
     ("a thread is told one step more than is counted", "darwin/lemmas/Sourced.antt", [
-        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run t i (suc count))")], "Sourced"),
+        ("++ run_says word_at the_graph the_run rest t i count)", "++ run_says word_at the_graph the_run rest t i (suc count))")], "Sourced"),
+    ("the process ends with another status than it was given", "darwin/lemmas/Sourced.antt", [
+        ("× (seen.status ≡ exited code)", "× (seen.status ≡ exited (suc code))")], "Sourced"),
+    ('the thread that ends the process is served another status', "darwin/lemmas/Sourced.antt", [
+        ('let status : Status = exited code in',
+         'let status : Status = exited (suc code) in')], "Sourced"),
+    ('the process has ended before the kernel served the exit', "darwin/lemmas/Sourced.antt", [
+        ('let shown = shown_at status over more refl refl in\n                    (over, more, ',
+         'let shown = shown_at status mid (one_step there i alive enters_it) refl refl in\n                    (mid, one_step there i alive enters_it, ')], "Sourced"),
+    ("a followed run ends with another status than the call's", "darwin/lemmas/Sourced.antt", [
+        ('× (last.ended ≡ some (exited status))',
+         '× (last.ended ≡ some (exited (suc status)))')], "Sourced"),
+    ('a thread that has ended is still where it was', "darwin/lemmas/Sourced.antt", [
+        ('→ mid.tasks i ≡ absent)',
+         '→ mid.tasks i ≡ from.tasks i)')], "Sourced"),
+    ("a thread's end leaves the others as it was", "darwin/lemmas/Sourced.antt", [
+        ('last.tasks j ≡ next.tasks j) × (last.ended ≡ none))',
+         'last.tasks j ≡ next.tasks i) × (last.ended ≡ none))')], "Sourced"),
+    ("`main`'s `ensures` holds of another status than the run ended with", "darwin/lemmas/ShownEnsures.antt", [
+        ('→ ∥ its_claim.ensures code seen.trace ∥₁\n  shown_ensures',
+         '→ ∥ its_claim.ensures 0 seen.trace ∥₁\n  shown_ensures')], "ShownEnsures"),
+    ("a thread's last call past its last access is left off the trace", "darwin/lemmas/Sourced.antt", [
+        ("origin.trace ++ run_says word_at the_graph the_run rest t i (count t))",
+         "origin.trace ++ run_says word_at the_graph the_run rest t i (count t - 1))")], "Sourced"),
+    ("a step with an access is counted one too many", "darwin/lemmas/Sourced.antt", [
+        ("× (m < (thread_heard t i named).0)", "× (suc m < (thread_heard t i named).0)")], "Sourced"),
     ("a thread is told the first thread's calls", "darwin/lemmas/Sourced.antt", [
-        ("++ run_says word_at the_graph the_run t i count)", "++ run_says word_at the_graph the_run 0 i count)")], "Sourced"),
+        ("++ run_says word_at the_graph the_run rest t i count)", "++ run_says word_at the_graph the_run rest 0 i count)")], "Sourced"),
+    ("a thread that has had no turn stays where it was", "darwin/lemmas/Sourced.antt", [
+        ("× ((i : ℕ) → ((t : ℕ) → name t ≡ some i → ⊥)",
+         "× ((i : ℕ) → ((t : ℕ) → name t ≡ some i → 0 < (run its_words ram turns).slot t → ⊥)")], "Sourced"),
+    ("every thread goes on only to its first step", "darwin/lemmas/Sourced.antt", [
+        ("next.tasks i ≡ ready (r.before t (count t)))", "next.tasks i ≡ ready (r.before t 0))")], "Sourced"),
     ("a write wrote all of its buffer", "darwin/lemmas/RunSaid.antt", [
         ("= cond (eqb file fd) (take count bytes) []\nwritten_by", "= cond (eqb file fd) bytes []\nwritten_by")], "RunSaid"),
     ("a thread's calls are told with the newest first", "darwin/lemmas/RunSaid.antt", [
@@ -1506,12 +1582,12 @@ WRONG_MACOS = [
     ("a thread's call is left out", "darwin/lemmas/RunSaid.antt", [
         ("upto said (suc n) = upto said n ++ said n", "upto said (suc n) = upto said n")], "RunSaid"),
     ("the two threads of the schedule wrote each other's bytes", "darwin/lemmas/Written.antt", [
-        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4 ]"),
-        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 24, 4 ]")], "Written"),
+        ("run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 4 ]"),
+        ("run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 24, 4 ]")], "Written"),
     ("the bytes of a write are in the wrong order", "darwin/lemmas/Written.antt", [
-        ("run_says word_at the_graph the_run 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run 1 1 2) ≡ [ 4, 24 ]")], "Written"),
+        ("run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 24, 4 ]", "run_says word_at the_graph the_run own_loads 1 1 2) ≡ [ 4, 24 ]")], "Written"),
     ("a write in part wrote its whole buffer", "darwin/lemmas/Written.antt", [
-        ("run_says word_at the_graph the_run 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run 0 0 82) ≡ [ 4, 0 ]")], "Written"),
+        ("run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 4 ]", "run_says word_at the_graph the_run own_loads 0 0 82) ≡ [ 4, 0 ]")], "Written"),
     ("the example's new thread begins with SP off 16 bytes", "order/lemmas/Handed.antt", [
         ("start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }",
          "start (suc zero) = record blank { pc = 20; sp = 8; x = λ n. cond (eqb n 0) 64 0; }")], "HandedStarts"),
@@ -1575,6 +1651,12 @@ WRONG_MACOS = [
         apart = apart;""", """        one_task = start.is_new.one_task;
         no_others = λ n. start.is_new.no_others (suc n);
         apart = apart;""")], "Kept"),
+    # What T no longer asks of a run, the way to a start over the barrier, comes from the image's facts, and the memory
+    # that shows T's premises can hold has nothing where the model's memory ends.
+    ("threads at main: the image's facts put the barrier at the BL", "darwin/lemmas/MacHeldThreads.antt", [
+        ("            dmb = spawn_base + 4 * 68;\n", "            dmb = spawn_base + 4 * 69;\n")], "MacHeldThreads"),
+    ("threads at main: the memory that shows the premises has a byte where the model's memory ends", "darwin/lemmas/AtMainThreads.antt", [
+        ("(cond (ltb a limit) 1 0)", "1")], "AtMainThreads"),
     ("threads at main: the theorem at the `main` of another run", "darwin/lemmas/AtMainThreads.antt", [
         ("""        → ThreadsChain first last labels steps
     threads_chain_from_dyld loaded_low room_low fresh steps""", """        → {others : List Label}
@@ -1593,7 +1675,28 @@ WRONG_MACOS = [
     ('the end theorem: no run has less than two pages of stack', 'darwin/lemmas/Bridged.antt', [('        → (16384 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =', '        → (32768 ≤ booted.at_main.page) × (booted.at_main.page ≤ 2 ^ 40)\n    size_in_range booted =')], 'Bridged'),
     ('the end theorem: the source follows at the smallest stack, whatever the run has', 'darwin/lemmas/Bridged.antt', [('× FollowsSource the_host (ran locals_size booted.at_main.page)', '× FollowsSource the_host (ran locals_size 16384)')], 'Bridged'),
     ('the end theorem: the two answers of `getrlimit` change places', 'darwin/lemmas/Bridged.antt', [('              (mac_launched launch booted.at_main.status booted.at_main.limit booted.at_main.pages\n', '              (mac_launched launch booted.at_main.limit booted.at_main.status booted.at_main.pages\n')], 'Bridged'),
+    # The calls by name that fill a buffer.
+    ("filling call: a `getentropy` of more than 256 bytes is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name getentropy_symbol) (may_ask_row getentropy_row (argument s) && has_room c_getentropy (argument s))",
+         "(cond (same name getentropy_symbol) (true && has_room c_getentropy (argument s))")], "Strict"),
+    ("filling call: a `clock_gettime` of a clock above 16 is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name clock_gettime_symbol) (may_ask_row clock_gettime_row (argument s))\n",
+         "(cond (same name clock_gettime_symbol) true\n")], "Strict"),
+    ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s))\n",
+         "(cond (same name pread_symbol) (may_ask_row pread_row (argument s))\n")], "Strict"),
+    ("filling call: a `proc_pidpath` that answers 0 has not failed", "order/lemmas/ByShape.antt", [
+        ("is_failure as_length word = eqb (word % 2 ^ 32) 0\n", "is_failure as_length word = false\n")], "CalledByRow"),
+    ("filling call: a `proc_pidpath` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s))",
+         "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s))")], "Strict"),
+    ("call by name: a `fcopyfile` with other flags than the row's is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s))",
+         "cond (same name fcopyfile_symbol) (true)")], "Strict"),
+    ("call by name: a `fcopyfile` asked with `COPYFILE_METADATA`", "darwin/lemmas/CalledByRow.antt", [
+        ("test = Table.Test.has_command 2 [ 0, 8 ];", "test = Table.Test.has_command 2 [ 0, 7 ];")], "CalledByRow"),
 ]
+
 
 
 def wrong_macos(tree, proof):
@@ -1795,11 +1898,17 @@ WRONG_ORDER = wrong_order()
 
 
 def order(tree=None, proof=None):
-    """The wrong variants of order/, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the tree nor its proofs."""
-    r = subprocess.run([sys.executable, "-B", HERE + "/order/tests/check.py"], capture_output=True, text=True, env={**os.environ, "ANTT": ANTT})
-    if r.returncode: raise Surprise("order/: " + (r.stdout + r.stderr)[-3000:])
-    print(r.stdout, end="", flush=True)
-    return r.stdout.count("\nrefused in ")
+    """The wrong variants of order/ that are in WRONG_ORDER, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the
+    tree nor its proofs. What the script says is printed as it comes, so that each variant is seen when it is done."""
+    if not WRONG_ORDER: return 0  # without a name the script would try them all
+    words = [sys.executable, "-u", "-B", HERE + "/order/tests/check.py", *(name for name, *_ in WRONG_ORDER)]
+    said = []
+    with subprocess.Popen(words, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "ANTT": ANTT}) as p:
+        for line in p.stdout: print(line, end="", flush=True); said.append(line)
+    if p.returncode:
+        control = any(line.startswith("the crate is refused") for line in said)
+        raise Surprise(("the control of order/: " if control else "order/: ") + "".join(said)[-3000:])
+    return sum(line.startswith("refused in ") for line in said)
 
 
 def main():
@@ -1837,7 +1946,7 @@ def main():
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
           "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
-          "All of it is about the sources as for x86_64-linux.")
+          "All of it is about the sources as for x86_64-linux." + parts.development())
 
 
 if __name__ == "__main__":

@@ -139,10 +139,11 @@ END
     a=$(run "$d/app-O3") b=$(run "$d/app--baseline")
     [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
     # Each build has a theorem about its program's run, and the line names the one that takes it.
-    yes='macOS calls covered by the theorem: yes (mac_optimized_program_follows); macho_image'
+    ending='; calls that order memory: checked; macho_image, the writer with a theorem, wrote the executable'
+    yes="macOS calls covered by the theorem: yes (mac_optimized_program_follows)$ending"
     grep -qF "$yes" "$d/-O3.log"
     check o3/covered $? "$(grep -o 'covered by the theorem: .*' "$d/-O3.log")"
-    grep -qF 'macOS calls covered by the theorem: yes (mac_program_follows); macho_image' "$d/--baseline.log"
+    grep -qF "macOS calls covered by the theorem: yes (mac_program_follows)$ending" "$d/--baseline.log"
     check o3/covered-plain $? "$(grep -o 'covered by the theorem: .*' "$d/--baseline.log")"
     grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
     check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
@@ -179,7 +180,7 @@ END
     check o3/failed-2-passes $? "$(grep -o 'passes: .*' "$d/failed-2.log")"
     grep -qF -- '`--no-fallback` allows no other' "$d/failed-no-fallback.log"
     check o3/failed-says $? "the refusal names --no-fallback ($d/failed-no-fallback.log)"
-    # A program that starts a thread isn't covered: the theorem is of one thread.
+    # A program that starts a thread has a theorem of its own for each way of building, and the line names it.
     cat > "$d/threads.rt" << 'END'
 #![dialect(Rust)]
 
@@ -189,12 +190,58 @@ fn main() {
     std::process::exit(n as i32 + 2);
 }
 END
-    "$driver" -O3 --notes --rattle "$RATTLE_BIN" --work "$d/work-threads" ${RATTLE_PROVE_ARGS:-} --output "$d/app-threads" \
-      app="$d/threads.rt",std > "$d/threads.log" 2>&1
-    st=$?
-    [ $st = 0 ] && [ "$(run "$d/app-threads")" = 42 ] && grep -q 'covered by the theorem: no: ' "$d/threads.log" &&
-      ! grep -q 'covered by the theorem: yes' "$d/threads.log"
-    check o3/covered-threads $? "$(grep -o 'covered by the theorem: .*' "$d/threads.log") ($d/threads.log)"
+    # One that also sleeps: that call has a stand-in.
+    cat > "$d/sleeps.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() {
+    let other = std::thread::spawn(|| 40u32);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let n = other.join().unwrap_or(0);
+    std::process::exit(n as i32 + 2);
+}
+END
+    # One that opens a file: that call has no stand-in, the theorem follows a thread up to it only, so the yes is in part.
+    cat > "$d/opens.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() {
+    let other = std::thread::spawn(|| 40u32);
+    let n = other.join().unwrap_or(0);
+    let opened = std::fs::File::open("/dev/null").is_ok();
+    std::process::exit(n as i32 + if opened { 2 } else { 0 });
+}
+END
+    # One whose `main` promises its exit status, which a joined thread's result decides: `main`'s `ensures` needs that of the
+    # closure, so the build proves it through `join`'s contract. By `threads_shown_ensures` (`MacFollows.antt`) a followed
+    # run of the baseline build that ends, ends with that status.
+    cat > "$d/joined.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    let (there, _) = std::thread::join(|| ensures { result ≡ 40 } { 40u8 }, || ());
+    there + 2
+}
+END
+    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/joined.Lib.antt"
+    python3 -I "$here/followed_names.py" > "$d/followed.log" 2>&1
+    check o3/followed-names $? "$(cat "$d/followed.log")"
+    for case in -O3:mac_optimized_threads_follow --baseline:mac_threads_follow --dev:mac_quick_threads_follow; do
+      way=${case%%:*} theorem=${case#*:}
+      for name in threads sleeps opens joined; do
+        proof=(); [ $name != joined ] || proof=(--proof app/Lib.antt="$d/joined.Lib.antt")
+        "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work-$name$way" ${RATTLE_PROVE_ARGS:-} \
+          ${proof[@]+"${proof[@]}"} --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
+        st=$?
+        want="covered by the theorem: yes ($theorem)$ending"
+        [ $name != opens ] ||
+          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`openat\`$ending"
+        [ $st = 0 ] && [ "$(run "$d/$name$way")" = 42 ] && grep -qF "$want" "$d/$name$way.log"
+        check o3/covered-$name$way $? "$(grep -o 'covered by the theorem: .*' "$d/$name$way.log") ($d/$name$way.log)"
+      done
+    done
     # An executable that macho_image didn't write isn't covered. rattle-prove links no object of the caller's, so the
     # compiler that it is given adds an empty one to the verdict's words.
     echo 'int rattle_test_unused;' | cc -c -x c - -o "$d/empty.o"

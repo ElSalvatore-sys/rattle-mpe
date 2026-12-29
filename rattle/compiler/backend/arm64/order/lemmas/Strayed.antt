@@ -1,0 +1,131 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What the glue says is `bad`** (`Turned.none_is_bad`): a step of an instruction that arrives at a protected place from
+-- a word that doesn't `comes` there, that arrives where our code may not land, or that arrives at `pthread_create` with a
+-- protected place in X2. What is protected, from where each such place may be arrived at (`comes origin address`: for a
+-- barred call the barrier before it, for a stub a `BL` to it) and where code may land are parameters: the image gives them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌, ◌%◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use to_create
+from Rattle.arm64_order.specs.Lemmas.OfRun use Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
+from Rattle.arm64_order.specs.Graph use Graph
+from native.Decide use ℕ_discrete, dec_lt
+from std.Bool use Bool, false, true, false≢true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (word_at : (address : ℕ) → ℕ) (protected : (address : ℕ) → Bool) (comes : (origin address : ℕ) → Bool)
+    (lands : (address : ℕ) → Bool) where
+  -- X2 is an address: it counts modulo 2^64.
+  abbrev pub Strays : (s s' : Registers) → Type 0
+  Strays s s' =
+      ((protected s'.pc ≡ true) × (comes s.pc s'.pc ≡ false))
+        ⊎ ((lands s'.pc ≡ false) ⊎ ((word_at s'.pc ≡ to_create) × (protected (s'.x 2 % 2 ^ 64) ≡ true)))
+
+  is_true : (b : Bool) → Dec (b ≡ true)
+  is_true true = yes refl
+  is_true false = no false≢true
+
+  is_false : (b : Bool) → Dec (b ≡ false)
+  is_false false = yes refl
+  is_false true = no (λ it. false≢true (sym it))
+
+  by_false : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+  by_false false _ = refl
+  by_false true no_it = absurd (no_it refl)
+
+  -- An arrival at a protected place from a word that doesn't come there.
+  past_front : (s s' : Registers) → Dec ((protected s'.pc ≡ true) × (comes s.pc s'.pc ≡ false))
+  past_front s s' = elim (is_true (protected s'.pc)) [
+    | no unshut ↦ no (λ it. unshut it.0)
+    | yes shut ↦ elim (is_false (comes s.pc s'.pc)) [
+        | yes other ↦ yes (shut, other)
+        | no comes_there ↦ no (λ it. comes_there it.1)
+      ]
+  ]
+
+  create_past : (s' : Registers) → Dec ((word_at s'.pc ≡ to_create) × (protected (s'.x 2 % 2 ^ 64) ≡ true))
+  create_past s' = elim (ℕ_discrete (word_at s'.pc) to_create) [
+    | no other ↦ no (λ it. other it.0)
+    | yes create ↦ elim (is_true (protected (s'.x 2 % 2 ^ 64))) [
+        | yes shut ↦ yes (create, shut)
+        | no unshut ↦ no (λ it. unshut it.1)
+      ]
+  ]
+
+  pub is_strays : (s s' : Registers) → Dec (Strays s s')
+  is_strays s s' = elim (past_front s s') [
+    | yes it ↦ yes (inl it)
+    | no one ↦ elim (is_false (lands s'.pc)) [
+        | yes outside ↦ yes (inr (inl outside))
+        | no two ↦ elim (create_past s') [
+            | yes it ↦ yes (inr (inr it))
+            | no three ↦
+                no (λ wrong. elim wrong [
+                 | inl it ↦ one it
+                 | inr (inl it) ↦ two it
+                 | inr (inr it) ↦ three it
+                ])
+          ]
+      ]
+  ]
+
+  -- **An ordinary arrival isn't bad**, whatever it comes from: the runtime's `BL pthread_self; BL pthread_detach`, without
+  -- barriers, is such a one.
+  pub ordinary : (s s' : Registers) → protected s'.pc ≡ false → lands s'.pc ≡ true → ¬ (word_at s'.pc ≡ to_create)
+      → Strays s s' → ⊥
+  ordinary s s' unshut inside no_create wrong = elim wrong [
+    | inl it ↦ false≢true (sym unshut ∙ it.0)
+    | inr (inl it) ↦ false≢true (sym it ∙ inside)
+    | inr (inr it) ↦ no_create it.0
+  ]
+
+  -- ## In a run that ends
+  --
+  -- `count` is the number of steps of each thread, as the theorems about a run of the built program take it
+  -- (`known_by_counts`). The runs' own `ran` isn't decidable, and `none_is_bad` asks that `bad` is.
+  mod _ (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph) (r : Run (arm64 word_at) start parts g)
+      (count : (thread : ℕ) → ℕ) (ran_below : (t n : ℕ) → r.ran t n → n < count t)
+      (below_ran : (t n : ℕ) → n < count t → r.ran t n) where
+    -- Thread `t` is numbered `suc t`: 0 is none.
+    abbrev pub bad : (thread step : ℕ) → Type 0
+    bad u m = (t : ℕ) × (u ≡ suc t) × (m < count t) × Strays (r.before t m) (r.before t (suc m))
+
+    pub is_bad : (u m : ℕ) → Dec (bad u m)
+    is_bad zero m = no (λ it. absurd (omega only it.1))
+    is_bad (suc t) m = elim (dec_lt m (count t)) [
+      | no over ↦
+          no (λ it.
+              let same : it.0 ≡ t = omega only it.1 in
+              over (subst (λ u. m < count u) same it.2))
+      | yes under ↦ elim (is_strays (r.before t m) (r.before t (suc m))) [
+          | yes wrong ↦ yes (t, refl, under, wrong)
+          | no right ↦
+              no (λ it.
+                  let same : it.0 ≡ t = omega only it.1 in
+                  right (subst (λ u. Strays (r.before u m) (r.before u (suc m))) same it.3))
+        ]
+    ]
+
+    pub bad_ran : (t m : ℕ) → bad (suc t) m → r.ran t m
+    bad_ran t m it =
+        let same : it.0 ≡ t = omega only it.1 in
+        below_ran t m (subst (λ u. m < count u) same it.2)
+
+    pub bad_real : (u m : ℕ) → bad u m → (t : ℕ) × (u ≡ suc t)
+    bad_real u m it = (it.0, it.1)
+
+    -- **A step that isn't bad and arrives at a protected place comes from a word that may come there.** `to_call` and
+    -- `to_link` of a history without a bad step are this, at the `BL` and at the call's stub.
+    pub came : (t m : ℕ) → r.ran t m → (bad (suc t) m → ⊥) → protected (r.before t (suc m)).pc ≡ true
+        → comes (r.before t m).pc (r.before t (suc m)).pc ≡ true
+    came t m ran good shut =
+        elim (is_true (comes (r.before t m).pc (r.before t (suc m)).pc)) [
+          | yes comes_there ↦ comes_there
+          | no other ↦
+              absurd (good (t, refl, ran_below t m ran,
+                inl (shut, by_false (comes (r.before t m).pc (r.before t (suc m)).pc) other)))
+        ]

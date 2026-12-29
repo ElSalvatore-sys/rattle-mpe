@@ -1,0 +1,479 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run with its plain accesses torn into bytes.** Each thread is kept as far as `kept` says, the states are given, and a plain
+-- load or store has one piece per byte. Any other step keeps its pieces. So the run is one that `IsRun` accepts, of a graph that
+-- says of no two bytes of a plain access that they are one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use Graph
+from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Run, does_here, in_all
+from Rattle.arm64_order.specs.Lemmas.Recut use is_there, only_there, recut, starts, starts_next
+from Rattle.arm64_order.specs.Lemmas.Staged use pick, pick_no, pick_yes
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, Steps, bare, bare_in_all, bare_loaded, bare_order, bare_touches, does_load, does_order, in_the_step, loads, quiet, remakes, size_of,
+    stores, through_bare, touches, updates
+from native.Decide use dec_le, dec_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A load or a store that orders nothing: the accesses that may tear.
+abbrev pub is_torn : Does → Bool
+is_torn (loads false _ _) = true
+is_torn (stores false _ _) = true
+is_torn _ = false
+
+abbrev pub first_byte : Does → ℕ
+first_byte (loads _ address _) = address
+first_byte (stores _ address _) = address
+first_byte _ = 0
+
+-- How many of the bytes of the step are under the limit.
+abbrev pub byte_count : (limit : ℕ) → Does → ℕ
+byte_count limit d =
+    pick (dec_le (first_byte d + size_of d) limit) (size_of d) (limit - first_byte d)
+
+byte_count_low : (limit : ℕ) (d : Does) (i : ℕ) → i < byte_count limit d
+    → (i < size_of d) × (first_byte d + i < limit)
+byte_count_low limit d i low =
+    elim (dec_le (first_byte d + size_of d) limit) [
+      | yes it ↦
+          let is : byte_count limit d ≡ size_of d =
+            pick_yes (dec_le (first_byte d + size_of d) limit) (size_of d) (limit - first_byte d) it in
+          (omega only (low, is), omega only (low, is, it))
+      | no not ↦
+          let is : byte_count limit d ≡ limit - first_byte d =
+            pick_no (dec_le (first_byte d + size_of d) limit) (size_of d) (limit - first_byte d) not in
+          (omega only (low, is, not), omega only (low, is))
+    ]
+
+byte_count_high : (limit : ℕ) (d : Does) (i : ℕ) → i < size_of d → first_byte d + i < limit → i < byte_count limit d
+byte_count_high limit d i low under =
+    elim (dec_le (first_byte d + size_of d) limit) [
+      | yes it ↦
+          let is : byte_count limit d ≡ size_of d =
+            pick_yes (dec_le (first_byte d + size_of d) limit) (size_of d) (limit - first_byte d) it in
+          omega only (low, is)
+      | no not ↦
+          let is : byte_count limit d ≡ limit - first_byte d =
+            pick_no (dec_le (first_byte d + size_of d) limit) (size_of d) (limit - first_byte d) not in
+          omega only (under, is)
+    ]
+
+-- The piece of one byte touches it, and no other.
+torn_touches : (limit : ℕ) (d : Does) (i : ℕ) → is_torn d ≡ true → i < byte_count limit d
+    → touches limit d i 1 (first_byte d + i) ≡ true
+torn_touches limit (loads false address size) i _ low =
+    let it = byte_count_low limit (loads false address size) i low in
+    grind only (it.0, it.1)
+torn_touches limit (stores false address size) i _ low =
+    let it = byte_count_low limit (stores false address size) i low in
+    grind only (it.0, it.1)
+torn_touches _ quiet _ torn _ = absurd (grind only torn)
+torn_touches _ (loads true _ _) _ torn _ = absurd (grind only torn)
+torn_touches _ (stores true _ _) _ torn _ = absurd (grind only torn)
+torn_touches _ (updates _ _) _ torn _ = absurd (grind only torn)
+torn_touches _ (remakes _ _) _ torn _ = absurd (grind only torn)
+
+torn_only : (limit : ℕ) (d : Does) (i a : ℕ) → is_torn d ≡ true → touches limit d i 1 a ≡ true → a ≡ first_byte d + i
+torn_only limit (loads false address size) i a _ it = grind only it
+torn_only limit (stores false address size) i a _ it = grind only it
+torn_only _ quiet _ _ torn _ = absurd (grind only torn)
+torn_only _ (loads true _ _) _ _ torn _ = absurd (grind only torn)
+torn_only _ (stores true _ _) _ _ torn _ = absurd (grind only torn)
+torn_only _ (updates _ _) _ _ torn _ = absurd (grind only torn)
+torn_only _ (remakes _ _) _ _ torn _ = absurd (grind only torn)
+
+-- Where the piece of one byte is inside what an access has, so is the byte's place.
+torn_in : (limit : ℕ) (d : Does) (offset part i : ℕ) → is_torn d ≡ true
+    → touches limit d offset part (first_byte d + i) ≡ true → (offset ≤ i) × (i < offset + part)
+torn_in limit (loads false address size) offset part i _ it = grind only it
+torn_in limit (stores false address size) offset part i _ it = grind only it
+torn_in _ quiet _ _ _ torn _ = absurd (grind only torn)
+torn_in _ (loads true _ _) _ _ _ torn _ = absurd (grind only torn)
+torn_in _ (stores true _ _) _ _ _ torn _ = absurd (grind only torn)
+torn_in _ (updates _ _) _ _ _ torn _ = absurd (grind only torn)
+torn_in _ (remakes _ _) _ _ _ torn _ = absurd (grind only torn)
+
+-- A byte of the step has its piece.
+torn_has : (limit : ℕ) (d : Does) (a : ℕ) → is_torn d ≡ true → in_all limit d a ≡ true
+    → (i : ℕ) × (i < byte_count limit d) × (a ≡ first_byte d + i)
+torn_has limit (loads false address size) a _ it =
+    let bounds : (a < limit) × (address ≤ a) × (a < address + size) = grind only it in
+    let i = a - address in
+    (i, byte_count_high limit (loads false address size) i (omega only (bounds.1, bounds.2))
+        (omega only (bounds.0, bounds.1)),
+      omega only (bounds.1))
+torn_has limit (stores false address size) a _ it =
+    let bounds : (a < limit) × (address ≤ a) × (a < address + size) = grind only it in
+    let i = a - address in
+    (i, byte_count_high limit (stores false address size) i (omega only (bounds.1, bounds.2))
+        (omega only (bounds.0, bounds.1)),
+      omega only (bounds.1))
+torn_has _ quiet _ torn _ = absurd (grind only torn)
+torn_has _ (loads true _ _) _ torn _ = absurd (grind only torn)
+torn_has _ (stores true _ _) _ torn _ = absurd (grind only torn)
+torn_has _ (updates _ _) _ torn _ = absurd (grind only torn)
+torn_has _ (remakes _ _) _ torn _ = absurd (grind only torn)
+
+torn_no_order : (d : Does) → is_torn d ≡ true → does_order d ≡ true → ⊥
+torn_no_order (loads false _ _) _ order = grind only order
+torn_no_order (stores false _ _) _ order = grind only order
+torn_no_order quiet torn _ = grind only torn
+torn_no_order (loads true _ _) torn _ = grind only torn
+torn_no_order (stores true _ _) torn _ = grind only torn
+torn_no_order (updates _ _) torn _ = grind only torn
+torn_no_order (remakes _ _) torn _ = grind only torn
+
+mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) (parts : Parts) (g : Graph)
+    (r : Run steps start parts g) (is_run : IsRun steps start parts g r)
+    -- How far each thread of the run is kept, and its states from there.
+    (kept : (thread : ℕ) → ℕ) (now : (thread step : ℕ) → State) where
+  abbrev D : (t n : ℕ) → Does
+  D t n = does_here steps start parts g r t n
+
+  abbrev Tears : (t n : ℕ) → Type 0
+  Tears t n = (n < kept t) × (is_torn (D t n) ≡ true)
+
+  pub dec_tears : (t n : ℕ) → Dec (Tears t n)
+  dec_tears t n =
+      elim (dec_lt n (kept t)) [
+        | no not ↦ no (λ it. not it.0)
+        | yes low ↦
+            elim (dec_torn (is_torn (D t n))) [
+              | yes it ↦ yes (low, it)
+              | no not ↦ no (λ it. not it.1)
+            ]
+      ]
+    where
+      dec_torn : (b : Bool) → Dec (b ≡ true)
+      dec_torn true = yes refl
+      dec_torn false = no (λ wrong. grind only wrong)
+
+  abbrev old_count : (t n : ℕ) → ℕ
+  old_count t n = parts.first t (suc n) - parts.first t n
+
+  pub count : (t n : ℕ) → ℕ
+  count t n =
+      pick (dec_tears t n) (byte_count parts.limit (D t n)) (pick (dec_lt n (kept t)) (old_count t n) 1)
+
+  count_torn : (t n : ℕ) → Tears t n → count t n ≡ byte_count parts.limit (D t n)
+  unfolding count
+  count_torn t n it =
+      pick_yes (dec_tears t n) (byte_count parts.limit (D t n)) (pick (dec_lt n (kept t)) (old_count t n) 1) it
+
+  count_old : (t n : ℕ) → (Tears t n → ⊥) → n < kept t → count t n ≡ old_count t n
+  unfolding count
+  count_old t n not low =
+      pick_no (dec_tears t n) (byte_count parts.limit (D t n)) (pick (dec_lt n (kept t)) (old_count t n) 1) not
+      ∙ pick_yes (dec_lt n (kept t)) (old_count t n) 1 low
+
+  pub count_past : (t n : ℕ) → kept t ≤ n → 1 ≤ count t n
+  unfolding count
+  count_past t n past =
+      let not : Tears t n → ⊥ = λ it. absurd (omega only (it.0, past)) in
+      let high : ¬ (n < kept t) = λ low. absurd (omega only (low, past)) in
+      let is : count t n ≡ 1 =
+        pick_no (dec_tears t n) (byte_count parts.limit (D t n)) (pick (dec_lt n (kept t)) (old_count t n) 1) not
+        ∙ pick_no (dec_lt n (kept t)) (old_count t n) 1 high in
+      omega only (is)
+
+  pub offset_in : (t n i : ℕ) → ℕ
+  offset_in t n i = pick (dec_tears t n) i (parts.offset t (parts.first t n + i))
+
+  pub size_in : (t n i : ℕ) → ℕ
+  size_in t n i = pick (dec_tears t n) 1 (parts.size t (parts.first t n + i))
+
+  torn_piece : (t n i : ℕ) → Tears t n → (offset_in t n i ≡ i) × (size_in t n i ≡ 1)
+  unfolding offset_in size_in
+  torn_piece t n i it =
+      (pick_yes (dec_tears t n) i (parts.offset t (parts.first t n + i)) it,
+        pick_yes (dec_tears t n) 1 (parts.size t (parts.first t n + i)) it)
+
+  old_piece : (t n i : ℕ) → (Tears t n → ⊥)
+      → (offset_in t n i ≡ parts.offset t (parts.first t n + i)) × (size_in t n i ≡ parts.size t (parts.first t n + i))
+  unfolding offset_in size_in
+  old_piece t n i not =
+      (pick_no (dec_tears t n) i (parts.offset t (parts.first t n + i)) not,
+        pick_no (dec_tears t n) 1 (parts.size t (parts.first t n + i)) not)
+
+  pub in_turn : (t n i j : ℕ) → i < j → j < count t n → offset_in t n i + size_in t n i ≤ offset_in t n j
+  unfolding count
+  in_turn t n i j less low =
+      elim (dec_tears t n) [
+        | yes it ↦
+            let one = torn_piece t n i it in
+            let two = torn_piece t n j it in
+            omega only (less, one.0, one.1, two.0)
+        | no not ↦
+            let one = old_piece t n i not in
+            let two = old_piece t n j not in
+            elim (dec_lt n (kept t)) [
+              | yes under ↦
+                  let many = count_old t n not under in
+                  let first_in : parts.number t (parts.first t n + i) ≡ n =
+                    parts.is_in t n (parts.first t n + i) omega (omega only (less, low, many)) in
+                  let second_in : parts.number t (parts.first t n + j) ≡ n =
+                    parts.is_in t n (parts.first t n + j) omega (omega only (low, many)) in
+                  let both = parts.apart t (parts.first t n + i) (parts.first t n + j) (omega only (less))
+                    (first_in ∙ sym second_in) in
+                  omega only (both, one.0, one.1, two.0)
+              | no past ↦
+                  let is : count t n ≡ 1 =
+                    pick_no (dec_tears t n) (byte_count parts.limit (D t n)) (pick (dec_lt n (kept t)) (old_count t n) 1) not
+                    ∙ pick_no (dec_lt n (kept t)) (old_count t n) 1 past in
+                  absurd (omega only (less, low, is))
+            ]
+      ]
+
+  abbrev pub torn : Parts
+  torn = recut count offset_in size_in parts.limit kept count_past in_turn
+
+  abbrev First : (t n : ℕ) → ℕ
+  First t n = starts count offset_in size_in parts.limit kept count_past in_turn t n
+
+  next_first : (t n : ℕ) → First t (suc n) ≡ First t n + count t n
+  next_first t n = starts_next count offset_in size_in parts.limit kept count_past in_turn t n
+
+  -- A piece of step `n` is where the step has it.
+  piece : (t n i : ℕ) → i < count t n
+      → (torn.offset t (First t n + i) ≡ offset_in t n i) × (torn.size t (First t n + i) ≡ size_in t n i)
+  piece t n i low =
+      let next = next_first t n in
+      let is : torn.number t (First t n + i) ≡ n =
+        only_there count offset_in size_in parts.limit kept count_past in_turn t n (First t n + i) omega
+          (omega only (low, next)) in
+      let back : First t n + i - First t (torn.number t (First t n + i)) ≡ i =
+        omega only (ap (First t) is) in
+      (ap (λ m. offset_in t m (First t n + i - First t m)) is ∙ ap (offset_in t n) (omega only (back, ap (First t) is)),
+        ap (λ m. size_in t m (First t n + i - First t m)) is ∙ ap (size_in t n) (omega only (back, ap (First t) is)))
+
+  -- The access of the run that has all that a piece has.
+  pub access_of : (t i : ℕ) → ℕ
+  access_of t i =
+      let n = torn.number t i in
+      let j = i - First t n in
+      pick (dec_tears t n) (r.piece_of t n (first_byte (D t n) + j)) (parts.first t n + j)
+
+  pub back : (t i : ℕ) → r.ran t (torn.number t i) → torn.number t i < kept t
+      → (parts.number t (access_of t i) ≡ torn.number t i)
+        × (access_of t i < parts.first t (suc (torn.number t i)))
+        × (parts.offset t (access_of t i) ≤ torn.offset t i)
+        × (torn.offset t i + torn.size t i ≤ parts.offset t (access_of t i) + parts.size t (access_of t i))
+  unfolding access_of
+  back t i ran low =
+      let n = torn.number t i in
+      let range = is_there count offset_in size_in parts.limit kept count_past in_turn t i in
+      let j = i - First t n in
+      let next = next_first t n in
+      let j_low : j < count t n = omega only (range.0, range.1, next) in
+      let back_i : First t n + j ≡ i = omega only (range.0) in
+      let at_it = piece t n j j_low in
+      let off : torn.offset t i ≡ offset_in t n j = ap (torn.offset t) (sym back_i) ∙ at_it.0 in
+      let len : torn.size t i ≡ size_in t n j = ap (torn.size t) (sym back_i) ∙ at_it.1 in
+      elim (dec_tears t n) [
+        | yes it ↦
+            let own = torn_piece t n j it in
+            let many = count_torn t n it in
+            let j_byte : j < byte_count parts.limit (D t n) = omega only (j_low, many) in
+            let one = torn_touches parts.limit (D t n) j it.1 j_byte in
+            let old = is_run.has_all t n (first_byte (D t n) + j) ran
+                (in_the_step parts.limit (D t n) j 1 (first_byte (D t n) + j) one) in
+            let k = r.piece_of t n (first_byte (D t n) + j) in
+            let bounds = torn_in parts.limit (D t n) (parts.offset t k) (parts.size t k) j it.1 old.2 in
+            let is_k : access_of t i ≡ k =
+              pick_yes (dec_tears t n) (r.piece_of t n (first_byte (D t n) + j)) (parts.first t n + j) it in
+            subst⁻¹ (λ (m : ℕ). (parts.number t m ≡ n) × (m < parts.first t (suc n))
+                  × (parts.offset t m ≤ torn.offset t i)
+                  × (torn.offset t i + torn.size t i ≤ parts.offset t m + parts.size t m))
+              is_k
+              (parts.is_in t n k old.0 old.1, old.1, omega only (bounds.0, off, own.0),
+                omega only (bounds.1, off, own.0, len, own.1))
+        | no not ↦
+            let own = old_piece t n j not in
+            let many = count_old t n not low in
+            let k = parts.first t n + j in
+            let k_low : k < parts.first t (suc n) = omega only (j_low, many) in
+            let is_k : access_of t i ≡ k =
+              pick_no (dec_tears t n) (r.piece_of t n (first_byte (D t n) + j)) (parts.first t n + j) not in
+            subst⁻¹ (λ (m : ℕ). (parts.number t m ≡ n) × (m < parts.first t (suc n))
+                  × (parts.offset t m ≤ torn.offset t i)
+                  × (torn.offset t i + torn.size t i ≤ parts.offset t m + parts.size t m))
+              is_k
+              (parts.is_in t n k omega k_low, k_low, omega only (off, own.0), omega only (off, own.0, len, own.1))
+      ]
+
+  abbrev pub byte_of : (thread step address : ℕ) → ℕ
+  byte_of t n a =
+      First t n + pick (dec_tears t n) (a - first_byte (D t n)) (r.piece_of t n a - parts.first t n)
+
+  abbrev pub torn_run : (g' : Graph) → Run steps start torn g'
+  torn_run g' = record {
+    ran = λ t n. r.ran t n × (n < kept t);
+    before = now;
+    load = r.load;
+    store = r.store;
+    piece_of = byte_of;
+    stores_too = r.stores_too;
+  }
+
+  mod _ (g' : Graph) (begins : (t : ℕ) → now t 0 ≡ start t)
+      (goes_on : (t n : ℕ) → r.ran t n → n < kept t
+        → now t (suc n) ≡ steps.next (now t n)
+            (λ a. cond (does_load (D t n) && in_all parts.limit (D t n) a) (g'.value (g'.source (r.load t n a))) 0))
+      (way : (t n : ℕ) → r.ran t n → n < kept t → bare (steps.does (now t n)) ≡ bare (D t n))
+      (known : (t n : ℕ) → r.ran t n → n < kept t → steps.knows (now t n) ≡ true) where
+    abbrev There : (t n a slot : ℕ) → Type 0
+    There t n a slot =
+        (First t n ≤ slot) × (slot < First t (suc n))
+          × (touches parts.limit (D t n) (torn.offset t slot) (torn.size t slot) a ≡ true)
+
+    has_byte : (t n a : ℕ) → r.ran t n → n < kept t → in_all parts.limit (D t n) a ≡ true → There t n a (byte_of t n a)
+    has_byte t n a ran low has =
+        let next = next_first t n in
+        elim (dec_tears t n) [
+          | yes it ↦
+              let found = torn_has parts.limit (D t n) a it.1 has in
+              let i = found.0 in
+              let many = count_torn t n it in
+              let i_low : i < count t n = omega only (found.1, many) in
+              let is : byte_of t n a ≡ First t n + i =
+                ap (λ k. First t n + k)
+                  (pick_yes (dec_tears t n) (a - first_byte (D t n)) (r.piece_of t n a - parts.first t n) it
+                    ∙ omega only (found.2)) in
+              let at_it = piece t n i i_low in
+              let own = torn_piece t n i it in
+              subst⁻¹ (There t n a) is
+                (omega, omega only (i_low, next),
+                  subst⁻¹ (λ o. touches parts.limit (D t n) o (torn.size t (First t n + i)) a ≡ true) (at_it.0 ∙ own.0)
+                    (subst⁻¹ (λ s. touches parts.limit (D t n) i s a ≡ true) (at_it.1 ∙ own.1)
+                      (subst⁻¹ (λ b. touches parts.limit (D t n) i 1 b ≡ true) found.2
+                        (torn_touches parts.limit (D t n) i it.1 found.1))))
+          | no not ↦
+              let old = is_run.has_all t n a ran has in
+              let i = r.piece_of t n a - parts.first t n in
+              let many = count_old t n not low in
+              let i_low : i < count t n = omega only (old.0, old.1, many) in
+              let is : byte_of t n a ≡ First t n + i =
+                ap (λ k. First t n + k)
+                  (pick_no (dec_tears t n) (a - first_byte (D t n)) (r.piece_of t n a - parts.first t n) not) in
+              let at_it = piece t n i i_low in
+              let own = old_piece t n i not in
+              let back : parts.first t n + i ≡ r.piece_of t n a = omega only (old.0) in
+              subst⁻¹ (There t n a) is
+                (omega, omega only (i_low, next),
+                  subst⁻¹ (λ o. touches parts.limit (D t n) o (torn.size t (First t n + i)) a ≡ true)
+                    (at_it.0 ∙ own.0 ∙ ap (parts.offset t) back)
+                    (subst⁻¹ (λ s. touches parts.limit (D t n) (parts.offset t (r.piece_of t n a)) s a ≡ true)
+                      (at_it.1 ∙ own.1 ∙ ap (parts.size t) back) old.2))
+        ]
+
+    one_piece : (t n slot a : ℕ) → r.ran t n → n < kept t → First t n ≤ slot → slot < First t (suc n)
+        → touches parts.limit (D t n) (torn.offset t slot) (torn.size t slot) a ≡ true → slot ≡ byte_of t n a
+    one_piece t n slot a ran low from below touched =
+        let next = next_first t n in
+        let i = slot - First t n in
+        let i_low : i < count t n = omega only (from, below, next) in
+        let back : First t n + i ≡ slot = omega only (from) in
+        let at_it = piece t n i i_low in
+        let off : torn.offset t slot ≡ offset_in t n i = ap (torn.offset t) (sym back) ∙ at_it.0 in
+        let len : torn.size t slot ≡ size_in t n i = ap (torn.size t) (sym back) ∙ at_it.1 in
+        elim (dec_tears t n) [
+          | yes it ↦
+              let own = torn_piece t n i it in
+              let one : touches parts.limit (D t n) i 1 a ≡ true =
+                subst (λ o. touches parts.limit (D t n) o 1 a ≡ true) (off ∙ own.0)
+                  (subst (λ s. touches parts.limit (D t n) (torn.offset t slot) s a ≡ true) (len ∙ own.1) touched) in
+              let is_a = torn_only parts.limit (D t n) i a it.1 one in
+              let is : byte_of t n a ≡ First t n + (a - first_byte (D t n)) =
+                ap (λ k. First t n + k)
+                  (pick_yes (dec_tears t n) (a - first_byte (D t n)) (r.piece_of t n a - parts.first t n) it) in
+              omega only (is, is_a, back)
+          | no not ↦
+              let own = old_piece t n i not in
+              let many = count_old t n not low in
+              let old_slot = parts.first t n + i in
+              let was : touches parts.limit (D t n) (parts.offset t old_slot) (parts.size t old_slot) a ≡ true =
+                subst (λ o. touches parts.limit (D t n) o (parts.size t old_slot) a ≡ true) (off ∙ own.0)
+                  (subst (λ s. touches parts.limit (D t n) (torn.offset t slot) s a ≡ true) (len ∙ own.1) touched) in
+              let same : old_slot ≡ r.piece_of t n a =
+                is_run.has_once t n old_slot a ran omega (omega only (i_low, many)) was in
+              let is : byte_of t n a ≡ First t n + (r.piece_of t n a - parts.first t n) =
+                ap (λ k. First t n + k)
+                  (pick_no (dec_tears t n) (a - first_byte (D t n)) (r.piece_of t n a - parts.first t n) not) in
+              omega only (is, same, back)
+        ]
+
+    none_empty : (t n slot : ℕ) → r.ran t n → n < kept t → First t n ≤ slot → slot < First t (suc n)
+        → (a : ℕ) × (touches parts.limit (D t n) (torn.offset t slot) (torn.size t slot) a ≡ true)
+    none_empty t n slot ran low from below =
+        let next = next_first t n in
+        let i = slot - First t n in
+        let i_low : i < count t n = omega only (from, below, next) in
+        let back : First t n + i ≡ slot = omega only (from) in
+        let at_it = piece t n i i_low in
+        let off : torn.offset t slot ≡ offset_in t n i = ap (torn.offset t) (sym back) ∙ at_it.0 in
+        let len : torn.size t slot ≡ size_in t n i = ap (torn.size t) (sym back) ∙ at_it.1 in
+        elim (dec_tears t n) [
+          | yes it ↦
+              let own = torn_piece t n i it in
+              let many = count_torn t n it in
+              (first_byte (D t n) + i,
+                subst⁻¹ (λ o. touches parts.limit (D t n) o (torn.size t slot) (first_byte (D t n) + i) ≡ true) (off ∙ own.0)
+                  (subst⁻¹ (λ s. touches parts.limit (D t n) i s (first_byte (D t n) + i) ≡ true) (len ∙ own.1)
+                    (torn_touches parts.limit (D t n) i it.1 (omega only (i_low, many)))))
+          | no not ↦
+              let own = old_piece t n i not in
+              let many = count_old t n not low in
+              let old_slot = parts.first t n + i in
+              let was = is_run.not_empty t n old_slot ran omega (omega only (i_low, many)) in
+              (was.0,
+                subst⁻¹ (λ o. touches parts.limit (D t n) o (torn.size t slot) was.0 ≡ true) (off ∙ own.0)
+                  (subst⁻¹ (λ s. touches parts.limit (D t n) (parts.offset t old_slot) s was.0 ≡ true) (len ∙ own.1) was.1))
+        ]
+
+    abbrev There_of : (d : Does) (t n a slot : ℕ) → Type 0
+    There_of d t n a slot =
+        (First t n ≤ slot) × (slot < First t (suc n))
+          × (touches parts.limit d (torn.offset t slot) (torn.size t slot) a ≡ true)
+
+    -- What the run touches in a step goes by what it did there, but for where an access of 0 bytes is.
+    all_now : (t n a : ℕ) → r.ran t n → n < kept t
+        → in_all parts.limit (steps.does (now t n)) a ≡ in_all parts.limit (D t n) a
+    all_now t n a ran low = through_bare (λ d. in_all parts.limit d a) (λ d. bare_in_all parts.limit d a) (way t n ran low)
+
+    touched_now : (t n slot a : ℕ) → r.ran t n → n < kept t
+        → touches parts.limit (steps.does (now t n)) (torn.offset t slot) (torn.size t slot) a
+          ≡ touches parts.limit (D t n) (torn.offset t slot) (torn.size t slot) a
+    touched_now t n slot a ran low =
+        through_bare (λ d. touches parts.limit d (torn.offset t slot) (torn.size t slot) a)
+          (λ d. bare_touches parts.limit d (torn.offset t slot) (torn.size t slot) a) (way t n ran low)
+
+    pub torn_is_run : IsRun steps start torn g' (torn_run g')
+    torn_is_run = record {
+      begins = begins;
+      goes_on = λ t n ran. goes_on t n ran.0 ran.1
+          ∙ ap (λ (loaded : ℕ → Bool). steps.next (now t n) (λ a. cond (loaded a) (g'.value (g'.source (r.load t n a))) 0))
+              (sym (fun_ext (λ a. through_bare (λ d. does_load d && in_all parts.limit d a)
+                (λ d. bare_loaded parts.limit d a) (way t n ran.0 ran.1))));
+      from_the_start = λ t n low ran le. (is_run.from_the_start t n low ran.0 le, omega only (le, ran.1));
+      is_known = λ t n ran. known t n ran.0 ran.1;
+      has_all = λ t n a ran has.
+          let found = has_byte t n a ran.0 ran.1 (subst (λ (b : Bool). b ≡ true) (all_now t n a ran.0 ran.1) has) in
+          (found.0, found.1,
+            subst⁻¹ (λ (b : Bool). b ≡ true) (touched_now t n (byte_of t n a) a ran.0 ran.1) found.2);
+      has_once = λ t n slot a ran from below touched.
+          one_piece t n slot a ran.0 ran.1 from below
+            (subst (λ (b : Bool). b ≡ true) (touched_now t n slot a ran.0 ran.1) touched);
+      not_empty = λ t n slot ran from below.
+          let it = none_empty t n slot ran.0 ran.1 from below in
+          (it.0, subst⁻¹ (λ (b : Bool). b ≡ true) (touched_now t n slot it.0 ran.0 ran.1) it.1);
+      orders_alone = λ t n ran order.
+          let ordered : does_order (D t n) ≡ true =
+            subst (λ (b : Bool). b ≡ true) (through_bare does_order bare_order (way t n ran.0 ran.1)) order in
+          let not : Tears t n → ⊥ = λ it. torn_no_order (D t n) it.1 ordered in
+          let one = is_run.orders_alone t n ran.0 ordered in
+          let many = count_old t n not ran.1 in
+          let next = next_first t n in
+          omega only (next, many, one);
+    }

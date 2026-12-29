@@ -6,15 +6,20 @@
 //! that it returns is the value that `write_mach_image` hands to `disk::write_executable`, as it is.
 
 ghost { from Rattle.link.specs.Link use definitions_of };
+ghost { from Rattle.macho_image.specs.Guarded use IsChecked, checked_calls };
 ghost { from Rattle.macho_image.specs.Image use IsLinked };
-ghost { from Rattle.runtime.specs.Stubs use runtime_names, stubs_from };
+ghost { from Rattle.cli.specs.Image use AreAbsent };
+ghost { from Rattle.runtime.specs.Stubs use AreTabled, IsTabled, runtime_names, stubs_from };
 ghost { from Rattle.base.specs.Text use Text };
-ghost { from RattleLemmas.Results use IfOk };
+ghost { from RattleLemmas.Results use IfOk, IsOk };
 ghost { from RattleOwnership.References use RefValue };
 ghost { from native.List use get_or };
-ghost { from std.List use map, ◌++◌ };
+ghost { from std.List use map, ◌++◌, ◌∷◌ };
+ghost { from native.List use length };
+ghost { from std.Bool use true };
 
-use object::{Object, Rope};
+
+use object::{Object, Rope, Symbol, foreign_id};
 use pool::Pool;
 use runtime::macos_arm64::stubs;
 
@@ -24,10 +29,20 @@ pub struct Made {
     pub objects: Vec<Object>,
     pub names: Vec<Vec<u8>>,
     pub file: Result<Rope, macho_image::Error>,
+    /// Whether the file's text enters the calls that order memory as the runtime does. Else why not, in words.
+    pub barriers: Result<(), Vec<u8>>,
+    /// Whether there are at most 512 stubs (`is_stubbed`). A program with more is written all the same, but the theorem for
+    /// threads takes none: the words of a run give a stand-in to the stubs below that only.
+    pub stubbed: bool,
 }
 
+/// The calls of libSystem that order memory, in the order that `macho_image`'s check takes them.
+const ORDERING: [&str; 4] = ["mmap", "munmap", "_kernelrpc_mach_vm_map_trap", "pthread_create"];
+
 /// Leaves the imports that nothing uses out of `objects`, puts a stub for each function of libSystem beside them, and
-/// has `macho_image` write the file. The contract also says that the file's values are bytes. The error is the number of foreign functions, where it is too large for stubs.
+/// has `macho_image` write the file. The contract also says that the file's values are bytes, and that the answer of the
+/// check of the text is yes only of a file that is as `IsChecked` says, for the stubs of the four calls that order
+/// memory. The error is the number of foreign functions, where it is too large for stubs.
 #[partial]
 pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Made, usize>
     ensures {
@@ -35,8 +50,12 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
           IfOk made.file λ file.
             (rest : List (RefValue Text))
             × (definitions_of made.objects ≡ definitions_of objects ++ stubs_from 0 (runtime_names ++ rest))
-            × IsLinked made.objects (map (λ name. 95 ∷ name.now) (runtime_names ++ rest)) file
+            × (linked : IsLinked made.objects (map (λ name. 95 ∷ name.now) (runtime_names ++ rest)) file)
             × ((i : ℕ) → get_or file i 0 < 256)
+            × (made.names ≡ map (λ name. 95 ∷ name.now) (runtime_names ++ rest))
+            × (IsOk made.barriers → IsChecked made.objects linked.layout file
+                (checked_calls (map (λ name. name.now) (runtime_names ++ rest))))
+            × (made.stubbed ≡ true → length (runtime_names ++ rest) ≤ 512)
     }
 {
     let mut objects = stubs::without_unused(objects);
@@ -46,15 +65,123 @@ pub fn image(objects: Vec<Object>, identifier: &[u8], pool: &Pool) -> Result<Mad
     }
     let (definitions, names) = stubs::linked(needed.as_slice());
     drop(needed);
+    // The stubs are one run of definitions, so the check takes its first and last: the runtime's names are never none.
+    let first = definitions[0].symbol();
+    let last = definitions[definitions.len() - 1].symbol();
     let mut table = Vec::with_capacity(names.len());
     for name in names.iter() {
         table.push(name.as_slice());
     }
     objects.push(Object::new(definitions, Vec::new()));
-    let file = match macho_image::write(objects.as_slice(), table.as_slice(), identifier, pool) {
-        Ok(bytes) => Ok(Rope::from_vec(bytes)),
+    let calls = [
+        Symbol::Function(foreign_id(ORDERING[0])),
+        Symbol::Function(foreign_id(ORDERING[1])),
+        Symbol::Function(foreign_id(ORDERING[2])),
+        Symbol::Function(foreign_id(ORDERING[3])),
+        first,
+        last,
+    ];
+    let mut barriers = Ok(());
+    let file = match macho_image::write_guarded(objects.as_slice(), table.as_slice(), identifier, &calls, pool) {
+        Ok((bytes, answer)) => {
+            barriers = answer;
+            Ok(Rope::from_vec(bytes))
+        }
         Err(error) => Err(error),
     };
     drop(table);
-    Ok(Made { objects, names, file })
+    let stubbed = is_stubbed(&[], names.as_slice());
+    Ok(Made { objects, names, file, barriers, stubbed })
+}
+
+/// Whether each of the declared names has a stub among `names`, which are `Made`'s, and the table of the names is no
+/// longer than one page has room for. The build of a program with declared C functions asks it of what `image` made.
+#[never_panics]
+pub fn is_stubbed(declared: &[&str], names: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → length names.now ≤ 512 }
+    ensures tabled { result ≡ true → AreTabled declared.now names.now }
+{
+    names.len() <= 512 && are_tabled(declared, names)
+}
+
+/// Whether none of the declared names is a name of the runtime's, whose stubs `image` puts first: `names` are
+/// `Made`'s, so the list compared with is the one that the file has, and no second copy of it. The theorem about the
+/// program's run says nothing of a program with such a name, since what it assumes of macOS and of that function
+/// can't both hold.
+#[never_panics]
+pub fn is_new(declared: &[&str], names: &[Vec<u8>]) -> bool
+    ensures new {
+        result ≡ true
+        → (rest : List (RefValue Text)) → names.now ≡ map (λ name. 95 ∷ name.now) (runtime_names ++ rest)
+        → AreAbsent declared.now (map (λ name. 95 ∷ name.now) runtime_names)
+    }
+{
+    let count = stubs::RUNTIME_NAMES.len();
+    count <= names.len() && are_absent(declared, &names[..count])
+}
+
+#[never_panics]
+fn are_absent(declared: &[&str], table: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → AreAbsent declared.now table.now }
+{
+    match declared {
+        [] => true,
+        [first, rest @ ..] => is_absent(first, table) && are_absent(rest, table),
+    }
+}
+
+#[never_panics]
+fn is_absent(name: &str, table: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → IsTabled name.now table.now → ⊥ }
+{
+    match table {
+        [] => true,
+        [first, rest @ ..] => !is_underscored(first.as_slice(), name.as_bytes()) && is_absent(name, rest),
+    }
+}
+
+#[never_panics]
+fn are_tabled(declared: &[&str], table: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → AreTabled declared.now table.now }
+{
+    match declared {
+        [] => true,
+        [first, rest @ ..] => is_tabled(first, table) && are_tabled(rest, table),
+    }
+}
+
+/// Whether the name, with C's underscore, is in the table.
+#[never_panics]
+fn is_tabled(name: &str, table: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → IsTabled name.now table.now }
+{
+    match table {
+        [] => false,
+        [first, rest @ ..] => is_underscored(first.as_slice(), name.as_bytes()) || is_tabled(name, rest),
+    }
+}
+
+#[never_panics]
+fn is_underscored(entry: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ true → entry.now ≡ 95 ∷ name.now }
+    ensures differs { result ≡ false → entry.now ≡ 95 ∷ name.now → ⊥ }
+{
+    match entry {
+        [first, rest @ ..] => *first == b'_' && is_same(rest, name),
+        [] => false,
+    }
+}
+
+#[never_panics]
+fn is_same(first: &[u8], second: &[u8]) -> bool
+    ensures { result ≡ true → first.now ≡ second.now }
+    ensures differ { result ≡ false → first.now ≡ second.now → ⊥ }
+{
+    match first {
+        [] => second.is_empty(),
+        [head, rest @ ..] => match second {
+            [] => false,
+            [other, others @ ..] => *head == *other && is_same(rest, others),
+        },
+    }
 }

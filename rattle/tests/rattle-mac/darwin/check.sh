@@ -25,14 +25,34 @@ for mode in direct proved; do
   fi
 done
 printf 'file ok\nprocess ok\nthread ok\nsocket ok\n' > "$work/expected"
-cmp "$work/expected" "$work/direct.out"
-cmp "$work/direct.out" "$work/proved.out"
-grep -q '^rattle-shim: write(0x1, ' "$work/proved.log"
-if grep -q '^rattle-shim: write(0x1, ' "$work/direct.log"; then exit 1; fi
-for call in openat unlinkat getpid pipe2 socket bind accept4 connect; do
-  grep -q "^rattle-shim: $call(" "$work/proved.log"
-  if grep -q "^rattle-shim: $call(" "$work/direct.log"; then exit 1; fi
+failed=0
+miss() { echo "darwin/check.sh: $*" >&2; failed=1; }
+diff "$work/expected" "$work/direct.out" >&2 || miss "the direct program didn't print the expected lines (above: < expected, > printed)"
+diff "$work/direct.out" "$work/proved.out" >&2 || miss "the direct and the proved program print differently (above: < direct, > proved)"
+# Both programs call macOS's functions by name: the file of each imports them from libSystem, and no call goes through
+# the runtime's shim, which would log it under RATTLE_SHIM_LOG=2. The runtime imports write for itself too, so that
+# name alone doesn't show how the program's own write goes; its lines in the log would.
+# imports.py reads the list from the file itself: see there why not dyld_info. What dyld_info finds wrong with the
+# proved file, if it does, is printed and doesn't fail the check.
+for mode in direct proved; do
+  if grep '^rattle-shim: ' "$work/$mode.log" >&2; then
+    miss "$mode: the calls above went through the runtime's shim, not by name"
+  fi
+  dyld_info -validate_only "$work/$mode" >&2 || true
+  if ! python3 -I imports.py "$work/$mode" > "$work/$mode.imports"; then
+    miss "$mode: imports.py couldn't list the imports"
+    continue
+  fi
+  failed_before=$failed
+  for name in _write ___openat _unlinkat _getpid _pipe _socket _bind _accept _connect; do
+    grep -qxF "$name /usr/lib/libSystem.B.dylib" "$work/$mode.imports" ||
+      miss "$mode: the program doesn't import $name from libSystem"
+  done
+  # If a name is missing, show the list that was read.
+  [ "$failed" = "$failed_before" ] || cat "$work/$mode.imports" >&2
+  if grep -q '_rattle_linux_call' "$work/$mode.imports"; then miss "$mode: the program imports the shim's rattle_linux_call"; fi
 done
+[ "$failed" = 0 ] || exit 1
 echo "Darwin direct and proved programs agree"
 if [ "$wrappers" != ok ]; then
   echo "M7-darwin/native.py failed. What it found is above, before the proof." >&2

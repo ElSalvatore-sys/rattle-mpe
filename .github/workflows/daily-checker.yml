@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: Apache-2.0
+# Builds pin.json's daily checker again with -O3, by that checker itself (rattle/tools/ci-proofs/o3-checker.sh), and shows that it
+# writes the same files as that checker built at the baseline: arm64_darwin and all below, from nothing with each, byte for byte
+# (o3-twin.py). Only then is it kept. Started by hand.
+# It changes no pin: the run's summary gives the sum for pin.json's daily entry. See rattle/tools/ci-proofs/README.md.
+name: daily-checker
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read  # for what earlier runs kept
+
+env:
+  # As ci-proofs.yml's.
+  SEED_RELEASE: stage2-x86_64-linux-2026-12-19
+  SEED: rattle-stage2-x86_64-linux
+  SEED_SHA256: 94eab04dea98b954ae70ff6ef045d3c500146c768eff7264323b5bdd5325187b
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      # The checker's sources have to lie where ci-proofs.yml has them, in the workspace itself: AnTT's binary holds paths of its
+      # sources, and so has another sum when it's built elsewhere. So this commit's tools move out of the way.
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Put this commit's tools aside
+        run: cp -R rattle/tools/ci-proofs "$RUNNER_TEMP/tool"
+      - name: The commit of the daily checker
+        id: pin
+        run: python3 -c 'import json; d = json.load(open("rattle/tools/ci-proofs/pin.json"))["daily"]; print("commit=" + d["commit"], "run=" + d["run"], "rattle=" + d["rattle"], "antt=" + d["antt"], sep="\n")' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with: { ref: "${{ steps.pin.outputs.commit }}", persist-credentials: false }
+      - name: Fetch the seed and check its sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$SEED_RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$SEED" --dir "$RUNNER_TEMP"
+          echo "$SEED_SHA256  $RUNNER_TEMP/$SEED" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/$SEED"
+      # AnTT's program has the time of its build in it, so another build of the same source has another sum: this takes the accepted one.
+      - name: The daily checker's own AnTT, from the run that accepted it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ steps.pin.outputs.run }}
+          ANTT_SHA256: ${{ steps.pin.outputs.antt }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name tools --dir "$RUNNER_TEMP/accepted"
+          tar --extract --use-compress-program 'zstd -d' --file "$RUNNER_TEMP"/accepted/*.tar.zst --directory "$RUNNER_TEMP/accepted" antt
+          echo "$ANTT_SHA256  $RUNNER_TEMP/accepted/antt" | sha256sum --check
+      - name: Rust, as antt/rust-toolchain.toml names it
+        run: |
+          cd antt
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup target add x86_64-unknown-linux-musl
+          rustc -V; nproc; free -m; df -h /
+      - name: Build the checker, then once more with its -O3
+        env:
+          STAGE2_SHA256: ${{ steps.pin.outputs.rattle }}
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/tool/o3-checker.sh" . "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
+          install "$RUNNER_TEMP/accepted/antt" "$RUNNER_TEMP/tools/antt"
+      - name: The stage that -O3 was built by has to be the accepted checker, byte for byte
+        id: sums
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/tools" "$RUNNER_TEMP/tool/pin.json" >> "$GITHUB_OUTPUT" <<'END'
+          import hashlib, json, sys
+          at = sys.argv[1]
+          daily = json.load(open(sys.argv[2]))["daily"]
+          sum = lambda p: hashlib.sha256(open(f"{at}/{p}", "rb").read()).hexdigest()
+          wrong = [n for n, got in (("rattle", open(at + "/stage2").read().strip()), ("antt", sum("antt")), ("antt_core", sum("antt-core"))) if got != daily[n]]
+          if wrong: sys.exit(f"::error::not the daily checker of pin.json: {', '.join(wrong)} differ")
+          print(f"rattle={sum('rattle')}")
+          END
+      - name: The -O3 checker and its baseline twin write the same files
+        env:
+          THREADS: '4'
+        run: |
+          set -euo pipefail
+          tools=$RUNNER_TEMP/tools twin=$RUNNER_TEMP/twin o3=$RUNNER_TEMP/tool/o3-twin.py
+          mkdir "$twin"; cp "$tools/rattle-stage2" "$twin/rattle"
+          # The same sources give the same headers; AnTT seals with the build id, so the twin takes the -O3 one's.
+          python3 -I "$o3" id "$tools/rattle" "$twin/rattle"
+          for side in o3 twin; do
+            rattle=$tools/rattle; [ $side = o3 ] || rattle=$twin/rattle
+            status=0; start=$SECONDS
+            RATTLE=$rattle ANTT=$tools/antt python3 -B rattle/compiler/backend/arm64/quick.py "$RUNNER_TEMP/out-$side" arm64_darwin || status=$?
+            [ $status = 10 ] || { echo "::error::arm64_darwin wasn't accepted with the $side checker: quick.py ended with $status"; exit 1; }
+            echo "arm64_darwin and all below from nothing, $side: $((SECONDS - start)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -I "$o3" sums "$RUNNER_TEMP/out-$side/quick" > "$RUNNER_TEMP/$side.sums"
+          done
+          python3 -I "$o3" same "$RUNNER_TEMP/o3.sums" "$RUNNER_TEMP/twin.sums" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack it, under the name that pin.py looks for
+        env:
+          RATTLE: ${{ steps.sums.outputs.rattle }}
+        run: |
+          set -euo pipefail
+          tar --create --use-compress-program 'zstd -T0 -10' --file "$RUNNER_TEMP/pin.tar.zst" --directory "$RUNNER_TEMP/tools" rattle antt antt-core
+          echo "pin.json, daily: \"rattle\": \"$RATTLE\", \"o3\": true (commit and run stay; antt and antt_core stay)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "NAME=pin-${RATTLE:0:32}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ env.NAME }}", path: "${{ runner.temp }}/pin.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error }

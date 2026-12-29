@@ -175,12 +175,16 @@ program of them, and `build/mac/quick` gives a Mac's dev build its objects; `qui
 `specialized` are `Lemmas/Items/Running`, `Lemmas/Items/Theorem`, `Lemmas/Linking`, `Lemmas/Theorem` and `Driver`, and of
 `specializing` `Lemmas/Executable` and `Internal/Executable`, with the modules of its code and proofs that `NOT_CHECKED` in
 `prove.py` names: each joins the specialized program to an x86-64 executable. What is said of a dev build is in
-`build/mac/quick/specs/Program.antt`, and ends at the objects. No theorem about a program's run takes such a build, and
-`backend` isn't checked for ARM64.
+`build/mac/quick/specs/Program.antt`, and ends at the objects. `build/mac/followed/lemmas/Quick.antt` takes it on to the
+program's run. `backend` isn't checked for ARM64.
 
 The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
-compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them
-together. There is none for the compiler on ARM64, so here they are assumed.
+compiler's own library types, each proved in the theorem of the crate that owns the type, and premises about their imports
+(`CrateIsProved`). [`verdict.py`](verdict.py) meets both with the original's verdict over an empty program that depends on the
+crates of the three scripts: first those below `mac_objects`, then those below `mac_followed` and `chosen`. The verdict checks that
+every premise is met. Its own statement is about that empty `main`, and the crate theorems keep their premises, as with the
+original's. The compiler as a whole (`cli/rattle`) has no verdict here: `backend/build` needs the modules that `NOT_CHECKED` names,
+and the front end, prover and driver crates are in none of the scripts.
 
 ### What O3 leaves out
 
@@ -250,9 +254,12 @@ Their rows are in the `statements.tsv` beside the script.
 
 A pass has these limits:
 
-- **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
-  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's, and read each definition that
-  changed, also under a row that didn't.
+- **Definitions.** A row has two hashes: of the statement's own words, and of what they mean, which is every definition
+  that the statement unfolds, in the logic's libraries and in our crates' specs, lemmas and contracts. A definition that
+  changes under the same name leaves the first hash as it was and moves the second, and `definitions.tsv` beside the list
+  names it; for a lemma or a library's proof whose name starts small it names the module. Only the code of the programs
+  is left out, which the theorems are about. The lemmas count because statements name premises that are defined there,
+  so a row can also move where only a proof changed.
 - **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
 - **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
 
@@ -261,8 +268,8 @@ See [the kernel's page](../../../../antt/docs/kernel/proved.md) for the rest. It
 x86-64 Linux.
 
 It runs AnTT's main kernel and its proved one (`KERNEL=proved` for that alone) on what `check.sh OUT` left. Each
-theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement whose hash is listed. If you change
-a statement on purpose, `--write` lists the new hash. `--wrong` sees the proved kernel refuse a changed statement, another
+theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement and the definitions whose hashes are listed. If you change
+a statement or a definition on purpose, `--write` refuses until `--moved` says that it is meant; it lists the new hashes. `--wrong` sees the proved kernel refuse a changed statement, another
 theorem's term and files with one bit changed. A bit that changes only a name may pass, with the same statement.
 
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.
@@ -410,20 +417,13 @@ compiler's:
 
 ## What isn't shown
 
-- **That the threads of a program fit together (M7.4, partly open).** A word of a table that is filled before the table is
-  shared never changes again, and is read with a plain load. [`order/`](order/README.md) proves that such a load gives
-  the filled word, by ARM64's rules for memory, if each exchange on a table keeps to upstream's protocol. That each does is
-  proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
-  threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
-  [so far](order/README.md#threads-that-take-turns), and [`Sourced.antt`](darwin/lemmas/Sourced.antt) does so for threads that are started
-  as the run goes, on macOS, also with no program that meets every premise, and not yet as far as a compiled program's threads go. Thread end, join and the
-  prefixes of a run that goes on for ever are open too. **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
-  processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
+- **How far the threads of a program fit together (M7.4).** A theorem for each way to build a Mac program says that the threads take turns
+  as the source allows ([`MacFollows.antt`](darwin/lemmas/MacFollows.antt) for the baseline). It takes every access, so also a plain load of
+  a table's word that was filled before the table was shared. It follows each thread up to its first call of macOS that has no
+  stand-in, and says of runs that end what a thread's end and a `join` give (`Sourced.antt`, `ShownEnsures.antt`). **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
+  processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
-- **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
-  a table's fixed word only after an access that orders it. No theorem says so of the words that the compiler writes: see
-  [its README](order/README.md#what-is-still-open).
 - **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
   `assembler/` and `encode/`, which the experimental options still use.
@@ -447,7 +447,7 @@ compiler's:
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
   theorem that needed one would be refused. The rest of the two crates is checked here as the original has it.
-- **That a linker's stub leads to its function (M7.7, open).** `Reaches` in `over/` says nothing of where a stub goes, and
+- **That a linker's stub for a far reference leads to its function.** Not for the stubs of libSystem's functions, which `built_calls_reach` covers. `Reaches` in `over/` says nothing of where a stub goes, and
   the original's for x86-64 does (`HasStub`). No proof here needs it yet: `linked_implements` is about images without
   stubs, and the original's linking lemmas are used here of images that have none.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a

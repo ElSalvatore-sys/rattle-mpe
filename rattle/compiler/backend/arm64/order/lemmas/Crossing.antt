@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The dependencies that hold across a call of the system.** `ByWords` records none from a load to a store with a call that maps or
+-- unmaps between them, since the program has a barrier on each side of such a call. A run may have jumped past those barriers, and Arm's
+-- ordering holds there all the same. So this is assumed of the graph beside `HasWordsDependencies`.
+--
+-- Where what the load gives decides the way that the thread takes, an address or a size, with no such call between the load and that, the
+-- load is before every store from there on: the program's and the kernel's own, plain or atomic.
+--
+-- **It's asked of the processor:** Arm's `ctrl; [Exp & W]` and `addr; [Exp & M]; po; [Exp & W]` (`aarch64hwreqs.cat`, `dob`) hold for
+-- every store later in program order, whatever stands between. **Of the kernel's own stores:** the exception entry is later in program
+-- order on the same thread, and a thread that moves to another core does so under the kernel's locks. **Assumed of a new page's zeros**,
+-- which macOS may have written beforehand on another core: nobody *sees* them at the new address before the way or the address is
+-- settled, since the page table's entry that shows them is written after that. **Assumed of a size** that a call takes from a register,
+-- for which Arm has no rule: the kernel branches on it, or forms addresses from it, before it stores. Nothing is assumed of the address
+-- of an access that touches no byte, such as that of a call with a size of 0: it decides nothing here.
+--
+-- What the store holds is no part of this: a value goes by registers and memory, and `Needs` follows it there.
+
+from Arm64.State use Registers
+from std.Option use Option
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use Graph
+from Rattle.arm64_order.specs.Lemmas.ByWords use ReadsOwn, WordsThere, its_code, its_gives
+from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call
+from RattleLists.Cases use by_test
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, size_in
+from Rattle.arm64_order.specs.Lemmas.Needs use Reaches, Spot, counter, place_of, zeros
+from Rattle.arm64_order.specs.Lemmas.Needed use reaches_later, ran
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasUnfenced, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, state
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    {spawns : Registers → Option ℕ} (has : HasUnfenced (arm64 word_at) start parts g r first spawns) where
+  abbrev pub its_word : (thread step : ℕ) → ℕ
+  its_word t = ran word_at start parts (its_gives word_at start parts g r is_run first has) (ReadsOwn word_at start parts g r is_run first has) t
+
+  -- The registers before the step, as the thread's own history gives them.
+  abbrev pub its_state : (thread step : ℕ) → Registers
+  its_state t step = state (arm64 word_at) start parts t step (its_gives word_at start parts g r is_run first has t)
+
+  abbrev pub ItReaches : (thread load step : ℕ) → Spot → Type 0
+  ItReaches t i n spot = Reaches parts t (its_word t) (ReadsOwn word_at start parts g r is_run first has t) i n spot
+
+  -- What the load of access `from` gives decides something at step `step`: the way there, an address there, or a size.
+  pub data Decides (t from step : ℕ) : Type 0 where
+    the_way : ItReaches t from step counter → Decides t from step
+    -- An address only where the access that this run made there touches a byte.
+    an_address : (bytes : ℕ → ℕ) {spot : Spot} → ItReaches t from step spot
+        → Feels (address_in (its_word t step) bytes) (place_of spot)
+        → 0 < size_in (its_word t step) zeros (its_state t step) → Decides t from step
+    a_size : (bytes : ℕ → ℕ) {spot : Spot} → ItReaches t from step spot
+        → Feels (size_in (its_word t step) bytes) (place_of spot) → Decides t from step
+
+  pub decides_later : {t i n : ℕ} → Decides t i n → parts.number t i < n
+  decides_later (the_way it) = reaches_later it
+  decides_later (an_address _ it _ _) = reaches_later it
+  decides_later (a_size _ it _) = reaches_later it
+
+  -- One is a load of access `from` and the other a store of access `to`, at or after the step where the load decides something.
+  pub record AcrossCalls (load store : ℕ) : Type 0 where
+    pub thread : ℕ
+    pub from : ℕ
+    pub to : ℕ
+    pub loaded : ℕ
+    pub stored : ℕ
+    pub pivot : ℕ
+    pub is_there : WordsThere word_at start parts g r is_run first has thread to
+    pub does_store : r.stores_too thread (parts.number thread to) ≡ true
+    pub does_read : (its_code word_at start parts g r is_run first has).reads thread from (its_gives word_at start parts g r is_run first has thread) loaded ≡ true
+    pub does_cover : (its_code word_at start parts g r is_run first has).covers thread to (its_gives word_at start parts g r is_run first has thread) stored ≡ true
+    pub is_load : r.load thread (parts.number thread from) loaded ≡ load
+    pub is_store : r.store thread (parts.number thread to) stored ≡ store
+    pub not_after : pivot ≤ parts.number thread to
+    pub decides : Decides thread from pivot
+    -- No call that maps or unmaps between the load and there. One from there on doesn't matter.
+    pub no_call : (n : ℕ) → parts.number thread from < n → n < pivot → (arm64 word_at).calls (r.before thread n) ≡ false
+
+  abbrev pub HasCrossingDependencies : Type 0
+  HasCrossingDependencies = (load store : ℕ) → AcrossCalls load store → g.depends load store ≡ true
+
+  -- **The same, split by who promises it.** A step stands for a call of the system where its word does (`is_for_call`):
+  -- the kernel's store is made at such a step, and a size or an address that a call takes is used at one.
+  abbrev pub AtCallOfSystem : (thread step : ℕ) → Bool
+  AtCallOfSystem t n = is_for_call (word_at (r.before t n).pc)
+
+  -- **The processor's:** both what is decided and the store are the program's own instructions. This is Arm's
+  -- dependency-ordered-before (`aarch64hwreqs.cat`, `dob`): a control dependency orders every later store
+  -- (`ctrl; [Exp & W]`), and what follows an access with an address dependency in program order orders a later store
+  -- (`addr; [Exp & M]; po; [Exp & W]`). The value may have gone through a register across a call of the system on its
+  -- way (not across `mmap` or `munmap`: `no_call`): that macOS gives the registers back is assumed of the call.
+  abbrev pub HasProcessorCrossing : Type 0
+  HasProcessorCrossing = (load store : ℕ) → (it : AcrossCalls load store)
+      → AtCallOfSystem it.thread it.pivot ≡ false
+      → AtCallOfSystem it.thread (parts.number it.thread it.to) ≡ false
+      → g.depends load store ≡ true
+
+  -- **macOS's:** where the store is the kernel's own, or what the load decides is what a call takes. Assumed of the
+  -- kernel: its stores come after the exception entry, which is later in program order, and a thread moves between cores
+  -- under its locks; nobody sees a new page's zeros at the new address before the way or the address is settled, since
+  -- the page table's entry is written after that; and of a size that a call takes from a register, the kernel branches on
+  -- it or forms addresses from it before it stores.
+  abbrev pub HasSystemCrossing : Type 0
+  HasSystemCrossing = (load store : ℕ) → (it : AcrossCalls load store)
+      → (AtCallOfSystem it.thread it.pivot ≡ true)
+        ⊎ (AtCallOfSystem it.thread (parts.number it.thread it.to) ≡ true)
+      → g.depends load store ≡ true
+
+  pub crossing_of : HasProcessorCrossing → HasSystemCrossing → HasCrossingDependencies
+  crossing_of processor system load store it =
+      by_test (AtCallOfSystem it.thread it.pivot)
+        (λ yes. system load store it (inl yes))
+        (λ no.
+          by_test (AtCallOfSystem it.thread (parts.number it.thread it.to))
+            (λ yes. system load store it (inr yes))
+            (λ no_store. processor load store it no no_store))

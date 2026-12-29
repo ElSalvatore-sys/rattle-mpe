@@ -1,0 +1,404 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A buffer that a call by name fills, read by another thread.** The first thread fills the byte at 64 by a
+-- `getentropy`, whose access is the plain store that `the_call` gives, and stores 7 at 128 with STLR. The second finds
+-- the byte at 128 with LDAR, and loads the byte at 64 only if it found 7: that is the order that a lock or a join
+-- gives. No run in turns has a race. Without the look at what was found (`waits` false), one has.
+--
+-- One code for all the filling calls: they differ only in which buffer the access is of (`ByShape.fills_of`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Arm64.Execute use writes
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.ByShape use c_getentropy, c_pread, c_fstat, c_pipe, c_socketpair, c_proc_pidpath
+from Rattle.arm64_order.specs.Lemmas.Calls use accesses_of, answers
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, SameBelow, State, and_next, at_first, begins, gave_before, gives_here, giving, run, slot_here, slot_there, step,
+    then
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `getentropy(64, 1)`: the call's word stores the one byte of its buffer, and nothing else.
+pub the_call : (s : Registers) → s.x 0 ≡ 64 → s.x 1 ≡ 1
+    → accesses_of (answers c_getentropy) s ≡ some (writes 64 1)
+the_call s pointer size = rw (pointer, size) refl
+
+-- `pread(file, 64, 1, at)` stores into the same one byte, and not the one after it.
+pub the_pread : (s : Registers) → s.x 1 ≡ 64 → s.x 2 ≡ 1 → accesses_of (answers c_pread) s ≡ some (writes 64 1)
+the_pread s pointer size = rw (pointer, size) refl
+
+-- The calls that fill one buffer, each with its buffer at 64: the 144 bytes of `fstat`'s `struct stat`, the two
+-- descriptors of `pipe` and of `socketpair`, and as many bytes of a path as `proc_pidpath` was given room for.
+pub the_fstat : (s : Registers) → s.x 1 ≡ 64 → accesses_of (answers c_fstat) s ≡ some (writes 64 144)
+the_fstat s pointer = rw (pointer) refl
+
+pub the_pipe : (s : Registers) → s.x 0 ≡ 64 → accesses_of (answers c_pipe) s ≡ some (writes 64 8)
+the_pipe s pointer = rw (pointer) refl
+
+pub the_socketpair : (s : Registers) → s.x 3 ≡ 64 → accesses_of (answers c_socketpair) s ≡ some (writes 64 8)
+the_socketpair s pointer = rw (pointer) refl
+
+pub the_proc_pidpath : (s : Registers) → s.x 1 ≡ 64 → s.x 2 ≡ 1 → accesses_of (answers c_proc_pidpath) s ≡ some (writes 64 1)
+the_proc_pidpath s pointer size = rw (pointer, size) refl
+
+abbrev zeros : ℕ → ℕ
+zeros _ = 0
+
+as_equal : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+as_equal _ _ it = grind only it
+
+stored : (c : Bool) (v n : ℕ) → cond c (some v) none ≡ some n → c ≡ true
+stored true _ _ _ = refl
+stored false _ _ it = grind only it
+
+mod _ (waits : Bool) where
+  -- The byte of each access. After its last one, a thread does nothing.
+  abbrev byte : (t k : ℕ) → History → Option ℕ
+  byte zero zero _ = some 64
+  byte zero (suc zero) _ = some 128
+  byte (suc zero) zero _ = some 128
+  byte (suc zero) (suc zero) now = cond (not waits || eqb (now 0 128) 7) (some 64) none
+  byte _ _ _ = none
+
+  abbrev at_byte : Option ℕ → ℕ → Bool
+  at_byte none _ = false
+  at_byte (some b) a = eqb a b
+
+  abbrev is_load : (t : ℕ) → Bool
+  is_load (suc zero) = true
+  is_load _ = false
+
+  -- The fill is plain, and the two accesses of the word at 128 are a release and an acquire.
+  abbrev is_atomic : (t k : ℕ) → Bool
+  is_atomic zero (suc zero) = true
+  is_atomic (suc zero) zero = true
+  is_atomic _ _ = false
+
+  abbrev value : (k : ℕ) → ℕ
+  value zero = 9
+  value _ = 7
+
+  abbrev pub program : Code
+  program = record {
+    reads = λ t k now a. cond (is_load t) (at_byte (byte t k now) a) false;
+    is_atomic = λ t k _. is_atomic t k;
+    only_loads = λ t _ _. is_load t;
+    covers = λ t k now a. at_byte (byte t k now) a;
+    writes = λ t k now a. cond (is_load t) none (cond (at_byte (byte t k now) a) (some (value k)) none);
+    can = λ _ _ _. true;
+    is_fenced = λ _ _ _. true;
+    same_reads = λ t k a one other same.
+        ap (λ b. cond (is_load t) (at_byte b a) false) (same_byte t k one other same);
+    same_kind = λ _ _ _ _ _. refl;
+    same_only = λ _ _ _ _ _. refl;
+    same_covers = λ t k a one other same. ap (λ b. at_byte b a) (same_byte t k one other same);
+    reads_covered = λ t k a now it. covered (is_load t) (at_byte (byte t k now) a) it;
+    writes_covered = λ t k a n now it. stored (is_load t) (at_byte (byte t k now) a) (value k) n it;
+    is_whole = λ t k a now _ it. whole (is_load t) (at_byte (byte t k now) a) (value k) it;
+    same_writes = λ t k a one other same.
+        ap (λ b. cond (is_load t) none (cond (at_byte b a) (some (value k)) none))
+          (same_byte t k one other (λ slot address less. same slot address (omega only less)));
+    same_can = λ _ _ _ _ _. refl;
+    same_fenced = λ _ _ _ _ _. refl;
+    shape = λ t k now. shaped (is_load t) (λ a. at_byte (byte t k now) a) (value k) (is_atomic t k);
+  }
+    where
+      covered : (l c : Bool) → cond l c false ≡ true → c ≡ true
+      covered true _ it = it
+      covered false _ it = grind only it
+
+      stored : (l c : Bool) (v n : ℕ) → cond l none (cond c (some v) none) ≡ some n → c ≡ true
+      stored true _ _ _ it = grind only it
+      stored false true _ _ _ = refl
+      stored false false _ _ it = grind only it
+
+      whole : (l c : Bool) (v : ℕ) → c ≡ true
+          → (cond l c false ≡ true) ⊎ ((n : ℕ) × (cond l none (cond c (some v) none) ≡ some n))
+      whole true _ _ it = inl it
+      whole false true v _ = inr (v, refl)
+      whole false false _ it = grind only it
+
+      same_byte : (t k : ℕ) (one other : History) → SameBelow one other k → byte t k one ≡ byte t k other
+      same_byte zero zero _ _ _ = refl
+      same_byte zero (suc zero) _ _ _ = refl
+      same_byte zero (suc (suc _)) _ _ _ = refl
+      same_byte (suc zero) zero _ _ _ = refl
+      same_byte (suc zero) (suc zero) one other same =
+          ap (λ n. cond (not waits || eqb n 7) (some 64) none) (same 0 128 omega)
+      same_byte (suc zero) (suc (suc _)) _ _ _ = refl
+      same_byte (suc (suc _)) _ _ _ _ = refl
+
+      shaped : (l : Bool) (c : ℕ → Bool) (v : ℕ) (atomic : Bool)
+          → ((a : ℕ) → cond l (c a) false ≡ false)
+            ⊎ ((a n : ℕ) → cond l none (cond (c a) (some v) none) ≡ some n
+              → (cond l (c a) false ≡ true) × (atomic ≡ true))
+      shaped true _ _ _ = inr (λ _ _ it. grind only it)
+      shaped false _ _ _ = inl (λ _. refl)
+
+  pub barriers : KeepsBarriers program zeros
+  barriers _ _ _ _ = refl
+
+-- What a run of the code that looks has: 7 at 128, or found there, only after the first thread's two accesses.
+record Told (s : State) : Type 0 where
+  stored : s.memory 128 ≡ 7 → 2 ≤ s.slot 0
+  found : 1 ≤ s.slot 1 → s.gave 1 0 128 ≡ 7 → 2 ≤ s.slot 0
+
+at_start : Told (begins (program true) zeros)
+unfolding begins
+at_start = record {
+  stored = λ wrong. absurd (omega only wrong);
+  found = λ done _. absurd (omega only done);
+}
+
+-- A step that writes nothing at 128 leaves it, and what a first load of it gives is what memory has.
+stays : (thread : ℕ) (s : State)
+    → (program true).writes thread (s.slot thread) (and_next (program true) zeros thread s) 128 ≡ none
+    → (step (program true) zeros thread s).memory 128 ≡ s.memory 128
+unfolding step
+stays thread s nothing = rw (nothing) refl
+
+sees : (thread : ℕ) (s : State) → thread ≡ 1 → s.slot thread ≡ 0 → giving (program true) zeros thread s 128 ≡ s.memory 128
+unfolding giving
+sees thread s who at_zero = rw (who, subst (λ w. s.slot w ≡ 0) who at_zero) refl
+
+mod _ (thread : ℕ) (s : State) (before : Told s) where
+  slot_rises : (u : ℕ) → s.slot u ≤ (step (program true) zeros thread s).slot u
+  slot_rises u = go (ℕ_discrete u thread)
+    where
+      go : Dec (u ≡ thread) → s.slot u ≤ (step (program true) zeros thread s).slot u
+      go (yes same) =
+          let one : (step (program true) zeros thread s).slot thread ≡ suc (s.slot thread) =
+            slot_here (program true) zeros thread s in
+          subst (λ w. s.slot w ≤ (step (program true) zeros thread s).slot w) (sym same) (omega only one)
+      go (no other) =
+          let one : (step (program true) zeros thread s).slot u ≡ s.slot u =
+            slot_there (program true) zeros thread s u other in
+          omega only one
+
+  -- What the step writes at 128 is the first thread's second access alone.
+  wrote : (t k : ℕ) → t ≡ thread → k ≡ s.slot thread → (history : History) → (n : ℕ)
+      → (program true).writes t k history 128 ≡ some n → (t ≡ 0) × (k ≡ 1)
+  wrote zero zero _ _ _ _ it = absurd (grind only it)
+  wrote zero (suc zero) _ _ _ _ _ = (refl, refl)
+  wrote zero (suc (suc _)) _ _ _ _ it = absurd (grind only it)
+  wrote (suc zero) _ _ _ _ _ it = absurd (grind only it)
+  wrote (suc (suc _)) _ _ _ _ _ it = absurd (grind only it)
+
+  stored_after : (step (program true) zeros thread s).memory 128 ≡ 7
+      → 2 ≤ (step (program true) zeros thread s).slot 0
+  stored_after seven =
+      go ((program true).writes thread (s.slot thread) (and_next (program true) zeros thread s) 128) refl
+    where
+      go : (it : Option ℕ)
+          → (program true).writes thread (s.slot thread) (and_next (program true) zeros thread s) 128 ≡ it
+          → 2 ≤ (step (program true) zeros thread s).slot 0
+      go none is =
+          let kept : (step (program true) zeros thread s).memory 128 ≡ s.memory 128 = stays thread s is in
+          let old = before.stored (sym kept ∙ seven) in
+          let rises = slot_rises 0 in
+          omega only (old, rises)
+      go (some n) is =
+          let who = wrote thread (s.slot thread) refl refl (and_next (program true) zeros thread s) n is in
+          let one : (step (program true) zeros thread s).slot thread ≡ suc (s.slot thread) =
+            slot_here (program true) zeros thread s in
+          let there : (step (program true) zeros thread s).slot 0 ≡ suc (s.slot thread) =
+            subst (λ w. (step (program true) zeros thread s).slot w ≡ suc (s.slot thread)) who.0 one in
+          omega only (there, who.1)
+
+  found_after : 1 ≤ (step (program true) zeros thread s).slot 1
+      → (step (program true) zeros thread s).gave 1 0 128 ≡ 7
+      → 2 ≤ (step (program true) zeros thread s).slot 0
+  found_after done seven = go (ℕ_discrete 1 thread)
+    where
+      rises : s.slot 0 ≤ (step (program true) zeros thread s).slot 0
+      rises = slot_rises 0
+
+      old : 1 ≤ s.slot 1 → s.gave 1 0 128 ≡ (step (program true) zeros thread s).gave 1 0 128
+          → 2 ≤ (step (program true) zeros thread s).slot 0
+      old had same =
+          let was = before.found had (same ∙ seven) in
+          omega only (was, rises)
+
+      first_look : thread ≡ 1 → s.slot thread ≡ 0 → 2 ≤ (step (program true) zeros thread s).slot 0
+      first_look is zero_ =
+          let gave_now : (step (program true) zeros thread s).gave thread (s.slot thread) 128 ≡ s.memory 128 =
+            gives_here (program true) zeros thread s 128 ∙ sees thread s is zero_ in
+          let at_one : (step (program true) zeros thread s).gave 1 0 128 ≡ s.memory 128 =
+            subst (λ w. (step (program true) zeros thread s).gave w 0 128 ≡ s.memory 128) is
+              (subst (λ k. (step (program true) zeros thread s).gave thread k 128 ≡ s.memory 128) zero_ gave_now) in
+          let was = before.stored (sym at_one ∙ seven) in
+          omega only (was, rises)
+      go : Dec (1 ≡ thread) → 2 ≤ (step (program true) zeros thread s).slot 0
+      go (no other) =
+          let same : (step (program true) zeros thread s).slot 1 ≡ s.slot 1 =
+            slot_there (program true) zeros thread s 1 other in
+          old (omega only (same, done))
+            (sym (gave_before (program true) zeros thread s 1 0 128 (λ it. other it.0)))
+      go (yes is) = look (s.slot thread) refl
+        where
+          look : (k : ℕ) → s.slot thread ≡ k → 2 ≤ (step (program true) zeros thread s).slot 0
+          look zero at_zero = first_look (sym is) at_zero
+          look (suc k) later =
+              old (subst (λ w. 1 ≤ s.slot w) (sym is) (omega only later))
+                (sym (gave_before (program true) zeros thread s 1 0 128 (λ it. absurd (omega only (it.1, later)))))
+
+  told_step : Told (step (program true) zeros thread s)
+  told_step = record { stored = stored_after; found = found_after }
+
+told : (turns : List ℕ) → Allowed (program true) zeros turns → Told (run (program true) zeros turns)
+unfolding run
+told _ at_first = at_start
+told _ (then {turns = turns} {thread = thread} allowed _) = told_step thread (run (program true) zeros turns) (told turns allowed)
+
+-- **With the order, no run in turns has a race.**
+pub no_races : NoRaces (program true) zeros
+no_races turns allowed race = impossible
+  where
+    s : State
+    s = run (program true) zeros turns
+
+    known : Told s
+    known = told turns allowed
+
+    -- Only the first thread writes, and only the second can then touch the same byte.
+    writer_is : (t k : ℕ) (history : History) (a n : ℕ) → (program true).writes t k history a ≡ some n
+        → (t ≡ 0) × (((k ≡ 0) × (a ≡ 64)) ⊎ ((k ≡ 1) × (a ≡ 128)))
+    writer_is zero zero _ a _ it = (refl, inl (refl, byte_is a 64 _ it))
+      where
+        byte_is : (a b n : ℕ) → cond (eqb a b) (some 9) none ≡ some n → a ≡ b
+        byte_is a b n wrote = as_equal a b (stored (eqb a b) 9 n wrote)
+    writer_is zero (suc zero) _ a n it = (refl, inr (refl, as_equal a 128 (stored (eqb a 128) 7 n it)))
+    writer_is zero (suc (suc _)) _ _ _ it = absurd (grind only it)
+    writer_is (suc zero) _ _ _ _ it = absurd (grind only it)
+    writer_is (suc (suc _)) _ _ _ _ it = absurd (grind only it)
+
+    reader_is : (t k : ℕ) (history : History) (a : ℕ) → (program true).reads t k history a ≡ true
+        → (t ≡ 1) × (((k ≡ 0) × (a ≡ 128)) ⊎ ((k ≡ 1) × (a ≡ 64) × (history 0 128 ≡ 7)))
+    reader_is zero _ _ _ it = absurd (grind only it)
+    reader_is (suc zero) zero _ a it = (refl, inl (refl, as_equal a 128 it))
+    reader_is (suc zero) (suc zero) history a it =
+        go (eqb (history 0 128) 7) refl
+      where
+        go : (found : Bool) → eqb (history 0 128) 7 ≡ found
+            → (suc zero ≡ 1) × (((suc zero ≡ 0) × (a ≡ 128)) ⊎ ((suc zero ≡ 1) × (a ≡ 64) × (history 0 128 ≡ 7)))
+        go true is =
+            let read : eqb a 64 ≡ true = subst (λ b. at_byte true (cond b (some 64) none) a ≡ true) is it in
+            (refl, inr (refl, as_equal a 64 read, as_equal (history 0 128) 7 is))
+        go false is =
+            let read : false ≡ true = subst (λ b. at_byte true (cond b (some 64) none) a ≡ true) is it in
+            absurd (grind only read)
+    reader_is (suc zero) (suc (suc _)) _ _ it = absurd (grind only it)
+    reader_is (suc (suc _)) _ _ _ it = absurd (grind only it)
+
+    -- The fill and the load of the same byte: the second thread found 7, so the first is past its fill.
+    one_is : race.one ≡ 0
+    one_is = (writer_is race.one (s.slot race.one) (and_next (program true) zeros race.one s) race.address race.value
+        race.writes).0
+
+    -- The release and the acquire are both atomic, of the same one byte.
+    both_of_the_flag : s.slot race.one ≡ 1 → s.slot race.other ≡ 0 → race.other ≡ 1 → ⊥
+    both_of_the_flag first second reader =
+        let zero_ : race.one ≡ 0 = one_is in
+        let first_ : s.slot 0 ≡ 1 = subst (λ w. s.slot w ≡ 1) zero_ first in
+        let second_ : s.slot 1 ≡ 0 = subst (λ w. s.slot w ≡ 0) reader second in
+        elim race.loose [
+          | inl plain ↦
+              let is : is_atomic true race.one (s.slot race.one) ≡ false = plain in
+              absurd (false≢true (sym is ∙ rw (zero_, first_) refl))
+          | inr (inl plain) ↦
+              let is : is_atomic true race.other (s.slot race.other) ≡ false = plain in
+              absurd (false≢true (sym is ∙ rw (reader, second_) refl))
+          | inr (inr ((b, differs), _)) ↦
+              let one : at_byte true (byte true race.one (s.slot race.one) (s.gave race.one)) b ≡ eqb b 128 =
+                rw (zero_, first_) refl in
+              let other : at_byte true (byte true race.other (s.slot race.other) (s.gave race.other)) b ≡ eqb b 128 =
+                rw (reader, second_) refl in
+              absurd (differs (one ∙ sym other))
+        ]
+
+    impossible : ⊥
+    impossible =
+        let wrote = writer_is race.one (s.slot race.one) (and_next (program true) zeros race.one s) race.address
+          race.value race.writes in
+        elim race.touches [
+          | inl read ↦
+              let loads = reader_is race.other (s.slot race.other) (s.gave race.other) race.address read in
+              elim wrote.1 [
+                | inl fill ↦ elim loads.1 [
+                  | inl flag ↦ absurd (omega only (fill.1, flag.1))
+                  | inr plain ↦
+                      let found : s.gave 1 0 128 ≡ 7 =
+                        subst (λ w. s.gave w 0 128 ≡ 7) loads.0 plain.2 in
+                      let done : 1 ≤ s.slot 1 =
+                        subst (λ w. 1 ≤ s.slot w) loads.0 (omega only plain.0) in
+                      let past = known.found done found in
+                      let at_fill : s.slot 0 ≡ 0 = subst (λ w. s.slot w ≡ 0) wrote.0 fill.0 in
+                      absurd (omega only (past, at_fill))
+                ]
+                | inr release ↦ elim loads.1 [
+                  | inl flag ↦ both_of_the_flag release.0 flag.0 loads.0
+                  | inr plain ↦ absurd (omega only (release.1, plain.1))
+                ]
+              ]
+          | inr (n, also) ↦
+              let second = writer_is race.other (s.slot race.other) (and_next (program true) zeros race.other s)
+                race.address n also in
+              absurd (race.differ (wrote.0 ∙ sym second.0))
+        ]
+
+-- ## Without the order
+
+one_turn : run (program false) zeros (1 ∷ []) ≡ step (program false) zeros 1 (begins (program false) zeros)
+unfolding run
+one_turn = refl
+
+unstarted : (t : ℕ) → (begins (program false) zeros).slot t ≡ 0
+unfolding begins
+unstarted _ = refl
+
+-- The second thread loads the flag, and then the byte whatever it found: its load and the first thread's fill are
+-- both next, and both plain.
+pub races : NoRaces (program false) zeros → ⊥
+races none_ =
+    none_ (1 ∷ []) (then at_first refl) (record {
+      one = 0;
+      other = 1;
+      differ = λ is. omega only is;
+      address = 64;
+      value = 9;
+      writes = fills;
+      touches = inl loads;
+      loose = inl plain;
+      one_can = refl;
+      other_can = refl;
+    })
+  where
+    s : State
+    s = run (program false) zeros (1 ∷ [])
+
+    first_slot : s.slot 0 ≡ 0
+    first_slot =
+        ap (λ state. state.slot 0) one_turn
+        ∙ slot_there (program false) zeros 1 (begins (program false) zeros) 0 (λ is. omega only is)
+        ∙ unstarted 0
+
+    second_slot : s.slot 1 ≡ 1
+    second_slot =
+        ap (λ state. state.slot 1) one_turn
+        ∙ slot_here (program false) zeros 1 (begins (program false) zeros)
+        ∙ ap suc (unstarted 1)
+
+    fills : (program false).writes 0 (s.slot 0) (and_next (program false) zeros 0 s) 64 ≡ some 9
+    fills = rw (first_slot) refl
+
+    loads : (program false).reads 1 (s.slot 1) (s.gave 1) 64 ≡ true
+    loads = rw (second_slot) refl
+
+    plain : is_atomic false 0 (s.slot 0) ≡ false
+    plain = rw (first_slot) refl

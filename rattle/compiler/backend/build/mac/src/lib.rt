@@ -8,23 +8,40 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![never_panics]
 
-ghost { from Rattle.codegen.specs.Internal.Covered use HaveNoInputStatic };
+ghost { from Rattle.codegen.specs.Internal.Covered use AsksOnlyCovered, HaveNoInputStatic };
+ghost { from Rattle.mac_objects.specs.Covered use covered_names };
+ghost { from Rattle.mac_objects.specs.Built use IsDeclaredBuilt };
+ghost { from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid };
+ghost { from Rattle.codegen.specs.Program use code_of };
+ghost { from RattleGuarantees.Crates use link };
+ghost { from RattleLanguage.Target use x86_64 };
+ghost { from RattleMacos.SystemCalls use macos_calls };
+ghost { from std.List use map };
 ghost { from Rattle.mac_objects.specs.Program use IsMacProgramOf };
 ghost { from Rattle.link.specs.Link use definitions_of };
 ghost { from RattleLemmas.Results use IfOk, is_ok };
 ghost { from std.Bool use true };
+ghost { from std.Path use ◌≡◌ };
+ghost { from RattleTables.Table use IsIn };
+ghost { from RattleLemmas.Tests use IsTrue };
 
-use base::ItemId;
-use codegen::{BuildError, ProvedBackend, Unit, check_covered, code_beside, has_no_input_static};
+use base::{ItemId, Name};
+mod built;
+mod declared;
+mod threads;
+pub use threads::threads_for;
+mod slices;
+pub use declared::{CFunction, declared_adapter, declared_call_c};
+use codegen::{BuildError, Named, ProvedBackend, Unit, check_covered, code_beside, has_no_input_static};
 use lanes::context;
 use limits::CompilationConfig;
-use object::Object;
+use object::{Contents, Declaration, Definition, Object, Symbol};
 use pool::Pool;
 use runtime::RuntimeConfig;
 
 /// The calls by name that the theorem about a program's calls covers, as `covered_names` of the specs has them.
 const COVERED: &[&[u8]] = &[
-    b"read", b"write", b"pwrite", b"openat", b"close", b"dup2", b"lseek", b"fstat", b"fstatat", b"fsync",
+    b"read", b"pread", b"write", b"pwrite", b"openat", b"close", b"dup2", b"lseek", b"fstat", b"fstatat", b"fsync",
     b"ftruncate", b"flock", b"fchmod", b"fchmodat", b"fchown", b"fchownat", b"futimens", b"utimensat",
     b"mkdirat", b"unlinkat", b"renameat", b"renameatx_np", b"linkat", b"symlinkat", b"readlinkat", b"fchdir",
     b"chdir", b"getattrlistbulk", b"fcntl_getfd", b"fcntl_setfd", b"fcntl_getfl", b"fcntl_setfl",
@@ -42,6 +59,35 @@ const COVERED: &[&[u8]] = &[
     b"sysconf", b"proc_pidpath", b"sigprocmask_block", b"writev", b"readv", b"sendmsg", b"preadv",
     b"pwritev", b"recvmsg", b"exit", b"report",
 ];
+
+/// Whether one of `functions` is `id`.
+#[never_panics]
+fn has_function(functions: &[Named<mir::PackedFunction>], id: ItemId) -> bool
+    ensures { IsTrue result → (it : _) × IsIn it functions.now × (it.id ≡ id) }
+{
+    for named in functions {
+        if named.id().to_bits() == id.to_bits() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refuses a `main` that is no function of `crates`: a call of it would be a call of code without MIR.
+#[never_panics]
+fn check_main(crates: &[Unit], main: ItemId) -> Result<(), BuildError>
+    ensures {
+        IfOk result (λ _.
+          (unit : _) × IsIn unit crates.now × (it : _) × IsIn it unit.functions × (it.id ≡ main))
+    }
+{
+    for unit in crates {
+        if has_function(unit.functions(), main) {
+            return Ok(());
+        }
+    }
+    Err(BuildError::NoMain)
+}
 
 /// The objects of the whole program, with every function of `crates`, also those that `main` can't reach. The program calls no
 /// code without MIR.
@@ -73,6 +119,7 @@ where
           → HaveNoInputStatic crates.now × (config.table_space ≡ 2 ^ 28))
     }
 {
+    check_main(crates, main)?;
     let parts = lanes::parts_of(crates);
     let context = context::of_units(crates, limits, pool);
     let pieces = lanes::whole_program(&parts, &[], &context, backends, pool)?;
@@ -92,6 +139,87 @@ where
     let objects = unlinked.with_macos_runtime(crates, limits, config)?;
     note_input(crates, covered);
     note_tables(config, covered);
+    Ok(objects)
+}
+
+/// The answer of `covered` as `mac_objects` gives it, for a build that compiles the crates another way. Its checks are of
+/// the source.
+#[never_panics]
+pub fn covered_for(crates: &[Unit], config: RuntimeConfig, covered: &mut Result<(), Vec<u8>>)
+    ensures calls { is_ok covered.new ≡ true → AsksOnlyCovered covered_names crates.now }
+    ensures inputs { is_ok covered.new ≡ true → HaveNoInputStatic crates.now }
+    ensures tables { is_ok covered.new ≡ true → config.table_space ≡ 2 ^ 28 }
+{
+    *covered = check_covered(crates, COVERED);
+    note_input(crates, covered);
+    note_tables(config, covered);
+}
+
+/// As `mac_objects`, of a program that calls declared C functions: `crates` are the program's, without the functions that
+/// stand for them, and the objects have an adapter at the id of each, the routine that calls C and an import of each name.
+/// `sliced` says that some function takes a `&[u8]`, of which its adapter gets two words: then "covered" also asks that
+/// the program lays that type out as the adapter reads it.
+pub fn mac_declared_objects<level l, B: ProvedBackend + Send + Drop>(
+    crates: &[Unit],
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    declared: &[CFunction<'_>],
+    sliced: bool,
+    backends: &mut Vec<B>,
+    covered: &mut Result<(), Vec<u8>>,
+    pool: &Pool,
+) -> Result<Vec<Object>, BuildError>
+where
+    l >= 1,
+    logic l
+    requires never_panics { (call : _) → (it : _) → (id : _) → (function : _) → (layouts : _) → (signatures : _) → B-ProvedBackend.compile_proved-allows call it id function layouts signatures panic → ⊥ }
+    ensures {
+        IfOk result (λ objects.
+          IsMacProgramOf limits config crates.now main objects (is_ok covered.new))
+    }
+    ensures {
+        IfOk result (λ objects.
+          is_ok covered.new ≡ true
+          → HaveNoInputStatic crates.now × (config.table_space ≡ 2 ^ 28))
+    }
+    ensures built { IfOk result (λ objects. IsDeclaredBuilt declared.now (definitions_of objects)) }
+    ensures laid {
+        IfOk result (λ objects.
+          is_ok covered.new ≡ true
+          → sliced ≡ true
+          → SliceIsLaid (link x86_64 limits macos_calls (map code_of crates.now)).declarations)
+    }
+{
+    check_main(crates, main)?;
+    let parts = lanes::parts_of(crates);
+    let context = context::of_units(crates, limits, pool);
+    let pieces = lanes::whole_program(&parts, &[], &context, backends, pool)?;
+
+    // No name in a program leads to a crate `extern`, so none has this id.
+    let call_c = ItemId::root("extern").child("").child("call_c");
+    let mut more = Vec::new();
+    let routine = Declaration::new(Symbol::Function(call_c), Name::new("call_c"), Vec::new());
+    built::add_adapters(declared, call_c, &mut more)?;
+    more.push(Definition::new(routine, Contents::Code(declared_call_c())));
+
+    let unlinked = code_beside(
+        pieces,
+        crates,
+        &[],
+        more,
+        main,
+        limits,
+        config,
+        pool,
+    )?;
+    *covered = check_covered(crates, COVERED);
+    let mut imports = Vec::new();
+    built::add_imports(declared, &mut imports);
+    let objects = unlinked.with_macos_runtime_importing(imports, crates, limits, config)?;
+    note_input(crates, covered);
+    note_tables(config, covered);
+    slices::note_slices(crates, limits, sliced, covered);
     Ok(objects)
 }
 

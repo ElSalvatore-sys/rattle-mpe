@@ -50,22 +50,19 @@ The prebuilt compiler of December 23 still has our older encoder, which isn’t 
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
 The finished theorems about ARM64 can be [checked again on a Mac](rattle/compiler/backend/arm64/README.md#checking-it) by AnTT's kernel that is itself proved.
 
-**[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
-the old one serves requests, migrate sessions one at a time and roll back. This experimental
-demo runs in a separate host. AnTT checks the [migration model](hotswap/README.md#the-theorems).
+**Extra tools.** All four are experimental, and none is covered as a whole by a proof.
 
-**[Trace a running program back to its code](rattle/tools/trace-back/README.md)** · Mark something on a program's page, get the
-code behind it, change it and swap it in. An experimental development tool, for programs written with its `traceable` crate.
-The Homebrew package has both tools as [`rattle-live` and `rattle-trace`](rattle/tools/trace-back/README.md#write-your-own-program).
+- **[Hot swap](hotswap/README.md#try-a-live-upgrade).** Change a program's code while it runs, move its data over one session at a
+  time, and roll back. AnTT checks the [model of moving the data](hotswap/README.md#the-theorems), not the code that does the swap.
+- **[Trace back to code](rattle/tools/trace-back/README.md).** Mark something on a running program's page, get the code behind it,
+  change it and swap it in. For programs written with the `traceable` crate. The Homebrew package has this and hot swap as
+  [`rattle-trace` and `rattle-live`](rattle/tools/trace-back/README.md#write-your-own-program).
+- **[Python](rattle/tools/python/README.md).** Call a Rattle file from Python with typed arguments. A panic becomes a Python exception.
+  Risky calls can run in a separate process, or twice with the answers compared. `rattle-native` proves nothing unless you ask for it.
+- **[WebAssembly](rattle/tools/rattle-wasm/README.md).** Build a program that runs under Node or [in your browser](https://punnerud.github.io/rattle-mpe/).
+  Not verified, and without threads and sockets. The generator comes from [RattleForge](https://github.com/raysaeed/RattleForge).
+
 [`show-asm`](rattle/tools/show-asm/README.md) prints a function's source, MIR and ARM64 assembly. It's a viewing aid that checks nothing.
-
-**[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
-arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
-the answers compared. The package `rattle-native` is experimental, and proves nothing unless you ask for it.
-
-**[Build for WebAssembly](rattle/tools/rattle-wasm/README.md)** · `rattle-wasm` builds a Rattle program as a module that runs
-under Node or in a browser page. Experimental, not verified. No threads or sockets. The generator comes from
-[RattleForge](https://github.com/raysaeed/RattleForge). [Try it in your browser](https://punnerud.github.io/rattle-mpe/).
 
 **[Notice flipped bits](rattle/library/redundant/README.md)** · Run a computation two or three times with the
 [`redundant`](rattle/library/redundant/README.md) library and compare the answers. The page lists what it can't catch.
@@ -79,10 +76,11 @@ under Node or in a browser page. Experimental, not verified. No threads or socke
 The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
 repository writes now comes from a proved encoder, and so does every one that Quick and native O3 write in a build with `--proved-quick`.
 In our tests O3's programs are [as fast as the released Quick's, or faster](rattle/docs/STATUS.md). The proved Quick's are up to a third slower,
-and both are larger. **That isn't yet a proof of every finished program**: for a program with one thread that the baseline builds and that links in no C there is
-one, from the source to the running process ([limits](rattle/docs/STATUS.md)); for the others it is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
-barrier after a compare-exchange, so code without it is refused. The order between threads is M7.4: a theorem about a program with
-threads that the baseline builds, with [limits](rattle/docs/STATUS.md).
+and both are larger. **That isn't yet a proof of every finished program**: for a program with one thread that links in no C there is
+one for each way to build it (the baseline, `-O3` and `--dev`), from the source to the running process ([limits](rattle/docs/STATUS.md)); for the others it is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
+barrier after a compare-exchange, so code without it is refused. A program with
+threads has a theorem for each of the three ways too, which follows each thread up to its first call of macOS that isn't covered
+yet ([limits](rattle/docs/STATUS.md)).
 
 - [x] Native compiler and proof driver, Quick development builds (M5), optimized O3 builds (M6, opt-in)
 - [x] Files, processes, threads, sockets, C and Rust calls, static libraries
@@ -93,11 +91,11 @@ threads that the baseline builds, with [limits](rattle/docs/STATUS.md).
     - [x] O3
   - [x] **M7.2** From MIR to code: each function's code, not yet a whole program ([what the tick covers](rattle/docs/STATUS.md))
   - [x] **M7.3** Registers and calls between compiled functions; calls to and from C are M7.6
-  - [ ] **M7.4** Memory and threads
+  - [x] **M7.4** Memory and threads: each thread up to its first macOS call that isn't covered yet ([what the tick covers](rattle/docs/STATUS.md))
   - [x] **M7.5** Linking: the file that the compiler writes itself, and how macOS loads it ([what the tick covers](rattle/docs/STATUS.md)); linking in C is M7.6
   - [ ] **M7.6** macOS and C, linking in C included
-  - [ ] **M7.7** Quick and O3 optimizations. `-O3`'s theorem of a whole program on one thread is proved ([what it says and
-    assumes](rattle/docs/STATUS.md)); Quick's own theorem of that kind and threads are open
+  - [x] **M7.7** Quick and O3 optimizations: `-O3` and Quick's `--dev` have theorems of whole programs, on one thread and with several ([what they say and
+    assume](rattle/docs/STATUS.md))
   - [ ] **M7.8** The whole chain, in one theorem
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac
   - [ ] `rattle/tests`: run by hand on a Mac, with some failures and some left out ([counts](rattle/tools/arm64-port/upstream-tests/COUNTS.md)). The compiler has changed since
@@ -113,16 +111,16 @@ The latest check, of 2026-12-25, covers the baseline, Quick and O3 generators to
 ### Compared with the original
 
 **On proofs, the original is still ahead.** Anthropic's Rattle proves the way from source to a running program on x86-64 Linux.
-We have that on a Mac for programs that the baseline builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one. The first goal is to match the original.
+We have that on a Mac for programs that the baseline, Quick or O3 builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one. The first goal is to match the original.
 
 | What is proved | The original, on x86-64 Linux | Rattle MPE, on ARM64 macOS |
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
-| The machine code does what the source says | Yes | Programs that the baseline builds, with limits |
-| Quick and O3 | Yes | Each function, not whole programs |
-| Threads | Yes, with x86's order of memory | With ARM64's order, for the baseline's builds, each thread to its first call that the proof has no words for |
-| Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library, which is one more step to describe |
-| Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Not yet. We need it, since every Mac program calls Apple's library |
+| The machine code does what the source says | Yes | Programs that the baseline, Quick or O3 builds, with limits |
+| Quick and O3 | Yes | Whole programs too, with one thread or several, with the same limits |
+| Threads | Yes, with x86's order of memory | Yes, with ARM64's weaker order, each thread up to its first call of macOS that isn't covered yet |
+| Calls to the system | Yes, straight to Linux's kernel | Partly. They go through Apple's library, which is one more step to describe, and some of the calls aren't covered yet |
+| Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Partly. A program with one thread may call C functions that it declares, with integers, `bool`s and byte slices. What the C does is assumed, and linking in C isn't covered |
 
 **We think that proofs should reach further than that**, and that is where this project is heading: threads under ARM64's weaker
 order of memory, programs that call C, and more than one system from the same compiler. Neither project proves

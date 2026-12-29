@@ -1,0 +1,426 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `guard`'s check of a text says. The text is the bytes of the linked text section, and a place is an offset in it.
+-- `recipes` are the places of the recipes in the text, each as its first byte and its length. A recipe is data that
+-- stands among the code (`Symbol::Recipe`): how to build an item's tables. Its bytes can look like any instruction.
+-- `stubs` are the places of the stubs of `mmap`, `munmap`, the mapping call and `pthread_create`, in this order, and
+-- then of the first and the last stub of all. The stubs of libSystem's functions are one run, one every
+-- 48 bytes: the linker aligns each to 16 bytes and pads the 36 bytes of a stub.
+--
+-- A protected place is a byte of the run, a word of one of the four stubs, a barred call (`BL` to one of them with `DMB ISH` before it),
+-- the `DMB ISH` before a barred call of `pthread_create`, or a byte of a recipe.
+-- At EVERY aligned word of the text that isn't in a recipe, code, data and padding alike (a word in a recipe is asked
+-- nothing: no code enters a recipe):
+--
+-- 1. a direct branch (`B`, `BL`, `B.cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`) stays in the text (`stays_inside`; a `BL` too,
+--    so it comes back to where it left) and goes to no protected place, but a barred
+--    call to the start of one of the four stubs, a `BL` to the start of another stub of the run, and a stub's own `B`
+--    over its literal (`branch_ok`);
+-- 2. a barred call of one of the first three has `DMB ISH` after it too (`after_ok`);
+-- 3. no protected place follows a `BL` or a `BLR`, and no entry of a table of branches is one (`next_ok`);
+-- 4. the far forms of a jump and a call go to a place in the text that isn't protected, and the far call returns to no
+--    protected place (`far_ok`);
+-- 5. each of the four stubs, and every 48 bytes of the run, is the nine words of the runtime's stub, and nothing falls into it (`stub_ok`);
+-- 6. the word before the `DMB ISH` of a call of `pthread_create` is `ADR X2, .+84` (`create_ok`). In the runtime's spawn
+--    routine `begin` is 84 bytes on: both are words of one definition, so the word says where `begin` is. That place,
+--    where the new thread starts, isn't protected (`unshut_entry`);
+-- 7. behind a barred call of one of the first three, and behind its `DMB ISH`, and at `begin` where there's a create, a
+--    `CASAL` has `DMB ISHLD` after it (`answered_ok`). Only those places are asked, since data can look like a `CASAL`;
+-- 8. the word before a recipe is one that nothing runs on from, or one that is no instruction (`before_ok`);
+-- 9. no veneer starts here (`is_veneer`): the form by which the linker jumps further than a `B` reaches, through
+--    `BR X0` to an address that it works out. The writer takes no text that large, so there is none.
+--
+-- And of the whole text: at most one word outside the recipes is a barred call of `pthread_create` (`one_create`).
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from native.Bool use eqb, leb, ltb
+from Rattle.base.specs.Item use child_id, item_id
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Layout use address_in
+from Rattle.link.specs.Internal.Sections use size_in, start_of
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.object.specs.Contents use pointers_of, relocations_of, size_of
+from RattleLemmas.Text use codes
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    Branch26, Code, Function, Recipe, Runtime, contents-Pointer as Pointer, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.link.types use Text
+from Rattle.object.specs.Types.Contents use Contents
+from RattleLanguage.Options use all
+from native.List use get_or, length
+from Rattle.core.specs.Sequences.Slice use between
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌, cond
+from std.List use List, [], map, ◌∷◌
+from RattleLemmas.Lists use flat_map
+from std.Path use ◌≡◌
+
+abbrev pub word_of : (text : List ℕ) → (at : ℕ) → ℕ
+word_of text at =
+    cond (ltb (length text) 4 || ltb (length text - 4) at) 0
+      (get_or text at 0 + 256 * get_or text (at + 1) 0 + 65536 * get_or text (at + 2) 0
+        + 16777216 * get_or text (at + 3) 0)
+
+-- `value` modulo `size` (a power of two: the field of a branch), as a number with a sign, times four, modulo 2^64.
+abbrev pub distance_of : (value size : ℕ) → ℕ
+distance_of value size =
+    cond (ltb (value % size) (size / 2))
+      (4 * (value % size))
+      ((2 ^ 64 + 4 * (value % size)) - 4 * size)
+
+abbrev pub DMB : ℕ
+DMB = 0xD5033BBF
+
+abbrev pub plus : (a b : ℕ) → ℕ
+plus a b = (a + b) % 2 ^ 64
+
+abbrev pub minus : (a b : ℕ) → ℕ
+minus a b = ((2 ^ 64 + a) - b) % 2 ^ 64
+
+-- ## The words that the check knows
+
+abbrev pub is_b : ℕ → Bool
+is_b w = eqb (bit_and w 0xFC000000) 0x14000000
+
+abbrev pub is_bl : ℕ → Bool
+is_bl w = eqb (bit_and w 0xFC000000) 0x94000000
+
+abbrev pub is_br : ℕ → Bool
+is_br w = eqb (bit_and w 0xFFFFFC1F) 0xD61F0000
+
+abbrev pub is_blr : ℕ → Bool
+is_blr w = eqb (bit_and w 0xFFFFFC1F) 0xD63F0000
+
+abbrev pub is_ret : ℕ → Bool
+is_ret w = eqb (bit_and w 0xFFFFFC1F) 0xD65F0000
+
+abbrev pub is_brk : ℕ → Bool
+is_brk w = eqb (bit_and w 0xFFE0001F) 0xD4200000
+
+abbrev pub is_conditional : ℕ → Bool
+is_conditional w = eqb (bit_and w 0xFF000010) 0x54000000 || eqb (bit_and w 0x7E000000) 0x34000000
+
+abbrev pub is_bit_test : ℕ → Bool
+is_bit_test w = eqb (bit_and w 0x7E000000) 0x36000000
+
+-- Where the word at `at` branches to, if it is a direct branch. `goes` says whether it is one.
+abbrev pub goes : ℕ → Bool
+goes w = is_b w || is_bl w || is_conditional w || is_bit_test w
+
+abbrev pub target_of : (w at : ℕ) → ℕ
+target_of w at =
+    cond (is_b w || is_bl w) (plus at (distance_of w 67108864))
+      (cond (is_conditional w) (plus at (distance_of (w / 32) 524288)) (plus at (distance_of (w / 32) 16384)))
+
+-- ## Protected places
+
+abbrev pub in_stub : (stub at : ℕ) → Bool
+in_stub stub at = ltb (minus at stub) 36
+
+abbrev pub is_stub_start : (stubs : List ℕ) → (at : ℕ) → Bool
+is_stub_start stubs at =
+    eqb (get_or stubs 0 0) at || eqb (get_or stubs 1 0) at || eqb (get_or stubs 2 0) at || eqb (get_or stubs 3 0) at
+
+abbrev pub in_stubs : (stubs : List ℕ) → (at : ℕ) → Bool
+in_stubs stubs at =
+    in_stub (get_or stubs 0 0) at || in_stub (get_or stubs 1 0) at || in_stub (get_or stubs 2 0) at
+      || in_stub (get_or stubs 3 0) at
+
+abbrev pub is_barred : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_barred text stubs at =
+    leb 4 at && is_bl (word_of text at) && eqb (word_of text (at - 4)) DMB
+      && is_stub_start stubs (plus at (distance_of (word_of text at) 67108864))
+
+-- A barred `BL` to `pthread_create`'s stub.
+abbrev pub is_create_call : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_create_call text stubs at =
+    is_barred text stubs at && eqb (plus at (distance_of (word_of text at) 67108864)) (get_or stubs 3 0)
+
+-- The `DMB ISH` before one.
+abbrev pub is_before_create : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_before_create text stubs at = is_create_call text stubs (plus at 4)
+
+abbrev pub in_run : (stubs : List ℕ) → (at : ℕ) → Bool
+in_run stubs at = leb (get_or stubs 4 0) at && ltb at (plus (get_or stubs 5 0) 36)
+
+-- From one stub of the run to the next: what the linker gives an item of 36 bytes of code, `slot_size` in `link`'s
+-- specs (`stub_slot_is_the_linkers`, in the proofs).
+abbrev pub STUB_SLOT : ℕ
+STUB_SLOT = (36 + 15) / 16 * 16
+
+abbrev pub is_slot : (stubs : List ℕ) → (at : ℕ) → Bool
+is_slot stubs at =
+    leb (get_or stubs 4 0) at && leb at (get_or stubs 5 0) && eqb ((at - get_or stubs 4 0) % STUB_SLOT) 0
+
+-- Whether `at` is a byte of the recipe that starts at `range.0` and has `range.1` bytes.
+abbrev pub in_range : (range : ℕ × ℕ) → (at : ℕ) → Bool
+in_range range at = leb range.0 at && ltb at (range.0 + range.1)
+
+abbrev pub in_recipe : (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+in_recipe [] _ = false
+in_recipe (range ∷ rest) at = in_range range at || in_recipe rest at
+
+-- What the check keeps of the recipes to answer fast: a mark at every byte of one, and at no other place.
+abbrev pub IsMarked : (marks : List Bool) → (recipes : List (ℕ × ℕ)) → Type 0
+IsMarked marks recipes = (at : ℕ) → get_or marks at false ≡ in_recipe recipes at
+
+abbrev pub is_protected : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+is_protected text stubs recipes at =
+    in_run stubs at || in_stubs stubs at || is_barred text stubs at || is_before_create text stubs at
+      || in_recipe recipes at
+
+-- `ADR X2, .+84`.
+abbrev pub ADR_BEGIN : ℕ
+ADR_BEGIN = 0x100002A2
+
+abbrev pub create_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+create_ok text stubs recipes at =
+    not (is_before_create text stubs at)
+      || (leb 4 at && eqb (word_of text (at - 4)) ADR_BEGIN && not (is_protected text stubs recipes (plus at 80)))
+
+-- `CASAL` of any size and registers.
+abbrev pub is_casal_word : ℕ → Bool
+is_casal_word w = eqb (bit_and w 0x3FE0FC00) 0x08E0FC00
+
+-- A `CASAL` at `at` has `DMB ISHLD` after it.
+abbrev pub is_fenced : (text : List ℕ) → (at : ℕ) → Bool
+is_fenced text at = not (is_casal_word (word_of text at)) || eqb (word_of text (plus at 4)) 0xD50339BF
+
+-- A barred call of one of the first three, which map or unmap memory.
+abbrev pub is_mapping_call : (text stubs : List ℕ) → (at : ℕ) → Bool
+is_mapping_call text stubs at =
+    let to = plus at (distance_of (word_of text at) 67108864) in
+    is_barred text stubs at
+      && (eqb (get_or stubs 0 0) to || eqb (get_or stubs 1 0) to || eqb (get_or stubs 2 0) to)
+
+-- What runs after such a call, 8 bytes on, and at `begin` is fenced.
+abbrev pub answered_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+answered_ok text stubs at =
+    (not (is_mapping_call text stubs at) || is_fenced text (plus at 8))
+      && (not (is_before_create text stubs at) || is_fenced text (plus at 80))
+
+-- ## What each word is asked
+
+abbrev pub branch_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+branch_ok text stubs recipes at =
+    let to = target_of (word_of text at) at in
+    not (goes (word_of text at))
+      || (ltb to (length text)
+        && (not (is_protected text stubs recipes to)
+          || (is_stub_start stubs to && is_barred text stubs at)
+          || (is_bl (word_of text at) && is_slot stubs to && not (is_stub_start stubs to))
+          || (leb 12 at && is_slot stubs (at - 12) && eqb to (plus at 8))))
+
+abbrev pub after_ok : (text stubs : List ℕ) → (at : ℕ) → Bool
+after_ok text stubs at =
+    let to = plus at (distance_of (word_of text at) 67108864) in
+    not (is_barred text stubs at)
+      || not (eqb (get_or stubs 0 0) to || eqb (get_or stubs 1 0) to || eqb (get_or stubs 2 0) to)
+      || eqb (word_of text (plus at 4)) DMB
+
+abbrev pub next_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+next_ok text stubs recipes at =
+    let w = word_of text at in
+    not ((is_bl w || is_blr w) && is_protected text stubs recipes (plus at 4))
+      && not ((is_b w || (is_br w && not (eqb (bit_and (w / 32) 31) 16)))
+        && is_b (word_of text (plus at 4)) && is_protected text stubs recipes (plus at 4))
+
+-- A number of 32 bits with its sign, modulo 2^64.
+abbrev pub signed : (value : ℕ) → ℕ
+signed value = cond (ltb value (2 ^ 31)) value ((2 ^ 64 - 2 ^ 32) + value)
+
+abbrev pub is_far_jump : (text : List ℕ) → (at : ℕ) → Bool
+is_far_jump text at =
+    eqb (word_of text at) 0x100000B0 && eqb (word_of text (plus at 4)) 0x98000071
+      && eqb (word_of text (plus at 8)) 0x8B110210 && eqb (word_of text (plus at 12)) 0xD61F0200
+
+abbrev pub is_far_call : (text : List ℕ) → (at : ℕ) → Bool
+is_far_call text at =
+    eqb (word_of text at) 0x100000D0 && eqb (word_of text (plus at 4)) 0x98000091
+      && eqb (word_of text (plus at 8)) 0x8B110211 && eqb (word_of text (plus at 12)) 0xF81F8C90
+      && eqb (word_of text (plus at 16)) 0xD63F0220
+
+abbrev pub far_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+far_ok text stubs recipes at =
+    let jumps = plus (plus at 20) (signed (word_of text (plus at 16))) in
+    let calls = plus (plus at 24) (signed (word_of text (plus at 20))) in
+    not (is_far_jump text at && (is_protected text stubs recipes jumps || not (ltb jumps (length text))))
+      && not (is_far_call text at
+          && (is_protected text stubs recipes calls || not (ltb calls (length text))
+              || is_protected text stubs recipes (plus at 24)))
+
+abbrev pub falls_nowhere : ℕ → Bool
+falls_nowhere w = is_br w || is_ret w || is_brk w || is_b w || eqb w 0xCCCCCCCC
+
+abbrev pub stub_ok : (text : List ℕ) → (stub : ℕ) → Bool
+stub_ok text stub =
+    not (leb 4 stub && not (falls_nowhere (word_of text (stub - 4))))
+      && eqb (word_of text stub) 0x100000B0 && eqb (word_of text (plus stub 4)) 0x98000071
+      && eqb (word_of text (plus stub 8)) 0x8B110210 && eqb (word_of text (plus stub 12)) 0x14000002
+      && eqb (bit_and (word_of text (plus stub 20)) 0xFFE0001F) 0xD2800011
+      && eqb (word_of text (plus stub 24)) 0x8B110210 && eqb (word_of text (plus stub 28)) 0xF8400210
+      && eqb (word_of text (plus stub 32)) 0xD61F0200
+
+-- A word that is no instruction, for Arm and in the model: below 0x04000000 (`UDF #0` among them; bits 31..26 zero) or
+-- from 0xFE000000 on (bits 31..25 all ones). Arm's encoding leaves both ranges unallocated, so a processor traps there. A far
+-- form ends with a word of distance, which may stand right before a recipe: one forward by less than 64 MiB or back by at
+-- most 32 MiB is in these ranges, and one further away is refused there.
+--
+-- Of the model, a theorem about a run needs: (w : ℕ) → w < 2 ^ 32 → (w < 0x04000000 ⊎ 0xFE000000 ≤ w) → decode w ≡ none.
+abbrev pub is_no_instruction : (word : ℕ) → Bool
+is_no_instruction word = ltb word 0x04000000 || leb 0xFE000000 word
+
+-- Nothing runs on from the word at `at` into a recipe: the word there leaves, is padding, or is no instruction.
+abbrev pub before_ok : (text : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+before_ok text recipes at =
+    not (in_recipe recipes (plus at 4)) || falls_nowhere (word_of text at) || is_no_instruction (word_of text at)
+
+-- Whether a veneer starts at `at`, by its first words: the address of a place as `LoadAddress Rax` takes it (the word
+-- after these four is a distance), and then `Rorx Rax 31`. The rest, `LeaWide Rax`, `Rorx Rax 33` and `BR X0`, isn't
+-- looked at.
+abbrev pub is_veneer : (text : List ℕ) → (at : ℕ) → Bool
+is_veneer text at =
+    eqb (word_of text at) 0x100000B0 && eqb (word_of text (plus at 4)) 0x98000071
+      && eqb (word_of text (plus at 8)) 0x8B110200 && eqb (word_of text (plus at 12)) 0x14000002
+      && eqb (word_of text (plus at 20)) 0xD28003F1 && eqb (word_of text (plus at 24)) 0x9AD12C00
+
+-- What a word outside the recipes is asked.
+abbrev pub word_ok : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+word_ok text stubs recipes at =
+    branch_ok text stubs recipes at && after_ok text stubs at && next_ok text stubs recipes at
+      && far_ok text stubs recipes at && create_ok text stubs recipes at && answered_ok text stubs at
+      && before_ok text recipes at && not (is_veneer text at)
+
+-- What `check` says where it says yes.
+pub record IsGuarded (text stubs : List ℕ) (recipes : List (ℕ × ℕ)) : Type 0 where
+  pub stubs_are : (index : ℕ) → index < 4 → stub_ok text (get_or stubs index 0) ≡ true
+  pub slots_are : (at : ℕ) → is_slot stubs at ≡ true → stub_ok text at ≡ true
+  pub words_are : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → in_recipe recipes at ≡ false
+      → word_ok text stubs recipes at ≡ true
+  -- `begin`, 80 bytes after the barrier before the call of `pthread_create`, isn't a protected place.
+  pub unshut_entry : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → in_recipe recipes at ≡ false
+      → is_before_create text stubs at ≡ true → is_protected text stubs recipes (plus at 80) ≡ false
+  -- A direct branch doesn't leave the text. A `BL` is one, so a call comes back to the place behind it.
+  pub stays_inside : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → in_recipe recipes at ≡ false
+      → goes (word_of text at) ≡ true → ltb (target_of (word_of text at) at) (length text) ≡ true
+  -- A `CASAL` behind a call that maps or unmaps memory, after its `DMB ISH`, or at `begin`, has `DMB ISHLD` after it.
+  pub returns_fenced : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → in_recipe recipes at ≡ false
+      → is_mapping_call text stubs at ≡ true → is_fenced text (plus at 8) ≡ true
+  pub entry_fenced : (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length text → in_recipe recipes at ≡ false
+      → is_before_create text stubs at ≡ true → is_fenced text (plus at 80) ≡ true
+  pub one_create : (a b : ℕ) → a % 4 ≡ 0 → a + 4 ≤ length text → in_recipe recipes a ≡ false
+      → is_create_call text stubs a ≡ true → b % 4 ≡ 0 → b + 4 ≤ length text → in_recipe recipes b ≡ false
+      → is_create_call text stubs b ≡ true → a ≡ b
+
+-- ## The linked program
+--
+-- What `write_guarded` says of the file that it wrote, with the layout that it wrote it with. `calls` are the symbols of
+-- the four stubs.
+
+abbrev pub text_of : (layout : Layout) → (file : Bytes) → Bytes
+text_of layout file =
+    between file (start_of layout.sizes Text) (start_of layout.sizes Text + size_in layout.sizes Text)
+
+-- A symbol's place in the text. What isn't in the text gets a number past its end.
+abbrev pub place_of : (layout : Layout) → (symbol : Symbol) → ℕ
+place_of layout symbol = minus (address_in layout symbol) (start_of layout.sizes Text)
+
+abbrev pub stubs_of : (layout : Layout) → (calls : List Symbol) → List ℕ
+stubs_of layout calls = map (place_of layout) calls
+
+-- Whether `symbol` is the function `call`.
+abbrev pub is_function_of : (call symbol : Symbol) → Bool
+is_function_of (Function a) (Function b) = eqb a b
+is_function_of _ _ = false
+
+abbrev pub is_call : (calls : List Symbol) → (symbol : Symbol) → Bool
+is_call [] _ = false
+is_call (call ∷ rest) symbol = is_function_of call symbol || is_call rest symbol
+
+abbrev pub is_branch_field : Field → Bool
+is_branch_field Branch26 = true
+is_branch_field _ = false
+
+abbrev pub is_branch26 : Relocation Symbol → Bool
+is_branch26 r = is_branch_field r.field
+
+abbrev pub is_recipe : Symbol → Bool
+is_recipe (Recipe _) = true
+is_recipe _ = false
+
+abbrev pub is_runtime : Symbol → Bool
+is_runtime (Runtime _) = true
+is_runtime _ = false
+
+-- Where the recipes of the objects are in the text: the bytes of each definition of one, without padding.
+abbrev pub recipe_of : (layout : Layout) → Definition → List (ℕ × ℕ)
+recipe_of layout definition =
+    cond (is_recipe (symbol_of definition))
+      [ (place_of layout (symbol_of definition), size_of definition.contents) ] []
+
+abbrev pub recipes_in : (layout : Layout) → Object → List (ℕ × ℕ)
+recipes_in layout object = flat_map (recipe_of layout) object.definitions
+
+abbrev pub recipes_of : (layout : Layout) → List Object → List (ℕ × ℕ)
+recipes_of layout objects = flat_map (recipes_in layout) objects
+
+-- Whether an address that isn't a branch's may be `at`: not a protected place, or a byte of a recipe, whose address
+-- code takes to read it.
+abbrev pub may_be_taken : (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (at : ℕ) → Bool
+may_be_taken text stubs recipes at = not (is_protected text stubs recipes at) || in_recipe recipes at
+
+-- A reference that isn't a `BL` or a `B` resolves to no protected place, but in a recipe.
+abbrev pub reference_ok :
+    (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (layout : Layout) → Relocation Symbol → Bool
+reference_ok text stubs recipes layout r =
+    is_branch26 r || may_be_taken text stubs recipes (place_of layout r.target)
+
+-- A static's pointer, which the program's start fills in, holds no protected place, but in a recipe.
+abbrev pub pointer_ok :
+    (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (layout : Layout) → Pointer → Bool
+pointer_ok text stubs recipes layout p =
+    may_be_taken text stubs recipes (plus (place_of layout p.target) p.addend)
+
+-- A definition that isn't one of the four stubs or a recipe begins at no protected place; one at a slot of the stubs
+-- may, but isn't empty. Code that is no recipe is whole words. A routine of the runtime isn't empty, so its first word is
+-- its own.
+abbrev pub is_code : Contents → Bool
+is_code (Code _) = true
+is_code _ = false
+
+abbrev pub definition_ok :
+    (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (layout : Layout) → (calls : List Symbol) → Definition → Bool
+definition_ok text stubs recipes layout calls definition =
+    (is_call calls (symbol_of definition)
+      || (is_slot stubs (place_of layout (symbol_of definition)) && ltb 0 (size_of definition.contents))
+      || is_recipe (symbol_of definition)
+      || not (is_protected text stubs recipes (place_of layout (symbol_of definition))))
+    && (is_recipe (symbol_of definition) || not (is_code definition.contents)
+      || eqb (size_of definition.contents % 4) 0)
+    && (not (is_runtime (symbol_of definition)) || ltb 0 (size_of definition.contents))
+    && all (reference_ok text stubs recipes layout) (relocations_of definition.contents)
+    && all (pointer_ok text stubs recipes layout) (pointers_of definition.contents)
+
+abbrev pub object_ok :
+    (text stubs : List ℕ) → (recipes : List (ℕ × ℕ)) → (layout : Layout) → (calls : List Symbol) → Object → Bool
+object_ok text stubs recipes layout calls object =
+    all (definition_ok text stubs recipes layout calls) object.definitions
+
+-- The symbols whose places `check` takes, of a link that has a stub for each of `names`, in their order: the calls of
+-- libSystem that order memory (`mmap`, `munmap`, the mapping call and `pthread_create`), and then the first and the last
+-- of all the functions.
+abbrev pub foreign_function : (name : List ℕ) → Symbol
+foreign_function name = Function (child_id (item_id [ codes "extern" ]) name)
+
+abbrev pub checked_calls : (names : List (List ℕ)) → List Symbol
+checked_calls names = [
+    foreign_function (codes "mmap"), foreign_function (codes "munmap"),
+    foreign_function (codes "_kernelrpc_mach_vm_map_trap"), foreign_function (codes "pthread_create"),
+    foreign_function (get_or names 0 []), foreign_function (get_or names (length names - 1) []) ]
+
+pub record IsChecked (objects : List Object) (layout : Layout) (file : Bytes) (calls : List Symbol) : Type 0 where
+  pub guarded : IsGuarded (text_of layout file) (stubs_of layout calls) (recipes_of layout objects)
+  pub objects_are :
+      all (object_ok (text_of layout file) (stubs_of layout calls) (recipes_of layout objects) layout calls) objects
+        ≡ true

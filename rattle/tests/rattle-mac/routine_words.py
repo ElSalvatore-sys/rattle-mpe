@@ -5,7 +5,7 @@ else notices: the lemma stays accepted.
 
 Every list of three or more words in a file of darwin/lemmas has to be in one of the three tables below, so that a new one
 can't go unnoticed. An entry of a list that isn't a number or `move` (0, a name) matches any word: the linker or the
-caller fills it in."""
+caller fills it in. A number that depends on the program has its bits in VARIES."""
 import glob, os, re, struct, sys
 
 LEMMAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../compiler/backend/arm64/darwin/lemmas")
@@ -17,8 +17,11 @@ def table(text):
 
 # In a built program, word for word.
 BUILT = table("""
+AdapterWords getpid_words narrow_words eight_words
 Entered entry_words goes_words again_words back_words
+CallingBack back_words
 Child child_words
+Copying copying_words
 Invoking calls_words
 Launching page_words measure_words
 Library keep_words back_words
@@ -37,10 +40,16 @@ Stacking sum_words page_words ask_words guard_words above_words top_words last_w
 Unmapping unmap_words
 """)
 
-# Said of built programs, but the compiler writes other words today.
-STALE = table("""
+# Words of which only some bits are compared, by the list and the place in it. The general `_call_c` has the program's
+# reserve in a MOVZ of X9 (the lemma writes 4112, a program with 8 KiB has 8208), and a B to the panic, whose distance
+# the linker fills in.
+VARIES = {("Copying", "copying_words"): {21: 0xFFE0001F, 43: 0xFC000000}}
+
+# The `_call_c` of the proved build's calls of declared C functions (`declared_call_c`, build/mac), which none of these
+# programs has: they are ordinary builds, whose `_call_c` keeps a note. The proofs tie the list to the bytes that the
+# proved build writes (`call_c_is_written`).
+PROVED_BUILD = table("""
 CallingOut out_words
-Copying copying_words
 """)
 
 # The runtime of the programs that are made by hand in AnTT (Tabled, Correct, ...), which no compiler builds.
@@ -89,13 +98,14 @@ def lists():
                 yield (os.path.basename(path)[:-5], start[1]), known
 
 
-def found(known, programs):
+def found(known, programs, varies):
     """Whether some program has these words at these distances."""
     anchor, first = known[0]
     for words, places in programs:
         for at in places.get(first, []):
             start = at - anchor
-            if start >= 0 and all(start + k < len(words) and words[start + k] == v for k, v in known):
+            if start >= 0 and all(start + k < len(words) and not (words[start + k] ^ v) & varies.get(k, 0xFFFFFFFF)
+                                  for k, v in known):
                 return True
     return False
 
@@ -114,22 +124,22 @@ def main(paths):
     for key, known in lists():
         seen.add(key)
         label = "%s.%s" % key
-        here = found(known, programs)
+        here = found(known, programs, VARIES.get(key, {}))
         if key in BUILT:
             print("same " if here else "DIFFERS ", label)
             if not here:
                 wrong.append(f"{label}: the compiler doesn't write these words")
-        elif key in STALE or key in HAND_MADE:
-            print("stale" if key in STALE else "hand-made", label)
+        elif key in PROVED_BUILD or key in HAND_MADE:
+            print("proved-build" if key in PROVED_BUILD else "hand-made", label)
             if here:
                 wrong.append(f"{label}: now in a built program. Move it to BUILT")
         else:
             wrong.append(f"{label}: a list of words that routine_words.py doesn't know. Add it to one of its tables")
-    for a, b in sorted((BUILT | STALE | HAND_MADE) - seen):
+    for a, b in sorted((BUILT | PROVED_BUILD | HAND_MADE) - seen):
         print(f"note: {a}.{b} is in a table, but there is no such list")
     for line in wrong:
         print("FAIL:", line, file=sys.stderr)
-    print(f"routine words: {len(seen)} lists, {len(seen & BUILT)} as built, {len(seen & STALE)} stale, {len(seen & HAND_MADE)} hand-made"
+    print(f"routine words: {len(seen)} lists, {len(seen & BUILT)} as built, {len(seen & PROVED_BUILD)} of the proved build, {len(seen & HAND_MADE)} hand-made"
           + (": FAILED" if wrong else ""))
     return 1 if wrong else 0
 

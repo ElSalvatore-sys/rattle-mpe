@@ -10,7 +10,8 @@ It is started by hand, from the Actions page or with
     gh workflow run ci-proofs.yml --ref BRANCH -f commit=SHA -f parts=all
 
 The commit has to have this folder and be on that branch. Without one, it is the branch's head. **Before a release, add
-`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main.
+`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main. Also before a release, run `prover_test`, the theorem of the
+prover, which the usual run doesn't have (`parts=x86-all` does).
 
 ## What does the checking
 
@@ -34,8 +35,8 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 and 2 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
-| `arm64-wrong` 1 to 6 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
-| `darwin-wrong` 1 to 5 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
+| `arm64-wrong` 1 to 14 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are among them, run by its own script. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
+| `darwin-wrong` 1 to 7 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch [takes a row from an earlier run](#the-rows-of-wrong-variants) where its key is the same | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
@@ -43,8 +44,9 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
-| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
+| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 12, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
+| `verdicts-ground`, `verdicts-builds` | [The original's verdict over crates of the compiler](#the-part-verdicts) as checked for ARM64, first over `mac_objects` with the wrong variants, then over the two builds above it, only if the part `verdicts` is named | `build`, then `verdicts-ground` |
 | `x86-long` 1 and 2 | The theorems of [the two crates of `shared` that take longest](#how-the-jobs-are-cut), after the logic and the contracts below them | `build` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor, and the memory that AnTT gets from macOS: its numbers for `mmap` and its own tests of them. It checks no proof, and Linux can't do it | |
@@ -70,11 +72,15 @@ round ends early if the longest chains start early and no job is much longer tha
 - **[times.json](times.json) has what each theorem and each wrong variant took in a run.** The jobs are cut by it, the longest first.
   `times.py FOLDER` takes a run's results into it: `gh run download RUN -p 'result-*' -D FOLDER`. Take an accepted run. A name that it lacks has
   a guess. It decides only the order and which job runs what, so a wrong or missing time can't keep anything from running. The times in it
-  now are those of run 52133686750, with those of the wrong variants read from the times of its log's lines.
+  now are those of run 52133686750, with those of the wrong variants from run 52381535864.
   The file is in the key of every row of wrong variants, so after a new one no row is taken from an earlier run, once.
 - **A function of `prove.py` that runs its wrong variants one after another gives each variant as a row of its own** (`LISTS` in
-  `ci_proofs.py`), so that they can be in different jobs. `wrong_steps` changes many functions at once, and `order/` is one script, which
-  took 45 minutes. Those two are still whole.
+  `ci_proofs.py`), so that they can be in different jobs. So does `order/`'s script, which took 51 minutes as one row in run 52381535864: it
+  takes the names of the variants to try. `wrong_steps` changes many functions at once, and is still whole.
+- **The wrong variants are in as many jobs as keep each at about 30 minutes.** In that run the four kinds took 876 minutes, so more jobs
+  only help while the kinds don't all run at once: `max-parallel` leaves machines for the jobs that wait for a ground. What the variants
+  share is what their ground job proved: each copies it, and makes again only the crates from a changed one up.
+- **An upload that fails is tried once more after a minute,** for the tools, what a job hands on and its result.
 - **The two longest theorems of `shared`, `proof_terms` and `simplify`, have a job each, `x86-long`.** It doesn't wait for `x86-ground`,
   which took 44 minutes: it makes the logic and the contracts below its crate itself, which `x86-ground` also does, and notes only its
   theorem and typing. So a crate's theorem is still in one job.
@@ -98,9 +104,28 @@ variant that breaks `flat`'s code goes through its whole theorem, so those are s
 ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
 stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
 
+## The part `verdicts`
+
+The theorems of the compiler's crates, as checked for ARM64, take premises about hidden fields of library types and about what
+they import. [`arm64/verdict.py`](../../compiler/backend/arm64/verdict.py) meets them as the original does, with a verdict over the
+compiler: its root is an empty program that depends on `mac_objects`, or on `mac_followed` (which brings `mac_quick`,
+`mac_optimized` and `arm64_darwin`) and `chosen`. **The verdict's own statement is about that empty `main`.** It checks that every premise of
+every crate theorem below the root is met, and states nothing of the compiler's functions; their theorems keep their premises.
+The compiler's commands (`cli/rattle`) aren't a root: `specializing`'s modules that write a Linux executable are left out on
+ARM64, so `backend/build` doesn't compile over this tree.
+
+A job runs every step from nothing and takes no step from another run. `verdicts-builds` starts from what `verdicts-ground`
+proved, so no theorem is made twice.
+
+**What it takes**, on an M3 Pro with two threads, one step at a time, with a store that had part of the steps: 24 minutes for
+`mac_objects` and about 37 for the two builds, of which the verdicts themselves are 15 s (2.9 GB) and under a minute (5.1 GB). The
+wrong variants take under 3 minutes more. The largest theorem, `simplify`'s, took 7.5 GB. From nothing, by the single steps'
+times in the store's log, each job's part is about 1.5 to 2 hours there. **The jobs haven't run on GitHub**, so their times there
+aren't known; each may take 350 minutes.
+
 ## The parts of a round, and the part `shared`
 
-We prove macOS only. A round is `all o3 quick shared library`. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
+We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
 `x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
 
 `shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
@@ -185,7 +210,8 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
 - a version number, the runner image's name and version, the sums of `rattle`, `antt` and `antt-core`, and the `RATTLE_` and `ANTT_` variables,
 - the code that runs and judges it: `refused.py`, `parts.py`, `layers.py`, `rows.py`, `rattle-store.py`, `one_step.py`, and of `ci_proofs.py`
   and the scripts each function and each name that a function reaches, without comments, `main` and the rows' own tables. Of `ci_proofs.py`
-  what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again,
+  what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again. What judges a row,
+  makes its copy and unpacks its ground stays in,
 - the row: its edits, what is expected, and its kind,
 - every tracked file of the repository, unchanged, except three kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
   project, the other tools, the scripts that no job of rows loads, `statements.tsv`, `definitions.tsv`, `times.json`), the files of crates
@@ -321,6 +347,13 @@ verdict names each file that a check's answer may rest on and that differs from 
   all four grounds green, and no other job red but those with wrong variants and second checks, each named in `red` as below. `guard` asks
   GitHub. To move it, set `run`, `commit` and the three sums of `daily` to those of that run. The checker is kept for 90 days, and each daily
   run keeps it again.
+- **With -O3** (`"o3": true` in `daily`) it is the accepted run's compiler built once more by itself with `-O3`, as
+  `bootstrap.sh`'s stage 4 is, which makes it several times as fast. No theorem covers that binary, and the verdict says so. The workflow
+  `daily-checker.yml`, started by hand, builds it from `daily.commit` (`o3-checker.sh`), checks that the stage before `-O3` has the sum that
+  `daily.rattle` had. Then it proves `arm64_darwin` and all below from nothing with the `-O3` checker and with that stage, which gets the
+  same build id (`o3-twin.py`), and fails unless both wrote the same files, byte for byte. Only then does it keep the checker as
+  `pin-<sum>`. Then set `daily.rattle` to the sum that it gives and add `"o3": true`; `commit`, `run`,
+  `antt` and `antt_core` stay. Keys have the checker's bytes, so the first daily run after that runs every step. To go back, undo that edit.
 - Wrong variants and the library are taken as in the ordinary mode. A row's key has the files that it can read and the checker's bytes, so here
   too an edit of the compiler runs the rows that can read the edited file.
 
@@ -442,6 +475,7 @@ proof. It sees that
 - [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
   theorem in the lists of the three scripts on ARM64. A name that no longer belongs there is a fault too.
 
-They can't see that a row is out of date. Its hash is of the statement as AnTT has elaborated it, so only the terms can tell, and
-`recheck` is the first job that compares them. If a change touches what a crate promises, or a definition that its statement
-rests on, expect a row to change. Read the new statement before its hash goes into the list.
+They can't see that a row is out of date. Its hashes are of the statement as AnTT has elaborated it and of the definitions that
+it unfolds, so only the terms can tell, and `recheck` is the first job that compares them. If a change touches what a crate
+promises, or a definition that its statement rests on, expect a row to change. Read the new statement, or the definition that
+`recheck.py` names, before the hash goes into the list (`--write --moved`).

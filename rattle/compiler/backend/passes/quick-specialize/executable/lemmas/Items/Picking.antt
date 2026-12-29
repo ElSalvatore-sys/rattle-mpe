@@ -11,13 +11,15 @@ from Rattle.object.specs.Object use Definition
 from Rattle.specialized.specs.Internal.Shares use IsVersionItem, Share, Version
 from Rattle.specialized.specs.Internal.Verdict use is_changed, versions_of
 from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
 from RattleMirOptimizer.Proofs.Lists use in_either, in_left, in_right
 from RattleTables.Table use IsIn
 from native.Bool use eqb
 from std.Bool use false
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use refl, ◌≡◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev pub IsMissing : List Version → (id : ℕ) → Type 0
 IsMissing versions id = (it : Version) → IsIn it versions → ¬ (it.shown.id ≡ id)
@@ -67,33 +69,98 @@ mod _ (source : Program) (whole : List Definition) where
     pub has_id : version.shown.id ≡ id
     pub item : IsVersionItem source share.called made.definitions version
 
+  -- What is found among the later shares, where the first doesn't have it.
+  pub in_later : (first : Share) (rest : List Share) {id : ℕ} → IsMissing first.versions id
+      → IsMissing (versions_of rest) id ⊎ Picked rest id
+      → IsMissing (versions_of (first ∷ rest)) id ⊎ Picked (first ∷ rest) id
+  in_later first rest not_here found = elim found [
+    | inl missing ↦ inl λ it listed. elim (in_either it first.versions _ listed) [
+      | inl here ↦ not_here it here
+      | inr later ↦ missing it later
+    ]
+    | inr later ↦ inr (record {
+      share = later.share;
+      has_share = inr later.has_share;
+      made = later.made;
+      version = later.version;
+      is_listed = in_right later.version first.versions _ later.is_listed;
+      has_id = later.has_id;
+      item = later.item;
+    })
+  ]
+
+  -- What is found of the first share, or else among the later ones.
+  pub of_found : (first : Share) (rest : List Share) {id : ℕ} → IsMade first
+      → IsMissing first.versions id
+        ⊎ ((it : Version) × IsIn it first.versions × (it.shown.id ≡ id))
+      → IsMissing (versions_of rest) id ⊎ Picked rest id
+      → IsMissing (versions_of (first ∷ rest)) id ⊎ Picked (first ∷ rest) id
+  of_found first rest own (inr (it, listed, same)) _ = inr (record {
+    share = first;
+    has_share = inl refl;
+    made = own;
+    version = it;
+    is_listed = in_left it _ _ listed;
+    has_id = same;
+    item = own.versions.each it listed;
+  })
+  of_found first rest _ (inl not_here) later = in_later first rest not_here later
+
   pub pick : (shares : List Share)
       → AreMade shares
       → (id : ℕ) → IsMissing (versions_of shares) id ⊎ Picked shares id
   pick [] _ _ = inl λ _ nowhere. absurd nowhere
-  pick (first ∷ rest) (own, others) id = elim (find_version first.versions id) [
-    | inr (it, listed, same) ↦ inr (record {
-      share = first;
-      has_share = inl refl;
-      made = own;
-      version = it;
-      is_listed = in_left it _ _ listed;
-      has_id = same;
-      item = own.versions.each it listed;
-    })
-    | inl not_here ↦ elim (pick rest others id) [
-      | inl missing ↦ inl λ it listed. elim (in_either it first.versions _ listed) [
-        | inl here ↦ not_here it here
-        | inr later ↦ missing it later
-      ]
-      | inr later ↦ inr (record {
-        share = later.share;
-        has_share = inr later.has_share;
-        made = later.made;
-        version = later.version;
-        is_listed = in_right later.version first.versions _ later.is_listed;
-        has_id = later.has_id;
-        item = later.item;
-      })
-    ]
-  ]
+  pick (first ∷ rest) (own, others) id =
+      of_found first rest own (find_version first.versions id) (pick rest others id)
+
+-- ## Two lists that the shares' definitions were found in
+--
+-- Which function is picked for an id doesn't depend on that list: a build states the program that it holds once, for
+-- whatever objects its code is linked with.
+
+unfoldable pub chosen_in : {source : Program} {whole : List Definition} {shares : List Share} {id : ℕ}
+    → IsMissing (versions_of shares) id ⊎ Picked source whole shares id → Option Function
+chosen_in found = elim found [ inl _ ↦ none | inr it ↦ some it.item.f ]
+
+-- The function of a later share's pick is the one that it had.
+chosen_later : {source : Program} {whole : List Definition} (first : Share) (rest : List Share) {id : ℕ}
+    (not_here : IsMissing first.versions id)
+    (found : IsMissing (versions_of rest) id ⊎ Picked source whole rest id)
+    → chosen_in (in_later source whole first rest not_here found) ≡ chosen_in found
+unfolding in_later chosen_in
+chosen_later _ _ _ (inl _) = refl
+chosen_later _ _ _ (inr _) = refl
+
+-- The first share gives the same function, and if it has none, so do the later ones.
+chosen_found : {source : Program} {one other : List Definition} (first : Share) (rest : List Share) {id : ℕ}
+    (own : IsMade source one first) (their : IsMade source other first)
+    (found : IsMissing first.versions id ⊎ ((it : Version) × IsIn it first.versions × (it.shown.id ≡ id)))
+    (later : IsMissing (versions_of rest) id ⊎ Picked source one rest id)
+    (more : IsMissing (versions_of rest) id ⊎ Picked source other rest id)
+    → ((it : Version) → (listed : IsIn it first.versions)
+        → (their.versions.each it listed).f ≡ (own.versions.each it listed).f)
+    → chosen_in more ≡ chosen_in later
+    → chosen_in (of_found source other first rest their found more)
+      ≡ chosen_in (of_found source one first rest own found later)
+unfolding of_found chosen_in
+chosen_found _ _ _ _ (inr (it, listed, _)) _ _ same _ = ap some (same it listed)
+chosen_found first rest _ _ (inl not_here) later more _ rest_same =
+    chosen_later first rest not_here more ∙ rest_same ∙ sym (chosen_later first rest not_here later)
+
+pub same_pick : {source : Program} {one other : List Definition} (shares : List Share)
+    (all : Every (IsMade source one) shares) (more : Every (IsMade source other) shares)
+    → ((share : Share) → (listed : IsIn share shares) → (it : Version) → (in_share : IsIn it share.versions)
+        → ((more.each share listed).versions.each it in_share).f
+          ≡ ((all.each share listed).versions.each it in_share).f)
+    → (id : ℕ)
+    → chosen_in (pick source other shares (are_made source other shares more) id)
+      ≡ chosen_in (pick source one shares (are_made source one shares all) id)
+unfolding pick are_made chosen_in
+same_pick [] _ _ _ _ = refl
+same_pick (first ∷ rest) all more same id =
+    chosen_found first rest (all.each first (inl refl)) (more.each first (inl refl))
+        (find_version first.versions id) _ _ (same first (inl refl))
+        (same_pick rest
+            (record { each = λ it later. all.each it (inr later) })
+            (record { each = λ it later. more.each it (inr later) })
+            (λ share listed. same share (inr listed)) id)

@@ -6,6 +6,9 @@
 --
 -- The start maps `size` bytes below `floor` and, above it, the copy of the arguments and the environment.
 
+from Rattle.assembler.specs.Follows use Lands
+from Rattle.arm64_darwin.specs.Lemmas.ImageLands use transfers_moved
+from Rattle.arm64_darwin.specs.Lemmas.Beside use HoldsBeside
 from Rattle.arm64_darwin.specs.Lemmas.Pointing use settings_bytes as pointed_bytes
 from Prim.Native.Nat use suc, zero
 from Rattle.arm64_darwin.specs.Lemmas.Placed use with_size
@@ -13,6 +16,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Start use told_ram
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use bounds_range, cache_range
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use each_at, each_fails
 from Rattle.object.types use FirstLocal
+from Rattle.arm64_darwin.specs.Lemmas.ImageLands use MacLands
 from RattleInstances.Behavior use as_loaded
 from Rattle.assembler.specs.Machine use stored
 from std.Path use subst
@@ -532,6 +536,8 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
       places_system = image.places_system;
       has_room_above = image.has_room_above;
       are_near = image.are_near;
+      guarded_stubs = image.guarded_stubs;
+      guarded_places = image.guarded_places;
     }
 
     pub strings_fit :
@@ -658,12 +664,13 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
         (statics : HoldsStatics source.program (definitions_of objects)) (ids : List ℕ)
         (fills : HoldsFills source.program choices.tables.needs choices.tables.has_globals
           statics.compiled ids (holes_of (definitions_of objects)))
-        (foreign : HoldsForeign (suiting address_of may_call called) source.program.foreign
+        {guards : Bool} (foreign : HoldsBeside guards address_of may_call called source.program
           (definitions_of objects))
         (has_addresses : (place : Place) (space : Space) → IsSpace (there_at place) space
-          → (suiting address_of may_call called).NeedsImage
+          → (suiting guards address_of may_call called).NeedsImage
               (linked_of (there_at place))
-              (image_in choices (there_at place) space)) where
+              (image_in choices (there_at place) space)
+              × MacLands source choices (there_at place) space address_of (address_in image)) where
       abbrev pub lays : LaysOut source
       lays = record { is_for_x86 = fits.is_for_x86; depth_fits = fits.depth_fits }
 
@@ -677,7 +684,10 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               growth_for source choices (there_at place) space is_space lays code refl)
             (λ space is_space.
               serves_tables source choices (there_at place) space is_space lays code refl)
-            (suiting address_of may_call called) foreign (has_addresses place)
+            (λ space is_space. (has_addresses place space is_space).1.lands_and_alone.0)
+            (λ space is_space. (has_addresses place space is_space).1.lands_and_alone.1)
+            (λ space is_space. (has_addresses place space is_space).1.callees_land)
+            (suiting guards address_of may_call called) foreign.0 (λ space is_space. (has_addresses place space is_space).0) foreign.1
             (carried (λ _. true) quiet_of arm64_follows)
 
       abbrev pub linking_of : Place → Linking
@@ -694,6 +704,11 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
 
       abbrev pub image_at : Place → Image_
       image_at place = image_of (there_at place) (space_at place) (symbol_at place)
+
+      pub places_protect_alike : (one other : Place) → (image_at one).protected ≡ (image_at other).protected
+      places_protect_alike one other = fun_ext λ address.
+          (has_addresses one (space_at one) (is_space_at one)).1.alike address
+          ∙ sym ((has_addresses other (space_at other) (is_space_at other)).1.alike address)
 
       abbrev pub cache_at : (place : Place) → Cache (processor_at place).Tables
       cache_at place = (processor_at place).cache source.program (image_at place)
@@ -1053,14 +1068,14 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
               stand_apart address_of may_call quiet_of start_image refl alone
                 (λ pc ours. none_down place pc (guarded_outside place pc ours)) computes_none
 
-          calls_named : (registers after : Registers)
-              → Calls quiet_of registers after
+          calls_named : (registers after : Registers) {memory : ℕ → ℕ}
+              → Calls quiet_of registers memory after
               → (name : Name) × (registers.pc ≡ address_of name)
           calls_named _ _ (Calls.gets_place at _ _) = (error_symbol, at)
           calls_named _ _ (Calls.gets_number at _ _ _) = (add_symbol, at)
           calls_named _ _ (Calls.gets_self at _ _ _) = (self_symbol, at)
           calls_named _ _ (Calls.detaches at _) = (detach_symbol, at)
-          calls_named registers _ (Calls.gets_computed is _ _) =
+          calls_named registers _ (Calls.gets_computed is _ _ _) =
               computed_named address_of called registers.pc _ is
 
           maps_named : (before after : Cpu Registers)
@@ -1079,10 +1094,11 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                   (λ code. rw code (bytes_same place address (code_is_apart address code)))
                   λ other. rw other refl;
             may_run = λ rights cpu may. elim may [
-              | inl (i, keeps, (next, followed, access)) ↦
+              | inl (i, keeps, (next, followed, access), lands) ↦
                   inl (i, keeps,
                     (next_down place cpu.registers i next, followed_down place cpu.registers i followed,
-                      access))
+                      access),
+                    transfers_moved (image_at place) start_image (places_protect_alike place base) i cpu.registers lands)
               | inr quietly ↦ inr (elim quietly [
                   | inl (is_plain, missing, how) ↦
                       inl (is_plain, none_down place _ missing, how)
@@ -1101,9 +1117,14 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                   | inr rest ↦ inr (elim rest [
                       | inl (_, writes) ↦
                           inl (outside place _ created_place writes.is_there, writes)
-                      | inr (_, maps) ↦
-                          let named = maps_named before after maps in
-                          inr (outside place _ named.0 named.1, maps)
+                      | inr later ↦ inr (elim later [
+                          | inl (_, maps) ↦
+                              let named = maps_named before after maps in
+                              inl (outside place _ named.0 named.1, maps)
+                          | inr (_, fills) ↦
+                              let named = computed_named address_of called before.registers.pc _ fills.found in
+                              inr (outside place _ named.0 named.1, fills)
+                        ])
                     ])
                 ])
             ];
@@ -2082,6 +2103,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                 -- The process at `main`'s first instruction: the stack's end 16 bytes below the copy, the limit 4128
                 -- above the stack's bottom, and the word that `main` returns to.
                 (sp back : ℕ) (back_is_low : back < 2 ^ 47)
+                (back_lands : Lands (image_at place) back)
                 (state : Knows main_at sp
                   [ (4, place.floor - 24), (14, 0), (15, place.floor - place.size + 4128) ]
                   (stored 8 (place.floor - 24) back cpu.bytes) cpu)
@@ -2233,7 +2255,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                       floor' size' sp back back cpu.bytes finds_main refl
                       (omega only (first_local_is_low, places)) fits.is_for_x86
                       (omega only (places)) (omega only (places)) (omega only (places)) back_is_low
-                      address_of may_call macos is_told is_darwin Good gives_call finishes known cpu
+                      address_of may_call macos is_told is_darwin Good gives_call finishes back_lands known cpu
                       refl (λ _ _ _ _. Runs.arrives entry) in
                   (place, refl, own_statics.placement, first_memory.0, first_memory.1,
                     (tables, is_reachable, loaded,
@@ -2290,7 +2312,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects)
                       floor' size' sp back back cpu.bytes finds_main refl
                       (omega only (first_local_is_low, places)) fits.is_for_x86
                       (omega only (places)) (omega only (places)) (omega only (places)) back_is_low
-                      address_of may_call macos is_told is_darwin Good gives_call finishes known cpu
+                      address_of may_call macos is_told is_darwin Good gives_call finishes back_lands known cpu
                       refl (λ _ _ _ _. Runs.arrives entry) in
                   (there_within, refl, own_statics.placement, first_memory.0, first_memory.1,
                     (tables, is_reachable, loaded_there,

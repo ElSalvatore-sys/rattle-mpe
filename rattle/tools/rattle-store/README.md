@@ -24,7 +24,7 @@ A step that has waited `RATTLE_STORE_WAIT` seconds (30) for another run's lock r
 
 ## What a key covers
 
-SHA-256 of everything that a step can read: the compiler's own bytes, the step and its options, the crate's `src`
+SHA-256 of everything that a step can read: the compiler's own bytes (for a development compiler, see below), the step and its options, the crate's `src`
 folder, each `--antt` file, the interfaces and contracts of the crates below with the files beside them, the logic's
 sources and the checked logic. So a change far down gives new keys to all that rests on it, but only if it changes
 what the crates above read.
@@ -46,7 +46,19 @@ what the crates above read.
 - The logic libraries that a step is given are in its key, as they are in the compiler's own outputs. `prove.py` gives a crate only
   the layer that it needs, so a change to the ARM64 model leaves `core` as it was.
 
-## Comparing
+## Development compilers
+
+A compiler with a development identity ([identity.py](../self-optimized/identity.py)) has it in the key in the place of
+its bytes, so its results stay when a part of it changes that the identity leaves out. They are kept apart, in
+`dev-entries/`, and no other compiler takes them. Each accepted step says `accepted with dev identity ...`. **Such an
+acceptance is for work and daily runs only, never for a tick in the README or a release.**
+
+One hit in twenty (`RATTLE_STORE_SAMPLE`, 1 to 20) is run all the same, and all that the step writes is compared with
+what is stored, byte for byte, the parts beside it too. No line is excepted: compilers with one identity write the same
+header. A difference empties `dev-entries/`, keeps both outputs in `dev-differs/`, fails the step, and stops the
+identity: its later steps run without the store.
+
+
 
 With `RATTLE_STORE_COMPARE=1` every step runs, and one that is in the store is compared with it, byte for byte. The log then says
 `compared`, and `same` or `DIFFERS`. [compared.tsv](compared.tsv) lists what has been compared so far.

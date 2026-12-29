@@ -4,11 +4,13 @@
 -- What the encoder is given, and what the processor does at each line's address.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.assembler.specs.Follows use Lands, OwnWordsLand
 from Rattle.assembler.specs.Loaded use IsLoaded, Linked
 from Rattle.flat_machine.specs.Target use Spreads, entry_size, resting
 from Rattle.machine.specs.Sizes use width
 from Rattle.machine.types use Width
-from Rattle.o3_bytes.specs.Behaves use From, HasConstant, Syncs, branching, calling, jumping
+from Rattle.o3_bytes.specs.Behaves use
+    From, FromAsking, HasConstant, Returns, Syncs, branching, calling, jumping
 from Rattle.o3_bytes.specs.Processor use Host, Reads, host_with
 from Rattle.o3_interface.specs.Compiled use X86 as Processor
 from Rattle.object.specs.Code use Code
@@ -24,7 +26,7 @@ from RattleLemmas.Processor use at, load, set_gpr, set_vec
 from RattleLemmas.Widths use bytes
 from X86.Syntax.Operand use Length
 from native.Bool use eqb
-from native.List use get_elem?
+from native.List use get_elem?, length
 from std.Bool use Bool, cond, false
 from std.List use List
 from std.Logic use ◌⊎◌
@@ -72,7 +74,7 @@ mod _ (lane : Width) (register bits : ℕ) where
 -- An atomic access takes rights of its own, so this says nothing of an instruction that makes one.
 abbrev pub Executes : Host → Image → (start next : ℕ) → Inst → Type 0
 Executes _ _ _ _ (Inst.Sync _ _ _ _) = Unit
-Executes host image start next it = From host image start (exec it next)
+Executes host image start next it = FromAsking host image start it (exec it next)
 
 mod _ (label : ℕ → ℕ) (place : Symbol → ℕ) where
   -- Where no stub is on the way.
@@ -107,18 +109,29 @@ mod _ (label : ℕ → ℕ) (place : Symbol → ℕ) where
   mod _ (IsAhead : (label : ℕ) → Type 0) (host : Host) (image : Image) (start next : ℕ) where
     abbrev pub LineBehaves : Line → Type 0
     LineBehaves (plain it) =
-        Executes host image start next it × Syncs (resting host) image start it next
+        Executes host image start next it
+        × (Syncs (resting host) image start it next × Returns image it next)
     LineBehaves (here it) = (label it ≡ start) × (next ≡ start)
     LineBehaves (jump to) = RunsOrIsEmpty IsAhead host image start start (jump to) to
     LineBehaves (branch condition to) =
         RunsOrIsEmpty IsAhead host image start next (branch condition to) to
-    LineBehaves (entry to) = From host image start (effect (entry to) next) × (next ≡ start + entry_size)
+    -- A table is gone into through a register, at any of its rows.
+    LineBehaves (entry to) =
+        From host image start (effect (entry to) next)
+        × ((next ≡ start + entry_size) × Lands image start)
     LineBehaves (measured it size) = Executes host image start next it × (next ≡ start + size)
     LineBehaves (call_to it) =
-        (by_stub : Bool) × From host image start (calling by_stub (place it) next)
+        (by_stub : Bool)
+        × (From host image start (calling by_stub (place it) next) × Lands image next)
+    -- A call through a register asks the target of whoever runs it, and leaves a place to come back to.
+    LineBehaves (calls_through r) =
+        FromAsking host image start (Inst.CallTo (record { n = r })) (effect (calls_through r) next)
+        × Lands image next
+    -- A jump to a symbol goes there. Where it goes through a register, the linker's words say that the place lands.
     LineBehaves (jump_to it) = (by_stub : Bool) × From host image start (jumping by_stub (place it))
     LineBehaves (branch_to condition it) =
-        (by_stub : Bool) × From host image start (branching by_stub (place it) condition next)
+        (by_stub : Bool)
+        × (Lands image (place it) → From host image start (branching by_stub (place it) condition next))
     LineBehaves (spreads lane r bits) =
         Spreads (SpreadsFromCode lane r bits host image start next)
           (From host image start (effect (spreads lane r bits) next))
@@ -157,4 +170,6 @@ abbrev pub IsEncoded : List Line → Code → Type 1
 IsEncoded lines code =
     (linked : Linked) (x86 : Processor linked) (entry : ℕ)
     → IsLoaded linked entry code
+    -- A table is gone into through a register, so each of the code's own words but a `BL` has to allow it.
+    → OwnWordsLand x86.setting.image entry (length code.bytes)
     → Behaves x86 entry lines
