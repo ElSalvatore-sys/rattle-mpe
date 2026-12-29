@@ -89,7 +89,7 @@ from Rattle.arm64_order.specs.Lemmas.NeverRun use IsImageChecked
 from Rattle.arm64_order.specs.Lemmas.Table use PageSizes
 use Rattle.arm64_darwin.specs.Lemmas.Landed
 use RattleMacos.Calls as Table
-from Rattle.arm64_darwin.specs.Lemmas.AtMainThreads use Worded, there_is_ram, threads_at_main, events_here, asked_here, begun_at
+from Rattle.arm64_darwin.specs.Lemmas.AtMainThreads use Worded, there_is_ram, threads_at_main, events_here, asked_here, begun_at, endless_events, way_here
 from Rattle.arm64_order.specs.Lemmas.ByTurns use Conf, unfenced, spawned_at, does_at, address_of
 from Rattle.arm64_order.specs.Lemmas.Calls use to_stop
 from Rattle.arm64_order.specs.Lemmas.Stepped use in_all
@@ -113,6 +113,9 @@ from Rattle.arm64_order.specs.Lemmas.ByTurns use cond_yes
 from Prim.Native.Nat use zero
 from RattleThreads.Machine use begins as begins_task
 from Rattle.arm64_darwin.specs.System use Call
+
+use Rattle.arm64_order.specs.Lemmas.EndlessTurns as Endless
+from native.Decide use dec_le
 
 mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code : Code)
     {ids : List ℕ} {holes : List Hole} (stack tables reserve : ℕ) (is_start : IsStart ids holes main stack tables reserve start_code)
@@ -934,6 +937,196 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
           by_reason (create_last _ _ _ _ _ _) = tt
 
 
+      -- ## The endless run
+      --
+      -- Where the chooser's turns go on for ever (`goes`), they are one schedule without an end, and its one run meets all that
+      -- T asks of an endless run (`EndlessFollows`). Where they don't, from some choice on none is taken, and the finite run
+      -- above is all there is.
+      --
+      -- **Turns that access nothing.** Each turn has its own block of event numbers. In a turn without a load or a store the
+      -- numbers that would be theirs stand for no access, as in the finite run (`ByTurns`): each is a first value, 0, of a
+      -- byte at or above `end_`, which no load reads, and the theorem says nothing more of it (a `DMB` has its one event of
+      -- a barrier). `IsRun.not_empty` speaks of the pieces of a step, not of events: a step without a byte has no piece, so
+      -- there is nothing to show of it. So `goes_` asks for turns, not for accesses, and an endless graph may hold only
+      -- finitely many accesses.
+
+      -- The thread of turn `j`, of a chooser whose turns go on.
+      abbrev pub forever_who : (pick : (choice : ℕ) → ℕ) (goes_ : (turn : ℕ) → (n : ℕ) × (turn < (chosen pick n).total))
+          (turn : ℕ) → ℕ
+      forever_who pick goes j = (chosen pick (goes j).0).who j
+
+      -- Those are the chooser's turns: what `built_turns_meet` says of the first `n` choices, the skipped proposals and their
+      -- reasons too, is said of this run.
+      pub forever_chosen : (pick : (choice : ℕ) → ℕ) (goes_ : (turn : ℕ) → (n : ℕ) × (turn < (chosen pick n).total))
+          (n j : ℕ) → j < (chosen pick n).total → forever_who pick goes_ j ≡ (chosen pick n).who j
+      forever_chosen pick goes_ n j under = go (dec_le (goes_ j).0 n)
+        where
+          go : Dec ((goes_ j).0 ≤ n) → forever_who pick goes_ j ≡ (chosen pick n).who j
+          go (yes low) =
+              sym ((keeps worded.word_at first_registers stacks memory_at_main end_ pick (goes_ j).0 n low).1 j (goes_ j).1)
+          go (no not) =
+              (keeps worded.word_at first_registers stacks memory_at_main end_ pick n (goes_ j).0 (omega only (not))).1 j under
+
+      pub forever_turns : (pick : (choice : ℕ) → ℕ) (goes_ : (turn : ℕ) → (n : ℕ) × (turn < (chosen pick n).total))
+          (M : ℕ) → Meets_ (forever_who pick goes_) M
+      forever_turns pick goes_ M =
+          let n = (goes_ M).0 in
+          let long : M < (chosen pick n).total = (goes_ M).1 in
+          Endless.shorter worded.word_at first_registers stacks memory_at_main end_ (chosen pick n).who (chosen pick n).total
+            (forever_who pick goes_) M (omega only (long))
+            (λ j low. forever_chosen pick goes_ n j (omega only (low, long)))
+            (chosen_meets pick n)
+
+      -- **The premises of the endless part of T**, by its names.
+      pub record EndlessPremises : Type 1 where
+        pub start : (thread : ℕ) → Registers
+        pub parts : Parts
+        pub is_wide : table_at macos + table_size macos ≤ parts.limit
+        pub g : Graph
+        pub r : Run (arm64 worded.word_at) start parts g
+        pub is_run : IsRun (arm64 worded.word_at) start parts g r
+        pub ram : (address : ℕ) → ℕ
+        pub has : HasUnfenced (arm64 worded.word_at) start parts g r ram (spawns_at worded.word_at)
+        pub is_endless : g.size ≡ endless
+        pub formed : IsFormed g
+        pub allowed : IsAllowed g
+        pub finitely : FinitelyBefore g
+        pub deps : RunHasDependencies worded.word_at start parts g r is_run ram has
+        pub asked_for : (t n k : ℕ) → r.ran t n → spawns_at worded.word_at (r.before t n) ≡ some k → asks_to_start (r.before t n) (start k) ≡ true
+        pub processor : HasProcessorCrossing worded.word_at start parts g r is_run ram has
+        pub system : HasSystemCrossing worded.word_at start parts g r is_run ram has
+        pub is_clear : (address : ℕ) → parts.limit ≤ address → ram address ≡ 0
+        pub all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0) → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at worded.word_at (r.before u m) ≡ some t)
+        pub starts_ready : StartsAreReady quiet it.may_call start
+        pub start_is : start 0 ≡ (threads_at_main quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted fits).registers
+        pub same_ram : (a : ℕ) → ((main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).memory.ram a ≡ ram a) ⊎ (IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a ⊎ (2 ^ 47 ≤ a))
+        pub free_is_gone : (a : ℕ) → a < 2 ^ 47 → ram (entry a) ≡ 0 → IsGone (looser_forking host (HasStartForm it.process.address_of it.may_call host.image quiet) (BeginsThere it.process.address_of it.may_call host.image quiet)) (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) a
+
+      -- What T then says.
+      abbrev pub ForeverSays : (p : EndlessPremises) → Type 0
+      ForeverSays p =
+          let word_at = worded.word_at in
+          let is_image = worded.is_image in
+          let none_outside = worded.none_outside in
+          let asks = worded.asks in
+          let calls = worded.calls in
+          let to_system = worded.to_system in
+          let checked = worded.checked in
+          let start = p.start in
+          let parts = p.parts in
+          let is_wide = p.is_wide in
+          let g = p.g in
+          let r = p.r in
+          let is_run = p.is_run in
+          let ram = p.ram in
+          let has = p.has in
+          let is_endless = p.is_endless in
+          let formed = p.formed in
+          let allowed = p.allowed in
+          let finitely = p.finitely in
+          let deps = p.deps in
+          let asked_for = p.asked_for in
+          let processor = p.processor in
+          let system = p.system in
+          let is_clear = p.is_clear in
+          let all_started = p.all_started in
+          let starts_ready = p.starts_ready in
+          let start_is = p.start_is in
+          let same_ram = p.same_ram in
+          let free_is_gone = p.free_is_gone in
+          EndlessRun.EndlessConclusion it.process.address_of it.may_call quiet (abi_for (darwin_chip quiet) interface) host source (main_process quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (threads_at_main quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted fits) word_at is_image none_outside asks calls to_system start parts is_wide it.is_darwin g r is_run ram (endless_events quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted fits word_at is_image none_outside asks calls to_system checked start parts is_wide g r is_run ram has is_endless formed allowed finitely deps asked_for processor system is_clear all_started starts_ready start_is same_ram free_is_gone) is_endless formed allowed finitely deps asked_for (λ _. checked.dmb) (λ _ _. checked.barred) (way_here quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted fits word_at is_image none_outside asks calls to_system checked start parts is_wide g r is_run ram has is_endless formed allowed finitely deps asked_for processor system is_clear all_started starts_ready start_is same_ram free_is_gone).0 (way_here quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted fits word_at is_image none_outside asks calls to_system checked start parts is_wide g r is_run ram has is_endless formed allowed finitely deps asked_for processor system is_clear all_started starts_ready start_is same_ram free_is_gone).1 all_started (mac_rows word_at host.system_calls mac_calls) starts_ready start_is same_ram (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).has_bytes free_is_gone (landed_at quiet main linked base start_code stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted).is_running (λ _ i. [])
+
+      pub forever_applies : (p : EndlessPremises) → ForeverSays p
+      forever_applies p = worded.endless p.start p.parts p.is_wide p.g p.r p.is_run p.ram p.has p.is_endless p.formed p.allowed p.finitely p.deps p.asked_for p.processor p.system p.is_clear p.all_started p.starts_ready p.start_is p.same_ram p.free_is_gone
+
+      pub record BuiltEndless (pick : (choice : ℕ) → ℕ) : Type 1 where
+        pub who : (turn : ℕ) → ℕ
+        -- They are the chooser's.
+        pub is_chosen : (n j : ℕ) → j < (chosen pick n).total → who j ≡ (chosen pick n).who j
+        -- The run and all that T asks of it.
+        pub premises : EndlessPremises
+        -- And what T says of it.
+        pub applied : ForeverSays premises
+
+      -- **The run of the turns that go on meets every premise of the endless part.** The three decisions are about this
+      -- schedule: which turn starts a thread, which takes a step, and which has a thread's next access, or that none does.
+      pub built_endless_meets : (pick : (choice : ℕ) → ℕ)
+          (goes_ : (turn : ℕ) → (n : ℕ) × (turn < (chosen pick n).total))
+          (starts_known : (k : ℕ) → Dec (Endless.Starting worded.word_at (forever_who pick goes_) first_registers stacks memory_at_main end_ (forever_turns pick goes_) k))
+          (taken_known : (t n : ℕ) → Dec (Endless.Taking worded.word_at (forever_who pick goes_) first_registers stacks memory_at_main end_ (forever_turns pick goes_) t n))
+          (access_known : (t j : ℕ) → Dec (Endless.Access worded.word_at (forever_who pick goes_) first_registers stacks memory_at_main end_ (forever_turns pick goes_) t j))
+          → BuiltEndless pick
+      built_endless_meets pick goes starts_known taken_known access_known = record {
+        who = forever_who pick goes;
+        is_chosen = λ n j under. forever_chosen pick goes n j under;
+        premises = met;
+        applied = forever_applies met;
+      }
+        where
+          met : EndlessPremises
+          met =
+              let word_at = worded.word_at in
+              let main_ = first_registers in
+              let ram = memory_at_main in
+              let limit : ℕ = end_ in
+              let is_wide : table_at macos + table_size macos ≤ limit = omega only [] in
+              let one = (threads_at_main quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted fits).is_ready in
+              let two = booted.is_ready in
+              let same : main_ ≡ booted.registers = grind only (one, two) in
+              let at_sp : main_.sp ≡ it.process.registers.sp = ap (λ (s : Registers). s.sp) same ∙ booted.at_main.state.has_sp in
+              let may : MayCall quiet it.may_call main_.sp =
+                subst⁻¹ (λ sp. MayCall quiet it.may_call sp) at_sp it.may in
+              let main_ready : IsReadyToBegin quiet it.may_call main_ = record {
+                  is_aligned = subst⁻¹ (λ sp. sp % 16 ≡ 0) at_sp it.loaded.has_stack.1;
+                  has_room = thread_room main_.sp may;
+                  may_call_there = may;
+                } in
+              let starts_ready : StartsAreReady quiet it.may_call (Endless.start worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known) = λ k.
+                elim (Endless.its_stack worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known k) [
+                  | inl (_, is) ↦ subst⁻¹ (λ (s : Registers). IsReadyToBegin quiet it.may_call s) is main_ready
+                  | inr is ↦ record {
+                      is_aligned = subst⁻¹ (λ sp. sp % 16 ≡ 0) is (ready_ok k).is_aligned;
+                      has_room = subst⁻¹ (λ sp. Rattle.arm64_darwin.specs.Threads.HasRoom it.may_call sp) is (ready_ok k).has_room;
+                      may_call_there = subst⁻¹ (λ sp. MayCall quiet it.may_call sp) is (ready_ok k).may_call_there;
+                    }
+                ] in
+              let memory = there_is_ram quiet main linked base start_code stack tables reserve is_start loaded_start interface host it source layouts linked_but stubs safe prepared mac_calls booted end_ is_wide in
+              record {
+                start = Endless.start worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                parts = Endless.parts worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                is_wide = is_wide;
+                g = Endless.forever worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                r = Endless.run worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                is_run = Endless.is_run worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                ram = ram;
+                has = Endless.unfenced worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                is_endless = refl;
+                formed = Endless.is_formed worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                allowed = Endless.is_allowed worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                finitely = Endless.finitely worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                deps = λ _ _ _. refl;
+                asked_for = λ t n k it_ spawns_. Endless.asked_for worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known t n k it_ spawns_;
+                processor = λ _ _ _ _ _. refl;
+                system = λ _ _ _ _. refl;
+                is_clear = memory.1;
+                all_started = λ t n it_ other. Endless.all_started worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known t n it_ other;
+                starts_ready = starts_ready;
+                start_is = Endless.first_start worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) starts_known taken_known access_known;
+                same_ram = memory.2;
+                free_is_gone = memory.3;
+              }
+
+      -- **The same from excluded middle**, which gives the three decisions.
+      pub built_endless_classical : (pick : (choice : ℕ) → ℕ)
+          (goes_ : (turn : ℕ) → (n : ℕ) × (turn < (chosen pick n).total))
+          (lem : (P : Type 0) → ((a b : P) → a ≡ b) → Dec P)
+          → BuiltEndless pick
+      built_endless_classical pick goes lem =
+          built_endless_meets pick goes
+            (λ k. lem _ (Endless.starting_prop worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) k))
+            (λ t n. lem _ (Endless.taking_prop worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) t n))
+            (λ t j. lem _ (Endless.access_prop worded.word_at (forever_who pick goes) first_registers stacks memory_at_main end_ (forever_turns pick goes) t j))
+
     -- ## The same with nothing to choose but the run
     --
     -- The stacks of the numbers that no call of the run answers, and the room of a stack, come from what's known at `main`.
@@ -966,10 +1159,21 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start_code
             → is_for_call (worded.word_at booted.registers.pc) ≡ false
             → (decode (worded.word_at booted.registers.pc) ≡ none → ⊥)
             → 0 < (meets pick n).total
+        -- **And where the chooser's turns go on for ever**, their one run meets all of the endless part. The three decisions
+        -- are about that schedule.
+        pub goes_on : (pick : (choice : ℕ) → ℕ)
+            (goes_ : (turn : ℕ) → (n : ℕ) × (turn < (chosen booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick n).total))
+            (starts_known : (k : ℕ) → Dec (Endless.Starting worded.word_at (forever_who booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_) (first_registers booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) main_stacks (memory_at_main booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) (end_ booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) (forever_turns booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_) k))
+            (taken_known : (t n : ℕ) → Dec (Endless.Taking worded.word_at (forever_who booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_) (first_registers booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) main_stacks (memory_at_main booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) (end_ booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) (forever_turns booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_) t n))
+            (access_known : (t j : ℕ) → Dec (Endless.Access worded.word_at (forever_who booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_) (first_registers booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) main_stacks (memory_at_main booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) (end_ booted fits worded thread_room main_stacks (main_stacks_ready thread_room)) (forever_turns booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_) t j))
+            → BuiltEndless booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick
 
       pub every_choice : (thread_room : (sp : ℕ) → MayCall quiet it.may_call sp → Rattle.arm64_darwin.specs.Threads.HasRoom it.may_call sp)
           → EveryChoice thread_room
       every_choice thread_room = record {
+        goes_on = λ pick goes_ starts_known taken_known access_known.
+          built_endless_meets booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick goes_
+            starts_known taken_known access_known;
         meets = λ pick n. built_turns_meet booted fits worded thread_room main_stacks (main_stacks_ready thread_room) pick n;
         first = λ pick n zero_ some_ no_call instr.
           let same : first_registers booted fits worded thread_room main_stacks (main_stacks_ready thread_room) ≡ booted.registers =
