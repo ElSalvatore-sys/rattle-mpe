@@ -1009,6 +1009,11 @@ WRONG_SYSTEM = [
        "cond (eqb a (stub_of (call_text c))) (some c_getuid) (called_in rest a)")], "CallPlaces"),
     ("an `F_GETPATH` that fills a byte less than it may", "CalledByRow",
      [("filled = [ range (s.x 2 % 2 ^ 64) (1024 % 2 ^ 64) ]; lent = none;", "filled = [ range (s.x 2 % 2 ^ 64) (1023 % 2 ^ 64) ]; lent = none;")], "CalledByRow"),
+    ("an `ioctl` of `FIONBIO` that reads a byte less than C does", "CalledByRow",
+     [("Kind.wide, Kind.input (Extent.fixed 4) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);",
+       "Kind.wide, Kind.input (Extent.fixed 3) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);")], "CalledByRow"),
+    ("a `futimens` that reads a byte less than its two times", "CalledByRow",
+     [("Kind.input (Extent.fixed 32) false ]; test = Table.Test.anything;", "Kind.input (Extent.fixed 31) false ]; test = Table.Test.anything;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
