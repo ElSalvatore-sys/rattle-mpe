@@ -1464,7 +1464,7 @@ for name, *_ in p.WRONG_WORDS: bad(name, [p.ENCODING], words, words[-1])
 for name, *_ in p.WRONG_LIMITS: bad(name, list(p.FORMS), words[:3], words[2])
 for file, rows in ((p.ENCODER, p.WRONG_ENCODER), (p.WRITER, p.WRONG_WRITER)):
     for name, *_ in rows: bad(name, [file], ["assembler"], "assembler")
-for name, file, *_ in p.WRONG_SYSTEM: bad(name, [f"darwin/lemmas/{file}.antt"], ["arm64_darwin"], "arm64_darwin")
+for name, file, *_ in p.WRONG_SYSTEM: derived(name, [os.path.normpath(f"darwin/lemmas/{file}.antt")], "arm64_darwin")
 for name, file, *_ in p.WRONG_CODE:
     bad(name, [file] + ([p.PROOFS[name][0]] if name in p.PROOFS else []), ["codegen"], "codegen")
 text = open(A + "/darwin/tests/wrong.py").read()
