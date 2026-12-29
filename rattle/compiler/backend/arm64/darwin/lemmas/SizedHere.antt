@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `_borrowed_size` where a thread frees its memory, from hosted's own instructions. It says how long a spare pair of stacks is: a region
+-- with the default stack and 64 KiB more, in pages of 16 KiB. That a spare pair has this length is a premise about memory. So is that
+-- the settings still have the default that it was made with.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use
+    Comes, Frame, FreesDo, HasPair, IsBack, IsOff, IsPlaced, Keeps, Known, Stands, Thread, field, forgotten, from_there, masks, own,
+    part, reg as reg_of, runs_on, sized
+from Rattle.arm64_darwin.specs.Lemmas.UnmappedHere use CFrees, HasUnmap, KeepsSix, frees_with_c
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Lands, Runs, core_of
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.assembler.specs.Machine
+ use load
+from Rattle.assembler.types use
+    R12, R13, Rbx, Ret, Rsi, Rsp, instruction-Register as Register
+from Rattle.hosted.specs.Entry use SaysBorrowedSize, key, routine
+from Rattle.object.types use LocalsEnd, Settings, UnmapPages, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from Rattle.runtime_theory.specs.Lemmas.Regions use finds_region_size
+use Rattle.runtime_theory.specs.Lemmas.Runs
+from Rattle.runtime_theory.specs.Lemmas.Runs use
+    Performs, adds, goes_back, loads, plainly, regroups, symbol_is_low, takes_address, ◌◁◌
+from Rattle.runtime_theory.specs.Sizes use locals_size, region_with, settings_address
+from RattleFunction.Processor use Cpu
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use range
+from RattleLemmas.Text use codes
+from native.Bits use bit_and-bit_not-two-pow-sub-one
+from native.List use get_or
+from std.Bool use Bool
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The length of each of a pair, for the default size of a stack and what a region has besides.
+abbrev pub borrowed_size : (stack overhead : ℕ) → ℕ
+borrowed_size stack overhead = (region_with stack overhead + 65536 + 16383) / 16384 * 16384
+
+mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) (known : Known) where
+  abbrev linked : Linked
+  linked = thread.site.at.image
+
+  abbrev record_at : ℕ
+  record_at = known.record_at
+
+  -- A pair in memory whose length is `long`, before anyone asked for it.
+  pub record IsSpare (spare long : ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) : Type 0 where
+    pub other : ℕ
+    pub knows : known.Knows (sized long other) ram
+    pub fits : (1048576 ≤ spare) × (64 ≤ long) × (spare + long < 2 ^ 47) × (1048576 ≤ other)
+    pub is_off : IsOff thread frame (spare + long - 56) 8
+    pub reads_it : AllPass readable (range (spare + long - 56) 8)
+    pub names_it : load 8 (spare + long - 56) ram ≡ other
+
+  -- What is known of the settings and of a spare pair.
+  pub record HasSpares (reserve stack : ℕ) : Type 0 where
+    pub has_locals : (0 < locals_size linked) × (reserve < 2 ^ 31)
+    pub reads_settings : {readable writable : ℕ → Bool} → thread.Rights readable writable
+        → AllPass readable (range (settings_address linked + 16) 8)
+    pub has_stack : (ram : ℕ → ℕ) → known.Knows forgotten ram → load 8 (settings_address linked + 16) ram ≡ stack
+    pub is_spare : {readable writable : ℕ → Bool} → thread.Rights readable writable
+        → (ram : ℕ → ℕ)
+        → known.Knows forgotten ram
+        → ¬ (load 8 (record_at + 16) ram ≡ 0)
+        → IsSpare (load 8 (record_at + 16) ram) (borrowed_size stack (locals_size linked + reserve + 16)) readable ram
+
+  mod _ (placed : IsPlaced thread frame) (room : 8 ≤ frame.size) {reserve stack : ℕ} (has : HasSpares reserve stack) where
+    abbrev size : ℕ
+    size = borrowed_size stack (locals_size linked + reserve + 16)
+
+    -- All that it changes is registers.
+    abbrev Sized : (now : Cpu Registers) (back pc : ℕ) (regs : Register → ℕ) (ram : ℕ → ℕ) → Type 0
+    Sized now back pc regs ram =
+        (pc ≡ back) × (regs Rsp ≡ frame.low + 8) × (regs R12 ≡ reg_of thread now R12) × (regs Rbx ≡ reg_of thread now Rbx)
+        × (regs R13 ≡ size) × (ram ≡ now.bytes)
+
+    -- The page mask, as a number.
+    rounds : (n : ℕ) → n < 2 ^ 64 → bit_and n (2 ^ 64 - 16384) ≡ n / 16384 * 16384
+    rounds n few = bit_and-bit_not-two-pow-sub-one 64 14 n few
+    pub sizes_here : {to : ℕ}
+        → SaysBorrowedSize (pos reserve) thread.site.at (linked.address (routine (codes "_borrowed_size"))) to
+        → Lands thread.site.image (linked.address (routine (codes "_borrowed_size")))
+        → ((old new : Register → ℕ) → new R12 ≡ old R12 → frame.Kept old new)
+        → Comes thread frame (routine (codes "_borrowed_size"))
+          (λ now. Keeps thread known forgotten now × (reg_of thread now Rbx ≡ field thread known 16 now)
+            × ¬ (field thread known 16 now ≡ 0))
+          (λ was last. (low : ℕ) × HasPair thread frame known (reg_of thread was Rbx) (reg_of thread last R13) low last
+            × (reg_of thread last Rbx ≡ reg_of thread was Rbx))
+    sizes_here code may_enter kept = record {
+      may_enter = may_enter;
+      comes_back = λ back now called (keeps, is_named, is_some).
+          let stands = keeps.stands in
+          let region = region_with stack (locals_size linked + reserve + 16) in
+          let is_small = symbol_is_low linked (Symbol.Marker LocalsEnd) in
+          let bounded : region < 2 ^ 49 = omega only (has.has_locals, is_small) in
+          let owns = placed.gives stands.owns in
+          let reads_way : AllPass stands.readable (range frame.low 8) = record {
+            each = λ a above below. (owns.each a above (omega only (below, room))).0;
+            is_low = omega only (room, placed.is_low);
+          } in
+          let spare = has.is_spare stands.owns now.bytes keeps.knows is_some in
+          let run : Performs (part thread frame placed stands.readable (Sized now back)) (SaysBorrowedSize (pos reserve)) (core_of arm64_chip now) =
+            regroups
+            ◁ takes_address
+            ◁ loads (settings_address linked + 16) (omega only (has.reads_settings stands.owns).is_low) (has.reads_settings stands.owns)
+              (has.has_stack now.bytes keeps.knows)
+            ◁ finds_region_size reserve region has.has_locals refl
+              λ s has_size (kept_bytes, kept_most, kept_saved).
+                let kept_r = λ (i : ℕ). ap (λ words. get_or words i 0) kept_saved in
+                let is_at_stack : s.register Rsp ≡ frame.low = ap (λ words. get_or words 4 0) kept_most ∙ called.has_stack in
+                plainly
+                ◁ adds (region + 65536) refl (omega only (has_size, bounded))
+                ◁ λ _. regroups
+
+                ◁ adds (region + 65536 + 16383) refl (omega only bounded)
+                ◁ λ _. masks
+                ◁ record {
+                  from = λ is_ret.
+                      let returns : load 8 (s.register Rsp) s.bytes ≡ back =
+                        ap (λ a. load 8 a s.bytes) is_at_stack ∙ ap (load 8 frame.low) kept_bytes ∙ called.has_address in
+                      goes_back thread.site.has_code is_ret (rw returns called.is_low) (rw returns called.may_land)
+                        (rw is_at_stack reads_way)
+                        λ _. Runs.stops (returns, ap (λ it. it + 8) is_at_stack, kept_r 2, kept_r 0,
+                          rounds (region + 65536 + 16383) (omega only bounded), kept_bytes);
+                }
+          in
+          runs_on thread frame placed {Then = Sized now back} stands
+            (from_there thread frame placed {Then = Sized now back} {now = now} called.is_there (run.from code))
+            λ last done same_sp _ still.
+              let same : last.bytes ≡ now.bytes = done.5 in
+              thread.way.is_done (record {
+
+                is_there = done.0;
+                has_sp = same_sp;
+                has_stack = done.1 ∙ ap (λ it. it + 8) (sym called.has_stack);
+                keeps_registers = kept (reg_of thread now) (reg_of thread last) done.2;
+                keeps_ours = λ a _. ap (λ (ram : ℕ → ℕ). ram a) same;
+              },
+              let has_size = done.4 in
+              let same_spare : reg_of thread last Rbx ≡ reg_of thread now Rbx = done.3 in
+              let is_the_spare : field thread known 16 now ≡ reg_of thread now Rbx = sym is_named in
+              let pair : HasPair thread frame known (field thread known 16 now) size spare.other last = record {
+                keeps = record {
+                  stands = record {
+                    readable = stands.readable;
+                    writable = stands.writable;
+                    has = still;
+                    owns = stands.owns;
+                    reads_image = stands.reads_image;
+                    has_image = λ a n found. ap (λ (ram : ℕ → ℕ). ram a) same ∙ stands.has_image a n found;
+                    are_bytes = subst⁻¹ AreBytes same stands.are_bytes;
+                    reads_key = stands.reads_key;
+                    has_key = subst⁻¹ (λ (ram : ℕ → ℕ). 1 ≤ load 8 (linked.address key) ram) same stands.has_key;
+                  };
+                  reads_record = keeps.reads_record;
+                  knows = subst⁻¹ (known.Knows (sized size spare.other)) same spare.knows;
+                };
+                fits = spare.fits;
+                is_off = spare.is_off;
+                reads_it = spare.reads_it;
+                names_it = ap (load 8 (field thread known 16 now + size - 56)) same ∙ spare.names_it;
+              } in
+              (spare.other,
+                subst (λ it. HasPair thread frame known it (reg_of thread last R13) spare.other last) is_the_spare
+                  (subst⁻¹ (λ it. HasPair thread frame known (field thread known 16 now) it spare.other last) has_size pair),
+                same_spare));
+    }
+
+    -- What a thread asks to free its memory, with only `munmap` and facts about memory as premises.
+    pub frees : {to end : ℕ}
+        → HasUnmap thread.site.image (linked.address (Symbol.Runtime UnmapPages)) to
+        → Lands thread.site.image (linked.address (Symbol.Runtime UnmapPages))
+        → Lands thread.site.image (linked.address (Symbol.Runtime UnmapPages) + 120)
+        → SaysBorrowedSize (pos reserve) thread.site.at (linked.address (routine (codes "_borrowed_size"))) end
+        → Lands thread.site.image (linked.address (routine (codes "_borrowed_size")))
+        → ((old new : Register → ℕ) → new R12 ≡ old R12 → frame.Kept old new)
+        → CFrees thread frame known to
+        → FreesDo thread frame known
+    frees unmap may_unmap lands code may_enter kept does =
+        frees_with_c thread frame known placed room unmap may_unmap lands
+          (λ old new (keeps : KeepsSix old new). kept old new keeps.keeps_r12) does (sizes_here code may_enter kept)
