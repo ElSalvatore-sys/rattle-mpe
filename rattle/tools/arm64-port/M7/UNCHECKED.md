@@ -226,14 +226,18 @@ one that fills a byte by `getentropy` and one that loads it: no run in turns has
 that the first thread releases, and one has where it doesn't. It shows the premises of the theorem of the order (no race,
 the barriers) for that code, not an ARM64 run of it, and its flag stands for a lock or a join.
 
-**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto`, `pwrite` and `nanosleep`.**
-A call's word has at most one access, and only one that writes. `recvfrom` as `std` passes it fills the buffer and the
-address and reads and writes the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct
-and may fill another; `pwrite` reads its buffer. Nothing is said of a thread that calls one of them by name. The theorem about programs
-without threads covers the first four as before.
+**A call by name that only reads one buffer of the caller's: `pwrite`.** Its word loads the `count` bytes at its pointer,
+as `write`'s does, and that load is an access of the calling thread: a thread that writes a byte of the buffer meanwhile
+is in a race. It stores nothing. The trace has the call and those bytes, and a success is a count of at most `count`.
+`CallExample.antt` runs one. No example with two threads has been made for a buffer that is only read.
+
+**Calls with a buffer that the thread theorem doesn't follow: `recvfrom`, `sendto` and `nanosleep`.**
+A call's word has at most one access. `recvfrom` as `std` passes it fills the buffer and the address and reads and writes
+the address's size; `sendto` reads the buffer and the address; `nanosleep` reads one struct and may fill another. Nothing
+is said of a thread that calls one of them by name. The theorem about programs without threads covers the three as before.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
-slice: `getentropy` and `pread`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
+slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`).
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
@@ -247,14 +251,14 @@ such buffer, so they find no transfer there, and `Behaves` assumes nothing of it
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives twenty-nine functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime` and `pread`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread` and `pwrite`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. `getentropy`, `clock_gettime` and `pread` were asked on macOS 26.7.2 (M3) alone, with the same
+  address with a name that the proofs ask about. `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on macOS 26.7.2 (M3) alone, with the same
   answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked

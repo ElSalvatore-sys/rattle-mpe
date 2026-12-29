@@ -1001,8 +1001,8 @@ WRONG_SYSTEM = [
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
     # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
     ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_pread))) (some c_pread)\n      none)))))))))))))))))",
-       "(cond (eqb a (stub_of (call_text c_pread))) (some c_pread)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none))))))))))))))))))")], "CallPlaces"),
+     [("(cond (eqb a (stub_of (call_text c_pwrite))) (some c_pwrite)\n      none))))))))))))))))))",
+       "(cond (eqb a (stub_of (call_text c_pwrite))) (some c_pwrite)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))))))")], "CallPlaces"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
@@ -1648,8 +1648,12 @@ WRONG_MACOS = [
         ("(cond (same name clock_gettime_symbol) (may_ask_row clock_gettime_row (argument s))\n",
          "(cond (same name clock_gettime_symbol) true\n")], "Strict"),
     ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
-        ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s)) true)",
-         "(cond (same name pread_symbol) (may_ask_row pread_row (argument s)) true)")], "Strict"),
+        ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s))\n",
+         "(cond (same name pread_symbol) (may_ask_row pread_row (argument s))\n")], "Strict"),
+    # The calls by name that only read a buffer.
+    ("sending call: a buffer that `pwrite` reads is said to be stored to", "order/lemmas/Calls.antt", [
+        ("sent_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))",
+         "sent_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))")], "InProcess"),
 ]
 
 

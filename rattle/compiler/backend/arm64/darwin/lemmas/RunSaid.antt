@@ -12,19 +12,19 @@
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌, ◌%◌
 from Rattle.arm64_order.specs.Graph use Graph
-from Rattle.arm64_order.specs.Lemmas.Calls use answered_is, call_base, call_numbered, call_op, is_answered, macos, moved_count, moved_error, op_of, to_read, to_report, to_write
+from Rattle.arm64_order.specs.Lemmas.Calls use Op, accesses_of, answers, call_access, to_call, answered_is, call_base, call_numbered, call_op, is_answered, macos, moved_count, moved_error, op_of, to_read, to_report, to_write
 from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts, nobody, one_more
 from Rattle.arm64_order.specs.Lemmas.Granting use opens, same_opens, gates
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Run, gave, got, state_is
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, does
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, does, in_kind
 from Rattle.arm64_order.specs.Lemmas.Paired use Races, could
 from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, all_below, all_same, both_true, code, covered, does_load, does_order, finds, first_rises, fits_it, fits_step, found_value, in_all, in_the_step, knows_it, loads, not_both, own, puts, same_state, state, state_first, state_next, stores, touches, written
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Allowed, Code, History, SameBelow, State, and_next, at_first, begins, gave_before, gave_below, gave_here, giving, gives_here, memory_after, or_else, run, slot_here, slot_there, step, then, writes_here
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use
-    MoveKind, heard_for, asks_then_hears, by_call, by_read, by_report, by_write, received_of, result_for, result_of_transfer, heard_at, says_move, says_nothing, joined_nothing, joined_twice, move_of, move_transfer, move_word, said_at, said_before,
+    call_filled, MoveKind, heard_for, asks_then_hears, by_call, by_read, by_report, by_write, received_of, result_for, result_of_transfer, heard_at, says_move, says_nothing, joined_nothing, joined_twice, move_of, move_transfer, move_word, said_at, said_before,
     said_at_is, said_before_more, said_before_none, said_from, said_from_next, said_from_none, thread_says, turns_say, turns_say_more, turns_say_none
 from RattleDenotation.Platform use Event, replied, requested, map_refused, spawn_refused
 from RattleLanguage.Bytes use Range, in_range, range
@@ -33,10 +33,13 @@ from native.Bool use eqb, leb, ltb
 from native.Decide use dec_lt, ℕ_discrete
 from native.List use take
 from RattleIntegers.Integer use ℤ, pos, negsuc
+from Arm64.Execute use reads as reads_at
+from Rattle.arm64_order.specs.Lemmas.ByShape use
+    NamedCall, c_close, c_lseek, c_fsync, c_ftruncate, c_flock, c_dup2, c_fchmod, c_fchown, c_fchdir, c_fcntl, c_socket, c_listen, c_shutdown, c_kqueue, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, c_pwrite, fills_of, sends_of
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some
+from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The events of one thread
@@ -50,10 +53,15 @@ of_thread i (map_refused _ ∷ events) = of_thread i events
 of_thread i (spawn_refused _ ∷ events) = of_thread i events
 
 -- The bytes that a call of this kind asks for. A call by name that touches no memory asks for none.
+-- How many bytes a call by name sends: those of the buffer that it only reads, if it has one.
+abbrev pub sent_size : Option (ℕ × ℕ) → ℕ
+sent_size none = 0
+sent_size (some buffer) = buffer.1 % 2 ^ 64
+
 abbrev pub bytes_asked : MoveKind → Registers → ℕ
 bytes_asked by_write s = s.x 2 % 2 ^ 64
 bytes_asked by_read s = s.x 2 % 2 ^ 64
-bytes_asked (by_call _) _ = 0
+bytes_asked (by_call c) s = sent_size (sends_of c s)
 bytes_asked by_report s = s.x 2 % 2 ^ 64
 
 -- The call that these registers are at moves no byte: it is no `write` and no `read`, or it asks for none, or it is a call by name
@@ -283,6 +291,30 @@ upto_same one other same (suc count) =
 -- ## What the kinds of call load
 
 -- **A byte that a call sends is loaded by its step.** A further kind of call that sends adds a case here and in the next lemma.
+-- The buffer that a call by name only reads is at X1, with its size in X2, and such a call fills none.
+sends_at : (c : NamedCall) (s : Registers) (buffer : ℕ × ℕ) → sends_of c s ≡ some buffer
+    → (buffer ≡ (s.x 1, s.x 2)) × (fills_of c s ≡ none)
+sends_at c_pwrite s buffer is = (sym (some-injective _ _ is), refl)
+sends_at c_close _ _ is = absurd (none-ne-some _ is)
+sends_at c_lseek _ _ is = absurd (none-ne-some _ is)
+sends_at c_fsync _ _ is = absurd (none-ne-some _ is)
+sends_at c_ftruncate _ _ is = absurd (none-ne-some _ is)
+sends_at c_flock _ _ is = absurd (none-ne-some _ is)
+sends_at c_dup2 _ _ is = absurd (none-ne-some _ is)
+sends_at c_fchmod _ _ is = absurd (none-ne-some _ is)
+sends_at c_fchown _ _ is = absurd (none-ne-some _ is)
+sends_at c_fchdir _ _ is = absurd (none-ne-some _ is)
+sends_at c_fcntl _ _ is = absurd (none-ne-some _ is)
+sends_at c_socket _ _ is = absurd (none-ne-some _ is)
+sends_at c_listen _ _ is = absurd (none-ne-some _ is)
+sends_at c_shutdown _ _ is = absurd (none-ne-some _ is)
+sends_at c_kqueue _ _ is = absurd (none-ne-some _ is)
+sends_at c_getpid _ _ is = absurd (none-ne-some _ is)
+sends_at c_getuid _ _ is = absurd (none-ne-some _ is)
+sends_at c_getentropy _ _ is = absurd (none-ne-some _ is)
+sends_at c_clock_gettime _ _ is = absurd (none-ne-some _ is)
+sends_at c_pread _ _ is = absurd (none-ne-some _ is)
+
 sent_is_loaded : (kind : MoveKind) (s : Registers) (a : ℕ) → in_ranges (move_transfer kind s).sent a ≡ true
     → (does (op_of (move_word kind)) s ≡ loads false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
       × (s.x 1 % 2 ^ 64 ≤ a) × (a < s.x 1 % 2 ^ 64 + s.x 2 % 2 ^ 64)
@@ -290,7 +322,23 @@ sent_is_loaded by_write s a sent =
     let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (sent) in
     (refl, grind_qf only (inside), grind_qf only (inside))
 sent_is_loaded by_read _ _ never = absurd (false≢true never)
-sent_is_loaded (by_call _) _ _ never = absurd (false≢true never)
+sent_is_loaded (by_call c) s a sent = by (sends_of c s) refl sent
+  where
+    by : (o : Option (ℕ × ℕ)) → sends_of c s ≡ o → in_ranges (call_filled o) a ≡ true
+        → (does (op_of (to_call c)) s ≡ loads false (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
+          × (s.x 1 % 2 ^ 64 ≤ a) × (a < s.x 1 % 2 ^ 64 + s.x 2 % 2 ^ 64)
+    by none _ never = absurd (false≢true never)
+    by (some buffer) is here =
+        let at = sends_at c s buffer is in
+        let buffer_is : sends_of c s ≡ some (s.x 1, s.x 2) = is ∙ ap some at.0 in
+        let access : accesses_of (answers c) s ≡ some (reads_at (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) =
+          ap (λ (filled : Option (ℕ × ℕ)). call_access filled (sends_of c s)) at.1
+          ∙ ap (λ (read : Option (ℕ × ℕ)). call_access none read) buffer_is in
+        let as_said : in_ranges (call_filled (some (s.x 1, s.x 2))) a ≡ true =
+          subst (λ (it : ℕ × ℕ). in_ranges (call_filled (some it)) a ≡ true) at.0 here in
+        let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (as_said) in
+        (ap (λ (op : Option Op). does op s) (call_op c) ∙ ap (in_kind (answers c)) access,
+          grind_qf only (inside), grind_qf only (inside))
 sent_is_loaded by_report s a sent =
     let inside : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a ≡ true = grind_qf only (sent) in
     (refl, grind_qf only (inside), grind_qf only (inside))
@@ -303,7 +351,16 @@ nothing_sent by_write s a sent none_asked =
     let is : size ≡ 0 = none_asked in
     absurd (omega only (loaded.1, loaded.2, is))
 nothing_sent by_read _ _ never _ = false≢true never
-nothing_sent (by_call _) _ _ never _ = false≢true never
+nothing_sent (by_call c) s a sent none_asked = by (sends_of c s) refl sent
+  where
+    by : (o : Option (ℕ × ℕ)) → sends_of c s ≡ o → in_ranges (call_filled o) a ≡ true → ⊥
+    by none _ never = false≢true never
+    by (some buffer) is here =
+        let loaded = sent_is_loaded (by_call c) s a sent in
+        let at = sends_at c s buffer is in
+        let asked : sent_size (sends_of c s) ≡ s.x 2 % 2 ^ 64 = ap sent_size (is ∙ ap some at.0) in
+        let none_ : s.x 2 % 2 ^ 64 ≡ 0 = sym asked ∙ none_asked in
+        absurd (omega only (loaded.1, loaded.2, none_))
 nothing_sent by_report s a sent none_asked =
     let loaded = sent_is_loaded by_report s a sent in
     let size : ℕ = s.x 2 % 2 ^ 64 in
@@ -324,7 +381,24 @@ move_has_first_byte by_read s limit some_bytes low =
     let is : does (op_of to_read) s ≡ stores false address size = refl in
     ap (λ d. in_all limit d address) is
     ∙ (let it : in_all limit (stores false address size) address ≡ true = grind_qf only (low, some_bytes) in it)
-move_has_first_byte (by_call _) _ _ some_bytes _ = absurd (some_bytes refl)
+move_has_first_byte (by_call c) s limit some_bytes low = by (sends_of c s) refl
+  where
+    by : (o : Option (ℕ × ℕ)) → sends_of c s ≡ o → in_all limit (does (op_of (to_call c)) s) (s.x 1 % 2 ^ 64) ≡ true
+    by none is = absurd (some_bytes (ap sent_size is))
+    by (some buffer) is =
+        let at = sends_at c s buffer is in
+        let buffer_is : sends_of c s ≡ some (s.x 1, s.x 2) = is ∙ ap some at.0 in
+        let size : ℕ = s.x 2 % 2 ^ 64 in
+        let address : ℕ = s.x 1 % 2 ^ 64 in
+        let asked : sent_size (sends_of c s) ≡ size = ap sent_size buffer_is in
+        let some_ : ¬ (size ≡ 0) = λ none_. some_bytes (asked ∙ none_) in
+        let access : accesses_of (answers c) s ≡ some (reads_at address size) =
+          ap (λ (filled : Option (ℕ × ℕ)). call_access filled (sends_of c s)) at.1
+          ∙ ap (λ (read : Option (ℕ × ℕ)). call_access none read) buffer_is in
+        let as_loaded : does (op_of (to_call c)) s ≡ loads false address size =
+          ap (λ (op : Option Op). does op s) (call_op c) ∙ ap (in_kind (answers c)) access in
+        ap (λ d. in_all limit d address) as_loaded
+        ∙ (let it : in_all limit (loads false address size) address ≡ true = grind_qf only (low, some_) in it)
 move_has_first_byte by_report s limit some_bytes low =
     let address : ℕ = s.x 1 % 2 ^ 64 in
     let size : ℕ = s.x 2 % 2 ^ 64 in
