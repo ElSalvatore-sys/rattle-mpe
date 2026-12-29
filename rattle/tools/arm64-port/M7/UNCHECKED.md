@@ -38,6 +38,13 @@ For a whole Mac program on one thread the way is there for the baseline's build,
 (`mac_program_follows`, `mac_quick_program_follows`, `mac_optimized_program_follows`). What is missing is threads in O3's
 and Quick's code (M7.4's open items).
 
+With threads there is an end theorem for `-O3`'s build (`mac_optimized_threads_follow`,
+`build/mac/followed/lemmas/ThreadedOptimized.antt`), and it says two things of two programs. That no run has a race
+(`never_races`), that the process follows the program (`InSource.follows`), and what the threads wrote and read, are said
+of the program that the passes made, not of the source that was verified. Of the source it says what is seen: at each
+moment at which something is shown of the process, some run of the verified source shows the same (`shown_of_source`).
+The CLI still refuses a program with threads.
+
 ## The atomic words and thread starts of a program that Quick builds
 
 `M5-quick/compare-std.py --atomic` checks that each atomic function of `atomic.rt` has the word of its operation, which lemmas of
