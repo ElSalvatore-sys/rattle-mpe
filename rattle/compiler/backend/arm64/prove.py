@@ -1402,8 +1402,12 @@ WRONG_STEPS = [
      "w.put(runtime_words::mov_reg(0, 4));\n    w.put(runtime_words::dmb_ish());"),
     (STEPS_PUSHED, "macos_arm64-pushed-from_c", "w.put(runtime_words::add_imm(22, SP, SCRATCH_BYTES));",
      "w.put(runtime_words::add_imm(22, SP, SCRATCH_BYTES - 16));"),
-    (STEPS_PUSHED, "macos_arm64-pushed-spawn_itself", "put_back(&mut w);\n\n    w.bind(begin);",
-     "w.bind(begin);\n    put_back(&mut w);\n"),
+    (STEPS_PUSHED, "macos_arm64-pushed-spawn_itself", "put_back(&mut w);\n\n    w.bind(begin);\n    detach_itself(&mut w, Target::Foreign(\"pthread_self\"), Target::Foreign(\"pthread_detach\"));\n    begin_thread",
+     "w.bind(begin);\n    put_back(&mut w);\n    detach_itself(&mut w, Target::Foreign(\"pthread_self\"), Target::Foreign(\"pthread_detach\"));\n    begin_thread"),
+    (STEPS_PUSHED, "macos_arm64-pushed-start_sized_pthread", "w.jump(Jump::Cbnz(8), answered);",
+     "w.jump(Jump::Cbnz(31), answered);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-call_as_c", "w.put(runtime_words::ldr_x(20, 19, 16));",
+     "w.put(runtime_words::ldr_x(20, 19, 8));"),
 ]
 
 # Where the solver would only give up: a proof of what the wrong code does, or more steps. So the claim is what is left to fail.
