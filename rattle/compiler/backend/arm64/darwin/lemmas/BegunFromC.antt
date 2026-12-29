@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- The way in from C by which a new thread begins, in a program that C may call: the second part of `pushed_spawn` in
--- `runtime/specs/Darwin.antt`. C calls it on the pthread's own stack, with the end of the new region, its limit, the closure's
--- entry and its argument in X0 to X3. It opens the frame of `Framed.antt`, finds where the thread's locals go, calls hosted's
--- `_run_thread` with our stack in X4, closes the frame and returns to C, which unmaps the region.
+-- The way in from C by which a new thread begins, in a program that C may call: the last part of `pushed_spawn` in
+-- `runtime/specs/Darwin.antt`. The routine's own words before it, on the new pthread, call it as C calls a function, with the
+-- end of the new region, its limit, the closure's entry and its argument in X0 to X3. It opens the frame of `Framed.antt`,
+-- finds where the thread's locals go, calls hosted's `_run_thread` with our stack in X4, closes the frame and returns, which
+-- gives the caller its registers back. The caller then unmaps the region.
 --
 -- What `_run_thread` does is a premise, as `_end_thread_here` is in `EndedFromC.antt`: it comes back with SP and the frame as
 -- they were. `run_keeps` gives both for a stretch that runs with rights that leave the frame out and calls no C.
@@ -42,13 +43,14 @@ from Rattle.object.specs.Code use Code, little_endian, overwrite, pages, relocat
 from Rattle.object.types use
     AdrpAdd, Branch26, FirstLocal, LoadAddress, LocalsAlign, Marker, relocation-Relocation as Relocation,
     LocalsEnd, LocalsStart, Runtime, Settings, relocation-Field as Field, symbol-Symbol as Symbol
-from Rattle.runtime.specs.Darwin use fit_asked, last_of_enter, pushed_spawn
+from Rattle.runtime.specs.Darwin use c_function, last_of_enter, pushed_spawn
 from Rattle.runtime.specs.Written use code_in, named_by
 from Rattle.runtime.types use macos_arm64-words-Target as Target
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLanguage.Bytes use range
 from RattleLemmas.Digits use read_le
 from RattleLemmas.Quantifiers use All
+from RattleLemmas.Text use codes
 from native.Bits use zero-bit_or
 use native.Nat
 from native.Nat use div-le_self
@@ -100,29 +102,30 @@ words_with align_page align_low load_page load_low first_page first_low runs =
     open_words ++ (handed_words ++ ([ align_page, align_low, load_page, load_low ] ++ (rounding_words
       ++ ([ first_page, first_low ] ++ (placing_words ++ (runs ∷ (keeps_frame_word ∷ close_words)))))))
 
-abbrev pub spawn_code : (begins : Target) (reserve c_bytes : ℕ) (run : Target) (main : Symbol) → Code
-spawn_code begins reserve c_bytes run main = code_in (pushed_spawn begins reserve c_bytes (some run)) main
+abbrev pub spawn_code : (reserve c_bytes : ℕ) (run : Target) (main : Symbol) → Code
+spawn_code reserve c_bytes run main = code_in (pushed_spawn reserve c_bytes run) main
 
--- The thread that spawns has the first 55 words of `pushed_spawn`. C gets the address of the next one.
+-- The thread that spawns has the first 121 words of `pushed_spawn`, and the new thread's first and last words are the next 31.
+-- These call the way in, which begins here.
 abbrev pub begins_at : ℕ
-begins_at = 220
+begins_at = 608
 
 -- What the linker makes of the second part.
 mod _ (address : Symbol → ℕ) (routine : ℕ) (run : Symbol) where
   abbrev page_at : (d k : ℕ) (target : Symbol) → ℕ
-  page_at d k target = page_word d (pages (routine + (220 + 4 * k)) (address target))
+  page_at d k target = page_word d (pages (routine + (608 + 4 * k)) (address target))
 
   abbrev low_at : (d : ℕ) (target : Symbol) → ℕ
   low_at d target = low_word d (address target % 2 ^ 12)
 
   abbrev raw_page_at : (d k : ℕ) (target : Symbol) → ℕ
-  raw_page_at d k target = raw_page d (pages (routine + (220 + 4 * k)) (address target))
+  raw_page_at d k target = raw_page d (pages (routine + (608 + 4 * k)) (address target))
 
   abbrev raw_low_at : (d : ℕ) (target : Symbol) → ℕ
   raw_low_at d target = raw_low d (address target % 2 ^ 12)
 
   abbrev raw_run : ℕ
-  raw_run = branch_word (routine + 344) (address run)
+  raw_run = branch_word (routine + 732) (address run)
 
   abbrev linked_words : List ℕ
   linked_words =
@@ -154,11 +157,11 @@ mod _ (address : Symbol → ℕ) (routine : ℕ) (run : Symbol) where
   same_words : code_bytes raw_words ≡ code_bytes linked_words
   unfolding code_bytes little_endian
   same_words =
-      let a = page_same 9 (pages (routine + 276) (address (Marker LocalsAlign))) omega refl in
+      let a = page_same 9 (pages (routine + 664) (address (Marker LocalsAlign))) omega refl in
       let b = low_same 9 (address (Marker LocalsAlign) % 2 ^ 12) omega (omega only) refl in
-      let c = page_same 12 (pages (routine + 284) (address (Marker LoadAddress))) omega refl in
+      let c = page_same 12 (pages (routine + 672) (address (Marker LoadAddress))) omega refl in
       let d = low_same 12 (address (Marker LoadAddress) % 2 ^ 12) omega (omega only) refl in
-      let e = page_same 12 (pages (routine + 312) (address (Marker FirstLocal))) omega refl in
+      let e = page_same 12 (pages (routine + 700) (address (Marker FirstLocal))) omega refl in
       let f = low_same 12 (address (Marker FirstLocal) % 2 ^ 12) omega (omega only) refl in
       (λ i. code_bytes (words_with (a i) (b i) (c i) (d i) (e i) (f i) raw_run))
       ∙ (λ i.
@@ -185,43 +188,57 @@ mod _ (address : Symbol → ℕ) (routine : ℕ) (run : Symbol) where
   words_length = refl
 
 -- Where each address of the routine is, and each call.
-mod _ (begins run : Target) (main : Symbol) where
-  abbrev listed : (a b c d e f g h : Field) → List (Relocation Symbol)
-  listed a b c d e f g h = [
-      record { offset = 84; field = a; target = Marker LocalsEnd },
-      record { offset = 92; field = b; target = Marker LocalsStart },
-      record { offset = 104; field = c; target = Runtime Settings },
-      record { offset = 164; field = d; target = named_by main begins },
-      record { offset = 276; field = e; target = Marker LocalsAlign },
-      record { offset = 284; field = f; target = Marker LoadAddress },
-      record { offset = 312; field = g; target = Marker FirstLocal },
-      record { offset = 344; field = h; target = named_by main run },
+mod _ (run : Target) (main : Symbol) where
+  abbrev listed : (f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 : Field) → List (Relocation Symbol)
+  listed f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 = [
+      record { offset = 32; field = f0; target = Runtime Settings },
+      record { offset = 60; field = f1; target = Marker LocalsEnd },
+      record { offset = 68; field = f2; target = Marker LocalsStart },
+      record { offset = 224; field = f3; target = named_by main (c_function (codes "mmap")) },
+      record { offset = 256; field = f4; target = named_by main (c_function (codes "mprotect")) },
+      record { offset = 268; field = f5; target = Marker LocalsEnd },
+      record { offset = 276; field = f6; target = Marker LocalsStart },
+      record { offset = 332; field = f7; target = named_by main (c_function (codes "pthread_attr_init")) },
+      record { offset = 356; field = f8; target = named_by main (c_function (codes "pthread_attr_setstacksize")) },
+      record { offset = 384; field = f9; target = named_by main (c_function (codes "pthread_create")) },
+      record { offset = 404; field = f10; target = named_by main (c_function (codes "pthread_attr_destroy")) },
+      record { offset = 436; field = f11; target = named_by main (c_function (codes "munmap")) },
+      record { offset = 492; field = f12; target = named_by main (c_function (codes "pthread_self")) },
+      record { offset = 496; field = f13; target = named_by main (c_function (codes "pthread_detach")) },
+      record { offset = 556; field = f14; target = Marker LocalsEnd },
+      record { offset = 564; field = f15; target = Marker LocalsStart },
+      record { offset = 592; field = f16; target = named_by main (c_function (codes "munmap")) },
+      record { offset = 604; field = f17; target = named_by main (c_function (codes "pthread_exit")) },
+      record { offset = 664; field = f18; target = Marker LocalsAlign },
+      record { offset = 672; field = f19; target = Marker LoadAddress },
+      record { offset = 700; field = f20; target = Marker FirstLocal },
+      record { offset = 732; field = f21; target = named_by main run },
     ]
 
   refers : (reserve c_bytes : ℕ)
-      → (spawn_code begins reserve c_bytes run main).relocations
-        ≡ listed AdrpAdd AdrpAdd AdrpAdd Branch26 AdrpAdd AdrpAdd AdrpAdd Branch26
-  unfolding fit_asked last_of_enter native.List.replicate
+      → (spawn_code reserve c_bytes run main).relocations
+        ≡ listed AdrpAdd AdrpAdd AdrpAdd Branch26 Branch26 AdrpAdd AdrpAdd Branch26 Branch26 Branch26 Branch26 Branch26 Branch26 Branch26 AdrpAdd AdrpAdd Branch26 Branch26 AdrpAdd AdrpAdd AdrpAdd Branch26
+  unfolding last_of_enter native.List.replicate
   refers _ _ = refl
 
   abbrev relocated : (address : Symbol → ℕ) (routine reserve c_bytes : ℕ) → List ℕ
   relocated address routine reserve c_bytes =
-      relocate address routine (listed AdrpAdd AdrpAdd AdrpAdd Branch26 AdrpAdd AdrpAdd AdrpAdd Branch26)
-        (spawn_code begins reserve c_bytes run main).bytes
+      relocate address routine (listed AdrpAdd AdrpAdd AdrpAdd Branch26 Branch26 AdrpAdd AdrpAdd Branch26 Branch26 Branch26 Branch26 Branch26 Branch26 Branch26 AdrpAdd AdrpAdd Branch26 Branch26 AdrpAdd AdrpAdd AdrpAdd Branch26)
+        (spawn_code reserve c_bytes run main).bytes
 
   second_part : (address : Symbol → ℕ) (routine reserve c_bytes : ℕ)
       → relocated address routine reserve c_bytes
-        ≡ take 220 (relocated address routine reserve c_bytes) ++ code_bytes (raw_words address routine (named_by main run))
-  unfolding fit_asked last_of_enter native.List.replicate code_bytes little_endian overwrite read_le set_bits word_at
+        ≡ take 608 (relocated address routine reserve c_bytes) ++ code_bytes (raw_words address routine (named_by main run))
+  unfolding last_of_enter native.List.replicate code_bytes little_endian overwrite read_le set_bits word_at
   second_part _ _ _ _ = refl
 
   first_length : (address : Symbol → ℕ) (routine reserve c_bytes : ℕ)
-      → length (take 220 (relocated address routine reserve c_bytes)) ≡ 220
-  unfolding fit_asked last_of_enter native.List.replicate code_bytes little_endian overwrite read_le set_bits word_at
+      → length (take 608 (relocated address routine reserve c_bytes)) ≡ 608
+  unfolding last_of_enter native.List.replicate code_bytes little_endian overwrite read_le set_bits word_at
   first_length _ _ _ _ = refl
 
-  whole_length : (reserve c_bytes : ℕ) → length (spawn_code begins reserve c_bytes run main).bytes ≡ 400
-  unfolding fit_asked last_of_enter native.List.replicate code_bytes little_endian
+  whole_length : (reserve c_bytes : ℕ) → length (spawn_code reserve c_bytes run main).bytes ≡ 788
+  unfolding last_of_enter native.List.replicate code_bytes little_endian
   whole_length _ _ = refl
 
 -- A detour changes nothing of an address.
@@ -273,43 +290,62 @@ pub record HasBegin (image : Image) (base to_run to_align to_load to_first : ℕ
   pub keeps : HasWord image (base + 128) keeps_frame_word
   pub closing : (j : ℕ) → j < 12 → HasWord image (base + 132 + 4 * j) (get_or close_words j 0)
 
--- A linked program that has `pushed_spawn` has these words 220 bytes into it, with the `_run_thread` and the addresses that the
+-- A linked program that has `pushed_spawn` has these words 608 bytes into it, with the `_run_thread` and the addresses that the
 -- linker chose. An `ADRP` reaches them all in an image of less than 2 GiB.
-pub has_begin : {image : Image} {linked : Linked} {routine : ℕ} (begins run : Target) (reserve c_bytes : ℕ) (main : Symbol)
+pub has_begin : {image : Image} {linked : Linked} {routine : ℕ} (run : Target) (reserve c_bytes : ℕ) (main : Symbol)
     → HasCode image linked
     → linked.end < linked.start + 2 ^ 31
-    → IsLoaded linked routine (spawn_code begins reserve c_bytes run main)
+    → IsLoaded linked routine (spawn_code reserve c_bytes run main)
     → HasBegin image (routine + begins_at) (linked.address (named_by main run)) (linked.address (Marker LocalsAlign))
         (linked.address (Marker LoadAddress)) (linked.address (Marker FirstLocal))
-has_begin {image} {linked} {routine} begins run reserve c_bytes main code is_small loaded =
-    let whole = spawn_code begins reserve c_bytes run main in
+has_begin {image} {linked} {routine} run reserve c_bytes main code is_small loaded =
+    let whole = spawn_code reserve c_bytes run main in
     let to_run = named_by main run in
-    let reaches = subst (λ all. All (Arrives linked loaded.detours routine) all) (refers begins run main reserve c_bytes) loaded.reaches in
+    let reaches = subst (λ all. All (Arrives linked loaded.detours routine) all) (refers run main reserve c_bytes) loaded.reaches in
     let gap = λ (offset : ℕ). loaded.detours (routine + offset) in
-    let fourth : Relocation Symbol = record { offset = 164; field = Branch26; target = named_by main begins } in
-    let last : Relocation Symbol = record { offset = 344; field = Branch26; target = to_run } in
-    let one : gap 164 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 3 fourth (omega only tt)).1 refl) in
-    let two : gap 344 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 7 last (omega only tt)).1 refl) in
+    let r3 : Relocation Symbol = record { offset = 224; field = Branch26; target = named_by main (c_function (codes "mmap")) } in
+    let g3 : gap 224 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 3 r3 (omega only tt)).1 refl) in
+    let r4 : Relocation Symbol = record { offset = 256; field = Branch26; target = named_by main (c_function (codes "mprotect")) } in
+    let g4 : gap 256 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 4 r4 (omega only tt)).1 refl) in
+    let r7 : Relocation Symbol = record { offset = 332; field = Branch26; target = named_by main (c_function (codes "pthread_attr_init")) } in
+    let g7 : gap 332 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 7 r7 (omega only tt)).1 refl) in
+    let r8 : Relocation Symbol = record { offset = 356; field = Branch26; target = named_by main (c_function (codes "pthread_attr_setstacksize")) } in
+    let g8 : gap 356 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 8 r8 (omega only tt)).1 refl) in
+    let r9 : Relocation Symbol = record { offset = 384; field = Branch26; target = named_by main (c_function (codes "pthread_create")) } in
+    let g9 : gap 384 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 9 r9 (omega only tt)).1 refl) in
+    let r10 : Relocation Symbol = record { offset = 404; field = Branch26; target = named_by main (c_function (codes "pthread_attr_destroy")) } in
+    let g10 : gap 404 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 10 r10 (omega only tt)).1 refl) in
+    let r11 : Relocation Symbol = record { offset = 436; field = Branch26; target = named_by main (c_function (codes "munmap")) } in
+    let g11 : gap 436 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 11 r11 (omega only tt)).1 refl) in
+    let r12 : Relocation Symbol = record { offset = 492; field = Branch26; target = named_by main (c_function (codes "pthread_self")) } in
+    let g12 : gap 492 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 12 r12 (omega only tt)).1 refl) in
+    let r13 : Relocation Symbol = record { offset = 496; field = Branch26; target = named_by main (c_function (codes "pthread_detach")) } in
+    let g13 : gap 496 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 13 r13 (omega only tt)).1 refl) in
+    let r16 : Relocation Symbol = record { offset = 592; field = Branch26; target = named_by main (c_function (codes "munmap")) } in
+    let g16 : gap 592 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 16 r16 (omega only tt)).1 refl) in
+    let r17 : Relocation Symbol = record { offset = 604; field = Branch26; target = named_by main (c_function (codes "pthread_exit")) } in
+    let g17 : gap 604 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 17 r17 (omega only tt)).1 refl) in
+    let r21 : Relocation Symbol = record { offset = 732; field = Branch26; target = named_by main run } in
+    let g21 : gap 732 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 21 r21 (omega only tt)).1 refl) in
     let bytes_are : linked_bytes linked loaded.detours routine whole
-          ≡ relocated begins run main linked.address routine reserve c_bytes =
+          ≡ relocated run main linked.address routine reserve c_bytes =
       ap (λ all. relocate linked.address routine (map (routed loaded.detours routine) all) whole.bytes)
-        (refers begins run main reserve c_bytes)
+        (refers run main reserve c_bytes)
       ∙ (λ i.
         relocate linked.address routine
-          (listed begins run main (stays (gap 84) i) (stays (gap 92) i) (stays (gap 104) i) (through (one i) Branch26)
-            (stays (gap 276) i) (stays (gap 284) i) (stays (gap 312) i) (through (two i) Branch26))
+          (listed run main (stays (gap 32) i) (stays (gap 60) i) (stays (gap 68) i) (through (g3 i) Branch26) (through (g4 i) Branch26) (stays (gap 268) i) (stays (gap 276) i) (through (g7 i) Branch26) (through (g8 i) Branch26) (through (g9 i) Branch26) (through (g10 i) Branch26) (through (g11 i) Branch26) (through (g12 i) Branch26) (through (g13 i) Branch26) (stays (gap 556) i) (stays (gap 564) i) (through (g16 i) Branch26) (through (g17 i) Branch26) (stays (gap 664) i) (stays (gap 672) i) (stays (gap 700) i) (through (g21 i) Branch26))
           whole.bytes) in
-    let front = take 220 (relocated begins run main linked.address routine reserve c_bytes) in
+    let front = take 608 (relocated run main linked.address routine reserve c_bytes) in
     let words = linked_words linked.address routine to_run in
     let text : HasText linked.text routine (front ++ code_bytes words) =
       subst (HasText linked.text routine)
-        (bytes_are ∙ second_part begins run main linked.address routine reserve c_bytes
+        (bytes_are ∙ second_part run main linked.address routine reserve c_bytes
           ∙ ap (front ++◌) (same_words linked.address routine to_run))
         loaded.has_text in
-    let base = routine + 220 in
+    let base = routine + 608 in
     let own : HasText linked.text base (code_bytes words) =
       subst (λ size. HasText linked.text (routine + size) (code_bytes words))
-        (first_length begins run main linked.address routine reserve c_bytes)
+        (first_length run main linked.address routine reserve c_bytes)
         (split_text front (code_bytes words) text).1 in
     let size : length (code_bytes words) ≡ 180 = words_length linked.address routine to_run in
     let there : HasWords image base words =
@@ -317,12 +353,12 @@ has_begin {image} {linked} {routine} begins run reserve c_bytes main code is_sma
     let few : (k : ℕ) → k < 45 → HasWord image (base + 4 * k) (get_or words k 0) = λ k inside.
       Entering.word_of there k (omega only inside) in
     let low : base + 180 < 2 ^ 47 = omega only (own.in_user_space, size) in
-    let bytes_long : length whole.bytes ≡ 400 = whole_length begins run main reserve c_bytes in
+    let bytes_long : length whole.bytes ≡ 788 = whole_length run main reserve c_bytes in
     let goal_low : (it : Symbol) → linked.address it < 2 ^ 47 = λ it. omega only (linked.in_user_space, (linked.has_symbol it).1) in
     let is_whole : base % 4 ≡ 0 = omega only loaded.is_aligned in
     let near =
-      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (routine + 344) (linked.address to_run)) two
-        ((reaches 7 last (omega only tt)).1 refl) (omega only (loaded.is_inside.1, bytes_long)) in
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (routine + 732) (linked.address to_run)) g21
+        ((reaches 21 r21 (omega only tt)).1 refl) (omega only (loaded.is_inside.1, bytes_long)) in
     let points : (k d : ℕ) (it : Symbol)
           → k < 44
           → d < 31
@@ -333,7 +369,7 @@ has_begin {image} {linked} {routine} begins run reserve c_bytes main code is_sma
         points_in (base + 4 * k) d (linked.address it) small (omega only (low, inside), goal_low it)
           (omega only (is_small, loaded.is_inside, bytes_long, linked.has_symbol it, inside),
             omega only (is_small, loaded.is_inside, bytes_long, linked.has_symbol it, inside))
-          (subst (λ at. HasWord image (base + 4 * k) (page_word d (pages at (linked.address it)))) {x = routine + (220 + 4 * k)}
+          (subst (λ at. HasWord image (base + 4 * k) (page_word d (pages at (linked.address it)))) {x = routine + (608 + 4 * k)}
             omega page)
           add in
     record {
@@ -349,7 +385,7 @@ has_begin {image} {linked} {routine} begins run reserve c_bytes main code is_sma
       finds_first = points 23 12 (Marker FirstLocal) omega omega (few 23 omega) (moved omega (few 24 omega));
       placing = at_part (take 25 words) placing_words (drop 31 words) (omega only tt) few;
       runs =
-          subst (λ at. IsCall image at (linked.address to_run)) {x = routine + 344} {y = base + 124} omega
+          subst (λ at. IsCall image at (linked.address to_run)) {x = routine + 732} {y = base + 124} omega
             (is_call_to (omega only loaded.is_aligned, near.2.2) (omega only low, goal_low to_run) (near.2.0, near.2.1)
               (subst (λ at. HasWord image at (raw_run linked.address routine to_run % 2 ^ 32)) {x = base + 4 * 31} omega
                 (few 31 omega)));

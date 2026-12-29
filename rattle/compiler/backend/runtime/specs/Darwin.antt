@@ -260,20 +260,6 @@ wake wakes =
     let named = bind one (put_operation 0x101 (jump (Cbz 8) one begun)) in
     finish (put_back (call wakes (puts [ mov_reg 1 7, movz 2 0 0 ] named)))
 
-abbrev pub take_asked : View → View
-take_asked it =
-    let one = make_label it in
-    let two = make_label one in
-    let asked = last_label one in
-    let enough = last_label two in
-    let chosen = bind asked (put (mov_reg 9 6) (jump (Cbnz 9) asked (put (mov_reg 9 2) two))) in
-    let raised = put (mov_reg 7 9) (jump (BCond 2) enough (put (cmp_reg 7 9) chosen)) in
-    puts [ movz 9 1 16, add_reg 7 7 9 ] (bind enough raised)
-
-unfoldable pub fit_asked : Option Target → View → View
-fit_asked none it = it
-fit_asked (some _) it = take_asked it
-
 -- The last word is `blr` to the entry, or `bl` to a routine.
 unfoldable pub last_of_enter : Option Target → View → View
 last_of_enter none it = put (blr 17) it
@@ -293,13 +279,6 @@ enter_pushed through it =
     let made = make_label (open_c_frame it) in
     let ran = run_on_region through (last_label made) (puts [ mov_reg 15 1, mov_reg 10 2, mov_reg 7 3 ] made) in
     close_c_frame (put (mov_sp 22 31) ran)
-
-abbrev pub pushed_spawn : (begins : Target) (reserve c_bytes : ℕ) (through : Option Target) → View
-pushed_spawn begins reserve c_bytes through =
-    let made = make_label fresh in
-    let enter = last_label made in
-    let sized = puts (constant 7 c_bytes) (sizes_of_thread enter reserve (open_pushed made)) in
-    finish (enter_pushed through (bind enter (close_pushed (call begins (fit_asked through sized)))))
 
 -- ---- `spawn_itself`, part by part
 
@@ -403,6 +382,73 @@ wakes = wake (c_function (codes "__ulock_wake"))
 -- Besides the stack and the locals: the reserve, the 24 bytes of its words, and 16 for the entry.
 abbrev pub spawn_itself : (reserve : ℕ) → View
 spawn_itself reserve = spawns_itself thread_calls (reserve + 16423) (reserve + 16384)
+
+-- ---- `spawn` of a program that C may call: `spawn_itself` with a size for the pthread, and a thread that C's way in
+-- -- begins
+
+-- `c_bytes`, or the size in X2 if that is more, and 64 KiB, in pages of 16 KiB. It goes to 48 below X19.
+abbrev pub size_c_stack : (c_bytes : ℕ) → View → View
+size_c_stack c_bytes it =
+    let made = make_label it in
+    let enough = last_label made in
+    let chosen = jump (BCond 2) enough (put (cmp_reg 9 2) (puts (constant 9 c_bytes) made)) in
+    let raised = bind enough (put (mov_reg 9 2) chosen) in
+    puts [ add_reg 9 9 10, movz 10 16384 0, udiv 9 9 10, mul 9 9 10, sub_imm 11 19 48, str_x 9 11 0 ]
+      (puts (constant 10 81919) raised)
+
+-- What `pthread_attr_t` takes to be set up, to be given a size and to be taken down.
+pub record AttributeCalls : Type 0 where
+  pub inits : Target
+  pub sizes : Target
+  pub destroys : Target
+
+abbrev pub attribute_calls : AttributeCalls
+attribute_calls = record {
+  inits = c_function (codes "pthread_attr_init");
+  sizes = c_function (codes "pthread_attr_setstacksize");
+  destroys = c_function (codes "pthread_attr_destroy");
+}
+
+-- The attributes are 128 below X19, the thread's ID 40 below it, and `pthread_create`'s answer 56 below it while they are
+-- taken down.
+abbrev pub sized_start : (to : ThreadCalls) (attributes : AttributeCalls) (begin gives_back : ℕ) → View → View
+sized_start to attributes begin gives_back it =
+    let made = make_label it in
+    let answered = last_label made in
+    let set_up = jump (Cbnz 8) gives_back
+          (put (mov_w 8 0) (call attributes.inits (put (sub_imm 0 19 128) made))) in
+    let given = jump (Cbnz 8) answered
+          (put (mov_w 8 0) (call attributes.sizes (puts [ sub_imm 0 19 128, sub_imm 9 19 48, ldr_x 1 9 0 ] set_up))) in
+    let asked = put dmb_ish (jump (Adr 2) begin (puts [ sub_imm 0 19 40, sub_imm 1 19 128 ] given)) in
+    let created = bind answered (put (mov_w 8 0) (call to.creates asked)) in
+    let taken = call attributes.destroys (puts [ sub_imm 9 19 56, str_x 8 9 0, sub_imm 0 19 128 ] created) in
+    jump (Cbnz 8) gives_back (puts [ sub_imm 9 19 56, ldr_x 8 9 0 ] taken)
+
+abbrev pub start_sized_pthread : (begin gives_back : ℕ) → View → View
+start_sized_pthread begin gives_back = sized_start thread_calls attribute_calls begin gives_back
+
+-- From the thread's words at X19 to the words at `enter`, called as C calls them, and X3 and X4 as `end_thread` wants them.
+abbrev pub call_as_c : (lowest enter : ℕ) → View → View
+call_as_c lowest enter it =
+    let read = puts (constant 1 lowest) (puts [ ldr_x 2 19 0, ldr_x 3 19 8, ldr_x 20 19 16, add_imm 0 19 24 ] it) in
+    puts [ mov_reg 4 19, mov_reg 3 20 ]
+      (put (blr 9) (jump (Adr 9) enter (puts [ add_reg 1 1 20, mov_reg 19 0 ] read)))
+
+-- Its labels are the thread's start, the way back after a failure, the answer after one, the end, and C's way in: 0 to 4.
+abbrev spawns_beside : (to : ThreadCalls) (beside lowest c_bytes : ℕ) (run : Target) → View
+spawns_beside to beside lowest c_bytes run =
+    let made = make_label (make_label (make_label (make_label (make_label fresh)))) in
+    let sized = size_c_stack c_bytes (size_region beside (keep made)) in
+    let handed = hand_over (map_region to.maps to.closes 1 2 sized) in
+    let started = jump B 3 (put (movz 0 1 0) (start_sized_pthread 0 1 handed)) in
+    let gave_back = call to.unmaps (puts [ ldp 0 1 19 (negsuc 31), dmb_ish ] (bind 1 started)) in
+    let returned = put_back (bind 3 (put (movz 0 0 0) (bind 2 (put dmb_ish gave_back)))) in
+    let detached = detach_itself to.knows_self to.detaches (bind 0 returned) in
+    let ended = end_thread to.unmaps to.exits (call_as_c lowest 4 detached) in
+    finish (enter_pushed (some run) (bind 4 ended))
+
+abbrev pub pushed_spawn : (reserve c_bytes : ℕ) (run : Target) → View
+pushed_spawn reserve c_bytes run = spawns_beside thread_calls (reserve + 16423) (reserve + 16384) c_bytes run
 
 -- ---- Calls between C and Rattle
 
