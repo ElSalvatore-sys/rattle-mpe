@@ -9,12 +9,13 @@ code is changed, and what comes out is covered by no theorem: it's a tool for de
 
 usage: build.py --crates tree.crates --rattle COMPILER --parts DIR --work DIR [--level o3|dev|baseline] [--dev-identity] [--jobs N]
 DIR of --parts has shim.o, threads.o and librattle_image.a of a release build of the same sources.
-Each crate has its own objects in --work, and a step whose output is there is not run again. A crate that the level
+Each crate has its own objects in --work. A step whose output is there is not run again, unless the sources of the crate
+or of one below it, or the compiler, have changed since (--work/inputs.json). A crate that the level
 refuses gets the baseline's object, and is listed at the end.
 --dev-identity gives the compiler a development identity (identity.py) in the place of the hash of all its sources and
 of ld's UUID. It rewrites the source-hash crate of the tree: give it a tree that nothing else builds from. No proof by
 such a compiler is evidence for a tick or a release."""
-import argparse, concurrent.futures as futures, hashlib, os, subprocess, sys, threading, time
+import argparse, concurrent.futures as futures, hashlib, json, os, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import identity
@@ -61,6 +62,23 @@ def main():
     base, level = work + "/base", f"{work}/{a.level}"
     for d in (base, level, work + "/logs"): os.makedirs(d, exist_ok=True)
     lock, log = threading.Lock(), open(work + "/steps.tsv", "a")
+
+    # What is kept has to be of these sources: an identity says what a compiler was made of.
+    compiler, marks = sum_of(a.rattle), work + "/inputs.json"
+
+    def inputs_of(n):
+        h = hashlib.sha256(f"{compiler}\0{crates[n][1]}".encode())
+        for f in identity.sources(crates[n][0]): h.update(f"\0{os.path.relpath(f, os.path.dirname(crates[n][0]))}\0{sum_of(f)}".encode())
+        return h.hexdigest()
+
+    now = {n: inputs_of(n) for n in order}
+    before = json.load(open(marks)) if os.path.exists(marks) else {}
+    old = identity.stale(crates, before, now)
+    for n in old:
+        for mark in (f"{base}/{n}.interface.done", f"{base}/{n}.rtb.done", f"{level}/{n}.object.done"):
+            if os.path.exists(mark): os.remove(mark)
+    if old and os.path.exists(f"{level}/rattle.o.done"): os.remove(f"{level}/rattle.o.done")
+    with open(marks, "w") as f: json.dump(now, f)
 
     def run(crate, step, words, output):
         if os.path.exists(output + ".done"): return True
@@ -129,6 +147,8 @@ def main():
     if name:
         identity.set_uuid(out, name)
         subprocess.run(["codesign", "-f", "-s", "-", out], check=True)
+        # The same text is in the files that it writes and, hashed, in its UUID.
+        if identity.name_of(out) != name: sys.exit(f"{out} does not hold its identity {name}")
     print(out, flush=True)
 
 

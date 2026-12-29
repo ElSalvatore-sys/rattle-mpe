@@ -63,6 +63,16 @@ def reached(crates):
     return out
 
 
+def stale(crates, before, now):
+    """The crates whose kept objects aren't of the sources any more: those whose entry in `now` isn't that in `before`,
+    and all that rest on them."""
+    out = {n for n in crates if before.get(n) != now[n]}
+    while True:
+        more = {n for n, (_, deps) in crates.items() if out & set(deps)} - out
+        if not more: return out
+        out |= more
+
+
 def identity(crates, extra):
     """16 bytes, as a source hash: "dev" and 13 hex digits. `extra` is a list of (what, value)."""
     h = hashlib.sha256(b"dev identity 1\0")

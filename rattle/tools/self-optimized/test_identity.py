@@ -25,4 +25,9 @@ for line in text.split("\n"):
     if head: inside = head.group(1)
     if re.search(r"\b(%s)::" % "|".join(I.WRITERS), line) and not line.startswith("//"):
         assert inside in ("verdict", "conditional_verdict"), f"proofs.rt, fn {inside}, names a writer: {line.strip()}"
+# build.py builds again what has changed, and all that rests on it.
+graph = {"a": ("", []), "b": ("", ["a"]), "c": ("", ["b"]), "d": ("", ["a"])}
+same = dict.fromkeys(graph, 1)
+assert I.stale(graph, same, same) == set() and I.stale(graph, same, {**same, "b": 2}) == {"b", "c"}
+assert I.stale(graph, {}, same) == set(graph) and I.stale(graph, same, {**same, "a": 2}) == set(graph)
 print(f"ok: {len(got)} of {len(crates)} crates reached")
