@@ -908,7 +908,10 @@ pub arrives_at : {image"""),
     ("a mapping's start is written in 7 bytes", "tells_as", ["arm64_order contracts", *TO_THEOREMS], [
         ("order/lemmas/Calls.antt",
          "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 8)",
-         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 7)")]),
+         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 7)"),
+        # The table of what each word touches follows, so that what the model of the call tells is left to fail.
+        ("order/lemmas/Table.antt", "(under ((start_written s).x 0 % 2 ^ 64) 8 (wrapped ((start_written s).x 0)) omega)",
+         "(under ((start_written s).x 0 % 2 ^ 64) 7 (wrapped ((start_written s).x 0)) omega)")]),
     ("a mapping takes a start that the mask of 2 MiB forbids", "by_misplaced", ["arm64_order contracts", *TO_THEOREMS], [
         ("order/lemmas/Calls.antt",
          "asked s = record (sized s) { x = λ n. cond (eqb n 128 && is_misplaced s) 0 ((sized s).x n) }",
@@ -1066,8 +1069,14 @@ END_REFUSED = [
         ("darwin/specs/Spoken.antt", "address_of other ≡ address_of libc_exit → other ≡ libc_exit",
          "address_of other ≡ address_of libc_exit → IsSpoken other")]),
     # The run of the stubs, which the word after the start's `BR X0` isn't in (`darwin/lemmas/StartReturns.antt`).
-    ("a check that asks for a stub's words only every 96 bytes of the run", "stub_is_stub", END_ALONE, [
-        ("../macho/image/specs/Guarded.antt", "STUB_SLOT = (36 + 15) / 16 * 16", "STUB_SLOT = (36 + 15) / 16 * 32")]),
+    # The spec and the check change together, so that the image's own proofs accept it. `STUB_SLOT` itself has to stay
+    # what the linker does (`stub_slot_is_the_linkers`).
+    ("a check that asks for a stub's words only every 96 bytes of the run", "stub_is_stub",
+     ["macho_image contracts", "macho_image theorem"] + END_ALONE, [
+        ("../macho/image/specs/Guarded.antt", "eqb ((at - get_or stubs 4 0) % STUB_SLOT) 0",
+         "eqb ((at - get_or stubs 4 0) % (STUB_SLOT * 2)) 0"),
+        ("../macho/image/src/guard.rt", "(at - stubs[4]) % SLOT_BYTES == 0",
+         "(at - stubs[4]) % (SLOT_BYTES * 2) == 0")]),
 ]
 # That the theorem's premises about the process can hold (`darwin/lemmas/ProcessMac.antt`): a change that makes one of
 # them clash with what else is assumed has to be refused where the made kernel, or the first state, meets it.
