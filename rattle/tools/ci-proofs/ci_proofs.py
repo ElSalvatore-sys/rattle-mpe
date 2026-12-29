@@ -2059,7 +2059,9 @@ def verdict(parts, folder, needs):
         try: pin.have(daily["commit"]); differ = pin.changed(daily["commit"], commit)
         except (OSError, subprocess.SubprocessError) as e: found.append(f"the files that differ from the pinned compiler's can't be listed: {e}")
         if found: head = "FAILED"
-        else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, itself accepted at {daily['commit'][:9]} in run {daily['run']}, accepts these sources. "
+        else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, " + (
+                          f"built with -O3 by the compiler accepted at {daily['commit'][:9]} in run {daily['run']} (no theorem covers this binary), accepts these sources. " if daily.get("o3") else
+                          f"itself accepted at {daily['commit'][:9]} in run {daily['run']}, accepts these sources. ") +
                       f"{count - reused} of {count} steps ran now" + (f", {reused} are from runs {', '.join(origins(results))}" if reused else "") + "".join(f", {it}" for it in old)
                       + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}") + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
     if from_mac and not found: head += f". The model's test on a Mac didn't run now, and is from run {from_mac}, as nothing that it rests on has changed"
@@ -2078,7 +2080,8 @@ def verdict(parts, folder, needs):
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
     if DAILY:
         by = (f"**This doesn't say that the commit's own compiler accepts these sources, or its own.** The proofs were checked by the `rattle` for x86-64 Linux with the sum {daily['rattle']}, "
-              f"with its AnTT and `antt-core`, built from commit {daily['commit']}. This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
+              f"with its AnTT and `antt-core`, built from commit {daily['commit']}. " + ("That `rattle` is the accepted one's sources built again with -O3, by the accepted one; no theorem covers what -O3 writes. " if daily.get("o3") else "") +
+              f"This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
               "A run from nothing says it: the weekly one, and the one before a release. The part `library` uses a compiler of its own, not the pinned one.\n\n"
               + (f"{len(differ)} files that a check's answer may rest on differ from the pinned compiler's commit:\n\n" + "".join(f"- `{n}`\n" for n in differ[:100])
                  + (f"- and {len(differ) - 100} more\n" if len(differ) > 100 else "") if differ else "No file that a check's answer may rest on differs from the pinned compiler's commit.") + "\n\n")

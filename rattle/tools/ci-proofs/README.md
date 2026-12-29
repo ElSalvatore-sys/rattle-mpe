@@ -316,6 +316,11 @@ verdict names each file that a check's answer may rest on and that differs from 
   all four grounds green, and no other job red but those with wrong variants and second checks, each named in `red` as below. `guard` asks
   GitHub. To move it, set `run`, `commit` and the three sums of `daily` to those of that run. The checker is kept for 90 days, and each daily
   run keeps it again.
+- **With -O3** (`"o3": true` in `daily`) it is the accepted run's compiler built once more by itself with `-O3`, as
+  `bootstrap.sh`'s stage 4 is, which makes it several times as fast. No theorem covers that binary, and the verdict says so. The workflow
+  `daily-checker.yml`, started by hand, builds it from `daily.commit` (`o3-checker.sh`), checks that the stage before `-O3` has the sum that
+  `daily.rattle` had, and keeps it as `pin-<sum>`. Then set `daily.rattle` to the sum that it gives and add `"o3": true`; `commit`, `run`,
+  `antt` and `antt_core` stay. Keys have the checker's bytes, so the first daily run after that runs every step. To go back, undo that edit.
 - Wrong variants and the library are taken as in the ordinary mode. A row's key has the files that it can read and the checker's bytes, so here
   too an edit of the compiler runs the rows that can read the edited file.
 
