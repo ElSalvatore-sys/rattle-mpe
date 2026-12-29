@@ -246,8 +246,7 @@ from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`,
 the three of wait, wake and yield, and the mapping call, with their arguments and the room below SP (`Strict.antt`). It
 also gives it for fifteen calls by name that touch no memory: `close`, `lseek`, `fsync`, `ftruncate`, `flock`, `dup2`,
 `fchmod`, `fchown`, `fchdir`, `socket`, `listen`, `shutdown`, `kqueue`, `getpid` and `getuid`, with the room below SP and,
-where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has no word: some of its commands
-write memory.
+where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has a word of its own, below.
 
 **Calls by name that fill one buffer of the caller's: `getentropy`, `clock_gettime` and `pread`.** Its word stores all of the buffer, with any bytes,
 whether the call succeeds or fails (the row asks nothing of the bytes then), and that store is an access of the calling
@@ -301,6 +300,15 @@ is cut between the two words.
 address and reads and writes the address's size. Nothing is said of a thread that calls it by name. The theorem about
 programs without threads covers it as before.
 
+**`__fcntl`, by the command in X1.** One stand-in serves the seven calls that C makes through `fcntl`: `fcntl_getfd`,
+`setfd`, `getfl`, `setfl`, `fullfsync` and `dupfd_cloexec` touch no memory, and `fcntl_getpath` (command 50) fills the 1024
+bytes at X2, all of them, as `pread`'s buffer is filled. Which row is meant is read from X1's low half (`fcntl_row`,
+`darwin/lemmas/CalledByRow.antt`), and what the call reads and writes is that row's, which `Behaves` assumes already. A
+command with no row isn't followed, and the source's calls have rows. A program with three threads that duplicate, sync and
+ask for the current directory ran in the plain, `-O3` and development builds, each without `--prove`. `fcntl_getfd`,
+`setfd`, `getfl` and `setfl` were not among what it ran. A path that two threads touch during `F_GETPATH` is a race as any
+buffer the kernel fills is; no wrong variant of that was tried for this call.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
@@ -318,9 +326,9 @@ buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty-two functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty-three functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto` and `nanosleep`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep` and `__fcntl`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
