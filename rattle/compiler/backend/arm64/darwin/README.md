@@ -629,6 +629,13 @@ following.
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
 
+**For a program that links foreign objects** (no theorem uses this yet)
+
+24. `_NSGetEnviron` of libSystem gives the address of the word that holds the current environment's list, comes back as a C
+    function does, and changes nothing that the program can see. The words of `_rattle_darwin_main` (`c_entry` in
+    `../../runtime/specs/Darwin.antt`) call it after the constructors of the foreign objects and give what it holds to the
+    start in X2.
+
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
 `service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no

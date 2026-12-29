@@ -702,16 +702,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       `pthread_exit`, one thread after another, and then `main`'s return (`threads_end_then_main_returns`). std's `join` is
       verified MIR; of a followed run that ends, `main`'s verified `ensures` holds (`threads_shown_ensures`), for the
       plain, `-O3` and `--dev` builds. That a `join` returns isn't claimed (`UNCHECKED.md`).
-    - [ ] **Gap: C.** A Rattle-only program has none of our C. A program that calls C, or that C calls, still has one C file of
-      ours: `darwin/entry.c`, the entry that passes on the environment after C's constructors. Its threads are started by
-      written words since 29 December (before, by `darwin/threads.c`, which also brought in `shim.c`). Of those words the
-      theorem says that they are the ones specified, and of C's way in to the new thread that it gives back C's registers
-      ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)). What the words before and after it do isn't
-      proved. Libraries are outside the claim: they have, from `tools/rattle-mac/library`, `start.c`, `panic.c` and (for some)
-      `pin.c`, `catch.c` and `catch.s`, and `library.sh` still puts `threads.c` and `shim.c` in, none proved. So is `build.sh --o3`, whose runtime
-      is C and whose code LLVM writes. C that a program links in may have atomics, whose words its compiler chooses. With
-      foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in the image
-      ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
+    - [ ] **Gap: C.** No program and no library links C of the runtime's: the builds stop if `shim.c` or `threads.c` would
+      come in, and `entry.c` is gone (its work is done by written words, `link --c-entry`). A program that calls C starts its
+      threads by written words too. Of all these words the theorem says that they are the ones specified, and of C's way in to
+      a new thread that it gives back C's registers ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)).
+      What the other new words do isn't proved, so this box stays open. Libraries have C from `tools/rattle-mac/library`
+      (`start.c`, `panic.c`, and for some `pin.c`, `catch.c` and `catch.s`), none proved. `build.sh --o3` is outside the
+      claim: its runtime is C and its code is LLVM's. C that a program links in may have atomics, whose words its compiler
+      chooses. With foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in
+      the image ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
     [Linked adapter proofs](../tools/arm64-port/M7-hosted/) cover nine
     integer arguments and mixed-width stack slots. [Import pruning](../tools/arm64-port/M7-crossings/)
     covers shared symbols and thread cleanup dependencies.

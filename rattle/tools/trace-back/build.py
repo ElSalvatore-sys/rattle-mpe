@@ -191,7 +191,7 @@ class Builder:
                 for kind, suffix in (("interface", "rti"), ("codegen-interface", "rtc"), ("object", "rto")):
                     shutil.copyfile(store / "crates" / name / keys[name] / f"{name}.{kind}", self.library / f"{name}.{suffix}")
         runtime = TREE / "compiler/backend/runtime/darwin"
-        for path in (*(runtime / f"{n}.c" for n in ("shim", "threads", "entry")), HERE / "traceable/frames.c", HERE / "traceable/probe.c"):
+        for path in (*(runtime / f"{n}.c" for n in ("shim", "threads")), HERE / "traceable/frames.c", HERE / "traceable/probe.c"):
             status, text = run(["cc", "-arch", "arm64", "-O2", "-c", path, "-o", self.library / f"{path.stem}.o"], self.library)
             if status:
                 raise Refused(text)
@@ -244,10 +244,10 @@ class Builder:
             shutil.rmtree(old, ignore_errors=True)
         objects = [self.library / f"{n}.rto" for n in LIBRARY] + [out / f"{n}.rto" for n, _, _ in rows]
         status, text = run([self.rattle, "link", "--unproved", *FLAGS, "--crate-name", rows[-1][0],
-                            "--output", out / "program.o", *objects], source)
+                            "--c-entry", "--output", out / "program.o", *objects], source)
         if status:
             raise Refused(text.strip()[:6000])
-        native = ["shim.o", "threads.o", "entry.o"] + ["frames.o"] * is_dev + ["probe.o"] * has_probe
+        native = ["shim.o", "threads.o"] + ["frames.o"] * is_dev + ["probe.o"] * has_probe
         status, text = run(["cc", "-arch", "arm64", "program.o", *(self.library / n for n in native),
                             "-Wl,-e,_rattle_darwin_main", "-o", "program"], out)
         if status:

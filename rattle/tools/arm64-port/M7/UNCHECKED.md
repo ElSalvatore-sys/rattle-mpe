@@ -30,8 +30,11 @@ prover and driver crates are in no ARM64 script.
 Libraries that a program links (libSystem, and C of its own) are not ours and aren't meant here. What is left of ours:
 
 - **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
-- **A program that calls C, or that C calls:** `compiler/backend/runtime/darwin/entry.c` (the entry, `_rattle_darwin_main`),
-  compiled by clang, unproved. `shim.c` and `threads.c` are gone from it.
+- **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
+  `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
+  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
+  specified words. What is assumed of `_NSGetEnviron` is assumption 24 of
+  `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
   new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
@@ -39,13 +42,11 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   the `munmap`, `pthread_exit`). `spawn_from_run` and the theorem about threads are about `spawn_itself` of a Rattle-only
   program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
   theorem uses it yet.
-- **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6: `darwin/threads.c`,
-  `darwin/shim.c`, `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also
-  `catch.c`, `catch.s` and a generated `stubs.s`. None is proved. The library's Rattle object names
-  nothing of `threads.c` and `shim.c` (nm of the `kit` test library, 29 December): `library.sh` still puts both into the
-  archive, and a dylib loads all of it.
+- **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
+  `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also `catch.c`,
+  `catch.s` and a generated `stubs.s`. None is proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
 - **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
-  generated `.sys.c` and `darwin/shim.c`, and LLVM itself.
+  generated `.sys.c` and `darwin/shim.c`, and LLVM itself. That route alone still links `shim.c`.
 - The C files of `darwin/` stay in the tree: the runtime of the older encoder, which the compiler's own binary has, names
   them.
 

@@ -18,7 +18,7 @@ for crate in plan["rattle"]:
         raise SystemExit("a source path cannot contain a comma here")
     roots.append(crate["name"] + "=" + ",".join([crate["root"], *crate["deps"]]))
 subprocess.run([binary, "build", "--unproved", *level, "--threads", threads, "--target", "aarch64-macos",
-                "--crate-name", plan["program"], "--output", obj, "--library-crates",
+                "--crate-name", plan["program"], "--output", obj, *(["--c-entry"] if plan["c"] else []), "--library-crates",
                 "core,os,access,heap,global,alloc,std", *roots], stdin=subprocess.DEVNULL, check=True)
 objects = []
 for crate in plan["c"]:
@@ -27,20 +27,16 @@ for crate in plan["c"]:
         subprocess.run(["clang", "-arch", "arm64", "-O2", *crate["cflags"],
                         "-c", source, "-o", target], check=True)
         objects.append(target)
-# C constructors may change the environment before main, which only this entry point passes on.
-entry = [runtime / "entry.c", "-Wl,-e,_rattle_darwin_main"] if objects else []
+# C constructors may change the environment before main, which only the entry of `--c-entry` passes on.
+entry = ["-Wl,-e,_rattle_darwin_main"] if objects else []
 # The runtime's C files, each only if something names one of its functions.
 built = {}
 for name in c_halves.HALVES:
     built[name] = obj.parent / f"quick-{name}.o"
     subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", runtime / name, "-o", built[name]], check=True)
-if entry:
-    built["entry.c"] = obj.parent / "quick-entry.o"
-    subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", runtime / "entry.c", "-o", built["entry.c"]], check=True)
-    entry = [built["entry.c"], "-Wl,-e,_rattle_darwin_main"]
 halves = []
 for half, symbol, asker in c_halves.need(*(str(built[name]) for name in c_halves.HALVES),
-                                         [str(obj), *map(str, objects), *map(str, entry[:1])]):
+                                         [str(obj), *map(str, objects)]):
     print(f"rattle-mac: C half: {half}, asked for by {symbol} in {asker}", file=sys.stderr)
     halves.append(built[half])
 large = subprocess.run([Path(__file__).with_name("large-link.sh"), obj, *objects], stdout=subprocess.PIPE, text=True)

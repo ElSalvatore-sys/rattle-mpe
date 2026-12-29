@@ -658,7 +658,10 @@ if [ "$slot" != none ]; then
   trap 'give_lock "$slot"' EXIT
   trap 'exit 130' INT TERM
 fi
-"$RATTLE_BIN" link ${libs[@]+"${libs[@]}"} --crate-name "$program" --output "$linked" --unproved --target aarch64-macos \
+# Foreign constructors may change the environment before main, which only the entry of `--c-entry` passes on.
+c_entry=
+if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then c_entry=--c-entry; fi
+"$RATTLE_BIN" link ${libs[@]+"${libs[@]}"} --crate-name "$program" --output "$linked" --unproved --target aarch64-macos ${c_entry:+"$c_entry"} \
   ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" > "$work/link.log" 2>&1
 st=$?
 [ "$slot" = none ] || { give_lock "$slot"; trap - EXIT INT TERM; }
@@ -670,12 +673,6 @@ say "phase link $(since "$t") s"
 # --- 7. the executable ---------------------------------------------------------------------------------
 t=$(now)
 rm -f "$out"
-# Foreign constructors may change the environment before main, which only this entry point passes on.
-entry=
-if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
-  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
-  entry=$work/entry.o
-fi
 large=
 if [ $self_link = 0 ]; then
   large=$("$here/large-link.sh" "$linked" ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2> "$work/large-link.log")
@@ -694,7 +691,7 @@ if [ $self_link = 0 ]; then
 fi
 # shim.c and threads.c are linked each only if something names one of its functions (c_halves.py): a program that
 # calls no C, of its own or ours, is linked without them.
-halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" ${entry:+"$entry"} \
+halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" \
   ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"}) || die "c_halves.py could not read the objects"
 halves=()
 while read -r half symbol from; do
@@ -715,7 +712,7 @@ if [ ${#halves[@]} != 0 ]; then
   fi
 fi
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${c_entry:+-Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -744,13 +741,7 @@ else
   fi
   if [[ $help = *--executable* ]]; then
     nat=(); for f in "${natives[@]}"; do nat+=(--native-object "$f"); done
-    if [ -n "$entry" ]; then
-      if [ $is_new = 1 ]; then
-        nat+=(--native-object "$entry" --entry _rattle_darwin_main)
-      else
-        echo "warning: this rattle has no \`link --entry\`, so main won't see what a C or Rust constructor does to the environment" >&2
-      fi
-    fi
+    [ -z "$c_entry" ] || nat+=("$c_entry" --entry _rattle_darwin_main)
     "$RATTLE_BIN" link --library-crates $LIBS --crate-name "$program" --output "$out" --unproved --target aarch64-macos \
       --executable "${nat[@]}" ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" \
       > "$work/self-link.log" 2>&1 || { tail -20 "$work/self-link.log" >&2; die "rattle link --executable failed"; }
