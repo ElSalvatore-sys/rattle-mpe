@@ -367,6 +367,10 @@ was built and run for this, on 30 December: a thread that opens `/dev/null` by `
 held and the build said "covered by the theorem: yes". No AnTT term applies a theorem about threads to that program:
 what is particular to it is checked by the build and the verdict, and `CallsReach`, `FitsAt` and `IsLowPath` are not
 premises of the end theorems but proved inside them for every built program.
+That what is assumed of macOS about `openat` can be true is shown by the kernel of `darwin/lemmas/Behaved.antt`, which
+meets `Behaves`: on a memory that holds "/dev/null" and its zero it serves the call, reads those ten bytes, fills nothing,
+and may give a descriptor or `ENOENT` (`openat_reads_the_path`, `openat_opens`, `openat_finds_no_file`). The row asks for
+`O_NOCTTY`, as for every `open`.
 
 **What the theorem about a safe program no longer says at a word of a path.** Two of its statements about a step at a
 word of a call with more than one, `rest_is` and `finished_silent` (`InSource`, `darwin/lemmas/Sourced.antt`), ask that
