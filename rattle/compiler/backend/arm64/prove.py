@@ -1724,6 +1724,13 @@ WRONG_MACOS = [
     ('call by name: the answers of the two stores are exchanged', 'theorems/lemmas/InProcess.antt', [
         ('received_in s (one ∷ two ∷ []) = [ part_in s one, kept_in s two ]',
          'received_in s (one ∷ two ∷ []) = [ kept_in s one, part_in s two ]')], "InProcess"),
+    ('call by name: an option of `getsockopt` has another number', 'order/lemmas/ByShape.antt', [
+        ('go_option go_rcvtimeo = 4102', 'go_option go_rcvtimeo = 4101')], "CalledByRow"),
+    ('call by name: the array of `poll` has entries of another size', 'order/lemmas/ByShape.antt', [
+        ('part_of c_poll _ s = some (s.x 0, int_at s 1 * 8)', 'part_of c_poll _ s = some (s.x 0, int_at s 1 * 4)')], "InProcess"),
+    ('call by name: the row of `poll` takes no entries', 'darwin/lemmas/CalledByRow.antt', [
+        ('test = (Table.Test.both (Table.Test.at_least 0 1) (Table.Test.at_most 0 1024));',
+            'test = (Table.Test.at_most 0 1024);')], "Strict"),
     ('call by name: the turns may start where the kernel fills a buffer', 'theorems/lemmas/InProcess.antt', [
         ("    -- The process's kernel is filling no buffer.\n    pub unfilled : (t : ThreadId) (a : ℕ) → is_being_filled (now.tasks t) a ≡ false\n",
          "    -- The process's kernel is filling no buffer.\n    pub unfilled : (t : ThreadId) (a : ℕ) → is_being_filled (now.tasks t) a ≡ is_being_filled (now.tasks t) a\n")], "InProcess"),

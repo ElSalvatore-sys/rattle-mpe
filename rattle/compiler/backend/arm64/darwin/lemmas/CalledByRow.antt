@@ -42,7 +42,7 @@ from Rattle.arm64_order.specs.Lemmas.ByShape use
     fcntl_fills,
     long_at, part_of, sends_of,
     NamedCall, Gives, Shape, arguments_of_call, as_int, as_long, as_unsigned, as_length, is_failed, c_close, c_dup2, c_fchdir, c_fchmod, c_fchown, c_fcntl,
-    fills_of, c_flock, c_fsync, c_ftruncate, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, c_pwrite, c_sendto, c_nanosleep, c_fstat, c_getsockname, c_getsockopt, c_getpeername, c_accept, parts_of, part_stored, c_pipe, c_socketpair, c_proc_pidpath, c_fcopyfile, c_getattrlistbulk, int_at, kevent_name, kevent_arguments, kevent_part, kevent_fills, kevent_shape, events_shape, c_kevent, c_kqueue, c_listen, c_lseek, c_shutdown, c_socket, command_of, count_of,
+    fills_of, c_flock, c_fsync, c_ftruncate, c_getpid, c_getuid, c_getentropy, c_clock_gettime, c_pread, c_pwrite, c_sendto, c_nanosleep, c_fstat, c_getsockname, c_getsockopt, c_poll, c_getpeername, c_accept, parts_of, part_stored, c_pipe, c_socketpair, c_proc_pidpath, c_fcopyfile, c_getattrlistbulk, int_at, kevent_name, kevent_arguments, kevent_part, kevent_fills, kevent_shape, events_shape, c_kevent, c_kqueue, c_listen, c_lseek, c_shutdown, c_socket, command_of, count_of,
     error_of, fcntl_arguments, fcntl_name, fcntl_shape, is_failure, kept_word, low_of, name_of, result_of, shape_of, small_shape,
     unsigned_shape, wide_shape, zero_shape
 from RattleCallTable.Linux.External.Signature use Result
@@ -417,6 +417,7 @@ shape_is c_proc_pidpath s =
 shape_is c_getentropy _ = record { fits = omega; some_success = omega; some_error = omega; errors_fit = omega }
 shape_is c_clock_gettime _ = record { fits = omega; some_success = omega; some_error = omega; errors_fit = omega }
 shape_is c_nanosleep _ = record { fits = omega; some_success = omega; some_error = omega; errors_fit = omega }
+shape_is c_poll _ = record { fits = omega; some_success = omega; some_error = omega; errors_fit = omega }
 shape_is c_pread s =
     by_test (ltb (long_at s 2) (2 ^ 63))
       (λ is.
@@ -475,6 +476,7 @@ function_of c_pread = 95 ∷ codes "pread"
 function_of c_pwrite = 95 ∷ codes "pwrite"
 function_of c_sendto = 95 ∷ codes "sendto"
 function_of c_nanosleep = 95 ∷ codes "nanosleep"
+function_of c_poll = 95 ∷ codes "poll"
 function_of c_setsockopt = 95 ∷ (codes "setsockopt")
 function_of c_futimens = 95 ∷ (codes "futimens")
 function_of c_sigprocmask = 95 ∷ (codes "sigprocmask")
@@ -537,6 +539,7 @@ has_room c_pwrite word = eqb (word 1) 1 || ltb 0 (word 2)
 has_room c_sendto word =
     (eqb (word 1) 1 || ltb 0 (word 2)) && (eqb (word 4) 0 || eqb (word 4) 1 || ltb 0 (word 5 % 2 ^ 32))
 has_room c_nanosleep word = ltb 0 (word 0)
+has_room c_poll word = ltb 0 (word 1 % 2 ^ 32)
 has_room c_kevent word = cond (eqb (word 2 % 2 ^ 32) 0) (eqb (word 1) 0 && ltb 0 (word 4 % 2 ^ 32)) true
 has_room c_getattrlistbulk word = eqb (word 2) 0 || eqb (word 2) 1 || ltb 0 (word 3)
 has_room c_fcntl word = fcntl_known (word 1 % 2 ^ 32)
@@ -956,6 +959,37 @@ nanosleep_is s = record {
         → (meaning nanosleep_row).allows trace record { request = request_for (asked_by c_nanosleep s) (sent_from memory (asked_by c_nanosleep s)); received = received_of (asked_by c_nanosleep s) s; result = result } ≡ true
     go _ _ (pos count) small =
         let is = succeeds count 1 small (omega only []) in
+        grind_qf only (is.0, is.1)
+    go _ _ (negsuc error) small =
+        let below : ltb error 4095 ≡ true = grind_qf only (small) in
+        grind_qf only (below)
+
+-- ## `poll`: one array of entries of 8 bytes, in and out
+--
+-- Its row accepts only entries whose given events are zero (`are_unanswered`), so its stand-in's row is found as an
+-- address's is, where the row accepts what is sent (`found_as`). The table's row lends no array of no entries
+-- (`may_lend`), so its test asks for one or more: `std` calls `poll` only with one.
+abbrev pub poll_row : Table.Row
+poll_row = record {
+  name = "poll"; symbol = "poll"; fixed = none; result = Result.small;
+  kinds = [ Kind.updated (Extent.items 1 8) Form.poll_entries, Kind.narrow, Kind.narrow ];
+  test = (Table.Test.both (Table.Test.at_least 0 1) (Table.Test.at_most 0 1024));
+}
+
+pub poll_is : (s : Registers) → IsRowOf c_poll s poll_row
+poll_is s = record {
+      named = refl;
+      function = refl;
+      transfers = λ _ _.
+          let narrower : s.x 1 % 2 ^ 64 % 2 ^ 32 * 8 % 2 ^ 64 ≡ s.x 1 % 2 ^ 64 % 2 ^ 32 * 8 = omega only [] in
+          rw (narrower) refl;
+      allows = λ trace result memory within. go trace memory result within;
+    }
+  where
+    go : (trace : List Event) (memory : ℕ → ℕ) (result : ℤ) → InShape small_shape result
+        → (meaning poll_row).allows trace record { request = request_for (asked_by c_poll s) (sent_from memory (asked_by c_poll s)); received = received_of (asked_by c_poll s) s; result = result } ≡ true
+    go _ _ (pos count) small =
+        let is = succeeds count (2 ^ 31) small (omega only []) in
         grind_qf only (is.0, is.1)
     go _ _ (negsuc error) small =
         let below : ltb error 4095 ≡ true = grind_qf only (small) in
@@ -2112,6 +2146,7 @@ base_row c_pread = pread_row
 base_row c_pwrite = pwrite_row
 base_row c_sendto = sendto_row
 base_row c_nanosleep = nanosleep_row
+base_row c_poll = poll_row
 base_row c_setsockopt = option_row so_reuseaddr
 base_row c_futimens = futimens_row
 base_row c_sigprocmask = sigprocmask_block_row
@@ -2153,6 +2188,7 @@ plain_row c_pread _ = pread_row
 plain_row c_pwrite _ = pwrite_row
 plain_row c_sendto _ = sendto_row
 plain_row c_nanosleep _ = nanosleep_row
+plain_row c_poll _ = poll_row
 plain_row c_setsockopt s = option_row (setsockopt_of s)
 plain_row c_futimens _ = futimens_row
 plain_row c_sigprocmask _ = sigprocmask_block_row
@@ -2196,6 +2232,7 @@ has_row_for c_pread _ = true
 has_row_for c_pwrite _ = true
 has_row_for c_sendto _ = true
 has_row_for c_nanosleep _ = true
+has_row_for c_poll _ = true
 has_row_for c_ioctl s = ioctl_known (s.x 1 % 2 ^ 64)
 has_row_for c_setsockopt _ = true
 has_row_for c_futimens _ = true
@@ -2237,6 +2274,7 @@ known_of_room c_pread _ _ = refl
 known_of_room c_pwrite _ _ = refl
 known_of_room c_sendto _ _ = refl
 known_of_room c_nanosleep _ _ = refl
+known_of_room c_poll _ _ = refl
 known_of_room c_ioctl _ room = room
 known_of_room c_setsockopt _ _ = refl
 known_of_room c_futimens _ _ = refl
@@ -2280,6 +2318,7 @@ known_moved c_pread _ _ _ _ = refl
 known_moved c_pwrite _ _ _ _ = refl
 known_moved c_sendto _ _ _ _ = refl
 known_moved c_nanosleep _ _ _ _ = refl
+known_moved c_poll _ _ _ _ = refl
 known_moved c_ioctl _ _ same room = sym (ap (λ (x : ℕ). ioctl_known (x % 2 ^ 64)) same) ∙ room
 known_moved c_setsockopt _ _ _ _ = refl
 known_moved c_futimens _ _ _ _ = refl
@@ -2333,6 +2372,7 @@ plain_is c_pread s _ = pread_is s
 plain_is c_pwrite s _ = pwrite_is s
 plain_is c_sendto s _ = sendto_is s
 plain_is c_nanosleep s _ = nanosleep_is s
+plain_is c_poll s _ = poll_is s
 plain_is c_setsockopt s _ = set_is s (setsockopt_of s) refl
 plain_is c_futimens s _ = futimens_is s
 plain_is c_sigprocmask s _ = sigprocmask_block_is s
@@ -2445,13 +2485,22 @@ served_blocking s command = record {
         ∙ sym (ap (λ (n : ℕ). some (ioctl_asked s n)) command);
 }
 
-pub served : (c : NamedCall) (s : Registers) → has_room c (argument s) ≡ true → (parts_of c ≡ 2 → ⊥)
+-- The calls whose row is found only where it accepts what is sent.
+abbrev pub by_bytes : NamedCall → Bool
+by_bytes c_getsockname = true
+by_bytes c_getpeername = true
+by_bytes c_accept = true
+by_bytes c_getsockopt = true
+by_bytes c_poll = true
+by_bytes _ = false
+
+pub served : (c : NamedCall) (s : Registers) → has_room c (argument s) ≡ true → (by_bytes c ≡ false)
     → Served c s
 served c_close _ _ _ = record { called = refl; covered = refl; finds = λ _. refl; }
-served c_getsockname _ _ one = absurd (one refl)
-served c_getsockopt _ _ one = absurd (one refl)
-served c_getpeername _ _ one = absurd (one refl)
-served c_accept _ _ one = absurd (one refl)
+served c_getsockname _ _ one = absurd (false≢true (sym one))
+served c_getsockopt _ _ one = absurd (false≢true (sym one))
+served c_getpeername _ _ one = absurd (false≢true (sym one))
+served c_accept _ _ one = absurd (false≢true (sym one))
 served c_lseek _ _ _ = record { called = refl; covered = refl; finds = λ _. refl; }
 served c_fsync _ _ _ = record { called = refl; covered = refl; finds = λ _. refl; }
 served c_ftruncate _ _ _ = record { called = refl; covered = refl; finds = λ _. refl; }
@@ -2617,6 +2666,7 @@ served c_nanosleep s room _ =
         let not_ : ltb 0 (s.x 0 % 2 ^ 64) ≡ false = rw (none_) refl in
         absurd (false≢true (sym not_ ∙ long)))
       (λ other. record { called = refl; covered = refl; finds = λ _. rw (other) refl; })
+served c_poll _ _ one = absurd (false≢true (sym one))
 served c_pread s room _ =
     let whole : (s.x 2 % 2 ^ 64) * 1 ≡ s.x 2 % 2 ^ 64 = omega only [] in
     by_test (ltb 0 (s.x 2 % 2 ^ 64))
@@ -2714,6 +2764,7 @@ same_asked c_getuid _ _ _ _ _ _ _ _ = refl
 same_asked c_getentropy _ _ zero one _ _ _ _ = rw (zero, one) refl
 same_asked c_clock_gettime _ _ zero one _ _ _ _ = rw (zero, one) refl
 same_asked c_nanosleep _ _ zero one _ _ _ _ = rw (zero, one) refl
+same_asked c_poll _ _ zero one two _ _ _ = rw (zero, one, two) refl
 same_asked c_pread _ _ zero one two three _ _ = rw (zero, one, two, three) refl
 same_asked c_pwrite _ _ zero one two three _ _ = rw (zero, one, two, three) refl
 same_asked c_sendto _ _ zero one two three four five = rw (zero, one, two, three, four, five) refl
@@ -2740,7 +2791,7 @@ same_asked c_accept _ _ zero one two _ _ _ = rw (zero, one, two) refl
 -- The call whose row has this name, and `fcntl` of any other name.
 abbrev pub call_of_name : String → NamedCall
 call_of_name name =
-    cond (same_name name "getsockname") c_getsockname (cond (same_name name "getsockopt_error") c_getsockopt (cond (same_name name "getsockopt_broadcast") c_getsockopt (cond (same_name name "getsockopt_rcvtimeo") c_getsockopt (cond (same_name name "getsockopt_sndtimeo") c_getsockopt (cond (same_name name "getsockopt_nodelay") c_getsockopt (cond (same_name name "getsockopt_ip_ttl") c_getsockopt (cond (same_name name "getsockopt_ip_multicast_ttl") c_getsockopt (cond (same_name name "getsockopt_ip_multicast_loop") c_getsockopt (cond (same_name name "getsockopt_ipv6_multicast_loop") c_getsockopt (cond (same_name name "getpeername") c_getpeername (cond (same_name name "accept") c_accept (cond (same_name name "close") c_close (cond (same_name name "lseek") c_lseek (cond (same_name name "fsync") c_fsync (cond (same_name name "ftruncate") c_ftruncate (cond (same_name name "flock") c_flock (cond (same_name name "dup2") c_dup2 (cond (same_name name "fchmod") c_fchmod (cond (same_name name "fchown") c_fchown (cond (same_name name "fchdir") c_fchdir (cond (same_name name "socket") c_socket (cond (same_name name "listen") c_listen (cond (same_name name "shutdown") c_shutdown (cond (same_name name "kqueue") c_kqueue (cond (same_name name "getpid") c_getpid (cond (same_name name "getuid") c_getuid (cond (same_name name "getentropy") c_getentropy ((cond (same_name name "clock_gettime") c_clock_gettime (cond (same_name name "pread") c_pread (cond (same_name name "pwrite") c_pwrite (cond (same_name name "sendto") c_sendto (cond (same_name name "nanosleep") c_nanosleep (cond (same_name name "setsockopt_reuseaddr") c_setsockopt (cond (same_name name "setsockopt_broadcast") c_setsockopt (cond (same_name name "setsockopt_nosigpipe") c_setsockopt (cond (same_name name "setsockopt_rcvtimeo") c_setsockopt (cond (same_name name "setsockopt_sndtimeo") c_setsockopt (cond (same_name name "setsockopt_nodelay") c_setsockopt (cond (same_name name "setsockopt_ip_ttl") c_setsockopt (cond (same_name name "setsockopt_ip_multicast_ttl") c_setsockopt (cond (same_name name "setsockopt_ip_multicast_loop") c_setsockopt (cond (same_name name "setsockopt_ip_add_membership") c_setsockopt (cond (same_name name "setsockopt_ip_drop_membership") c_setsockopt (cond (same_name name "setsockopt_ipv6_v6only") c_setsockopt (cond (same_name name "setsockopt_ipv6_multicast_loop") c_setsockopt (cond (same_name name "setsockopt_ipv6_add_membership") c_setsockopt (cond (same_name name "setsockopt_ipv6_drop_membership") c_setsockopt (cond (same_name name "futimens") c_futimens (cond (same_name name "sigprocmask_block") c_sigprocmask (cond (same_name name "ioctl_tiocgeta") c_ioctl (cond (same_name name "ioctl_fionbio") c_ioctl (cond (same_name name "bind") c_bind (cond (same_name name "connect") c_connect (cond (same_name name "fstat") c_fstat (cond (same_name name "pipe") c_pipe (cond (same_name name "socketpair") c_socketpair (cond (same_name name "proc_pidpath") c_proc_pidpath (cond (same_name name "fcopyfile_data") c_fcopyfile (cond (same_name name "getattrlistbulk") c_getattrlistbulk (cond (same_name name "kevent") c_kevent (cond (same_name name "kevent_change") c_kevent c_fcntl))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+    cond (same_name name "poll") c_poll (cond (same_name name "getsockname") c_getsockname (cond (same_name name "getsockopt_error") c_getsockopt (cond (same_name name "getsockopt_broadcast") c_getsockopt (cond (same_name name "getsockopt_rcvtimeo") c_getsockopt (cond (same_name name "getsockopt_sndtimeo") c_getsockopt (cond (same_name name "getsockopt_nodelay") c_getsockopt (cond (same_name name "getsockopt_ip_ttl") c_getsockopt (cond (same_name name "getsockopt_ip_multicast_ttl") c_getsockopt (cond (same_name name "getsockopt_ip_multicast_loop") c_getsockopt (cond (same_name name "getsockopt_ipv6_multicast_loop") c_getsockopt (cond (same_name name "getpeername") c_getpeername (cond (same_name name "accept") c_accept (cond (same_name name "close") c_close (cond (same_name name "lseek") c_lseek (cond (same_name name "fsync") c_fsync (cond (same_name name "ftruncate") c_ftruncate (cond (same_name name "flock") c_flock (cond (same_name name "dup2") c_dup2 (cond (same_name name "fchmod") c_fchmod (cond (same_name name "fchown") c_fchown (cond (same_name name "fchdir") c_fchdir (cond (same_name name "socket") c_socket (cond (same_name name "listen") c_listen (cond (same_name name "shutdown") c_shutdown (cond (same_name name "kqueue") c_kqueue (cond (same_name name "getpid") c_getpid (cond (same_name name "getuid") c_getuid (cond (same_name name "getentropy") c_getentropy ((cond (same_name name "clock_gettime") c_clock_gettime (cond (same_name name "pread") c_pread (cond (same_name name "pwrite") c_pwrite (cond (same_name name "sendto") c_sendto (cond (same_name name "nanosleep") c_nanosleep (cond (same_name name "setsockopt_reuseaddr") c_setsockopt (cond (same_name name "setsockopt_broadcast") c_setsockopt (cond (same_name name "setsockopt_nosigpipe") c_setsockopt (cond (same_name name "setsockopt_rcvtimeo") c_setsockopt (cond (same_name name "setsockopt_sndtimeo") c_setsockopt (cond (same_name name "setsockopt_nodelay") c_setsockopt (cond (same_name name "setsockopt_ip_ttl") c_setsockopt (cond (same_name name "setsockopt_ip_multicast_ttl") c_setsockopt (cond (same_name name "setsockopt_ip_multicast_loop") c_setsockopt (cond (same_name name "setsockopt_ip_add_membership") c_setsockopt (cond (same_name name "setsockopt_ip_drop_membership") c_setsockopt (cond (same_name name "setsockopt_ipv6_v6only") c_setsockopt (cond (same_name name "setsockopt_ipv6_multicast_loop") c_setsockopt (cond (same_name name "setsockopt_ipv6_add_membership") c_setsockopt (cond (same_name name "setsockopt_ipv6_drop_membership") c_setsockopt (cond (same_name name "futimens") c_futimens (cond (same_name name "sigprocmask_block") c_sigprocmask (cond (same_name name "ioctl_tiocgeta") c_ioctl (cond (same_name name "ioctl_fionbio") c_ioctl (cond (same_name name "bind") c_bind (cond (same_name name "connect") c_connect (cond (same_name name "fstat") c_fstat (cond (same_name name "pipe") c_pipe (cond (same_name name "socketpair") c_socketpair (cond (same_name name "proc_pidpath") c_proc_pidpath (cond (same_name name "fcopyfile_data") c_fcopyfile (cond (same_name name "getattrlistbulk") c_getattrlistbulk (cond (same_name name "kevent") c_kevent (cond (same_name name "kevent_change") c_kevent c_fcntl)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 fcntl_decoded : (command : ℕ) → (call_of_name (fcntl_name command) ≡ c_fcntl) × (same_name (fcntl_name command) "report" ≡ false)
 fcntl_decoded command =
@@ -2812,6 +2863,7 @@ decoded c_pread _ = refl
 decoded c_pwrite _ = refl
 decoded c_sendto _ = refl
 decoded c_nanosleep _ = refl
+decoded c_poll _ = refl
 decoded c_setsockopt s = (option_decoded (setsockopt_of s)).0
 decoded c_futimens _ = refl
 decoded c_sigprocmask _ = refl
@@ -2853,6 +2905,7 @@ not_report c_pread _ = refl
 not_report c_pwrite _ = refl
 not_report c_sendto _ = refl
 not_report c_nanosleep _ = refl
+not_report c_poll _ = refl
 not_report c_setsockopt s = (option_decoded (setsockopt_of s)).1
 not_report c_futimens _ = refl
 not_report c_sigprocmask _ = refl
@@ -2889,7 +2942,7 @@ served_names find other bytes one two same first second =
 
 abbrev pub is_named : Name → Bool
 is_named name =
-    same_list (function_of c_getsockname) name || (same_list (function_of c_getpeername) name || (same_list (function_of c_accept) name || (same_list (function_of c_getsockopt) name || (same_list (function_of c_close) name || (same_list (function_of c_lseek) name || (same_list (function_of c_fsync) name || (same_list (function_of c_ftruncate) name || (same_list (function_of c_flock) name || (same_list (function_of c_dup2) name || (same_list (function_of c_fchmod) name || (same_list (function_of c_fchown) name || (same_list (function_of c_fchdir) name || (same_list (function_of c_socket) name || (same_list (function_of c_listen) name || (same_list (function_of c_shutdown) name || (same_list (function_of c_kqueue) name || (same_list (function_of c_getpid) name || (same_list (function_of c_getuid) name || ((same_list (function_of c_getentropy) name || same_list (function_of c_clock_gettime) name || same_list (function_of c_pread) name || same_list (function_of c_pwrite) name || (same_list (function_of c_sendto) name) || (same_list (function_of c_nanosleep) name) || (same_list (function_of c_fcntl) name) || (same_list (function_of c_setsockopt) name) || (same_list (function_of c_futimens) name) || (same_list (function_of c_sigprocmask) name) || (same_list (function_of c_ioctl) name) || (same_list (function_of c_bind) name) || (same_list (function_of c_connect) name) || (same_list (function_of c_fstat) name) || (same_list (function_of c_pipe) name) || (same_list (function_of c_socketpair) name) || (same_list (function_of c_proc_pidpath) name) || (same_list (function_of c_fcopyfile) name) || (same_list (function_of c_getattrlistbulk) name) || (same_list (function_of c_kevent) name) || (false)))))))))))))))))))))
+    same_list (function_of c_poll) name || (same_list (function_of c_getsockname) name || (same_list (function_of c_getpeername) name || (same_list (function_of c_accept) name || (same_list (function_of c_getsockopt) name || (same_list (function_of c_close) name || (same_list (function_of c_lseek) name || (same_list (function_of c_fsync) name || (same_list (function_of c_ftruncate) name || (same_list (function_of c_flock) name || (same_list (function_of c_dup2) name || (same_list (function_of c_fchmod) name || (same_list (function_of c_fchown) name || (same_list (function_of c_fchdir) name || (same_list (function_of c_socket) name || (same_list (function_of c_listen) name || (same_list (function_of c_shutdown) name || (same_list (function_of c_kqueue) name || (same_list (function_of c_getpid) name || (same_list (function_of c_getuid) name || ((same_list (function_of c_getentropy) name || same_list (function_of c_clock_gettime) name || same_list (function_of c_pread) name || same_list (function_of c_pwrite) name || (same_list (function_of c_sendto) name) || (same_list (function_of c_nanosleep) name) || (same_list (function_of c_fcntl) name) || (same_list (function_of c_setsockopt) name) || (same_list (function_of c_futimens) name) || (same_list (function_of c_sigprocmask) name) || (same_list (function_of c_ioctl) name) || (same_list (function_of c_bind) name) || (same_list (function_of c_connect) name) || (same_list (function_of c_fstat) name) || (same_list (function_of c_pipe) name) || (same_list (function_of c_socketpair) name) || (same_list (function_of c_proc_pidpath) name) || (same_list (function_of c_fcopyfile) name) || (same_list (function_of c_getattrlistbulk) name) || (same_list (function_of c_kevent) name) || (false))))))))))))))))))))))
 
 pub named_is : (c : NamedCall) → is_named (function_of c) ≡ true
 named_is c_close = refl
@@ -2931,6 +2984,7 @@ named_is c_pread = refl
 named_is c_pwrite = refl
 named_is c_sendto = refl
 named_is c_nanosleep = refl
+named_is c_poll = refl
 
 -- What `NamesApart.guarded` gives of each function of the fifteen.
 abbrev pub NamedAlone : (address_of : Name → ℕ) → Type 0
@@ -3015,6 +3069,7 @@ table_answers c_pread = refl
 table_answers c_pwrite = refl
 table_answers c_sendto = refl
 table_answers c_nanosleep = refl
+table_answers c_poll = refl
 
 one_row : (test : Table.Row → Bool) (row : Table.Row) (rows : List Table.Row) → all rows test ≡ true → row ∈ rows → test row ≡ true
 unfolding all
@@ -3099,50 +3154,51 @@ pub record FoundAs (c : NamedCall) (s : Registers) : Type 0 where
   pub finds : (bytes : ℕ → ℕ) → find_of_row (plain_row c s) (argument s) bytes
       ≡ only_if ((meaning (plain_row c s)).accepts (sent_from bytes (asked_by c s))) (asked_by c s)
 
--- The calls that give a socket's address, and the others.
-abbrev pub IsAddress : NamedCall → Type 0
-IsAddress c = (c ≡ c_getsockname) ⊎ ((c ≡ c_getpeername) ⊎ ((c ≡ c_accept) ⊎ (c ≡ c_getsockopt)))
+-- The calls whose row accepts what is sent only where its bytes say so, and the others.
+abbrev pub IsByBytes : NamedCall → Type 0
+IsByBytes c = (c ≡ c_getsockname) ⊎ ((c ≡ c_getpeername) ⊎ ((c ≡ c_accept) ⊎ ((c ≡ c_getsockopt) ⊎ (c ≡ c_poll))))
 
-address_or : (c : NamedCall) → IsAddress c ⊎ (parts_of c ≡ 2 → ⊥)
-address_or c_close = inr (λ two. absurd (omega only (two)))
-address_or c_lseek = inr (λ two. absurd (omega only (two)))
-address_or c_fsync = inr (λ two. absurd (omega only (two)))
-address_or c_ftruncate = inr (λ two. absurd (omega only (two)))
-address_or c_flock = inr (λ two. absurd (omega only (two)))
-address_or c_dup2 = inr (λ two. absurd (omega only (two)))
-address_or c_fchmod = inr (λ two. absurd (omega only (two)))
-address_or c_fchown = inr (λ two. absurd (omega only (two)))
-address_or c_fchdir = inr (λ two. absurd (omega only (two)))
-address_or c_fcntl = inr (λ two. absurd (omega only (two)))
-address_or c_socket = inr (λ two. absurd (omega only (two)))
-address_or c_listen = inr (λ two. absurd (omega only (two)))
-address_or c_shutdown = inr (λ two. absurd (omega only (two)))
-address_or c_kqueue = inr (λ two. absurd (omega only (two)))
-address_or c_getpid = inr (λ two. absurd (omega only (two)))
-address_or c_getuid = inr (λ two. absurd (omega only (two)))
-address_or c_getentropy = inr (λ two. absurd (omega only (two)))
-address_or c_clock_gettime = inr (λ two. absurd (omega only (two)))
-address_or c_pread = inr (λ two. absurd (omega only (two)))
-address_or c_pwrite = inr (λ two. absurd (omega only (two)))
-address_or c_sendto = inr (λ two. absurd (omega only (two)))
-address_or c_nanosleep = inr (λ two. absurd (omega only (two)))
-address_or c_setsockopt = inr (λ two. absurd (omega only (two)))
-address_or c_futimens = inr (λ two. absurd (omega only (two)))
-address_or c_sigprocmask = inr (λ two. absurd (omega only (two)))
-address_or c_ioctl = inr (λ two. absurd (omega only (two)))
-address_or c_bind = inr (λ two. absurd (omega only (two)))
-address_or c_connect = inr (λ two. absurd (omega only (two)))
-address_or c_fstat = inr (λ two. absurd (omega only (two)))
-address_or c_pipe = inr (λ two. absurd (omega only (two)))
-address_or c_socketpair = inr (λ two. absurd (omega only (two)))
-address_or c_proc_pidpath = inr (λ two. absurd (omega only (two)))
-address_or c_fcopyfile = inr (λ two. absurd (omega only (two)))
-address_or c_getattrlistbulk = inr (λ two. absurd (omega only (two)))
-address_or c_kevent = inr (λ two. absurd (omega only (two)))
-address_or c_getsockname = inl (inl refl)
-address_or c_getsockopt = inl (inr (inr (inr refl)))
-address_or c_getpeername = inl (inr (inl refl))
-address_or c_accept = inl (inr (inr (inl refl)))
+by_bytes_or : (c : NamedCall) → IsByBytes c ⊎ (by_bytes c ≡ false)
+by_bytes_or c_close = inr refl
+by_bytes_or c_lseek = inr refl
+by_bytes_or c_fsync = inr refl
+by_bytes_or c_ftruncate = inr refl
+by_bytes_or c_flock = inr refl
+by_bytes_or c_dup2 = inr refl
+by_bytes_or c_fchmod = inr refl
+by_bytes_or c_fchown = inr refl
+by_bytes_or c_fchdir = inr refl
+by_bytes_or c_fcntl = inr refl
+by_bytes_or c_socket = inr refl
+by_bytes_or c_listen = inr refl
+by_bytes_or c_shutdown = inr refl
+by_bytes_or c_kqueue = inr refl
+by_bytes_or c_getpid = inr refl
+by_bytes_or c_getuid = inr refl
+by_bytes_or c_getentropy = inr refl
+by_bytes_or c_clock_gettime = inr refl
+by_bytes_or c_pread = inr refl
+by_bytes_or c_pwrite = inr refl
+by_bytes_or c_sendto = inr refl
+by_bytes_or c_nanosleep = inr refl
+by_bytes_or c_poll = inl (inr (inr (inr (inr refl))))
+by_bytes_or c_setsockopt = inr refl
+by_bytes_or c_futimens = inr refl
+by_bytes_or c_sigprocmask = inr refl
+by_bytes_or c_ioctl = inr refl
+by_bytes_or c_bind = inr refl
+by_bytes_or c_connect = inr refl
+by_bytes_or c_fstat = inr refl
+by_bytes_or c_pipe = inr refl
+by_bytes_or c_socketpair = inr refl
+by_bytes_or c_proc_pidpath = inr refl
+by_bytes_or c_fcopyfile = inr refl
+by_bytes_or c_getattrlistbulk = inr refl
+by_bytes_or c_kevent = inr refl
+by_bytes_or c_getsockname = inl (inl refl)
+by_bytes_or c_getsockopt = inl (inr (inr (inr (inl refl))))
+by_bytes_or c_getpeername = inl (inr (inl refl))
+by_bytes_or c_accept = inl (inr (inr (inl refl)))
 
 address_as : (c : NamedCall) (s : Registers) → (r : Table.Row) → plain_row c s ≡ r → r.kinds ≡ address_kinds
     → covered_called (name_of c s) ≡ true → is_covered r (argument s) ≡ true
@@ -3183,8 +3239,22 @@ getpeername_covered _ = refl
 accept_covered : (s : Registers) → is_covered accept_row (argument s) ≡ true
 accept_covered _ = refl
 
+-- The same of `poll`, whose array the row lends where it has an entry.
+poll_as : (s : Registers) → has_room c_poll (argument s) ≡ true → FoundAs c_poll s
+poll_as s room = record {
+  called = refl;
+  covered = refl;
+  finds = λ bytes.
+      let some_ : ltb 0 (s.x 1 % 2 ^ 64 % 2 ^ 32) ≡ true = room in
+      let many : 0 < s.x 1 % 2 ^ 64 % 2 ^ 32 = grind_qf only (some_) in
+      let long : 0 < s.x 1 % 2 ^ 64 % 2 ^ 32 * 8 = omega only (many) in
+      let lent : ltb 0 (s.x 1 % 2 ^ 64 % 2 ^ 32 * 8) ≡ true = grind_qf only (long) in
+      let narrower : s.x 1 % 2 ^ 64 % 2 ^ 32 * 8 % 2 ^ 64 ≡ s.x 1 % 2 ^ 64 % 2 ^ 32 * 8 = omega only [] in
+      rw (lent, narrower) refl;
+}
+
 pub found_as : (c : NamedCall) (s : Registers) → has_room c (argument s) ≡ true → FoundAs c s
-found_as c s room = elim (address_or c) [
+found_as c s room = elim (by_bytes_or c) [
   | inl address ↦ elim address [
     | inl is ↦ subst⁻¹ (λ (c : NamedCall). FoundAs c s) is
         (address_as c_getsockname s getsockname_row refl refl refl (getsockname_covered s) ((getsockname_is s).transfers refl))
@@ -3194,11 +3264,16 @@ found_as c s room = elim (address_or c) [
       | inr last ↦ elim last [
         | inl is ↦ subst⁻¹ (λ (c : NamedCall). FoundAs c s) is
             (address_as c_accept s accept_row refl refl refl (accept_covered s) ((accept_is s).transfers refl))
-        | inr is ↦
+        | inr more ↦ elim more [
+          | inl is ↦
             let at_it : has_room c_getsockopt (argument s) ≡ true = subst (λ (c : NamedCall). has_room c (argument s) ≡ true) is room in
             subst⁻¹ (λ (c : NamedCall). FoundAs c s) is
               (got_as c_getsockopt s (got_row (getsockopt_of s)) refl refl (got_decoded (getsockopt_of s)).2
                 (got_covered (getsockopt_of s) (argument s)) ((got_is s (getsockopt_of s) refl).transfers at_it))
+          | inr is ↦
+              let at_it : has_room c_poll (argument s) ≡ true = subst (λ (c : NamedCall). has_room c (argument s) ≡ true) is room in
+              subst⁻¹ (λ (c : NamedCall). FoundAs c s) is (poll_as s at_it)
+        ]
       ]
     ]
   ]

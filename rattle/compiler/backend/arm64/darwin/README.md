@@ -660,6 +660,15 @@ following.
     thread that touches either buffer during the call races with it in either order, since no barrier and no dependency
     stands between the three words, so no program that the theorem speaks of sees the middle.
 
+29. **`poll` touches only its array.** It is assumed that macOS reads and writes nothing of the program's but the
+    `8 × nfds` bytes at X0 (the row's `Extent.items 1 8`, line 190 of `Calls.antt`). The stand-in loads them all in one
+    word and stores them all in the call's own, with any bytes, so which of them macOS writes (the given events) and in
+    what order isn't assumed, as in 28. No source of Apple's says this.
+
+    A `poll` of no entries isn't covered: the table's row lends no array of none, whatever the pointer is, so the
+    row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
+    `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
+
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
 `service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no

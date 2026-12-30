@@ -344,14 +344,17 @@ events is a count of at most the room given, as the row has it (`events_shape`),
 `std`'s two calls (`std/src/sys/macos/signals.rt`: one change and no events, and no change with room for one event) are
 both followed. No program that calls `kevent` was run for this.
 
-**`getsockname`, `getpeername`, `accept` and `getsockopt`.** With these (`getsockopt` is nine names, one per option),
-73 of the 95 names that a build covers are followed by the theorem about programs with threads, and 22 are not (`tests/rattle-mac/followed_names.py`). Each stand-in has three
+**`getsockname`, `getpeername`, `accept`, `getsockopt` and `poll`.** With these (`getsockopt` is nine names, one per
+option), 74 of the 95 names that a build covers are followed by the theorem about programs with threads, and 21 are not (`tests/rattle-mac/followed_names.py`). Each stand-in has three
 words in the model: the first loads the 4 bytes of the address's size at X2, the second stores the 128 bytes at X1, with any
 bytes (nothing where X1 is null), and the call's own stores the 4 bytes of the size, with any bytes. That macOS writes no byte beyond the 128 and the
 4, and reads nothing but the size, is assumed (item 28 of `darwin/README.md`, which also says why the order of the
 accesses isn't); no source of Apple's says it. The row accepts only where the size given is 128, as `std` gives it, so a call with another size
 is a wrong call: a program with threads is followed only up to it. No program that calls one of them was run for this.
 The stored bytes of the second word are known to the proof only through `IsAt`, the invariant of a call that is under way.
+`poll`'s stand-in has two words, one that loads its array and its own, which stores it. A `poll` of no entries isn't
+covered (the row's test asks for one, as the row lends no array of none; `std` polls one entry), and that macOS touches
+nothing but the array is assumed (item 29 of `darwin/README.md`).
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
@@ -377,7 +380,7 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-nine functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
   `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername` and `accept`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
