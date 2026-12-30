@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **The premises of `spawns_a_thread_that_joins` hold together** (`JoinedThread.antt`): the words that stand for C's library
--- in `SpawnInstance.antt`, for `spawn` and for the new thread, and four words that answer 0 and go back, which stand for
--- everything that `_run_thread` calls, the closure among them. `_run_thread` itself is its own code (`RunsThread`). The
--- closure returns and leaves no spare stacks, and no size is too small.
+-- in `SpawnInstance.antt`, for `spawn` and for the new thread, and for what `_run_thread` calls: four words that answer 0
+-- and go back, the same after a `MOVZ` that answers `_borrowed_size`, and after two words that stand for the closure.
+-- `_run_thread` itself is its own code (`RunsThread`). Either way (`left`) the closure returns: with no spare stacks, or
+-- with one pair of them in its record, so that `_borrowed_size` and each `UnmapPages` of the pair are called and answer.
+-- No size of stack is too small.
 --
 -- **Not shown.** That some image holds all these words at once: the statements about the image stay hypotheses, of the
 -- routines, of the words that stand for what they call, and of where each call leads. The words are not C's library.
@@ -13,7 +15,7 @@ from Arm64.Execute use wrap
 from Arm64.Richer use decode_richer
 from Arm64.State use Registers
 use Arm64.RicherRuns
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
 from Rattle.arm64_darwin.specs.Lemmas.BegunFromC use HasBegin
@@ -35,12 +37,12 @@ from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use failing_words
 from Rattle.arm64_darwin.specs.Lemmas.SpawnInstance use
     AnyLeft, Done, Mapped, Over, Shut, all, gives_pages, answers_zero, librarys, nobodys, owns_all, refuses_pages,
     refuses_size, saved, sets_zero, stack_in, stub_words, takes_back, takes_size, which
-from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to, may_read, may_write, set, sets
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to, may_read, may_write, set, sets, steps
 from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart
 from Rattle.arm64_darwin.specs.Turning use turning_with
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Follows use AllPass, Chip, Lands, Runs, arrives
-from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, load_cong, stored_writes
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, load_cong, load_unchanged, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.hosted.specs.Entry use RunsThread, key, libc_routine, routine
 from Rattle.object.types use UnmapPages, symbol-Symbol as Symbol
@@ -68,28 +70,72 @@ back_words = [
   0xD65F0200  -- `RET X16`
 ]
 
-pub record IsStub (image : Image) (s : ℕ) : Type 0 where
+-- The closure: it writes the spare stacks into its record, which lies eight bytes above X4, and goes back. With none, it
+-- writes 0.
+abbrev pub leaving_words : List ℕ
+leaving_words = [
+  0xD2A00411, -- `MOVZ X17, #0x20, LSL #16`
+  0xF9000C91, -- `STR X17, [X4, #24]`
+  0xF9400090, 0x91002084, 0xD2800000, 0xD65F0200
+]
+
+abbrev pub clean_words : List ℕ
+clean_words = [
+  0xD2800011, -- `MOVZ X17, #0`
+  0xF9000C91, 0xF9400090, 0x91002084, 0xD2800000, 0xD65F0200
+]
+
+-- `_borrowed_size`: the pair's size in R13, which is X13, and back.
+abbrev pub sizing_words : List ℕ
+sizing_words = [
+  0xD280080D, -- `MOVZ X13, #64`
+  0xF9400090, 0x91002084, 0xD2800000, 0xD65F0200
+]
+
+abbrev pub closure_words : (left : Bool) → List ℕ
+closure_words left = cond left leaving_words clean_words
+
+-- Where the spare stack of ours ends up: nowhere, or at 2 MiB.
+abbrev pub spare_of : (left : Bool) → ℕ
+spare_of left = cond left 2097152 0
+
+pub record IsStub (image : Image) (s : ℕ) (words : List ℕ) : Type 0 where
   pub is_aligned : s % 4 ≡ 0
-  pub is_low : s + 16 < 2 ^ 47
-  pub words : HasRoutine image s back_words
+  pub is_low : s + 24 < 2 ^ 47
+  pub holds : HasRoutine image s words
   pub lands : Lands image s
 
 abbrev pub popped : (back low : ℕ) (x : ℕ → ℕ) → ℕ → ℕ
 popped back low x = set 0 0 (set 4 (low + 8) (set 16 back x))
 
+-- The last four words of the closure are those of `back_words`.
+pub closure_back : {image : Image} (left : Bool) (s : ℕ) (code : HasRoutine image s (closure_words left))
+    → HasWord image (s + 4 * 2) 0xF9400090 × HasWord image (s + 4 * 3) 0x91002084 × HasWord image (s + 4 * 4) 0xD2800000
+      × HasWord image (s + 4 * 5) 0xD65F0200
+closure_back true _ code = (code 2 omega refl, code 3 omega refl, code 4 omega refl, code 5 omega refl)
+closure_back false _ code = (code 2 omega refl, code 3 omega refl, code 4 omega refl, code 5 omega refl)
+
+pub spare_small : (left : Bool) → spare_of left < 2 ^ 64
+spare_small true = omega
+spare_small false = omega
+
 mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image} where
-  pub goes_back : (Goal : Cpu Registers → Type 0) (s : ℕ) (stub : IsStub image s) (flags : Flags) (sp : ℕ)
-      (x q ram : ℕ → ℕ) (back low : ℕ)
+  -- The four words of `back_words`, from word `k` of the words at `s`.
+  pub goes_back : (Goal : Cpu Registers → Type 0) (s : ℕ) (is_aligned : s % 4 ≡ 0) (s_low : s < 2 ^ 47) (k : ℕ)
+      (near : k < 900) (loads_it : HasWord image (s + 4 * k) 0xF9400090)
+      (pops : HasWord image (s + 4 * suc k) 0x91002084) (zeroes : HasWord image (s + 4 * suc (suc k)) 0xD2800000)
+      (returns_it : HasWord image (s + 4 * suc (suc (suc k))) 0xD65F0200) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      (back low : ℕ)
       → x 4 % 2 ^ 64 ≡ low
       → low + 8 < 2 ^ 47
       → load 8 low ram ≡ back
       → back < 2 ^ 47
       → Lands image back
       → Goal (at flags back sp (popped back low x) q ram)
-      → Runs (turning_with has_room may_move quiet) image (plain all all) Goal (at flags s sp x q ram)
+      → Runs (turning_with has_room may_move quiet) image (plain all all) Goal (at flags (s + 4 * k) sp x q ram)
   unfolding decode decode_more decode_richer RicherRuns.load_bytes load RicherRuns.loaded
-  goes_back Goal s stub flags sp x q ram back low there fits holds is_user lands done =
-      let is_low : s < 2 ^ 47 = omega only (stub.is_low) in
+  goes_back Goal s is_aligned s_low k near loads_it pops zeroes returns_it flags sp x q ram back low there fits holds is_user
+      lands done =
       let place : (x 4 % 2 ^ 64 + 0) % 2 ^ 64 ≡ low = omega only (there, fits) in
       let ours : AllPass all (range low 8) = record { each = λ _ _ _. refl; is_low = fits; } in
       let may : AllPass all (range ((x 4 % 2 ^ 64 + 0) % 2 ^ 64) 8) = subst⁻¹ (λ (p : ℕ). AllPass all (range p 8)) place ours in
@@ -97,31 +143,79 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
       let one : ℕ → ℕ = set 16 back x in
       let two : ℕ → ℕ = set 4 (low + 8) one in
       let three : ℕ → ℕ = set 0 0 two in
-      let first_word : s + 4 * 0 ≡ s = omega only [] in
-      subst (λ (p : ℕ). Runs (turning_with has_room may_move quiet) image (plain all all) Goal (at flags p sp x q ram))
-        first_word
-      (sets has_room may_move quiet Goal flags s stub.is_aligned is_low {value = back} 0 16 (stub.words 0 omega refl) omega refl
+      sets has_room may_move quiet Goal flags s is_aligned s_low {value = back} k 16 loads_it (omega only (near)) refl
         refl refl tt tt may refl loaded
-      (sets has_room may_move quiet Goal flags s stub.is_aligned is_low {value = low + 8} 1 4 (stub.words 1 omega refl) omega
+      (sets has_room may_move quiet Goal flags s is_aligned s_low {value = low + 8} (suc k) 4 pops (omega only (near))
         refl refl refl tt tt tt refl (omega only (there, fits))
-      (sets has_room may_move quiet Goal flags s stub.is_aligned is_low {value = 0} 2 0 (stub.words 2 omega refl) omega refl refl
+      (sets has_room may_move quiet Goal flags s is_aligned s_low {value = 0} (suc (suc k)) 0 zeroes (omega only (near)) refl refl
         refl tt tt tt refl refl
-      (goes_to has_room may_move quiet Goal flags s stub.is_aligned is_low {to = back} {x' = three} {q' = q} {ram' = ram} 3
-        (stub.words 3 omega refl) refl refl refl tt (subst⁻¹ (Lands image) (omega only (is_user)) lands) tt
+      (goes_to has_room may_move quiet Goal flags s is_aligned s_low {to = back} {x' = three} {q' = q} {ram' = ram}
+        (suc (suc (suc k))) returns_it refl refl refl tt (subst⁻¹ (Lands image) (omega only (is_user)) lands) tt
         (ap (λ to. at flags to sp three q ram) (omega only (is_user)))
-        (arrives done)))))
+        (arrives done))))
+
+  -- The first two words of the closure: the spare stack goes into the record.
+  pub leaves : (left : Bool) (Goal : Cpu Registers → Type 0) (s : ℕ) (is_aligned : s % 4 ≡ 0) (s_low : s < 2 ^ 47)
+      (code : HasRoutine image s (closure_words left)) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ) (low : ℕ)
+      → x 4 % 2 ^ 64 ≡ low
+      → low + 32 < 2 ^ 47
+      → Runs (turning_with has_room may_move quiet) image (plain all all) Goal
+          (at flags (s + 4 * 2) sp (set 17 (spare_of left) x) q (stored 8 (low + 24) (spare_of left) ram))
+      → Runs (turning_with has_room may_move quiet) image (plain all all) Goal (at flags (s + 4 * 0) sp x q ram)
+  unfolding decode decode_more decode_richer RicherRuns.stored stored
+  leaves true Goal s is_aligned s_low code flags sp x q ram low there fits done =
+      let one : ℕ → ℕ = set 17 2097152 x in
+      let place : (x 4 % 2 ^ 64 + 24) % 2 ^ 64 ≡ low + 24 = omega only (there, fits) in
+      let may : AllPass all (range (low + 24) 8) = record { each = λ _ _ _. refl; is_low = omega only (fits); } in
+      sets has_room may_move quiet Goal flags s is_aligned s_low {value = 2097152} 0 17 (code 0 omega refl) omega refl refl refl
+        tt tt tt refl refl
+      (steps has_room may_move quiet Goal flags s is_aligned s_low {x' = one} {q' = q} {ram' = stored 8 (low + 24) 2097152 ram} 1
+        (code 1 omega refl) omega refl refl refl tt tt
+        (subst⁻¹ (λ (p : ℕ). AllPass all (range p 8)) place may)
+        (ap (λ (p : ℕ). at flags (wrap (s + 4 * 1 + 4)) sp one q (stored 8 p 2097152 ram)) place)
+        done)
+  leaves false Goal s is_aligned s_low code flags sp x q ram low there fits done =
+      let one : ℕ → ℕ = set 17 0 x in
+      let place : (x 4 % 2 ^ 64 + 24) % 2 ^ 64 ≡ low + 24 = omega only (there, fits) in
+      let may : AllPass all (range (low + 24) 8) = record { each = λ _ _ _. refl; is_low = omega only (fits); } in
+      sets has_room may_move quiet Goal flags s is_aligned s_low {value = 0} 0 17 (code 0 omega refl) omega refl refl refl tt tt
+        tt refl refl
+      (steps has_room may_move quiet Goal flags s is_aligned s_low {x' = one} {q' = q} {ram' = stored 8 (low + 24) 0 ram} 1
+        (code 1 omega refl) omega refl refl refl tt tt
+        (subst⁻¹ (λ (p : ℕ). AllPass all (range p 8)) place may)
+        (ap (λ (p : ℕ). at flags (wrap (s + 4 * 1 + 4)) sp one q (stored 8 p 0 ram)) place)
+        done)
+
+  -- The words of `sizing_words` and of the closure, to their ends.
+  pub sizes_back : (Goal : Cpu Registers → Type 0) (s : ℕ) (is_aligned : s % 4 ≡ 0) (s_low : s < 2 ^ 47)
+      (code : HasRoutine image s sizing_words) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ) (back low : ℕ)
+      → x 4 % 2 ^ 64 ≡ low
+      → low + 8 < 2 ^ 47
+      → load 8 low ram ≡ back
+      → back < 2 ^ 47
+      → Lands image back
+      → Goal (at flags back sp (popped back low (set 13 64 x)) q ram)
+      → Runs (turning_with has_room may_move quiet) image (plain all all) Goal (at flags (s + 4 * 0) sp x q ram)
+  unfolding decode decode_more decode_richer
+  sizes_back Goal s is_aligned s_low code flags sp x q ram back low there fits holds is_user lands done =
+      sets has_room may_move quiet Goal flags s is_aligned s_low {value = 64} 0 13 (code 0 omega refl) omega refl refl refl tt
+        tt tt refl refl
+      (goes_back Goal s is_aligned s_low 1 omega (code 1 omega refl) (code 2 omega refl)
+        (code 3 omega refl) (code 4 omega refl) flags sp (set 13 64 x) q ram back low there fits holds is_user lands done)
 
 -- The word before the closure's entry holds the closure, at every stage; once what runs with the record is done, the
--- record has no spare stacks; and there is never a pair of them.
-abbrev pub knows_at : (function thunk region : ℕ) → Stage → (ram : ℕ → ℕ) → Type 0
-knows_at function thunk _ begun ram = load 8 (function - 8) ram ≡ thunk
-knows_at function thunk _ marked ram = load 8 (function - 8) ram ≡ thunk
-knows_at function thunk region dropped ram = (load 8 (function - 8) ram ≡ thunk) × (load 8 (region - 128 + 16) ram ≡ 0)
-knows_at function thunk region forgotten ram = (load 8 (function - 8) ram ≡ thunk) × (load 8 (region - 128 + 16) ram ≡ 0)
-knows_at _ _ _ (sized _ _) _ = ◌≡◌ {A = ℕ} 0 1
-knows_at _ _ _ (halved _ _) _ = ◌≡◌ {A = ℕ} 0 1
-knows_at _ _ _ unpaired _ = ◌≡◌ {A = ℕ} 0 1
-knows_at function thunk _ freed ram = load 8 (function - 8) ram ≡ thunk
+-- record holds the spare stack that the closure left, or 0; and there is a pair only if it left one.
+abbrev pub knows_at : (function thunk region : ℕ) → (left : Bool) → Stage → (ram : ℕ → ℕ) → Type 0
+knows_at function thunk _ _ begun ram = load 8 (function - 8) ram ≡ thunk
+knows_at function thunk _ _ marked ram = load 8 (function - 8) ram ≡ thunk
+knows_at function thunk region left dropped ram =
+    (load 8 (function - 8) ram ≡ thunk) × (load 8 (region - 128 + 16) ram ≡ spare_of left)
+knows_at function thunk region left forgotten ram =
+    (load 8 (function - 8) ram ≡ thunk) × (load 8 (region - 128 + 16) ram ≡ spare_of left)
+knows_at function thunk _ left (sized _ _) ram = (load 8 (function - 8) ram ≡ thunk) × (left ≡ true)
+knows_at function thunk _ left (halved _ _) ram = (load 8 (function - 8) ram ≡ thunk) × (left ≡ true)
+knows_at function thunk _ left unpaired ram = (load 8 (function - 8) ram ≡ thunk) × (left ≡ true)
+knows_at function thunk _ _ freed ram = load 8 (function - 8) ram ≡ thunk
 
 -- ## All the premises at once
 
@@ -166,14 +260,18 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
     -- The word before the closure's entry is in the image, and holds where the closure is.
     (thunk : ℕ) (thunk_held : (a : ℕ) → entry 7 - 8 ≤ a → a < entry 7 → (n : ℕ) × (site.image.bytes a ≡ some n))
     (thunk_word : (ram : ℕ → ℕ) → ((a n : ℕ) → site.image.bytes a ≡ some n → ram a ≡ n) → load 8 (entry 7 - 8) ram ≡ thunk)
+    -- Whether the closure leaves a pair of spare stacks. The word that `_borrowed_size`'s pair names C's stack by is in the
+    -- image too, so that it is off every stack of ours: 2 MiB and 8 bytes on, and 1 GiB in it.
+    (left : Bool) (pair_held : (a : ℕ) → 2097160 ≤ a → a < 2097168 → (n : ℕ) × (site.image.bytes a ≡ some n))
+    (pair_word : (ram : ℕ → ℕ) → ((a n : ℕ) → site.image.bytes a ≡ some n → ram a ≡ n) → load 8 2097160 ram ≡ 1073741824)
     -- The words that stand for what `_run_thread` calls.
-    (at_thunk : IsStub site.image thunk)
-    (at_self : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_self"))))
-    (at_high : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_get_stackaddr_np"))))
-    (at_size : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_get_stacksize_np"))))
-    (at_specific : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_setspecific"))))
-    (at_unmap : IsStub site.image (site.at.image.address (Symbol.Runtime UnmapPages)))
-    (borrowed_lands : Lands site.image (site.at.image.address (routine (codes "_borrowed_size")))) where
+    (at_thunk : IsStub site.image thunk (closure_words left))
+    (at_self : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_self"))) back_words)
+    (at_high : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_get_stackaddr_np"))) back_words)
+    (at_size : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_get_stacksize_np"))) back_words)
+    (at_specific : IsStub site.image (site.at.image.address (libc_routine (codes "pthread_setspecific"))) back_words)
+    (at_unmap : IsStub site.image (site.at.image.address (Symbol.Runtime UnmapPages)) back_words)
+    (at_borrowed : IsStub site.image (site.at.image.address (routine (codes "_borrowed_size"))) sizing_words) where
   abbrev has_room : (sp : ℕ) → Bool
   has_room = quiet.has_room
 
@@ -256,7 +354,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
   Looked a = (entry 7 - 8 ≤ a) × (a < entry 7)
 
   abbrev pub Knows : (region : ℕ) → Stage → (ram : ℕ → ℕ) → Type 0
-  Knows = knows_at (entry 7) thunk
+  Knows region = knows_at (entry 7) thunk region left
 
   same_thunk : (old new : ℕ → ℕ) → ((a : ℕ) → Looked a → new a ≡ old a)
       → load 8 (entry 7 - 8) new ≡ load 8 (entry 7 - 8) old
@@ -326,9 +424,9 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
       on marked _ _ word _ knew = word ∙ knew
       on dropped _ _ word spare knew = (word ∙ knew.0, spare ∙ knew.1)
       on forgotten _ _ word spare knew = (word ∙ knew.0, spare ∙ knew.1)
-      on (sized _ _) _ _ _ _ knew = knew
-      on (halved _ _) _ _ _ _ knew = knew
-      on unpaired _ _ _ _ knew = knew
+      on (sized _ _) _ _ word _ knew = (word ∙ knew.0, knew.1)
+      on (halved _ _) _ _ word _ knew = (word ∙ knew.0, knew.1)
+      on unpaired _ _ word _ knew = (word ∙ knew.0, knew.1)
       on freed _ _ word _ knew = word ∙ knew
 
   -- What the calls of `_run_thread` do: each goes back and writes nothing, so that what stands at the call stands after it.
@@ -358,7 +456,22 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
       has_key = stands.has_key;
     }
 
-    answers : {Goal : Cpu Registers → Type 0} (callee back low : ℕ) (stub : IsStub site.image callee) (now : Cpu Registers)
+    abbrev moved_from : (back low : ℕ) (x : ℕ → ℕ) (now : Cpu Registers) → OnOurStack.Stands its_thread now
+        → OnOurStack.Stands its_thread (at (flags_of now) back now.registers.sp (popped back low x) now.registers.q now.bytes)
+    moved_from _ _ _ _ stands = record {
+      readable = stands.readable;
+      writable = stands.writable;
+      has = stands.has;
+      owns = stands.owns;
+      reads_image = stands.reads_image;
+      has_image = stands.has_image;
+      are_bytes = stands.are_bytes;
+      reads_key = stands.reads_key;
+      has_key = stands.has_key;
+    }
+
+    answers : {Goal : Cpu Registers → Type 0} (callee back low : ℕ) (stub : IsStub site.image callee back_words)
+        (now : Cpu Registers)
         → now.registers.pc ≡ callee
         → now.registers.x 4 % 2 ^ 64 ≡ low
         → low + 8 < 2 ^ 47
@@ -368,16 +481,69 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
         → Goal (after back low now)
         → child_way.Goes Goal now
     answers {Goal} callee back low stub now there on_stack fits holds is_user lands_at done =
-        subst⁻¹ (λ (pc : ℕ). Runs its_chip site.image (plain all all) Goal
+        let is_low : callee < 2 ^ 47 = omega only (stub.is_low) in
+        let first_word : callee + 4 * 0 ≡ now.registers.pc = omega only (there) in
+        subst (λ (pc : ℕ). Runs its_chip site.image (plain all all) Goal
               (at (flags_of now) pc now.registers.sp now.registers.x now.registers.q now.bytes))
-          there
-          (goes_back quiet.has_room may_move quiet Goal callee stub (flags_of now) now.registers.sp now.registers.x
-            now.registers.q now.bytes back low on_stack fits holds is_user lands_at done)
+          first_word
+          (goes_back quiet.has_room may_move quiet Goal callee stub.is_aligned is_low 0 omega (stub.holds 0 omega refl)
+            (stub.holds 1 omega refl) (stub.holds 2 omega refl) (stub.holds 3 omega refl) (flags_of now) now.registers.sp
+            now.registers.x now.registers.q now.bytes back low on_stack fits holds is_user lands_at done)
 
-    stepped : (back low : ℕ) (now : Cpu Registers) → now.registers.x 4 % 2 ^ 64 ≡ low → low + 8 < 2 ^ 47
-        → (after back low now).registers.x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64 + 8
-    stepped back low now on_stack fits =
-        let there : (after back low now).registers.x 4 ≡ low + 8 = refl in
+    -- What the closure leaves in memory, and that the thread's states stand after it.
+    abbrev written : (low : ℕ) (now : Cpu Registers) → ℕ → ℕ
+    written low now = stored 8 (low + 24) (spare_of left) now.bytes
+
+    abbrev closed : (back low : ℕ) → Cpu Registers → Cpu Registers
+    closed back low now = at (flags_of now) back now.registers.sp
+        (popped back low (set 17 (spare_of left) now.registers.x)) now.registers.q (written low now)
+
+    abbrev wrote : (back now_low : ℕ) (now : Cpu Registers) → now_low ≡ region - 136 → OnOurStack.Stands its_thread now
+        → OnOurStack.Stands its_thread (closed back now_low now)
+    wrote back low now is_late stands =
+        let off : (a : ℕ) → (a + 1 ≤ region - 360) ⊎ (region ≤ a) → written low now a ≡ now.bytes a =
+          λ a it. stored_else (low + 24) (spare_of left) a now.bytes (elim it [
+              | inl under ↦ inl (omega only (under, is_late, low_fits))
+              | inr over ↦ inr (omega only (over, is_late, low_fits))
+            ]) in
+        record {
+          readable = stands.readable;
+          writable = stands.writable;
+          has = (stands.has.0, bytes_stored 8 (low + 24) (spare_of left) now.bytes stands.has.1);
+          owns = stands.owns;
+          reads_image = stands.reads_image;
+          has_image = λ a n found. off a (placed.off_stack a n found).0 ∙ stands.has_image a n found;
+          are_bytes = bytes_stored 8 (low + 24) (spare_of left) now.bytes stands.has.1;
+          reads_key = stands.reads_key;
+          has_key = subst (λ (word : ℕ). 1 ≤ word)
+              (sym (load_unchanged 8 (site.at.image.address key) (stored_writes 8 (low + 24) (spare_of left) now.bytes)
+                (elim placed.key_off.0 [
+                    | inl under ↦ inl (omega only (under, is_late, low_fits))
+                    | inr over ↦ inr (omega only (over, is_late, low_fits))
+                  ])))
+              stands.has_key;
+        }
+
+    -- The pair's word lies in the image, so it is off our stack.
+    pair_off : (2097168 ≤ region - 136) ⊎ (region - 136 + 8 ≤ 2097160)
+    pair_off =
+        let first_byte = pair_held 2097160 omega omega in
+        let last_byte = pair_held 2097167 omega omega in
+        elim (placed.off_stack 2097160 first_byte.0 first_byte.1).0 [
+          | inr over ↦ inr (omega only (over, low_fits))
+          | inl under ↦ elim (placed.off_stack 2097167 last_byte.0 last_byte.1).0 [
+              | inl all_under ↦ inl (omega only (all_under, low_fits))
+              | inr over ↦ absurd (omega only (under, over, low_fits))
+            ]
+        ]
+
+    abbrev unmaps : ℕ
+    unmaps = site.at.image.address (Symbol.Runtime UnmapPages)
+
+    stepped : (back low : ℕ) (x : ℕ → ℕ) (now : Cpu Registers) → now.registers.x 4 % 2 ^ 64 ≡ low → low + 8 < 2 ^ 47
+        → popped back low x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64 + 8
+    stepped back low x now on_stack fits =
+        let there : popped back low x 4 ≡ low + 8 = refl in
         omega only (there, on_stack, fits)
 
     calls_do : CallsDo may_move apart site child_way (base + 4 * 152) top_of region argument (entry 7) locals_at limit
@@ -394,7 +560,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
             (record {
                 is_there = refl;
                 has_sp = refl;
-                has_stack = stepped back (region - 72) now called.has_stack (omega only (low_fits));
+                has_stack = stepped back (region - 72) now.registers.x now called.has_stack (omega only (low_fits));
                 keeps_registers = (refl, refl, refl, refl);
                 keeps_ours = λ _ _. refl;
               }, (moved back (region - 72) now given.0, given.1, refl));
@@ -406,7 +572,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
             (record {
                 is_there = refl;
                 has_sp = refl;
-                has_stack = stepped back (region - 72) now called.has_stack (omega only (low_fits));
+                has_stack = stepped back (region - 72) now.registers.x now called.has_stack (omega only (low_fits));
                 keeps_registers = (refl, refl, refl, refl);
                 keeps_ours = λ _ _. refl;
               }, (moved back (region - 72) now given.0, given.1, refl));
@@ -418,7 +584,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
             (record {
                 is_there = refl;
                 has_sp = refl;
-                has_stack = stepped back (region - 72) now called.has_stack (omega only (low_fits));
+                has_stack = stepped back (region - 72) now.registers.x now called.has_stack (omega only (low_fits));
                 keeps_registers = (refl, refl, refl, refl);
                 keeps_ours = λ _ _. refl;
               }, (moved back (region - 72) now given.0, given.1, refl));
@@ -430,7 +596,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
             (record {
                 is_there = refl;
                 has_sp = refl;
-                has_stack = stepped back (region - 136) now called.has_stack (omega only (low_fits));
+                has_stack = stepped back (region - 136) now.registers.x now called.has_stack (omega only (low_fits));
                 keeps_registers = (refl, refl, refl, refl);
                 keeps_ours = λ _ _. refl;
               }, (record {
@@ -446,7 +612,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
             (record {
                 is_there = refl;
                 has_sp = refl;
-                has_stack = stepped back (region - 136) now called.has_stack (omega only (low_fits));
+                has_stack = stepped back (region - 136) now.registers.x now called.has_stack (omega only (low_fits));
                 keeps_registers = refl;
                 keeps_ours = λ _ _. refl;
               }, (record {
@@ -460,53 +626,179 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
       finds = λ _ knew. knew;
       runs = record {
         may_enter = at_thunk.lands;
-        comes_back = λ back now called given. answers thunk back (region - 136) at_thunk now called.is_there called.has_stack
-            (omega only (low_fits)) called.has_address (omega only (called.is_low)) called.may_land
-            (record {
-                is_there = refl;
-                has_sp = refl;
-                has_stack = stepped back (region - 136) now called.has_stack (omega only (low_fits));
-                keeps_registers = refl;
-                keeps_ours = λ _ _. refl;
-              }, (record {
-                  stands = moved back (region - 136) now given.0.stands;
-                  reads_record = given.0.reads_record;
-                  knows = (given.0.knows, given.1.has_spare);
-                }, given.1.none_open));
+        comes_back = λ back now called given.
+            let low : ℕ = region - 136 in
+            let is_low : thunk < 2 ^ 47 = omega only (at_thunk.is_low) in
+            let there : now.registers.x 4 % 2 ^ 64 ≡ low = called.has_stack in
+            let low_small : low + 32 < 2 ^ 47 = omega only (low_fits) in
+            let after_it : ℕ → ℕ = written low now in
+            let x_then : ℕ → ℕ = set 17 (spare_of left) now.registers.x in
+            let holds : load 8 low after_it ≡ back =
+              load_unchanged 8 low (stored_writes 8 (low + 24) (spare_of left) now.bytes) (inl (omega only [])) ∙ called.has_address in
+            let small : spare_of left < 2 ^ 64 = spare_small left in
+            let at_word : region - 128 + 16 ≡ low + 24 = omega only (low_fits) in
+            let has_spare : load 8 (region - 128 + 16) after_it ≡ spare_of left =
+              ap (λ (p : ℕ). load 8 p after_it) at_word
+              ∙ load-stored 8 (low + 24) (spare_of left) now.bytes ∙ omega only (small) in
+            let kept_word : load 8 (entry 7 - 8) after_it ≡ thunk =
+              same_thunk now.bytes after_it (λ a it.
+                  let word = thunk_held a it.0 it.1 in
+                  stored_else (low + 24) (spare_of left) a now.bytes (elim (placed.off_stack a word.0 word.1).0 [
+                      | inl under ↦ inl (omega only (under, low_fits))
+                      | inr over ↦ inr (omega only (over, low_fits))
+                    ]))
+              ∙ given.0.knows in
+            let none_open : load 8 (region - 128 + 40) after_it ≡ 0 =
+              load_unchanged 8 (region - 128 + 40) (stored_writes 8 (low + 24) (spare_of left) now.bytes)
+                (inr (omega only (low_fits)))
+              ∙ given.1.none_open in
+            let Ends : Cpu its_chip.Registers → Type 0 = λ last. OnOurStack.IsBack its_thread
+                    (Rattle.arm64_darwin.specs.Lemmas.RunningThread.free may_move apart site child_way (base + 4 * 152) top_of
+                      region argument (entry 7) locals_at limit) back now last
+                  × (OnOurStack.Keeps its_thread (Rattle.arm64_darwin.specs.Lemmas.RunningThread.known may_move apart site
+                        child_way (base + 4 * 152) top_of region argument (entry 7) locals_at limit (Knows region)) dropped last
+                    × (load 8 (region - 128 + 40) last.bytes ≡ 0)) in
+            let done : Ends (closed back low now) =
+              (record {
+                  is_there = refl;
+                  has_sp = refl;
+                  has_stack = stepped back low (set 17 (spare_of left) now.registers.x) now there (omega only (low_small));
+                  keeps_registers = refl;
+                  keeps_ours = λ a ours. stored_else (low + 24) (spare_of left) a now.bytes (elim ours [
+                      | inl high ↦ inr (omega only (high, low_fits))
+                      | inr frame ↦ elim placed.off_frame [
+                          | inl under ↦ inr (omega only (frame, under, low_fits))
+                          | inr over ↦ inl (omega only (frame, over, low_fits))
+                        ]
+                    ]);
+                }, (record {
+                    stands = wrote back low now refl given.0.stands;
+                    reads_record = given.0.reads_record;
+                    knows = (kept_word, has_spare);
+                  }, none_open)) in
+            let tail_of = closure_back left thunk at_thunk.holds in
+            let rest : Runs its_chip site.image (plain all all) Ends
+                  (at (flags_of now) (thunk + 4 * 2) now.registers.sp x_then now.registers.q after_it) =
+              goes_back quiet.has_room may_move quiet Ends thunk at_thunk.is_aligned is_low 2 omega tail_of.0 tail_of.1 tail_of.2
+                tail_of.3 (flags_of now) now.registers.sp x_then now.registers.q after_it back low there (omega only (low_fits)) holds
+                (omega only (called.is_low)) called.may_land done in
+            let entry_word : thunk + 4 * 0 ≡ now.registers.pc = omega only (called.is_there) in
+            subst (λ (pc : ℕ). Runs its_chip site.image (plain all all) Ends
+                  (at (flags_of now) pc now.registers.sp now.registers.x now.registers.q now.bytes))
+              entry_word
+              (leaves quiet.has_room may_move quiet left Ends thunk at_thunk.is_aligned is_low at_thunk.holds (flags_of now)
+                now.registers.sp now.registers.x now.registers.q now.bytes low there low_small rest);
       };
-      -- No pair of stacks is ever spare, so only the record is unmapped.
       frees = record {
+        -- A pair is there only if the closure left one: then R13 gets its size, and the word in the image names C's.
         sizes = record {
-          may_enter = borrowed_lands;
-          comes_back = λ back now called given. absurd (given.2 given.0.knows.1);
+          may_enter = at_borrowed.lands;
+          comes_back = λ back now called given. either_way (which left)
+              (λ yes.
+                let low : ℕ = region - 136 in
+                let at_them : ℕ = site.at.image.address (routine (codes "_borrowed_size")) in
+                let is_low : at_them < 2 ^ 47 = omega only (at_borrowed.is_low) in
+                let is_spare : now.registers.x 3 % 2 ^ 64 ≡ 2097152 = given.1 ∙ given.0.knows.1 ∙ ap spare_of yes in
+                let their_word : now.registers.x 3 % 2 ^ 64 + 64 - 56 ≡ 2097160 = omega only (is_spare) in
+                let off : OnOurStack.IsOff its_thread (Rattle.arm64_darwin.specs.Lemmas.RunningThread.ending may_move apart site
+                      child_way (base + 4 * 152) top_of region argument (entry 7) locals_at limit) 2097160 8 = pair_off in
+                let reads : AllPass given.0.stands.readable (range 2097160 8) = record {
+                  each = λ a from to.
+                      let word = pair_held a from to in given.0.stands.reads_image a word.0 word.1;
+                  is_low = omega;
+                } in
+                let names : load 8 2097160 now.bytes ≡ 1073741824 = pair_word now.bytes given.0.stands.has_image in
+                let Ends : Cpu its_chip.Registers → Type 0 = λ last. OnOurStack.IsBack its_thread
+                    (Rattle.arm64_darwin.specs.Lemmas.RunningThread.ending may_move apart site child_way (base + 4 * 152) top_of
+                      region argument (entry 7) locals_at limit) back now last
+                  × ((their : ℕ) × OnOurStack.HasPair its_thread
+                    (Rattle.arm64_darwin.specs.Lemmas.RunningThread.ending may_move apart site child_way (base + 4 * 152) top_of
+                      region argument (entry 7) locals_at limit)
+                    (Rattle.arm64_darwin.specs.Lemmas.RunningThread.known may_move apart site child_way (base + 4 * 152) top_of
+                      region argument (entry 7) locals_at limit (Knows region))
+                      (now.registers.x 3 % 2 ^ 64) (last.registers.x 13 % 2 ^ 64) their last
+                    × (last.registers.x 3 % 2 ^ 64 ≡ now.registers.x 3 % 2 ^ 64)) in
+                let first_word : at_them + 4 * 0 ≡ now.registers.pc = omega only (called.is_there) in
+                subst (λ (pc : ℕ). Runs its_chip site.image (plain all all) Ends
+                      (at (flags_of now) pc now.registers.sp now.registers.x now.registers.q now.bytes))
+                  first_word
+                  (sizes_back quiet.has_room may_move quiet Ends at_them at_borrowed.is_aligned is_low at_borrowed.holds
+                    (flags_of now) now.registers.sp now.registers.x now.registers.q now.bytes back low called.has_stack
+                    (omega only (low_fits)) called.has_address (omega only (called.is_low)) called.may_land
+                    (record {
+                        is_there = refl;
+                        has_sp = refl;
+                        has_stack = stepped back low (set 13 64 now.registers.x) now called.has_stack (omega only (low_fits));
+                        keeps_registers = refl;
+                        keeps_ours = λ _ _. refl;
+                      }, (1073741824, record {
+                          keeps = record {
+                            stands = moved_from back low (set 13 64 now.registers.x) now given.0.stands;
+                            reads_record = given.0.reads_record;
+                            knows = (given.0.knows.0, yes);
+                          };
+                          fits = (omega only (is_spare), omega, omega only (is_spare), omega);
+                          is_off = subst⁻¹ (λ (a : ℕ). OnOurStack.IsOff its_thread
+                                (Rattle.arm64_darwin.specs.Lemmas.RunningThread.ending may_move apart site child_way
+                                  (base + 4 * 152) top_of region argument (entry 7) locals_at limit) a 8)
+                              their_word off;
+                          reads_it = subst⁻¹ (λ (a : ℕ). AllPass given.0.stands.readable (range a 8)) their_word reads;
+                          names_it = ap (λ (a : ℕ). load 8 a now.bytes) their_word ∙ names;
+                        }, refl))))
+              (λ no. absurd (given.2 (given.0.knows.1 ∙ ap spare_of no)));
         };
         unmaps_ours = record {
           may_enter = at_unmap.lands;
-          comes_back = λ back now called given. absurd (omega only (given.2.keeps.knows));
+          comes_back = λ back now called given. answers unmaps back (region - 136) at_unmap now called.is_there
+              called.has_stack (omega only (low_fits)) called.has_address (omega only (called.is_low)) called.may_land
+              (record {
+                  is_there = refl;
+                  has_sp = refl;
+                  has_stack = stepped back (region - 136) now.registers.x now called.has_stack (omega only (low_fits));
+                  keeps_registers = refl;
+                  keeps_ours = λ _ _. refl;
+                }, (record {
+                    stands = moved back (region - 136) now given.2.keeps.stands;
+                    reads_record = given.2.keeps.reads_record;
+                    knows = given.2.keeps.knows;
+                  }, refl, refl));
         };
         unmaps_other = record {
           may_enter = at_unmap.lands;
-          comes_back = λ back now called given. absurd (omega only (given.2.knows));
+          comes_back = λ back now called given. answers unmaps back (region - 136) at_unmap now called.is_there
+              called.has_stack (omega only (low_fits)) called.has_address (omega only (called.is_low)) called.may_land
+              (record {
+                  is_there = refl;
+                  has_sp = refl;
+                  has_stack = stepped back (region - 136) now.registers.x now called.has_stack (omega only (low_fits));
+                  keeps_registers = refl;
+                  keeps_ours = λ _ _. refl;
+                }, record {
+                    stands = moved back (region - 136) now given.2.stands;
+                    reads_record = given.2.reads_record;
+                    knows = given.2.knows;
+                  });
         };
         unmaps_record = record {
           may_enter = at_unmap.lands;
           comes_back = λ back now called given.
               let kept : OnOurStack.Stands its_thread now × (load 8 (entry 7 - 8) now.bytes ≡ thunk) = elim given.0 [
                   | inl first ↦ (first.0.stands, first.0.knows.0)
-                  | inr other ↦ absurd (omega only (other.knows))
+                  | inr other ↦ (other.stands, other.knows.0)
                 ] in
-              answers (site.at.image.address (Symbol.Runtime UnmapPages)) back (region - 136) at_unmap now called.is_there called.has_stack (omega only (low_fits))
+              answers unmaps back (region - 136) at_unmap now called.is_there called.has_stack (omega only (low_fits))
                 called.has_address (omega only (called.is_low)) called.may_land
                 (record {
                     is_there = refl;
                     has_sp = refl;
-                    has_stack = stepped back (region - 136) now called.has_stack (omega only (low_fits));
+                    has_stack = stepped back (region - 136) now.registers.x now called.has_stack (omega only (low_fits));
                     keeps_registers = refl;
                     keeps_ours = λ _ _. refl;
                   }, (moved back (region - 136) now kept.0, kept.1));
         };
       };
     }
+
   -- That every premise is met: the thread is started, and `spawn` comes back.
   pub holds_together : (flags : Flags) (q ram : ℕ → ℕ)
       → load 8 top ram ≡ caller
