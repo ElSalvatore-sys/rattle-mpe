@@ -165,6 +165,13 @@ rattle hello.rt -o hello.exe
 .\hello.exe
 ```
 
+Or with [Scoop](https://scoop.sh) ([tried on Windows](https://github.com/punnerud/scoop-rattle/actions)):
+
+```powershell
+scoop bucket add rattle-mpe https://github.com/punnerud/scoop-rattle
+scoop install rattle-mpe/rattle-mpe
+```
+
 What you build are ordinary `.exe` files. [874 of our test programs pass](https://github.com/punnerud/rattle-mpe/actions/runs/52813205328) on Windows and none fails; 80 aren't run there yet or don't apply. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
