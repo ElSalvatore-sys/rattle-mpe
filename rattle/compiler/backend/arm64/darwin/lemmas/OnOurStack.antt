@@ -1,0 +1,847 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A routine of ours in a program that C may call, run from hosted's own instructions while C's frame is open. It writes one stretch of
+-- its stack, and calls other routines from there. What those do is a premise about each call (`Comes`): it comes back with what the
+-- routine needs. `EndingThread.antt` and `RunningThread.antt` use this.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, and_then
+from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_too
+from Rattle.arm64_darwin.specs.Lemmas.Following use followed
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Owns
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart, stays_within
+from Rattle.arm64_darwin.specs.Turning use turning_chip
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.assembler.specs.Assembler use
+    Fragment, Is, Label, RefersTo, RefersToSymbol, from_far, from_near, label_address, ◌▹◌
+from Rattle.assembler.specs.Follows use
+    AllPass, Allows, CanGo, Lands, Runs, arrives, can_call_indirect, core_of
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, load_cong
+from Rattle.assembler.specs.Lemmas.Running use
+    call_ends_low, call_lands, set_register-own, starts_low
+from Rattle.assembler.specs.Loaded use IsUserAddress
+from Rattle.assembler.specs.Machine use
+    Core, access_of, destination, execute, is_known, load, push, set_register, stored, test
+from Rattle.assembler.types use
+    Alu, And, Call, CallIndirect, Imm, JumpIf, Mem, Mov, R12, R13, R14, R15, Rax, Reg, Rbx, Rdi, Rsi, Rsp, Sub,
+    instruction-Condition as Condition, instruction-Instruction as Instruction, instruction-Register as Register
+from Rattle.hosted.specs.Entry use
+    FreesRecord, JumpsIfOpen, LoadsBorrowedSize, LoadsCRegion, SetsRecord, UnmapsRegion, at, key, libc_routine, routine
+from Rattle.object.types use UnmapPages, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes, Changes, still_bytes
+from Rattle.runtime_theory.specs.Lemmas.Jumping use branch_acts, call_acts
+use Rattle.runtime_theory.specs.Lemmas.Runs
+from Rattle.runtime_theory.specs.Lemmas.Runs use
+    Performs, RunsFrom, Site, Task, adds, branches_to, finds, goes_jump, goes_on, loads, loads_far, plainly, regroups,
+    subtracts, symbol_is_low, takes_address, ◌◀◌, ◌◁◌
+from RattleFunction.Processor use Cpu, plain
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleLemmas.Text use codes
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Rules that `runtime_theory`'s `lemmas/Runs` doesn't have
+
+-- The end of a part of the code, where the next part starts.
+abbrev pub Until : (place : ℕ) → Fragment
+Until place _ from _ = from ≡ place
+
+mod _ {task : Task} where
+  pub reaches : {place : ℕ} {s : Core} → RunsFrom task place s → Performs task (Until place) s
+  reaches {s = s} next = record { from = λ same. subst⁻¹ (λ pc. RunsFrom task pc s) same next }
+
+  -- Runs the first part of some code.
+  pub through : {Part : Fragment} {from to : ℕ} {s : Core}
+      → Part task.site.at from to
+      → Performs task (Part ▹ Until to) s
+      → RunsFrom task from s
+  through {to = to} part next = next.from {to = to} (record { middle = to; first = part; rest = refl })
+
+mod _ {task : Task} {Rest : Fragment} {s : Core} where
+  one : {i : Instruction}
+      → ((to : ℕ) → CanGo task.site.image i to s × (destination i to s ≡ to))
+      → Allows (plain task.readable task.writable) (access_of i s)
+      → ((to result : ℕ) → Performs task Rest (execute i to result s))
+      → Performs task (Is i ▹ Rest) s
+  one {i} can allowed next = record {
+    from = λ code. goes_on task.site.has_code code.first (can code.middle).0 allowed λ result.
+        subst⁻¹ (λ pc. RunsFrom task pc (execute i code.middle result s)) (can code.middle).1
+          ((next code.middle result).from code.rest);
+  }
+
+  pub masks : {r : Register} {n : _}
+      → Performs task Rest (execute (Alu And r (Imm n)) 0 0 s)
+      → Performs task (Is (Alu And r (Imm n)) ▹ Rest) s
+  masks next = one (λ _. (tt, refl)) tt λ _ _. next
+
+  -- With the flags that it leaves.
+  pub takes_off : {r : Register} {n : _}
+      → Performs task Rest (execute (Alu Sub r (Imm n)) 0 0 s)
+      → Performs task (Is (Alu Sub r (Imm n)) ▹ Rest) s
+  takes_off next = one (λ _. (tt, refl)) tt λ _ _. next
+
+  past : {c : Condition} {target from to : ℕ}
+      → RefersTo (JumpIf c) target task.site.at from to
+      → IsUserAddress target
+      → is_known c s.flags ≡ true
+      → test c s.flags ≡ false
+      → RunsFrom task to s
+      → RunsFrom task from s
+  past branch is_low known fails next =
+      let acts = branch_acts branch in
+      let lands = task.site.code_lands _ task.site.at _ _ refl task.site.has_code acts.code in
+      goes_on task.site.has_code acts.code (acts.can task.site.image s (rw branch.2 is_low, known) lands)
+        (rw (acts.touches_nothing s) tt)
+        λ result. rw (acts.goes s, acts.changes_nothing result s, fails) next
+
+  -- A branch to another routine that isn't taken, by a stub or not.
+  pub passes_by : {c : Condition} {symbol : Symbol}
+      → is_known c s.flags ≡ true
+      → test c s.flags ≡ false
+      → Performs task Rest s
+      → Performs task (RefersToSymbol (JumpIf c) symbol ▹ Rest) s
+  passes_by {symbol = symbol} known fails next = record {
+    from = λ code. elim code.first [
+      | from_near near ↦ past near (symbol_is_low task.site.at.image symbol) known fails (next.from code.rest)
+      | from_far far ↦ past far.leaves (starts_low far.goes_on.first) known fails (next.from code.rest)
+    ];
+  }
+
+mod _ {task : Task} {s : Core} where
+  -- A call, up to the first word of what it calls. A stub on the way changes rax.
+  pub calls : {symbol : Symbol} {from to : ℕ}
+      → RefersToSymbol Call symbol task.site.at from to
+      → Lands task.site.image (task.site.at.image.address symbol)
+      → 8 ≤ s.register Rsp
+      → AllPass task.writable (range (s.register Rsp - 8) 8)
+      → ((junk : ℕ) → task.Then (task.site.at.image.address symbol) (set_register Rax junk (push to s)))
+      → RunsFrom task from s
+  calls {symbol} {from} {to} (from_near near) lands has_room allowed next =
+      let target = task.site.at.image.address symbol in
+      let acts = call_acts near in
+      let there = task.site.code_lands _ task.site.at _ _ refl task.site.has_code acts.code in
+      goes_on task.site.has_code acts.code
+        (acts.can task.site.image s (rw near.2 (symbol_is_low task.site.at.image symbol), has_room) there)
+        (rw (acts.touches s) allowed)
+        λ result. rw (acts.goes s, acts.does result s, near.2) (Runs.stops (
+          subst (task.Then target) (set_register-own Rax (push to s)) (next ((push to s).register Rax))))
+  calls {symbol} {from} {to} (from_far far) lands has_room allowed next =
+      let target = task.site.at.image.address symbol in
+      let acts = call_acts far.leaves in
+      let there = task.site.code_lands _ task.site.at _ _ refl task.site.has_code acts.code in
+      goes_on task.site.has_code acts.code
+        (acts.can task.site.image s (rw far.leaves.2 (starts_low far.goes_on.first), has_room) there)
+        (rw (acts.touches s) allowed)
+        λ result. rw (acts.goes s, acts.does result s, far.leaves.2) (
+          loads_far task far.goes_on.first (
+            goes_jump Rax task.site.has_code far.goes_on.rest (symbol_is_low task.site.at.image symbol) lands tt
+              λ _. Runs.stops (next target)))
+
+  -- A call through a register.
+  pub calls_through : {r : Register} {from to : ℕ}
+      → Is (CallIndirect r) task.site.at from to
+      → IsUserAddress (s.register r) × Lands task.site.image (s.register r)
+      → 8 ≤ s.register Rsp
+      → AllPass task.writable (range (s.register Rsp - 8) 8)
+      → task.Then (s.register r) (push to s)
+      → RunsFrom task from s
+  calls_through {r} {to = to} code lands has_room allowed next =
+      goes_on task.site.has_code code (can_call_indirect task.site.image r to s (lands.0, has_room) lands.1) allowed
+        λ _. Runs.stops next
+
+-- ## What holds while the routine runs
+
+-- How far the routine is.
+pub data Stage : Type 0 where
+  begun : Stage
+  marked : Stage  -- the key has the record
+  dropped : Stage  -- what runs with the record is done
+  forgotten : Stage  -- the key has 0
+  sized : (size low : ℕ) → Stage  -- a pair of stacks is spare: their size, and where C's starts
+  halved : (size low : ℕ) → Stage  -- ours is unmapped
+  unpaired : Stage
+  freed : Stage
+
+pub inside : (start size a : ℕ) → in_range (range start size) a ≡ true → (start ≤ a) × (a < start + size)
+unfolding in_range end_of
+inside start size a is = grind_qf only is
+
+-- A thread that runs in a program.
+pub record Thread (quiet : Quiet) : Type 1 where
+  pub may_move : (from to : ℕ) → Bool
+  pub apart : WritesApart quiet
+  pub site : Site
+  pub way : Way (turning_chip may_move quiet) site.image
+  -- What it may touch, for as long as the routine runs.
+  pub Rights : (readable writable : (a : ℕ) → Bool) → Type 0
+
+-- What a routine does with its stack, up to a call and back.
+pub record Frame : Type 1 where
+  -- Its own words write only these bytes. The first 8 are for the way back of what it calls.
+  pub low : ℕ
+  pub size : ℕ
+  -- SP itself, which stays where it is.
+  pub sp : ℕ
+  -- What the routines that it calls leave alone: a part of memory, and what `Kept` says of the registers.
+  pub Ours : (a : ℕ) → Type 0
+  pub Kept : (old new : Register → ℕ) → Type 0
+
+-- The record of a thread that C may call into, and what is known of memory, which may change as the routine goes on.
+pub record Known : Type 1 where
+  pub record_at : ℕ
+  pub Knows : Stage → (ram : ℕ → ℕ) → Type 0
+
+mod _ {quiet : Quiet} (thread : Thread quiet) where
+  abbrev site : Site
+  site = thread.site
+
+  abbrev way : Way (turning_chip thread.may_move quiet) site.image
+  way = thread.way
+
+  abbrev pub reg : Cpu Registers → Register → ℕ
+  reg now = arm64_chip.register now.registers
+
+  abbrev pub address : Symbol → ℕ
+  address = site.at.image.address
+
+  -- What the thread may read and write, with the program in memory and the key made.
+  pub record Stands (now : Cpu Registers) : Type 0 where
+    pub readable : (a : ℕ) → Bool
+    pub writable : (a : ℕ) → Bool
+    pub has : way.Has now readable writable
+    pub owns : thread.Rights readable writable
+    pub reads_image : (a n : ℕ) → site.image.bytes a ≡ some n → readable a ≡ true
+    pub has_image : (a n : ℕ) → site.image.bytes a ≡ some n → now.bytes a ≡ n
+    pub are_bytes : AreBytes now.bytes
+    pub reads_key : AllPass readable (range (address key) 8)
+    pub has_key : 1 ≤ load 8 (address key) now.bytes
+
+  mod _ (known : Known) where
+    abbrev pub field : (offset : ℕ) → Cpu Registers → ℕ
+    field offset now = load 8 (known.record_at + offset) now.bytes
+
+    pub record Keeps (stage : Stage) (now : Cpu Registers) : Type 0 where
+      pub stands : Stands now
+      pub reads_record : AllPass stands.readable (range known.record_at 48)
+      pub knows : known.Knows stage now.bytes
+
+  abbrev pub HasKey : Cpu Registers → Type 0
+  HasKey now = reg now Rdi ≡ load 8 (address key) now.bytes - 1
+
+  abbrev pub Unmaps : (low size : ℕ) → Cpu Registers → Type 0
+  Unmaps low size now = (reg now Rdi ≡ low - 1048576) × (reg now Rsi ≡ size + 1048576)
+
+  mod _ (frame : Frame) where
+    abbrev low : ℕ
+    low = frame.low
+
+    abbrev size : ℕ
+    size = frame.size
+
+    abbrev pub own : (a : ℕ) → Bool
+    own = in_range (range low size)
+
+    abbrev pub IsOff : (at long : ℕ) → Type 0
+    IsOff at long = (at + long ≤ low) ⊎ (low + size ≤ at)
+
+    pub record IsPlaced : Type 0 where
+      pub is_low : low + size < 2 ^ 47
+      pub are_bytes : (a n : ℕ) → site.image.bytes a ≡ some n → n < 256
+      pub off_stack : (a n : ℕ) → site.image.bytes a ≡ some n → IsOff a 1
+      pub key_off : IsOff (address key) 8
+      pub gives : {readable writable : (a : ℕ) → Bool}
+          → thread.Rights readable writable
+          → Owns {readable = readable} {writable = writable} low size
+
+    mod _ (known : Known) where
+      -- The words at the end of a spare stack of ours say where C's is. Each has 1 MiB below it that is never touched.
+      pub record HasPair (spare long other : ℕ) (now : Cpu Registers) : Type 0 where
+        pub keeps : Keeps known (sized long other) now
+        pub fits : (1048576 ≤ spare) × (64 ≤ long) × (spare + long < 2 ^ 47) × (1048576 ≤ other)
+        pub is_off : IsOff (spare + long - 56) 8
+        pub reads_it : AllPass keeps.stands.readable (range (spare + long - 56) 8)
+        pub names_it : load 8 (spare + long - 56) now.bytes ≡ other
+
+    pub leaves : {old new : ℕ → ℕ} → Changes own old new → (a : ℕ) → own a ≡ false → new a ≡ old a
+    leaves changes a isnt = elim (changes a) [
+      | inl same ↦ same
+      | inr wrote ↦ absurd (false≢true (sym isnt ∙ wrote.0))
+    ]
+
+    pub is_out : (a : ℕ) → IsOff a 1 → own a ≡ false
+    is_out a off = go (own a) refl
+      where
+        go : (b : Bool) → own a ≡ b → own a ≡ false
+        go false it = it
+        go true it = absurd (elim off [
+          | inl below ↦ omega only (inside low size a it, below)
+          | inr above ↦ omega only (inside low size a it, above)
+        ])
+
+    mod _ (placed : IsPlaced) where
+      pub in_own : (a : ℕ) → low ≤ a → a < low + size → own a ≡ true
+      unfolding in_range end_of
+      in_own a above below = grind_qf only (above, below, placed.is_low)
+
+      pub own_word : (a : ℕ) → low ≤ a → a + 8 ≤ low + size → AllPass own (range a 8)
+      own_word a above below = record {
+        each = λ b from to. in_own b (omega only (above, from)) (omega only (below, to));
+        is_low = omega only (below, placed.is_low);
+      }
+
+      pub same_off : {old new : ℕ → ℕ} (a : ℕ) → IsOff a 8 → Changes own old new → load 8 a new ≡ load 8 a old
+      same_off {old} {new} a off changes = load_cong 8 a a old new λ i few.
+          elim (changes (a + i)) [
+            | inl same ↦ ap (λ b. b % 256) same
+            | inr wrote ↦ absurd (elim off [
+                | inl below ↦ omega only (below, few, inside low size (a + i) wrote.0)
+                | inr above ↦ omega only (above, few, inside low size (a + i) wrote.0)
+              ])
+          ]
+
+      pub still_stands : {now last : Cpu Registers} (stands : Stands now)
+          → way.Has last stands.readable stands.writable
+          → Changes own now.bytes last.bytes
+          → Stands last
+      still_stands {now} {last} stands has changes = record {
+        readable = stands.readable;
+        writable = stands.writable;
+        has = has;
+        owns = stands.owns;
+        reads_image = stands.reads_image;
+        has_image = λ a n found. elim (changes a) [
+            | inl same ↦ same ∙ stands.has_image a n found
+            | inr wrote ↦ absurd (false≢true (sym (is_out a (placed.off_stack a n found)) ∙ wrote.0))
+          ];
+        are_bytes = still_bytes own now.bytes last.bytes changes stands.are_bytes;
+        reads_key = stands.reads_key;
+        has_key = subst (λ word. 1 ≤ word) (sym (same_off (address key) placed.key_off changes)) stands.has_key;
+      }
+
+      -- What may be known of the program counter, the registers and memory.
+      abbrev pub Facts : Type 1
+      Facts = (pc : ℕ) (regs : Register → ℕ) (ram : ℕ → ℕ) → Type 0
+
+      abbrev pub part : (readable : ℕ → Bool) → Facts → Task
+      part readable Then = record {
+        site = site; readable = readable; writable = own; Then = λ pc s. Then pc s.register s.bytes
+      }
+
+      abbrev pub core : Cpu Registers → Core
+      core = core_of arm64_chip
+
+      -- From the small machine to the thread on macOS.
+      pub runs_on : {Then : Facts} {Goal : Cpu Registers → Type 0} {now : Cpu Registers} (stands : Stands now)
+          → RunsFrom (part stands.readable Then) now.registers.pc (core now)
+          → ((last : Cpu Registers)
+              → Then last.registers.pc (reg last) last.bytes
+              → last.registers.sp ≡ now.registers.sp
+              → Changes own now.bytes last.bytes
+              → way.Has last stands.readable stands.writable
+              → way.Goes Goal last)
+          → way.Goes Goal now
+      runs_on {Then} {Goal} {now} stands run next =
+          let Seen : Cpu Registers → Type 0 = λ last.
+            Then last.registers.pc (reg last) last.bytes × Changes own now.bytes last.bytes in
+          let owns = placed.gives stands.owns in
+          let small : Runs arm64_chip site.image (plain stands.readable own) Seen now =
+            followed site.image stands.readable own placed.are_bytes stands.reads_image
+              (λ a n found. is_out a (placed.off_stack a n found)) Seen own (λ _ is. is)
+              run
+              (record {
+                is_at = refl;
+                register = refl;
+                xmm = refl;
+                wide = refl;
+                flags = arm64_follows.has_unknown_flags now.registers;
+              })
+              stands.are_bytes stands.has_image
+              λ end last there done shown _ changes.
+                arrives (subst⁻¹ (λ pc. Then pc (arm64_chip.register there) last.bytes) shown.is_at
+                  (subst⁻¹ (λ regs. Then end regs last.bytes) shown.register done), changes) in
+          way.then_own stands.has (and_then
+            (λ last kept. arrives λ still. next last kept.is_done.0 kept.has_sp kept.is_done.1 still)
+            (stays_within {readable = stands.readable} {writable = own} (λ _ is. is)
+              (λ a is. (owns.each a (omega only (inside low size a is)) (omega only (inside low size a is))).1)
+              thread.may_move thread.apart (runs_too quiet.has_room quiet site.image (λ _ it. it) small)))
+
+      pub from_there : {Then : Facts} {readable : ℕ → Bool} {now : Cpu Registers} {from : ℕ}
+          → now.registers.pc ≡ from
+          → RunsFrom (part readable Then) from (core now)
+          → RunsFrom (part readable Then) now.registers.pc (core now)
+      from_there {Then} {readable} {now} there run =
+          subst⁻¹ (λ pc. RunsFrom (part readable Then) pc (core now)) there run
+
+      pub runs_part : {Part : Fragment} {from to : ℕ} (Then : Facts) (readable : ℕ → Bool) (now : Cpu Registers)
+          → now.registers.pc ≡ from
+          → Part site.at from to
+          → Performs (part readable Then) (Part ▹ Until to) (core now)
+          → RunsFrom (part readable Then) now.registers.pc (core now)
+      runs_part Then readable now there code run =
+          from_there {Then = Then} {now = now} there (through {task = part readable Then} code run)
+
+    -- ## The calls
+
+    -- At the first word of a routine that ours calls.
+    pub record IsCalled (target back : ℕ) (now : Cpu Registers) : Type 0 where
+      pub is_there : now.registers.pc ≡ target
+      pub has_sp : now.registers.sp ≡ frame.sp
+      pub has_stack : reg now Rsp ≡ low
+      pub has_address : load 8 low now.bytes ≡ back
+      pub may_land : Lands site.image back
+
+    pub record IsBack (back : ℕ) (was last : Cpu Registers) : Type 0 where
+      pub is_there : last.registers.pc ≡ back
+      pub has_sp : last.registers.sp ≡ was.registers.sp
+      pub has_stack : reg last Rsp ≡ reg was Rsp + 8
+      pub keeps_registers : frame.Kept (reg was) (reg last)
+      pub keeps_ours : (a : ℕ) → frame.Ours a → last.bytes a ≡ was.bytes a
+
+    -- The routine comes back when it's called where `Given` holds, and then `Gives` does.
+    pub record ComesTo (target : ℕ) (Given : Cpu Registers → Type 0) (Gives : (was last : Cpu Registers) → Type 0)
+        : Type 0 where
+      pub may_enter : Lands site.image target
+      pub comes_back : (back : ℕ) (now : Cpu Registers)
+          → IsCalled target back now
+          → Given now
+          → way.Goes (λ last. IsBack back now last × Gives now last) now
+
+    abbrev pub Comes : Symbol → (Given : Cpu Registers → Type 0) (Gives : (was last : Cpu Registers) → Type 0) → Type 0
+    Comes symbol = ComesTo (address symbol)
+
+
+    -- What the routines that free a record are asked, each where it's called.
+    pub record FreesDo (known : Known) : Type 0 where
+      pub sizes : Comes (routine (codes "_borrowed_size"))
+          (λ now. Keeps known forgotten now × (reg now Rbx ≡ field known 16 now) × ¬ (field known 16 now ≡ 0))
+          (λ was last. (low : ℕ) × HasPair known (reg was Rbx) (reg last R13) low last × (reg last Rbx ≡ reg was Rbx))
+      pub unmaps_ours : Comes (Symbol.Runtime UnmapPages)
+          (λ now. (low : ℕ) × (spare : ℕ) × HasPair known spare (reg now R13) low now × (reg now R14 ≡ low) × Unmaps spare (reg now R13) now)
+          (λ was last. Keeps known (halved (reg was R13) (reg was R14)) last
+            × (reg last R13 ≡ reg was R13) × (reg last R14 ≡ reg was R14))
+      pub unmaps_other : Comes (Symbol.Runtime UnmapPages)
+          (λ now. (size : ℕ) × (low : ℕ) × Keeps known (halved size low) now × Unmaps low size now)
+          (λ _ last. Keeps known unpaired last)
+      pub unmaps_record : Comes (Symbol.Runtime UnmapPages)
+          (λ now. ((Keeps known forgotten now × (field known 16 now ≡ 0)) ⊎ Keeps known unpaired now)
+            × (reg now Rdi ≡ known.record_at) × (reg now Rsi ≡ field known 24 now))
+          (λ _ last. Stands last × known.Knows freed last.bytes)
+
+    -- What the routine knows of the registers that it keeps something in: R12, and `More` of RBX, R14 and R15.
+    pub record Holding : Type 1 where
+      pub twelve : ℕ
+      pub More : (rbx r14 r15 : ℕ) → Type 0
+      -- A call leaves both true, and leaves alone what isn't the routine's own.
+      pub carries : (old new : Register → ℕ)
+          → frame.Kept old new
+          → (old R12 ≡ twelve) × More (old Rbx) (old R14) (old R15)
+          → (new R12 ≡ twelve) × More (new Rbx) (new R14) (new R15)
+      pub ours_off : (a : ℕ) → frame.Ours a → own a ≡ false
+
+    -- The record is off the routine's own words, and so is what is known of memory.
+    pub record IsApart (known : Known) : Type 0 where
+      pub room : 8 ≤ size
+      pub record_off : IsOff known.record_at 48
+      pub spares : (stage : Stage) (old new : ℕ → ℕ)
+          → ((a : ℕ) → own a ≡ false → new a ≡ old a)
+          → known.Knows stage old
+          → known.Knows stage new
+
+    -- `first` is the memory that the routine started with.
+    mod _ (placed : IsPlaced) (holding : Holding) (first : ℕ → ℕ) where
+      abbrev pub Held : (Register → ℕ) → Type 0
+      Held regs = (regs R12 ≡ holding.twelve) × holding.More (regs Rbx) (regs R14) (regs R15)
+
+      -- `first` is the memory that the routine started with.
+      pub record Inside (now : Cpu Registers) : Type 0 where
+        pub has_sp : now.registers.sp ≡ frame.sp
+        pub has_stack : reg now Rsp ≡ low + 8
+        pub holds : Held (reg now)
+        pub keeps_ours : (a : ℕ) → frame.Ours a → now.bytes a ≡ first a
+
+      pub still_inside : {now last : Cpu Registers} → Inside now
+          → last.registers.sp ≡ now.registers.sp
+          → (reg last Rsp ≡ low + 8) × Held (reg last)
+          → Changes own now.bytes last.bytes
+          → Inside last
+      still_inside is same_sp has changes = record {
+        has_sp = same_sp ∙ is.has_sp;
+        has_stack = has.0;
+        holds = has.1;
+        keeps_ours = λ a it. leaves changes a (holding.ours_off a it) ∙ is.keeps_ours a it;
+      }
+
+      -- What is said where a call arrives. `Has` is about the registers that carry its arguments.
+      abbrev pub Called : (target back : ℕ) (Has : (Register → ℕ) → Type 0) → Facts placed
+      Called target back Has pc regs ram = (pc ≡ target) × (regs Rsp ≡ low) × (load 8 low ram ≡ back) × Has regs
+
+      pub arrives_called : {symbol : Symbol} {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+          {readable : ℕ → Bool} {from to : ℕ} {s : Core}
+          → Comes symbol Given Gives
+          → (Has : (Register → ℕ) → Type 0)
+          → RefersToSymbol Call symbol site.at from to
+          → s.register Rsp ≡ low + 8
+          → 8 ≤ size
+          → ((junk : ℕ) → Has (set_register Rax junk (push to s)).register)
+          → RunsFrom (part placed readable (Called (address symbol) to Has)) from s
+      arrives_called {symbol} {readable = readable} {to = to} {s = s} comes Has code stack room has =
+          let is_low : to < 2 ^ 47 = call_ends_low code in
+          let where_ : s.register Rsp - 8 ≡ low = omega only stack in
+          calls {task = part placed readable (Called (address symbol) to Has)} code comes.may_enter (omega only stack)
+            (record {
+              each = λ a above below. in_own placed a (omega only (above, where_)) (omega only (below, where_, room));
+              is_low = omega only (where_, room, placed.is_low);
+            })
+            λ junk. (refl, where_,
+              subst (λ a. load 8 a (stored 8 (s.register Rsp - 8) to s.bytes) ≡ to) where_
+                (load-stored 8 (s.register Rsp - 8) to s.bytes ∙ omega only is_low),
+              has junk)
+
+      -- A call, with the words before it.
+      pub calls_out : {target : ℕ} {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+          {Goal : Cpu Registers → Type 0} {to : ℕ} {now : Cpu Registers}
+          → ComesTo target Given Gives
+          → (Has : (Register → ℕ) → Type 0)
+          → Inside now
+          → (stands : Stands now)
+          → Lands site.image to
+          → RunsFrom (part placed stands.readable (Called target to Has)) now.registers.pc (core placed now)
+          → ((last : Cpu Registers)
+              → Has (reg last)
+              → Changes own now.bytes last.bytes
+              → way.Has last stands.readable stands.writable
+              → Given last × Held (reg last))
+          → ((was last : Cpu Registers)
+              → Has (reg was)
+              → last.registers.pc ≡ to
+              → Inside last
+              → Gives was last
+              → way.Goes Goal last)
+          → way.Goes Goal now
+      calls_out {Given = Given} {to = to} {now = now} comes Has is stands may_land run gives next =
+          runs_on placed stands run λ was called same_sp changes still.
+            let (given, held) = gives was called.3 changes still in
+            way.then_on
+              (λ last (back, gave). next was last called.3 back.is_there (record {
+                has_sp = back.has_sp ∙ same_sp ∙ is.has_sp;
+                has_stack = back.has_stack ∙ omega only called.1;
+                holds = holding.carries (reg was) (reg last) back.keeps_registers held;
+                keeps_ours = λ a it.
+                    back.keeps_ours a it ∙ leaves changes a (holding.ours_off a it) ∙ is.keeps_ours a it;
+              }) gave)
+              (comes.comes_back to was (record {
+                is_there = called.0;
+                has_sp = same_sp ∙ is.has_sp;
+                has_stack = called.1;
+                has_address = called.2;
+                may_land = may_land;
+              }) given)
+
+      -- ## A routine that has the thread's record
+
+      mod _ (known : Known) (off : IsApart known) where
+        abbrev record_at : ℕ
+        record_at = known.record_at
+
+        pub same_field : (now last : Cpu Registers) (offset : ℕ) → offset + 8 ≤ 48 → Changes own now.bytes last.bytes
+            → field known offset last ≡ field known offset now
+        same_field _ _ offset within changes =
+            same_off placed (record_at + offset) (elim off.record_off [
+              | inl below ↦ inl (omega only (below, within))
+              | inr above ↦ inr (omega only (above, within))
+            ]) changes
+
+        pub still_keeps : {stage : Stage} {now last : Cpu Registers} (keeps : Keeps known stage now)
+            → way.Has last keeps.stands.readable keeps.stands.writable
+            → Changes own now.bytes last.bytes
+            → Keeps known stage last
+        unfolding still_stands
+        still_keeps {stage} {now} {last} keeps has changes = record {
+          stands = still_stands placed keeps.stands has changes;
+          reads_record = keeps.reads_record;
+          knows = off.spares stage now.bytes last.bytes (leaves changes) keeps.knows;
+        }
+
+        pub reads_field : {stage : Stage} {now : Cpu Registers} (keeps : Keeps known stage now) (offset : ℕ) → offset + 8 ≤ 48
+            → AllPass keeps.stands.readable (range (record_at + offset) 8)
+        reads_field keeps offset within = record {
+          each = λ a above below. keeps.reads_record.each a (omega only above) (omega only (below, within));
+          is_low = omega only (keeps.reads_record.is_low, within);
+        }
+
+        abbrev place : Label → ℕ
+        place = label_address site.at
+
+        -- `set_record`: it calls `pthread_setspecific`'s caller, whose answer is 0.
+        pub sets_record : {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+            {Goal : Cpu Registers → Type 0} {before after : Stage} {from to : ℕ} {now : Cpu Registers}
+            → SetsRecord site.at from to
+            → Comes (libc_routine (codes "pthread_setspecific")) Given Gives
+            → (value : ℕ)
+            → ((was : Cpu Registers)
+                → Keeps known before was
+                → field known 40 was ≡ field known 40 now
+                → HasKey was
+                → reg was Rsi ≡ value
+                → Given was)
+            → ((was last : Cpu Registers) → Gives was last → Keeps known after last × (reg last Rax % 2 ^ 32 ≡ 0))
+            → now.registers.pc ≡ from
+            → Inside now
+            → Keeps known before now
+            → reg now Rsi ≡ value
+            → ((last : Cpu Registers) → last.registers.pc ≡ to → Inside last → Keeps known after last → way.Goes Goal last)
+            → way.Goes Goal now
+        sets_record {to = to} {now = now} code comes value wants gave there is keeps has_value next =
+            let word = load 8 (address key) now.bytes in
+            let few : word < 256 ^ 8 = load-lt 8 (address key) now.bytes in
+            let some_key = keeps.stands.has_key in
+            let Has : (Register → ℕ) → Type 0 = λ regs.
+              (regs Rdi ≡ word - 1) × (regs Rsi ≡ value) × Held regs in
+            let setter = libc_routine (codes "pthread_setspecific") in
+            calls_out comes Has is keeps.stands (call_lands site.image site.code_lands site.has_code code.rest.first)
+              (runs_part placed (Called (address setter) _ Has) keeps.stands.readable now there code.first (
+                takes_address
+                ◀ loads (address key) (omega only keeps.stands.reads_key.is_low) keeps.stands.reads_key refl
+                ◀ takes_off
+                ◀ passes_by refl (grind_qf only some_key)
+                ◁ reaches (arrives_called comes _ code.rest.first is.has_stack off.room
+                  λ _. (omega only (some_key, few), has_value, is.holds))))
+              (λ last has changes still.
+                (wants last (still_keeps keeps still changes) (same_field now last 40 omega changes)
+                  (has.0 ∙ ap (λ it. it - 1) (sym (same_off placed (address key) placed.key_off changes))) has.1, has.2))
+              λ was middle _ back is_back given.
+                let (keeps_after, is_zero) = gave was middle given in
+                let Then : Facts placed = λ pc regs _. (pc ≡ to) × (regs Rsp ≡ low + 8) × Held regs in
+                runs_on placed {Then = Then} keeps_after.stands
+                  (runs_part placed Then keeps_after.stands.readable middle back code.rest.rest (
+                    plainly ◀ plainly ◀ passes_by refl (grind_qf only is_zero)
+                    ◁ reaches (Runs.stops (refl, is_back.has_stack, is_back.holds))))
+                  λ last done same_sp changes still.
+                    next last done.0 (still_inside {last = last} is_back same_sp (done.1, done.2) changes) (still_keeps keeps_after still changes)
+
+        -- Where R12 has the record's address, and nothing is kept in the other three.
+        mod _ (is_record : holding.twelve ≡ record_at) (free : (rbx r14 r15 : ℕ) → holding.More rbx r14 r15) where
+          pub looks_for_open : {Goal : Cpu Registers → Type 0} {stage : Stage} {from to : ℕ} {kept : Label} {now : Cpu Registers}
+              → JumpsIfOpen kept site.at from to
+              → now.registers.pc ≡ from
+              → Inside now
+              → Keeps known stage now
+              → ((last : Cpu Registers) → last.registers.pc ≡ place kept → Inside last → Keeps known stage last
+                  → ¬ (field known 40 last ≡ 0) → way.Goes Goal last)
+              → ((last : Cpu Registers) → last.registers.pc ≡ to → Inside last → Keeps known stage last → field known 40 last ≡ 0
+                  → way.Goes Goal last)
+              → way.Goes Goal now
+          looks_for_open {to = to} {kept} {now} code there is keeps found none =
+              let Then : Facts placed = λ pc regs _.
+                ((regs Rsp ≡ low + 8) × Held regs) × (((pc ≡ place kept) × ¬ (field known 40 now ≡ 0)) ⊎ ((pc ≡ to) × (field known 40 now ≡ 0))) in
+              runs_on placed {Then = Then} {now = now} keeps.stands
+                (runs_part placed Then keeps.stands.readable now there code (
+                  loads (record_at + 40) (omega only (is.holds.0, is_record, keeps.reads_record.is_low)) (reads_field keeps 40 omega) refl
+                  ◀ plainly
+                  ◀ branches_to kept refl
+                    (λ is_some. Runs.stops ((is.has_stack, is.holds), inl (refl, λ zero. grind_qf only (is_some, zero))))
+                    (λ isnt. reaches (Runs.stops ((is.has_stack, is.holds), inr (refl, grind_qf only isnt))))))
+                λ last done same_sp changes still.
+                  let inside_still = still_inside {last = last} is same_sp done.0 changes in
+                  let keeps_still = still_keeps {last = last} keeps still changes in
+                  elim done.1 [
+                    | inl (at_kept, some_open) ↦
+                        found last at_kept inside_still keeps_still λ zero. some_open (sym (same_field now last 40 omega changes) ∙ zero)
+                    | inr (at_next, zero_open) ↦
+                        none last at_next inside_still keeps_still
+                          (same_field now last 40 omega changes ∙ zero_open)
+                  ]
+
+          mod _ (does : FreesDo known) where
+            -- What `UnmapPages` is called with.
+            abbrev HasRegion : (start long other : ℕ) → (Register → ℕ) → Type 0
+            HasRegion start long other regs =
+                (regs Rdi ≡ start - 1048576) × (regs Rsi ≡ long + 1048576) × (regs R12 ≡ holding.twelve)
+                × (regs R13 ≡ long) × (regs R14 ≡ other)
+
+            pub unmaps_region : {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+                {readable : ℕ → Bool} {from to : ℕ} (s : Core)
+                → UnmapsRegion site.at from to
+                → Comes (Symbol.Runtime UnmapPages) Given Gives
+                → (start long other : ℕ)
+                → s.register Rsp ≡ low + 8
+                → (s.register Rbx ≡ start) × (s.register R13 ≡ long) × (s.register R12 ≡ holding.twelve) × (s.register R14 ≡ other)
+                → (1048576 ≤ start) × (start < 2 ^ 64) × (long < 2 ^ 47)
+                → RunsFrom (part placed readable (Called (address (Symbol.Runtime UnmapPages)) to (HasRegion start long other))) from s
+            unmaps_region {readable = readable} {to = to} s code comes start long other stack has fits =
+                through {task = part placed readable (Called (address (Symbol.Runtime UnmapPages)) to (HasRegion start long other))}
+                  (record {
+                    middle = _;
+                    first = code.first;
+                    rest = record { middle = _; first = code.rest.first; rest = code.rest.rest.first };
+                  })
+                  (plainly
+                    ◀ regroups
+                    ◁ subtracts (start - 1048576) refl (omega only (has.0, fits))
+                    ◁ λ flags. finds (long + 1048576) (omega only (has.1, fits))
+                    ◁ reaches (arrives_called comes _ code.rest.rest.rest stack off.room
+                      λ _. (refl, refl, has.2, has.1, has.3)))
+
+            pub back_at : {from to : ℕ} → UnmapsRegion site.at from to → Lands site.image to
+            back_at code = call_lands site.image site.code_lands site.has_code code.rest.rest.rest
+
+            pub still_pair : {spare long other : ℕ} {now last : Cpu Registers} (pair : HasPair known spare long other now)
+                → way.Has last pair.keeps.stands.readable pair.keeps.stands.writable
+                → Changes own now.bytes last.bytes
+                → HasPair known spare long other last
+            unfolding still_keeps still_stands
+            still_pair pair has changes = record {
+              keeps = still_keeps pair.keeps has changes;
+              fits = pair.fits;
+              is_off = pair.is_off;
+              reads_it = pair.reads_it;
+              names_it = same_off placed _ pair.is_off changes ∙ pair.names_it;
+            }
+
+            -- `free_spare`, when there is one: it unmaps both of the pair.
+            pub frees_pair : {Goal : Cpu Registers → Type 0} {from to : ℕ} {now : Cpu Registers}
+                → (LoadsBorrowedSize ▹ LoadsCRegion ▹ UnmapsRegion ▹ Is (Mov Rbx (Reg R14)) ▹ UnmapsRegion) site.at from to
+                → now.registers.pc ≡ from
+                → Inside now
+                → Keeps known forgotten now
+                → (reg now Rbx ≡ field known 16 now) × ¬ (field known 16 now ≡ 0)
+                → ((last : Cpu Registers) → last.registers.pc ≡ to → Inside last → Keeps known unpaired last → way.Goes Goal last)
+                → way.Goes Goal now
+            frees_pair {now = now} code there is keeps has next =
+                let spare = field known 16 now in
+                let finds_pair = code.rest.first in
+                let ours = code.rest.rest.first in
+                let other = code.rest.rest.rest in
+                calls_out does.sizes (λ regs. (regs Rbx ≡ spare) × (regs R12 ≡ holding.twelve)) is keeps.stands
+                  (call_lands site.image site.code_lands site.has_code code.first)
+                  (from_there placed {now = now} there (arrives_called does.sizes _ code.first is.has_stack off.room λ _. (has.0, is.holds.0)))
+                  (λ last has_too changes still.
+                    let same = same_field now last 16 omega changes in
+                    ((still_keeps keeps still changes, has_too.0 ∙ sym same, λ zero. has.1 (sym same ∙ zero)), (has_too.1, free _ _ _)))
+                  λ was sized_at has_too back is_back (theirs, pair, same_spare).
+                    let long = reg sized_at R13 in
+                    let is_spare : reg sized_at Rbx ≡ spare = same_spare ∙ has_too.0 in
+                    let paired : HasPair known spare long theirs sized_at =
+                      subst (λ it. HasPair known it long theirs sized_at) has_too.0 pair in
+                    let fits = paired.fits in
+                    let is_word : theirs < 256 ^ 8 =
+                      subst (λ word. word < 256 ^ 8) paired.names_it (load-lt 8 (spare + long - 56) sized_at.bytes) in
+                    let unmap = Symbol.Runtime UnmapPages in
+                    calls_out does.unmaps_ours (HasRegion spare long theirs) is_back paired.keeps.stands (back_at ours)
+                      (runs_part placed (Called (address unmap) _ (HasRegion spare long theirs))
+                    paired.keeps.stands.readable sized_at back finds_pair (
+                        regroups ◁ regroups ◁ plainly
+                        ◁ regroups ◁ adds (spare + long) refl (omega only (is_spare, fits))
+                        ◁ λ _. subtracts (spare + long - 64) refl (omega only fits)
+                        ◁ λ _. loads (spare + long - 56) (omega only fits) paired.reads_it paired.names_it
+                        ◁ reaches (unmaps_region _ ours does.unmaps_ours spare long theirs is_back.has_stack
+                            (is_spare, refl, is_back.holds.0, refl) (omega only fits, omega only fits, omega only fits))))
+                      (λ last regs changes still.
+                        let (at_start, extent, is_twelve, same_size, same_low) = regs in
+                        ((theirs, spare,
+                          subst⁻¹ (λ it. HasPair known spare it theirs last) same_size (still_pair paired still changes),
+                          same_low,
+                          (at_start, extent ∙ ap (λ it. it + 1048576) (sym same_size))), (is_twelve, free _ _ _)))
+                      λ was_ours halved_at regs after is_after (gave, kept_size, kept_low).
+                        let (_, _, _, same_size, same_low) = regs in
+                        let half : Keeps known (halved long theirs) halved_at =
+                          subst (λ it. Keeps known (halved it theirs) halved_at) same_size
+                            (subst (λ it. Keeps known (halved (reg was_ours R13) it) halved_at) same_low gave) in
+                        calls_out does.unmaps_other (HasRegion theirs long theirs) is_after half.stands (back_at other.rest)
+                          (runs_part placed (Called (address unmap) _ (HasRegion theirs long theirs))
+                    half.stands.readable halved_at after other.first (
+                            plainly
+                            ◁ reaches (unmaps_region _ other.rest does.unmaps_other theirs long theirs is_after.has_stack
+                              (kept_low ∙ same_low, kept_size ∙ same_size, is_after.holds.0, kept_low ∙ same_low)
+                              (omega only fits, omega only is_word, omega only fits))))
+                          (λ last regs changes still.
+                            ((long, theirs, still_keeps half still changes, (regs.0, regs.1)), (regs.2, free _ _ _)))
+                          λ _ last _ at_end is_last keeps_last. next last at_end is_last keeps_last
+
+            -- The record goes last.
+            pub frees_the_record : {Goal : Cpu Registers → Type 0} {stage : Stage} {from to : ℕ} {now : Cpu Registers}
+                → (Is (Mov Rdi (Reg R12)) ▹ Is (Mov Rsi (Mem (at R12 (pos 24)))) ▹ RefersToSymbol Call (Symbol.Runtime UnmapPages))
+                  site.at from to
+                → now.registers.pc ≡ from
+                → Inside now
+                → (keeps : Keeps known stage now)
+                → ((last : Cpu Registers) → Keeps known stage last → field known 16 last ≡ field known 16 now
+                    → (Keeps known forgotten last × (field known 16 last ≡ 0)) ⊎ Keeps known unpaired last)
+                → ((last : Cpu Registers) → last.registers.pc ≡ to → Inside last → Stands last → known.Knows freed last.bytes
+                    → way.Goes Goal last)
+                → way.Goes Goal now
+            frees_the_record {now = now} code there is keeps is_ready next =
+                let Has : (Register → ℕ) → Type 0 = λ regs.
+                  (regs Rdi ≡ record_at) × (regs Rsi ≡ field known 24 now) × (regs R12 ≡ holding.twelve) in
+                calls_out does.unmaps_record Has is keeps.stands
+                  (call_lands site.image site.code_lands site.has_code code.rest.rest)
+                  (runs_part placed (Called (address (Symbol.Runtime UnmapPages)) _ Has) keeps.stands.readable now there
+                    (record { middle = _; first = code.first; rest = code.rest.first })
+                    (plainly
+                      ◀ loads (record_at + 24) (omega only (is.holds.0, is_record, keeps.reads_record.is_low)) (reads_field keeps 24 omega) refl
+                      ◁ reaches (arrives_called does.unmaps_record _ code.rest.rest is.has_stack off.room
+                        λ _. (is.holds.0 ∙ is_record, refl, is.holds.0))))
+                  (λ last regs changes still.
+                    ((is_ready last (still_keeps keeps still changes) (same_field now last 16 omega changes),
+                      regs.0, regs.1 ∙ sym (same_field now last 24 omega changes)), (regs.2, free _ _ _)))
+                  λ _ last _ at_end is_last (stands, knows). next last at_end is_last stands knows
+
+            pub frees_all : {Goal : Cpu Registers → Type 0} {from to : ℕ} {now : Cpu Registers}
+                → FreesRecord site.at from to
+                → now.registers.pc ≡ from
+                → Inside now
+                → Keeps known forgotten now
+                → ((last : Cpu Registers) → last.registers.pc ≡ to → Inside last → Stands last → known.Knows freed last.bytes
+                    → way.Goes Goal last)
+                → way.Goes Goal now
+            frees_all {now = now} code there is keeps next =
+                let spare = field known 16 now in
+                let done = code.rest.first.label in
+                let frees = code.rest.first.code in
+                let pair = frees.rest.rest in
+                let ends = pair.rest.rest.rest.rest in
+                let Then : Facts placed = λ pc regs _.
+                  ((regs Rsp ≡ low + 8) × (regs R12 ≡ holding.twelve) × (regs Rbx ≡ spare))
+                  × (((pc ≡ place done) × (spare ≡ 0)) ⊎ ((pc ≡ frees.rest.middle) × ¬ (spare ≡ 0))) in
+                runs_on placed {Then = Then} keeps.stands
+                  (runs_part placed Then keeps.stands.readable now there
+                    (record {
+                      middle = _;
+                      first = code.first;
+                      rest = record { middle = _; first = frees.first; rest = frees.rest.first };
+                    })
+                    (loads (record_at + 16) (omega only (is.holds.0, is_record, keeps.reads_record.is_low)) (reads_field keeps 16 omega) refl
+                      ◀ plainly
+                      ◀ branches_to done refl
+                        (λ none. Runs.stops ((is.has_stack, is.holds.0, refl), inl (refl, grind_qf only none)))
+                        (λ some. reaches (Runs.stops ((is.has_stack, is.holds.0, refl), inr (refl, grind_qf only some))))))
+                  λ last (regs, which) same_sp changes still.
+                    let is_still = still_inside {last = last} is same_sp (regs.0, (regs.1, free _ _ _)) changes in
+                    let keeps_still = still_keeps {last = last} keeps still changes in
+                    let same = same_field now last 16 omega changes in
+                    elim which [
+                      | inl (at_done, zero_spare) ↦
+                          frees_the_record code.rest.rest (at_done ∙ ends.1 ∙ sym ends.0) is_still keeps_still
+                            (λ later keeps_later same_later. inl (keeps_later, same_later ∙ same ∙ zero_spare)) next
+                      | inr (at_pair, isnt_zero) ↦
+                          frees_pair
+                            (record {
+                              middle = _;
+                              first = pair.first;
+                              rest = record {
+                                middle = _;
+                                first = pair.rest.first;
+                                rest = record { middle = _; first = pair.rest.rest.first; rest = pair.rest.rest.rest.first };
+                              };
+                            })
+                            at_pair is_still keeps_still (regs.2 ∙ sym same, λ zero. isnt_zero (sym same ∙ zero))
+                            λ there_too at_end is_there keeps_there.
+                              frees_the_record code.rest.rest (at_end ∙ sym ends.0) is_there keeps_there
+                                (λ _ keeps_later _. inr keeps_later) next
+                    ]

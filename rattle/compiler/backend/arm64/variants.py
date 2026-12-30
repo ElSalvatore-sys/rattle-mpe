@@ -24,6 +24,7 @@ LEAVES = "leaving/src/lib.rt"
 OBJECT = ["object contracts", "object theorem"]
 FITS = "../object/src/fits.rt"
 ENTRY, ROUTINES = "../abi/ffi/hosted/specs/Entry.antt", "../abi/ffi/hosted/src/routines.rt"
+RUNNING = "darwin/lemmas/RunningThread.antt"
 
 CALLS = "order/lemmas/Calls.antt"
 TO_MOVES = ["arm64_order contracts", "arm64_theorems contracts"]
@@ -935,6 +936,17 @@ pub arrives_at : {image"""),
     ("a frame that saves R15 over the way back", "opens", TO_ENDED, [
         (ENTRY, "(R15, pos 48) ] index", "(R15, pos 56) ] index"),
         (ROUTINES, "    (R15, 48),", "    (R15, 56),")]),
+    # What a new thread runs (`darwin/lemmas/RunningThread.antt`), the same way. Its steps spell the instructions, so they change too.
+    ("a new thread's record without its mark", "enter-push_record-returns-clause-appends", HOSTED, [
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Lea(Rsi, at(Rsp, PUSHED)));", "    asm.emit(Lea(Rsi, at(Rsp, 0)));")]),
+    ("a new thread that goes back 8 bytes short of the way back", "closes", TO_ENDED, [
+        (ENTRY, "Is (Alu Add Rsp (Imm (pos 24)))", "Is (Alu Add Rsp (Imm (pos 16)))"),
+        (ROUTINES, "    asm.bind(done);\n    asm.emit(Alu(Add, Rsp, Imm(24)));", "    asm.bind(done);\n    asm.emit(Alu(Add, Rsp, Imm(16)));"),
+        (RUNNING, "Is (Alu Add Rsp (Imm (pos 24)))", "Is (Alu Add Rsp (Imm (pos 16)))")]),
+    ("a new thread that saves the closure's entry over the way back", "saves_it", TO_ENDED, [
+        (ENTRY, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n"),
+        (ROUTINES, "at(Rsp, 8), R10", "at(Rsp, 24), R10"),
+        (RUNNING, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.
