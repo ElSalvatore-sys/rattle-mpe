@@ -1153,7 +1153,7 @@ class Rows:
         self.tree = prove.OUT + "/tree" if prove else None
         self.of = {v[0]: v for v in its.WRONG} if its else {}
         self.owned = self.written = None
-        self.moved = {}
+        self.moved, self.coded = {}, None
 
     def names(self):
         if self.kind == "darwin-wrong": return darwin_names()
@@ -1208,13 +1208,15 @@ class Rows:
         return its + [DARWIN] * (self.part == "darwin")
 
     def code(self):
-        """The code that runs a row of this list and judges it."""
+        """The code that runs a row of this list and judges it. A job's scripts don't change while it runs, so it's read once."""
+        if self.coded: return self.coded
         arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
         scripts = self.scripts()
         variants = f"{ARM64}/variants.py"
-        return [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
+        self.coded = [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
                 *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py"),
                 *(rows.data_module(it, VARIANTS, tuple(scripts)) for it in [variants] if os.path.isfile(it))]
+        return self.coded
 
     def owners(self):
         """Each keyed file of the repository with the crate folder that it belongs to, or None. A crate is one that the scripts
