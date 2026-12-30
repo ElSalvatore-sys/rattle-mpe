@@ -84,6 +84,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/NewThread.antt` | `spawns_a_thread_that_runs`: that, and what the new thread does from where libSystem starts it to its end. `SpawnInstance.antt` shows that its premises hold together | proved |
 | `lemmas/SpawnInstance.antt` | `holds_together`: a few words for each call of C's library meet every premise of `spawns_a_thread_that_runs`, on the processor's own steps. No image with all the words is built | proved |
 | `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
+| `lemmas/SwitchedToC.antt` | `comes_from_c`: a routine by which our code calls C on C's stack comes back with SP and our registers as they were, if C keeps SP, X19 and the bytes that the routine saved. `opens` and `closes` follow its words, and `has_switch` finds them in a linked program | proved, on that premise about C |
+| `lemmas/AskingC.antt` | `ending_calls_do`, `running_calls_do`: what `_end_thread_here` and `_run_thread` ask of those routines, from what C itself does (`CEnds`, `CRuns`). `ending_rests_on_c` and `running_frees` put `frees` in too (`FreesHere`) | proved, on premises about C and the closure |
+| `lemmas/UnmappedHere.antt` | `unmaps_here`: `UnmapPages`, run from its words on any thread, comes back with SP and our registers as they were, if C's `munmap` does what its caller needs. `has_unmap` finds the words in a linked program | proved, on that premise about C |
+| `lemmas/SizedHere.antt` | `sizes_here`: `_borrowed_size`, from hosted's own instructions, answers the length of a spare pair. `frees`: all that a thread asks of both routines to free its memory (`FreesDo`) | proved, on premises about `munmap` and memory |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -352,8 +356,9 @@ leaves by `exit`, so it never returns to C.
 - **Its premises are about the routines that it calls**, each where it's called (`CallsDo`): `_c_pthread_setspecific`, twice, and
   `_call_drop_locals`, which call C on C's stack, `_borrowed_size`, and `UnmapPages`, up to three times. Each comes back to the word after its call, with SP and
   R12 as they were, and leaves `from_c`'s frame and the way back alone. `pthread_setspecific` answers 0. Where it doesn't, the code goes
-  to `Overflow`, which isn't followed here. `_borrowed_size` finds the pair's size and `UnmapPages` keeps R13 and R14. **All four are
-  ours, and nothing here proves it from their own words.**
+  to `Overflow`, which isn't followed here. `_borrowed_size` finds the pair's size and `UnmapPages` keeps R13 and R14. All four are
+  ours. The first two are proved from their own words, with only C's part as a premise (see the switch, below), and
+  so are the other two (`frees`, below).
 - **Premises about memory there**: the program is in memory and readable, off the stack that these words use. The key is made. The record's 48 bytes can be
   read, off that stack too, unless it is marked as pushed. `Knows` is what the caller of the lemma wants known of memory at each step.
   It may say nothing of that stack.
@@ -389,8 +394,10 @@ leaves by `exit`, so it never returns to C.
     (`HasRecord`). It may call C and change every register but SP. **It leaves no call open.** Where it leaves one, the code goes to
     `pthread_exit`, which isn't followed here.
   - `_borrowed_size` and `UnmapPages`, as for a thread's end. The record has 0 as its size, and `UnmapPages` is called with it all the same.
-  - **The routines are ours, and nothing here proves any of this from their own words, nor from the closure's.**
-- **Premises about memory there**: as for a thread's end. The thread may write the last 136 bytes of our stack. Neither the program nor the
+  - The five that call C are proved from their own words, with only C's part as a premise (see the switch, below), and so are
+    `_borrowed_size` and `UnmapPages` (`frees`). **Nothing here proves the closure's part.**
+- **Premises about memory there**: as for a thread's end. The thread may write the last 360 bytes of our stack: 136 for the routine's words and its
+  calls, and 224 below them for the switch. Neither the program nor the
   key lies there or in the frame, and the two are apart. `Knows` may say nothing of either when the thread begins, and later nothing of
   the 8 bytes that a call writes.
 - **Smaller premises there**: our stack and the frame are apart, the thread may write the last 8 bytes of our stack, and it may read
@@ -401,6 +408,31 @@ leaves by `exit`, so it never returns to C.
 - **The wrong variants of `_run_thread`**: 7, all refused. 3 change the code, in `variants.py`: its record has no mark, it goes back
   8 bytes short, or it saves the closure's entry over the way back. The other 4, in `tests/wrong.py`, weaken what is asked of the
   closure, of our stack and of C's, and show only that these premises are used.
+- **The switch to C and back** (`SwitchedToC.antt`): the 30 words of `calling_pushed`, which each `_c_*` routine and `_call_drop_locals`
+  have. `is_what_calling_writes` says that they are what the runtime's specification has, and `has_switch` that a linked program has
+  them, with a `BL` to C's function or to the linker's stub for it. The routine saves twelve registers and V0 to V7 in the 224 bytes
+  below X4, has X4 in X19 meanwhile, and hands the arguments over. `comes_from_c` is about any caller: RBX, RBP, RDX, RSI, RDI, R8, R9
+  and R12 to R15 come back as they were, RAX has C's answer, and what is the caller's in memory is as it was.
+- **Its premise is about C alone** (`CDoes`): called at that address, with SP where it was and the way back in X30, C comes back there
+  with SP and X19 as they were. It leaves alone the 224 bytes, the way back to our code and what is the caller's. What it
+  answers and does to the memory that `Knows` speaks of is a premise too. V0 to V7 come back as well, but `comes_from_c` doesn't say so.
+- **Both routines of a thread have their calls of C from that** (`AskingC.antt`): `CEnds` and `CRuns` say of `pthread_self`,
+  `pthread_get_stackaddr_np`, `pthread_get_stacksize_np`, `pthread_setspecific` and `drop_locals` what was said of our routines. For
+  that, the stack that a thread's end and a new thread may use is 224 bytes longer than their own words need.
+  No whole program has been put through it.
+- **The wrong variants of the switch**: 8, all refused. 5 change a word: C gets our second argument first, two pairs of registers are
+  saved in one place, X17 has our stack, R14 and R15 come back from another place, or the way back stays on our stack. The other 3
+  let C change X19, the first bytes saved or the way back, and show only that these premises are used.
+- **A thread frees its memory with only `munmap` as a premise about code** (`frees`). `UnmapPages` is the 40 words that `Unmapping.antt` has
+  too, there with the kernel's part from the model of a whole program. Here they run on any thread, and `munmap` is asked for the whole
+  pages of 16 KiB in the region, or not called if the size is 0. `CFrees` says what it does to each of the three regions. `_borrowed_size` is
+  `SaysBorrowedSize` (`abi/ffi/hosted/specs/Entry.antt`), which `hosted` proves of its code. `ending_rests_on_c` and `running_frees` (`AskingC.antt`) put this into both routines of a thread.
+- **Premises about memory there** (`HasSpares`, `CFrees`): the settings still have the default size of a stack that a spare pair was made
+  with, each of the pair is `borrowed_size` long, it has 1 MiB below it and lies below 2^47, and the end of ours says where C's starts. A
+  record on a stack has 0 as its size. That `adapters` makes a pair so isn't proved here.
+- **The wrong variants of these**: 6, all refused. 2 change the code, in `variants.py`: the size is taken from another register, or rounded
+  to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap` write the way back, or C's spare stack start without 1 MiB below it,
+  and show only that these premises are used.
 - **Not said**: with the encoder that doesn't push, what runs between the frame's two parts in the start and in a new thread. For
   these only the frame itself is proved, and no theorem finds its words in a linked program.
 
