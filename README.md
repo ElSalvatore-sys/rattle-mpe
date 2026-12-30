@@ -36,13 +36,13 @@ including all 210 crates and the signed executable.
 | **Mac**, ARM64 | [Ready](#on-your-mac) | [Most](#status) |
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
-| **Linux**, ARM64 | Not yet | None |
+| **Linux**, ARM64 | [Try it](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30) | None |
 | **Windows**, in WSL | [Ready](#on-windows) | As Linux |
 | **Windows**, native | Not yet | None |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
-You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental,
-and ARM64 Linux and programs that run on Windows itself are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
+You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental.
+ARM64 Linux has a first experimental build, also made for the Raspberry Pi 4 and 5, but no real Pi has run it yet. Programs that run on Windows itself are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
 
 **Three compilers in one.** Pick one for each build, from the same source:
 
