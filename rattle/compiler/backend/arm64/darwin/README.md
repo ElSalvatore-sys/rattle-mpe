@@ -784,13 +784,17 @@ program that starts through C's `main` yet.
   (`lemmas/JoinedThread.antt`) has `thread_is_run` (`RunningThread.antt`) in this premise's place, with premises about what
   `_run_thread` calls and these:
   - **The new thread's memory is the spawning thread's at the call in the places that nobody writes** (`SharedAt`, beside
-    `hands_over`): the image's bytes and the key's word, with the rights to read them. It is one saying about
-    `pthread_create`: the whole of it is that the memory is the same outside what C may write and what other threads have
-    written since to places they own, and the model has no turns of threads to say "since" with. That the bytes stand and
-    that the key is made follow from the spawning thread's memory at the start (`StandsAtStart`) and from no write of ours.
-    The same record says that the new thread's stack holds neither, and that what the calls know of memory holds in the
-    new thread's, whatever C writes after (`knows`).
-  - **A state that the program reaches holds a byte at each address** (`holds_bytes`).
+    `hands_over`): the image's bytes, the key's word and what the calls of `_run_thread` speak of (`Looked`), with the rights
+    to read the first two. It is one saying about `pthread_create`: the whole of it is that the memory is the same outside
+    what C may write and what other threads have written since to places they own, and the model has no turns of threads to
+    say "since" with. That the bytes stand, that the key is made and that the calls know in the new thread's memory what they
+    knew at the start (`knows_looks`) follow from the spawning thread's memory at the start (`StandsAtStart`) and from no
+    write of ours.
+  - **The new thread's stack holds neither the image nor the key's word** in the 224 bytes of the frame (`SharedAt`): the
+    stack is libSystem's, and assumption 27 has it apart from what the program has mapped. The model states that only for
+    the pages that `spawn` maps.
+  - **What the new thread calls leaves a byte at each address**, and `pthread_create` gives such a memory. It is asked of
+    the calls' own premises, over the way of `KeepingBytes.antt`; of the processor's own steps it is proved.
   - **The stack that `spawn` asks for is a page at least** (`a_page`). The 360 bytes of the new region that `_run_thread`
     takes lie in it.
 
