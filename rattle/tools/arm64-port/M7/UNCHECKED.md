@@ -32,9 +32,10 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
 - **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
 - **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
   `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
-  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). What is proved of them ends at the runtime's start,
-  at the chip's level only (`hands_start` in `darwin/lemmas/CEntry.antt`, which takes assumption 25 of
-  `compiler/backend/arm64/darwin/README.md`, about `_NSGetEnviron`); **no end theorem speaks of such a program.**
+  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). What is proved of such words ends at the runtime's start,
+  at the chip's level only (`hands_start` in `darwin/lemmas/CEntry.antt`, about a list of words of its own, which no lemma
+  ties to those that the link adds; it takes assumption 25 of `compiler/backend/arm64/darwin/README.md`, about
+  `_NSGetEnviron`). **No end theorem speaks of such a program.**
 - **What the link adds for such a program** (`with_hosted_macos_runtime`, codegen). Its contract says, on arm64 macOS:
   the objects given are kept, in order, before the added ones, and the last added object defines `_hosted_main` with the
   written words (`RunsMain`, `hosted/specs/Entry.antt`: a frame, the pthread key, the first thread's record, the call of
@@ -47,11 +48,17 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   objects define, and what the runtime's three import, among them `_run_thread`, `_enter`, `_call_c`, `_end_thread`,
   `_spawn` and the calls of libc; that the other definitions of the runtime are as `IsMacRuntime` has them (the moved
   `_spawn` and `exit_group` aren't); the limits of the tables' code. No theorem says what these words do when run, and
-  nothing is said of `ld` or of C's code. That no other definition has one of these names is no part of this contract:
+  nothing is said of C's code, and that `ld` resolves the symbols of our object and of C's as intended is
+  assumed. That no other definition has one of these names is no part of this contract:
   the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
   Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
   call's target. With `link --panic-function`, `hosted::panic_in_c` replaces the runtime's panic routine after that
   function has returned: the contract doesn't speak of the objects so changed.
+- **Where `ld` starts such a program** (`with_macos_c_entry`, codegen). Its contract says: the objects given are kept, and
+  one more is added whose one definition, `_rattle_darwin_main`, is the words of `c_entry` (`runtime/specs/Darwin.antt`:
+  they call `_NSGetEnviron` and go on to the runtime's start), with the imports of those two. **Not said:** that `cli`
+  calls it when it should, what `hosted::panic_in_c` changes before it, that `ld` starts the program there, or what these
+  words do when run (`darwin/lemmas/CEntry.antt` is about a list of words of its own, which no lemma ties to these).
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`); what the thread that spawns does until it is back at its
   caller (`SpawnAsks.antt`, `SpawnFails.antt`), and what the new thread does to its end (`NewThread.antt`,
