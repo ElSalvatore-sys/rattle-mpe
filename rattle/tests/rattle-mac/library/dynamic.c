@@ -30,9 +30,11 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 2; i++) {
         libraries[i] = dlopen(argv[i + 1], RTLD_NOW | RTLD_LOCAL);
         assert(libraries[i]);
-        int (*start)(void) = (int (*)(void))dlsym(libraries[i], "rattle_library_init");
-        assert(start && start() == 0);
     }
+    // Only the second one is started here, and that starts the first too. dyld keeps a library that has asked it about
+    // new images, as one does in its own rattle_library_init, so only the first one shows that it stays by itself.
+    int (*start)(void) = (int (*)(void))dlsym(libraries[1], "rattle_library_init");
+    assert(start && start() == 0);
     uint64_t (*sum)(uint64_t) = (uint64_t (*)(uint64_t))dlsym(libraries[0], "kit_spawn_sum");
     assert(sum && sum(10) == 45);
     // The runtime's threads are still there, so the code has to be too: dlclose while threads run it.

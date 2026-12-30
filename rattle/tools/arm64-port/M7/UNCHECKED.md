@@ -43,7 +43,7 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
   theorem uses it yet.
 - **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
-  `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also `catch.c`,
+  `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also has an object from `rattle link --pin-object` (tested, not proved); with `--catch-panics` also `catch.c`,
   `catch.s` and a generated `stubs.s`. None is proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
 - **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
   generated `.sys.c` and `darwin/shim.c`, and LLVM itself. That route alone still links `shim.c`.
