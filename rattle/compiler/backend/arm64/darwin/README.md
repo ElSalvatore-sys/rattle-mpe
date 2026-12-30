@@ -770,7 +770,7 @@ program that starts through C's `main` yet.
     thread, and is apart from all memory that the program has mapped or holds. The new thread starts with SP at its top (less
     what 21 says). This is of libSystem and the kernel. No theorem about `spawn_itself` takes it (`lemmas/NewThread.antt` does).
 
-**Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`):
+**Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`; `lemmas/JoinedThread.antt`):
 
 - **The new thread can read and write what the spawning thread could at the call** (`hands_over`): the threads of a process
   share one memory. The rights in these lemmas are a set for each thread, and nothing joins two of them. What would settle it
@@ -780,8 +780,19 @@ program that starts through C's `main` yet.
   every thread may read. The same model, with the image's pages in it, would settle it.
 - **The moves of SP by the new thread's words are ones that the processor's model allows** (`may`, `may_move`), within the top
   224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
-- **`_run_thread` comes back as a function does** (`run_thread_runs`). `thread_is_run` (`RunningThread.antt`) proves that of its
-  own instructions, with premises about what it calls. It isn't put in this premise's place yet.
+- **`_run_thread` comes back as a function does** (`run_thread_runs`). `spawns_a_thread_that_joins`
+  (`lemmas/JoinedThread.antt`) has `thread_is_run` (`RunningThread.antt`) in this premise's place, with premises about what
+  `_run_thread` calls and these:
+  - **The new thread's memory is the spawning thread's at the call in the places that nobody writes** (`SharedAt`, beside
+    `hands_over`): the image's bytes and the key's word, with the rights to read them. It is one saying about
+    `pthread_create`: the whole of it is that the memory is the same outside what C may write and what other threads have
+    written since to places they own, and the model has no turns of threads to say "since" with. That the bytes stand and
+    that the key is made follow from the spawning thread's memory at the start (`StandsAtStart`) and from no write of ours.
+    The same record says that the new thread's stack holds neither, and that what the calls know of memory holds in the
+    new thread's, whatever C writes after (`knows`).
+  - **A state that the program reaches holds a byte at each address** (`holds_bytes`).
+  - **The stack that `spawn` asks for is a page at least** (`a_page`). The 360 bytes of the new region that `_run_thread`
+    takes lie in it.
 
 **What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
 back as the same numbers, and the model's register file holds any natural number, so a function that saves and restores

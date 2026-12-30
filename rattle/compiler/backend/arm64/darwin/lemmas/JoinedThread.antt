@@ -1,0 +1,470 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `spawns_a_thread_that_runs` of `NewThread.antt` with `_run_thread` proved (`thread_is_run` of `RunningThread.antt`) in
+-- the place of the premise about it. The premises about the other calls are the same, but for two: `pthread_create`'s also
+-- says `SharedAt`, and `mmap`'s pages are apart from the image and the key's word. New are what `_run_thread` calls
+-- (`CallsDo`), what those calls know of memory (`Knows`, `SparesStack`), that a state the program reaches holds bytes, the
+-- places that nobody writes, and what is known of memory at the start. That the image's bytes stand in the new thread's
+-- memory and that its key is made are no premises: they follow from the starter's memory at the start and from no write of
+-- ours to those places.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.BegunFromC use
+    HasBegin, HasRunThread, IsHanded, less, rounded, when_handed
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
+from Rattle.arm64_darwin.specs.Lemmas.Framed use when_open
+from Rattle.arm64_darwin.specs.Attributes use MayPrepare, Prepared, sets_size, sets_up
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.SpawnAsks use
+    IsGiven, IsSpawned, MapsBack, ProtectsBack, asked_size, asking_words, bytes_from, region_size, stack_size
+from Rattle.arm64_darwin.specs.Lemmas.Entered use frame_vectors, frame_words
+from Rattle.arm64_darwin.specs.Lemmas.NewThread use
+    HasRunOn, IsGivenThread, MayStart, NewThread, ending_words, region_of, spawns_a_thread_that_shares, starting_words
+from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use Stage, begun, freed
+from Rattle.arm64_darwin.specs.Lemmas.RunningThread use CallsDo, IsOff, IsPlaced, SparesStack, thread_is_run
+from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use IsBack, failing_words
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, laid, laid_writes
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.assembler.specs.Follows use AllPass, Lands
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, stored_writes
+from Rattle.assembler.specs.Machine use load
+from Rattle.hosted.specs.Entry use RunsThread, key
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from Rattle.runtime_theory.specs.Lemmas.Runs use Site
+from RattleFunction.Processor use Cpu
+from RattleLanguage.Bytes use range
+from std.Bool use Bool, false, true
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What holds of the places that nobody writes
+
+-- Some pages hold neither a byte of the image nor the key's word.
+pub record ApartFrom (site : Site) (address size : ℕ) : Type 0 where
+  pub image : (a n : ℕ) → site.image.bytes a ≡ some n → (a < address) ⊎ (address + size ≤ a)
+  pub at_key : (site.at.image.address key + 8 ≤ address) ⊎ (address + size ≤ site.at.image.address key)
+
+-- What is known at the start of the memory of the thread that calls `spawn`. `default` is the size of a stack that is
+-- taken where `spawn` asks for none.
+pub record StandsAtStart (site : Site) (settings default : ℕ) (ram : ℕ → ℕ) : Type 0 where
+  pub image : (a n : ℕ) → site.image.bytes a ≡ some n → ram a ≡ n
+  pub has_key : 1 ≤ load 8 (site.at.image.address key) ram
+  -- A page at least. The 360 bytes of the new thread's region that `_run_thread` takes lie in it.
+  pub a_page : 4096 ≤ asked_size (load 8 (settings + 16) ram) default
+
+-- The places that nobody writes: neither thread writes them as C's memory, and they aren't in the frame of `spawn`, which
+-- ends at `top`. The image holds bytes.
+pub record Unwritten (site : Site) (theirs child_theirs : (address : ℕ) → Bool) (top : ℕ) : Type 0 where
+  pub image : (a n : ℕ) → site.image.bytes a ≡ some n
+      → (theirs a ≡ false) × (child_theirs a ≡ false) × ((a < top - 128) ⊎ (top ≤ a)) × (n < 256)
+  pub at_key : (a : ℕ) → site.at.image.address key ≤ a → a < site.at.image.address key + 8
+      → (theirs a ≡ false) × (child_theirs a ≡ false) × ((a < top - 128) ⊎ (top ≤ a))
+
+-- **The premise about `pthread_create`.** The memory that the new thread begins with, `new`, is the starter's at the call,
+-- `then`, outside what C may write and what other threads have written since to places they own. The model has no turns of
+-- threads, so it is said of the places that nobody writes: the image's bytes and the key's word. With the memory go the
+-- rights to read them, and the new thread's stack, which begins at `sp`, holds neither in the 224 bytes of the frame. What
+-- the calls of `_run_thread` know of memory at the start holds in `new`, whatever C writes after.
+pub record SharedAt (site : Site) (Knows : Stage → (ram : ℕ → ℕ) → Type 0) (child_theirs : (address : ℕ) → Bool)
+    (then new : ℕ → ℕ) (reads : (address : ℕ) → Bool) (sp : ℕ) : Type 0 where
+  pub image : (a n : ℕ) → site.image.bytes a ≡ some n → new a ≡ then a
+  pub at_key : (a : ℕ) → site.at.image.address key ≤ a → a < site.at.image.address key + 8 → new a ≡ then a
+  pub reads_image : (a n : ℕ) → site.image.bytes a ≡ some n → reads a ≡ true
+  pub reads_key : AllPass reads (range (site.at.image.address key) 8)
+  pub image_above : (a n : ℕ) → site.image.bytes a ≡ some n → (a + 1 ≤ sp - 224) ⊎ (sp ≤ a)
+  pub key_above : (site.at.image.address key + 8 ≤ sp - 224) ⊎ (sp ≤ site.at.image.address key)
+  pub knows : (later : ℕ → ℕ) → ((a : ℕ) → child_theirs a ≡ false → later a ≡ new a) → Knows begun later
+
+-- ## The two threads
+
+mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart quiet) (site : Site)
+    (way : Way (turning_with quiet.has_room may_move quiet) site.image) (theirs : (address : ℕ) → Bool)
+    (base top sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) (is_high : 128 ≤ top)
+    (reserve c_bytes : ℕ) (entry : ℕ → ℕ) (caller : ℕ) (is_reserve : reserve < 0x2_0000_0000)
+    (is_c : c_bytes < 2 ^ 47) (is_entry : entry 4 ≡ top) (is_top : top + 16 < 2 ^ 47)
+    (are_small : (n : ℕ) → entry n < 2 ^ 64)
+    (is_ours : (a : ℕ) → top - 128 ≤ a → a < top + 8 → theirs a ≡ false)
+    (code : HasRoutine site.image base (asking_words reserve c_bytes))
+    (code_fails : HasRoutine site.image (base + 4 * 97) failing_words)
+    (settings ends starts : ℕ) (finds_settings : Points site.image (base + 4 * 8) 9 settings)
+    (finds_ends : Points site.image (base + 4 * 15) 9 ends) (finds_starts : Points site.image (base + 4 * 17) 10 starts)
+    (again_ends : Points site.image (base + 4 * 77) 9 ends) (again_starts : Points site.image (base + 4 * 79) 10 starts)
+    (locals : ℕ) (are_locals : ends ≡ starts + locals) (is_locals : (locals < 2 ^ 46) × (ends < 2 ^ 47))
+    (maps protects inits sizes creates destroys unmaps : ℕ)
+    (calls_map : IsCall site.image (base + 4 * 56) maps) (calls_protect : IsCall site.image (base + 4 * 64) protects)
+    (calls_init : IsCall site.image (base + 4 * 68) inits) (calls_size : IsCall site.image (base + 4 * 74) sizes)
+    (calls_create : IsCall site.image (base + 4 * 96) creates)
+    (calls_destroy : IsCall site.image (base + 4 * 97 + 4 * 4) destroys)
+    (calls_unmap : IsCall site.image (base + 4 * 97 + 4 * 12) unmaps)
+    (returns_at : (k : ℕ) → k ≤ 152 → Lands site.image (base + 4 * k))
+    (stack_asked : (content : List ℕ) → Option ℕ)
+    (Gone Mapped : (address size : ℕ) → Type 0) (Closed : (address : ℕ) → Type 0)
+    -- The new thread.
+    (child_way : Way (turning_with quiet.has_room may_move quiet) site.image) (child_theirs : (address : ℕ) → Bool)
+    (child_code : HasRoutine site.image (base + 4 * 121) (starting_words (reserve + 16384)))
+    (to_run to_align to_load to_first : ℕ)
+    (way_in : HasBegin site.image (base + 4 * 152) to_run to_align to_load to_first)
+    (selves detaches : ℕ) (calls_self : IsCall site.image (base + 4 * 123) selves)
+    (calls_detach : IsCall site.image (base + 4 * 124) detaches)
+    (lands : Lands site.image (base + 4 * 152)) (returns_lands : Lands site.image (base + 4 * 137))
+    -- The closure's entry has the word before it, as `spawn` is given it.
+    (is_function : 8 ≤ entry 7)
+    -- The new thread's last words.
+    (child_ending : HasRoutine site.image (base + 4 * 137) ending_words)
+    (finds_last_ends : Points site.image (base + 4 * 139) 9 ends) (finds_last_starts : Points site.image (base + 4 *
+      141) 10 starts)
+    (last_unmaps last_exits : ℕ) (calls_last_unmap : IsCall site.image (base + 4 * 148) last_unmaps)
+    (calls_exit : IsCall site.image (base + 4 * 151) last_exits)
+    (Exited : Cpu Registers → Type 0)
+    -- `_run_thread` is proved (`RunningThread.antt`): its code runs from where the way in calls it, in an image that has it.
+    {finish : ℕ} (runs_code : RunsThread site.at to_run finish) (lands_back : Lands site.image (base + 4 * 152 + 128))
+    -- What the calls of `_run_thread` know of memory.
+    (Knows : Stage → (ram : ℕ → ℕ) → Type 0)
+    (unwritten : Unwritten site theirs child_theirs top) where
+  abbrev pub WithPlaces : (address size : ℕ) → Type 0
+  WithPlaces address size = Mapped address size × ApartFrom site address size
+
+  abbrev pub mapped_at : (first : ℕ → ℕ) → ℕ
+  mapped_at first = region_size reserve locals (asked_size (load 8 (settings + 16) first) (entry 2))
+
+  abbrev pub words_at : (mapping : ℕ) (first : ℕ → ℕ) → ℕ
+  words_at mapping first = mapping + mapped_at first - locals - 24
+
+  abbrev pub Pages : (address size : ℕ) → Type 0
+  Pages address size = WithPlaces address size × ((a : ℕ) → address ≤ a → a < address + size → child_theirs a ≡ false)
+
+  -- The thread's first local, as the way in works it out.
+  abbrev pub first_local : (words : ℕ) → ℕ
+  first_local words = less (rounded ((words + 24) % 2 ^ 64) (less to_align to_load)) to_first
+
+  abbrev pub RunsOn : (mapping : ℕ) → Type 0
+  RunsOn = HasRunOn
+      quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve c_bytes entry caller
+      is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
+      finds_ends finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
+      destroys unmaps calls_map calls_protect calls_init calls_size calls_create calls_destroy calls_unmap returns_at
+      stack_asked Gone WithPlaces Closed child_way child_theirs child_code to_run to_align to_load to_first way_in
+      selves detaches calls_self calls_detach lands returns_lands is_function (Knows freed) child_ending
+      finds_last_ends finds_last_starts last_unmaps last_exits calls_last_unmap calls_exit Exited
+
+
+  mod _
+      (maps_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram : ℕ → ℕ) (whole : ℕ)
+        → Owns {readable = readable} {writable = writable} (top - 128) 136
+        → (x 0 ≡ 0) × (x 1 ≡ whole) × (x 2 ≡ 3) × (x 3 ≡ 0x1002) × (x 4 ≡ 0xFFFF_FFFF) × (x 5 ≡ 0)
+        → whole < 2 ^ 64
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags maps sp x q ram) readable writable
+        → way.Goes (MapsBack quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve
+          c_bytes entry caller
+              is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
+                finds_ends
+              finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
+                destroys unmaps
+              calls_map calls_protect calls_init calls_size calls_create calls_destroy calls_unmap returns_at
+                stack_asked Gone Pages Closed
+              RunsOn
+              x ram whole)
+          (at flags maps sp x q ram))
+      (protect_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram : ℕ → ℕ) (mapping whole : ℕ)
+        → Owns {readable = readable} {writable = writable} (top - 128) 136
+        → (x 0 ≡ mapping) × (x 1 ≡ 16384) × (x 2 ≡ 0)
+        → Pages mapping whole
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags protects sp x q ram) readable writable
+        → way.Goes (ProtectsBack quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high
+          reserve c_bytes entry caller
+              is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
+                finds_ends
+              finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
+                destroys unmaps
+              calls_map calls_protect calls_init calls_size calls_create calls_destroy calls_unmap returns_at
+                stack_asked Gone Pages Closed
+              RunsOn
+              x ram mapping whole)
+          (at flags protects sp x q ram))
+      (init_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 0 ≡ top - 128
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags inits sp x q ram) readable writable
+        → way.Goes (λ last. IsBack quiet.has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              sp x ram (top - 128) 64 last
+            × Prepared stack_asked sets_up 0 (last.registers.x 0) (bytes_from 64 (top - 128) ram)
+                (bytes_from 64 (top - 128) last.bytes))
+          (at flags inits sp x q ram))
+      (size_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 0 ≡ top - 128
+        → x 1 < 2 ^ 64
+        → MayPrepare stack_asked sets_size (bytes_from 64 (top - 128) ram)
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags sizes sp x q ram) readable writable
+        → way.Goes (λ last. IsBack quiet.has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              sp x ram (top - 128) 64 last
+            × Prepared stack_asked sets_size (x 1) (last.registers.x 0) (bytes_from 64 (top - 128) ram)
+                (bytes_from 64 (top - 128) last.bytes))
+          (at flags sizes sp x q ram))
+      -- `pthread_create` of a thread that begins at what X2 holds. Answer 0 is that it is made, and `IsGivenThread` says
+      -- what it then has.
+      (create_starts : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram first : ℕ → ℕ) (mapping : ℕ)
+        → (x 0 ≡ top - 40) × (x 1 ≡ top - 128) × (x 2 ≡ base + 4 * 121) × (x 3 ≡ words_at mapping first)
+        -- The region is mapped at the call.
+        → Pages mapping (mapped_at first)
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags creates sp x q ram) readable writable
+        → way.Goes (λ last. IsBack quiet.has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              sp x ram (top - 40) 8 last
+            × (last.registers.x 0 % 2 ^ 32 ≡ 0
+              → (thread : NewThread (x 2) (x 3) ram)
+                × (gives : IsGivenThread quiet.has_room may_move quiet child_way stack_asked (bytes_from 64 (top -
+                  128) ram)
+                  readable writable thread.sp mapping (mapped_at first) (entry 7)
+                  (at thread.flags (x 2) thread.sp thread.x thread.q thread.ram))
+                × SharedAt site Knows child_theirs ram thread.ram gives.readable thread.sp))
+          (at flags creates sp x q ram))
+      (destroy_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 0 ≡ top - 128
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags destroys sp x q ram) readable writable
+        → way.Goes (IsBack quiet.has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              sp x ram (top - 128) 64) (at flags destroys sp x q ram))
+      (unmap_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (x q ram : ℕ → ℕ) (mapping whole : ℕ)
+        → (x 0 ≡ mapping) × (x 1 ≡ whole)
+        → Lands site.image (x 30 % 2 ^ 64)
+        → way.Has (at flags unmaps sp x q ram) readable writable
+        → way.Goes (λ last. IsBack quiet.has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              sp x ram 0 0 last × Gone mapping whole) (at flags unmaps sp x q ram))
+      -- What the new thread's calls do.
+      (self_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+        → Lands site.image (x 30 % 2 ^ 64)
+        → child_way.Has (at flags selves sp x q ram) readable writable
+        → child_way.Goes (IsBack quiet.has_room may_move quiet child_way child_theirs {readable = readable}
+              {writable = writable} sp x ram 0 0) (at flags selves sp x q ram))
+      (detach_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+        → Lands site.image (x 30 % 2 ^ 64)
+        → child_way.Has (at flags detaches sp x q ram) readable writable
+        → child_way.Goes (IsBack quiet.has_room may_move quiet child_way child_theirs {readable = readable}
+              {writable = writable} sp x ram 0 0) (at flags detaches sp x q ram))
+      (last_unmap_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (sp : ℕ) (x q ram first : ℕ → ℕ)
+          (mapping : ℕ)
+        → (x 0 ≡ mapping) × (x 1 ≡ mapped_at first)
+        → Lands site.image (x 30 % 2 ^ 64)
+        → child_way.Has (at flags last_unmaps sp x q ram) readable writable
+        → child_way.Goes (λ last. IsBack quiet.has_room may_move quiet child_way child_theirs {readable = readable}
+              {writable = writable} sp x ram 0 0 last × Gone mapping (mapped_at first))
+          (at flags last_unmaps sp x q ram))
+      (exit_runs : (readable writable : (address : ℕ) → Bool) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+        → x 0 ≡ 0
+        → child_way.Has (at flags last_exits sp x q ram) readable writable
+        → child_way.Goes Exited (at flags last_exits sp x q ram))
+      -- A state that the program reaches holds a byte at each address.
+      (holds_bytes : (readable writable : (address : ℕ) → Bool) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+        → child_way.Has (at flags to_run sp x q ram) readable writable
+        → AreBytes ram)
+      -- What `RunningThread.antt` asks of the calls of `_run_thread`, for the stack that the thread has.
+      (spares : (sp mapping : ℕ) (first : ℕ → ℕ)
+        → IsPlaced may_move apart site child_way (base + 4 * 152) (sp - 224) (region_of (words_at mapping first))
+          (entry 6)
+          (entry 7) (first_local (words_at mapping first)) (mapping + (reserve + 16384))
+        → SparesStack may_move apart site child_way (base + 4 * 152) (sp - 224) (region_of (words_at mapping first))
+          (entry 6)
+          (entry 7) (first_local (words_at mapping first)) (mapping + (reserve + 16384)) Knows)
+      (does : (sp mapping : ℕ) (first : ℕ → ℕ)
+        → IsPlaced may_move apart site child_way (base + 4 * 152) (sp - 224) (region_of (words_at mapping first))
+          (entry 6)
+          (entry 7) (first_local (words_at mapping first)) (mapping + (reserve + 16384))
+        → CallsDo may_move apart site child_way (base + 4 * 152) (sp - 224) (region_of (words_at mapping first))
+          (entry 6)
+          (entry 7) (first_local (words_at mapping first)) (mapping + (reserve + 16384)) Knows) where
+
+    pub spawns_a_thread_that_joins : {readable writable : (address : ℕ) → Bool} (flags : Flags) (q ram : ℕ → ℕ)
+        → Owns {readable = readable} {writable = writable} (top - 128) 136
+        → AllPass readable (range (settings + 16) 8)
+        → load 8 top ram ≡ caller
+        → Lands site.image caller
+        → way.Has (at flags (base + 4 * 0) sp entry q ram) readable writable
+        → StandsAtStart site settings (entry 2) ram
+        → way.Goes (IsSpawned quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve c_bytes
+              entry caller is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
+              finds_ends finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
+              destroys unmaps calls_map calls_protect calls_init calls_size calls_create calls_destroy calls_unmap returns_at
+              stack_asked Gone Pages Closed RunsOn ram) (at flags (base + 4 * 0) sp entry q ram)
+    spawns_a_thread_that_joins {readable} {writable} flags q ram owns can_read has_back lands_back_to has stands_at =
+        spawns_a_thread_that_shares
+          quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve c_bytes entry caller
+          is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
+          finds_ends finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes
+          creates destroys unmaps calls_map calls_protect calls_init calls_size calls_create calls_destroy
+          calls_unmap returns_at stack_asked Gone WithPlaces Closed child_way child_theirs child_code to_run to_align
+          to_load to_first way_in selves detaches calls_self calls_detach lands returns_lands is_function
+          (Knows freed) child_ending finds_last_ends finds_last_starts last_unmaps last_exits calls_last_unmap
+          calls_exit Exited
+          maps_runs protect_runs init_runs size_runs destroy_runs unmap_runs self_runs detach_runs last_unmap_runs
+            exit_runs
+          (SharedAt site Knows child_theirs) (StandsAtStart site settings (entry 2))
+          create_starts joined flags q ram owns can_read has_back lands_back_to has stands_at
+      where
+        joined : (then : ℕ → ℕ) (mapping : ℕ) (first : ℕ → ℕ) (thread : NewThread (base + 4 * 121) (words_at mapping
+                first) then)
+            (readable writable : (address : ℕ) → Bool)
+            → MayStart quiet.has_room may_move quiet child_way child_theirs base is_aligned is_low thread.sp (words_at
+              mapping first)
+              mapping (mapped_at first) (entry 7) readable writable
+            → (gives : (size : ℕ) × (size ≤ thread.sp) × (64 * 1024 ≤ size)
+                × ((mapping + mapped_at first ≤ thread.sp - size) ⊎ (thread.sp ≤ mapping))
+                × Owns {readable = readable} {writable = writable} (thread.sp - size) size)
+            → Pages mapping (mapped_at first)
+            → StandsAtStart site settings (entry 2) first
+            → IsGiven quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve c_bytes entry
+              caller is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
+              finds_ends finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
+              destroys unmaps calls_map calls_protect calls_init calls_size calls_create calls_destroy calls_unmap returns_at
+              stack_asked Gone Pages Closed RunsOn mapping first then
+            → SharedAt site Knows child_theirs then thread.ram readable thread.sp
+            → (flags : Flags) (x q ram now : ℕ → ℕ)
+            → (x 0 ≡ words_at mapping first + 24) × (x 1 ≡ mapping + (reserve + 16384)) × (x 2 ≡ entry 7) × (x 3 ≡ entry 6)
+            → IsHanded (base + 4 * 152) (thread.sp - 224) (region_of (words_at mapping first)) x to_align to_load to_first now
+            → ((a : ℕ) → child_theirs a ≡ false → ram a ≡ thread.ram a)
+            → child_way.Has (at flags to_run (thread.sp - 224) now q
+                  (when_handed (base + 4 * 152) (thread.sp - 224) (region_of (words_at mapping first)) x q ram)) readable
+                    writable
+            → child_way.Goes (HasRunThread quiet.has_room may_move quiet child_way (base + 4 * 152) (thread.sp - 224)
+              (Knows freed)
+                  (when_handed (base + 4 * 152) (thread.sp - 224) (region_of (words_at mapping first)) x q ram))
+              (at flags to_run (thread.sp - 224) now q
+                  (when_handed (base + 4 * 152) (thread.sp - 224) (region_of (words_at mapping first)) x q ram))
+        joined then mapping first thread readable writable starting gives mapped begins given shared flags x q ram
+          now are
+            handed writes has =
+            let words : ℕ = words_at mapping first in
+            let whole : ℕ = mapped_at first in
+            let top : ℕ = thread.sp - 224 in
+            let region : ℕ = region_of words in
+            let limit : ℕ = mapping + (reserve + 16384) in
+            let asked : ℕ = asked_size (load 8 (settings + 16) first) (entry 2) in
+            let asked_fits : asked ≤ 2 ^ 47 = grind_qf only [] in
+            let is_whole : whole ≡ (asked + locals + (reserve + 16423)) / 16384 * 16384 + 16384 = refl in
+            let is_words : words ≡ mapping + whole - locals - 24 = refl in
+            let is_region : region ≡ (words + 24) / 16 * 16 = refl in
+            -- The stack that was asked for is a page at least, so the region has the routine's 360 bytes.
+            let deep : mapping + 16384 + 360 ≤ region =
+              omega only (is_region, is_words, is_whole, begins.a_page, asked_fits, is_locals.0) in
+            let under : region ≤ mapping + whole = omega only (is_region, starting.in_region) in
+            let local_small : first_local words < 2 ^ 64 = omega only [] in
+            let frame_apart : (region ≤ top) ⊎ (top + 224 ≤ region - 360) =
+              elim gives.3 [
+                | inl below ↦ inl (omega only (below, under, gives.1, gives.2))
+                | inr above ↦ inr (omega only (above, deep, starting.is_high))
+              ] in
+            let off_image : (a n : ℕ) → site.image.bytes a ≡ some n
+                  → IsOff may_move apart site child_way (base + 4 * 152) top region (entry 6) (entry 7) (first_local
+                    words) limit
+                    a 1 =
+              λ a n found. (
+                elim (mapped.0.1.image a n found) [
+                  | inl below ↦ inl (omega only (below, deep))
+                  | inr above ↦ inr (omega only (above, under))
+                ],
+                elim (shared.image_above a n found) [
+                  | inl below ↦ inl (omega only below)
+                  | inr above ↦ inr (omega only (above, starting.is_high))
+                ]
+              ) in
+            let off_key : IsOff may_move apart site child_way (base + 4 * 152) top region (entry 6) (entry 7)
+                  (first_local words) limit (site.at.image.address key) 8 = (
+                elim mapped.0.1.at_key [
+                  | inl below ↦ inl (omega only (below, deep))
+                  | inr above ↦ inr (omega only (above, under))
+                ],
+                elim shared.key_above [
+                  | inl below ↦ inl (omega only below)
+                  | inr above ↦ inr (omega only (above, starting.is_high))
+                ]
+              ) in
+            let placed : IsPlaced may_move apart site child_way (base + 4 * 152) top region (entry 6) (entry 7)
+                  (first_local words) limit = record {
+              is_region = (omega only deep, omega only (under, starting.in_region));
+              is_top = omega only (starting.is_user_sp, starting.is_high);
+              off_frame = frame_apart;
+              are_bytes = λ a n found. (unwritten.image a n found).3;
+              off_stack = off_image;
+              key_off = off_key;
+              are_words = (are_small 6, is_function, are_small 7, local_small, omega only (starting.in_region,
+                is_reserve));
+            } in
+            let bytes : ℕ → ℕ = when_handed (base + 4 * 152) top region x q ram in
+            -- What the way in writes is on the stack or in the frame.
+            let same : (a : ℕ) → IsOff may_move apart site child_way (base + 4 * 152) top region (entry 6) (entry 7)
+                    (first_local words) limit a 1
+                  → bytes a ≡ ram a =
+              λ a off.
+                (stored_writes 8 (region - 8) ((base + 4 * 152 + 128) % 2 ^ 64) (when_open top x q ram)).keeps a
+                  (elim off.0 [
+                    | inl below ↦ inl (omega only (below, deep))
+                    | inr above ↦ inr (omega only (above, deep))
+                  ])
+                ∙ (laid_writes 16 (frame_vectors 0 x q ram) (top + 96) (laid 8 (frame_words 0 x q ram) top ram)).keeps a
+                  (elim off.1 [ | inl below ↦ inl (omega only below) | inr above ↦ inr (omega only above) ])
+                ∙ (laid_writes 8 (frame_words 0 x q ram) top ram).keeps a
+                  (elim off.1 [ | inl below ↦ inl (omega only below) | inr above ↦ inr (omega only above) ]) in
+            -- The image's bytes: from the start, to the call of `pthread_create`, to the new thread, to here.
+            let has_image : (a n : ℕ) → site.image.bytes a ≡ some n → bytes a ≡ n =
+              λ a n found.
+                let free = unwritten.image a n found in
+                same a (off_image a n found) ∙ writes a free.1 ∙ shared.image a n found
+                ∙ given.stands a free.0 free.2 (mapped.0.1.image a n found) ∙ begins.image a n found in
+            let same_key : load 8 (site.at.image.address key) bytes ≡ load 8 (site.at.image.address key) first =
+              load_cong 8 _ _ first _ λ i few.
+                let a : ℕ = site.at.image.address key + i in
+                let low : site.at.image.address key ≤ a = omega only [] in
+                let high : a < site.at.image.address key + 8 = omega only few in
+                let free = unwritten.at_key a low high in
+                ap (λ b. b % 256)
+                  (same a (
+                    elim off_key.0 [ | inl below ↦ inl (omega only (below, few)) | inr above ↦ inr (omega only
+                      (above, few)) ],
+                    elim off_key.1 [ | inl below ↦ inl (omega only (below, few)) | inr above ↦ inr (omega only
+                      (above, few)) ])
+                  ∙ writes a free.1 ∙ shared.at_key a low high
+                  ∙ given.stands a free.0 free.2 (elim mapped.0.1.at_key [
+                      | inl below ↦ inl (omega only (below, few))
+                      | inr above ↦ inr (omega only above)
+                    ])) in
+            let spared = spares thread.sp mapping first placed in
+            thread_is_run may_move apart site child_way (base + 4 * 152) top region (entry 6) (entry 7) (first_local
+              words) limit
+              Knows placed spared runs_code (omega only is_low, lands_back) refl refl
+              (omega only (handed.stack, deep, under, starting.in_region), omega only (handed.argument, are.3, are_small 6),
+                omega only (handed.entry, are.2, are_small 7),
+                omega only (handed.locals ∙ ap (λ v. less (rounded (v % 2 ^ 64) (less to_align to_load)) to_first)
+                  are.0,
+                  local_small),
+                omega only (handed.limit, are.1, starting.in_region, is_reserve))
+              (load-stored 8 (region - 8) ((base + 4 * 152 + 128) % 2 ^ 64) (when_open top x q ram) ∙ omega only is_low)
+              (record {
+                readable = readable;
+                writable = writable;
+                has = has;
+                owns = record {
+                  owns_stack = record {
+                    each = λ a above below. starting.owns_region.each a (omega only (above, deep))
+                      (omega only (below, deep, under));
+                    is_user = omega only (deep, under, starting.in_region);
+                  };
+                  owns_frame = starting.owns_stack;
+                  may_look = starting.may_look;
+                };
+                reads_image = shared.reads_image;
+                has_image = has_image;
+                are_bytes = holds_bytes readable writable flags top now q bytes has;
+                reads_key = shared.reads_key;
+                has_key = subst (λ word. 1 ≤ word) (sym same_key) begins.has_key;
+              })
+              (spared.first ram bytes same (shared.knows ram writes))
+              (does thread.sp mapping first placed)
