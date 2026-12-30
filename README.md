@@ -37,7 +37,8 @@ including all 210 crates and the signed executable.
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
 | **Linux**, ARM64 | Not yet | None |
-| **Windows**, x86-64 | [Ready, in WSL](#on-windows) | As Linux |
+| **Windows**, in WSL | [Ready](#on-windows) | As Linux |
+| **Windows**, native | Not yet | None |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
 You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental,
