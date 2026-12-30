@@ -663,6 +663,13 @@ following.
   224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
 - **`_run_thread` comes back as a function does** (`run_thread_runs`). A proof of its words would settle it.
 
+**What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
+back as the same numbers, and the model's register file holds any natural number, so a function that saves and restores
+them gives that only for a caller that held less than 2^64. No instruction can tell the difference:
+`lemmas/RealAnswers.antt` gives, for every answer that keeps the low 64 bits, one that `Returns` allows and that reads the same
+in every register. It does matter to whoever would prove `Returns` of words that stand for such a function: those can't
+meet it for every register file.
+
 **What a premise about a call asks, and of which words.** A call of C's library is assumed to come back to X30's low 64
 bits, with SP as it was, and with X19 to X29 as the processor reads them (their low 64 bits): a routine that saves and
 restores a register gives back no more. It is assumed only where the return place isn't protected, since the model's `RET`

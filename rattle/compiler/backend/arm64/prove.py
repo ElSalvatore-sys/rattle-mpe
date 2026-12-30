@@ -1505,6 +1505,7 @@ WRONG_MACOS = [
     ("`mmap`'s stub answers an address that isn't in whole pages", 'darwin/lemmas/SpawnInstance.antt', [('0xD2C08000', '0xD2C08020')], 'SpawnInstance'),
     ('the stub of `pthread_attr_setstacksize` writes a zero for the size', 'darwin/lemmas/SpawnInstance.antt', [('0xF9000001', '0xF900001F')], 'SpawnInstance'),
     ('`_run_thread` is given one byte less of the frame than it needs', 'darwin/lemmas/NewThread.antt', [('→ Owns {readable = readable} {writable = writable} (sp - 224) 224\n', '→ Owns {readable = readable} {writable = writable} (sp - 224) 223\n')], 'NewThread'),
+    ('a function is said to give a kept register back only in its low 32 bits, and that is taken for enough', 'darwin/lemmas/RealAnswers.antt', [('→ after.x number % 2 ^ 64 ≡ before.x number % 2 ^ 64\n  pub keeps_doubles', '→ after.x number % 2 ^ 32 ≡ before.x number % 2 ^ 32\n  pub keeps_doubles')], 'RealAnswers'),
     ("`RET` is said to go to X30's low 32 bits", 'darwin/lemmas/SpawnFails.antt', [('pub is_there : last.registers.pc ≡ x 30 % 2 ^ 64', 'pub is_there : last.registers.pc ≡ x 30 % 2 ^ 32')], 'SpawnFails'),
     ('`mmap` is said to be asked for less than 4 GiB', 'darwin/lemmas/SpawnAsks.antt', [('→ whole < 2 ^ 64\n', '→ whole < 2 ^ 32\n')], 'SpawnAsks'),
     ('`pthread_attr_setstacksize` is said to be given less than 4 GiB', 'darwin/lemmas/SpawnAsks.antt', [('→ x 1 < 2 ^ 64\n', '→ x 1 < 2 ^ 32\n')], 'SpawnAsks'),
