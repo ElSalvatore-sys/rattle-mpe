@@ -55,7 +55,7 @@ With the Python package, write `python -m rattle_native live` and `python -m rat
 You need an Apple Silicon Mac with macOS 13 or later, Xcode's Command Line Tools (`xcode-select --install`, which has Python 3.9) and [Homebrew](https://brew.sh). Homebrew's package has the compiler, its library and Bash. The examples come from a checkout.
 
 ```sh
-brew install punnerud/rattle/rattle-macos
+brew install punnerud/rattle/rattle-mpe
 git clone --depth 1 https://github.com/punnerud/rattle-mpe
 cd rattle-mpe/rattle/tools/trace-back
 export RATTLE_BIN="$(brew --prefix)/bin/rattle"

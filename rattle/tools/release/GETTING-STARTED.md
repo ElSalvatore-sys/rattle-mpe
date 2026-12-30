@@ -5,7 +5,7 @@
 On an Apple Silicon Mac with macOS 13 or newer and Xcode Command Line Tools, run
 
 ```sh
-brew install punnerud/rattle/rattle-macos
+brew install punnerud/rattle/rattle-mpe
 echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 rattle-mac hello.rt -o hello
 ./hello
@@ -14,13 +14,13 @@ rattle-mac hello.rt -o hello
 The [tap](https://github.com/punnerud/homebrew-rattle#run-your-first-program) includes
 the native compiler, standard library and build tools. Homebrew installs Bash and Python automatically.
 The single-file command uses the prebuilt library and Rattle’s own linker. Use `rattle-mac` in place of
-`tools/rattle-mac/build.sh` in the examples below. The package is named `rattle-macos`
+`tools/rattle-mac/build.sh` in the examples below. The package is `rattle-mpe` (the formula is named `rattle-macos`)
 and the compiler is named `rattle`.
 For the examples that use a checkout, follow the instructions below.
 
 ### Change a program while it runs
 
-This is experimental. It comes with the Homebrew package from version 2026.12.23.3: `brew upgrade rattle-macos` updates an older one.
+This is experimental. It comes with the Homebrew package from version 2026.12.23.3: `brew upgrade rattle-mpe` updates an older one.
 
 ```sh
 rattle-live new counter

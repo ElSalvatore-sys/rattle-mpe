@@ -52,7 +52,7 @@ check_system() {
     Linux-x86_64 | Linux-amd64) ;;
     Darwin-arm64)
       printf '%s\n' "install.sh: on a Mac with Apple silicon, install with Homebrew:" "" \
-        "    brew install punnerud/rattle/rattle-macos" "" "Nothing was installed." >&2
+        "    brew install punnerud/rattle/rattle-mpe" "" "Nothing was installed." >&2
       exit 1 ;;
     *) die "there is no build for $system on $machine. Rattle MPE runs on x86-64 Linux with AVX2 and on Apple silicon Macs" ;;
   esac
