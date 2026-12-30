@@ -47,7 +47,8 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   objects define, and what the runtime's three import, among them `_run_thread`, `_enter`, `_call_c`, `_end_thread`,
   `_spawn` and the calls of libc; that the other definitions of the runtime are as `IsMacRuntime` has them (the moved
   `_spawn` and `exit_group` aren't); the limits of the tables' code. No theorem says what these words do when run, and
-  nothing is said of `ld` or of C's code. That no other definition has one of these names is no part of this contract:
+  nothing is said of C's code, and that `ld` resolves the symbols of our object and of C's as intended is
+  assumed. That no other definition has one of these names is no part of this contract:
   the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
   Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
   call's target.
