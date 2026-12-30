@@ -83,6 +83,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/SpawnAsks.antt`, `SpawnFails.antt` | `spawns`: the words of `spawn` of a program that C may call, for the thread that calls it, from the routine's entry back to its caller | proved |
 | `lemmas/NewThread.antt` | `spawns_a_thread_that_runs`: that, and what the new thread does from where libSystem starts it to its end. `SpawnInstance.antt` shows that its premises hold together | proved |
 | `lemmas/SpawnInstance.antt` | `holds_together`: a few words for each call of C's library meet every premise of `spawns_a_thread_that_runs`, on the processor's own steps. No image with all the words is built | proved |
+| `lemmas/JoinedThread.antt` | `spawns_a_thread_that_joins`: the same with `_run_thread` proved in place of the premise about it | proved |
+| `lemmas/JoinedInstance.antt` | `holds_together`: the premises of `spawns_a_thread_that_joins` hold together, with words that stand for C's library and for what `_run_thread` calls. No image with all the words is built | proved |
 | `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
 | `lemmas/SwitchedToC.antt` | `comes_from_c`: a routine by which our code calls C on C's stack comes back with SP and our registers as they were, if C keeps SP, X19 and the bytes that the routine saved. `opens` and `closes` follow its words, and `has_switch` finds them in a linked program | proved, on that premise about C |
 | `lemmas/AskingC.antt` | `ending_calls_do`, `running_calls_do`: what `_end_thread_here` and `_run_thread` ask of those routines, from what C itself does (`CEnds`, `CRuns`). `ending_rests_on_c` and `running_frees` put `frees` in too (`FreesHere`) | proved, on premises about C and the closure |
@@ -800,6 +802,14 @@ program that starts through C's `main` yet.
     `reserved 4112 ≤ reserve`), as every build's are. So the 360 bytes of the new region that `_run_thread` takes lie above
     the closed page, however small a stack is asked for. The floor of `code_reserve` alone, 256 bytes, would not be enough:
     it rounds what it is given up to 240 bytes and 16 more.
+  - **What the calls of `_run_thread` know** (`Knows`) is given for each place that the thread's own stack may end at, so
+    that it can name the thread's record.
+
+  **These premises hold together** (`lemmas/JoinedInstance.antt`, `holds_together`): the words of `SpawnInstance.antt` for
+  C's library, and four words that answer 0 and go back for everything that `_run_thread` calls, the closure among them,
+  with `_run_thread` its own code. It is for every setting of the stack size, a byte and the default among them. The closure
+  leaves no spare stacks, so what is asked of the routines that free a pair is met because they are never called. That
+  one image holds all these words at once isn't shown.
 
 **What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
 back as the same numbers, and the model's register file holds any natural number, so a function that saves and restores
