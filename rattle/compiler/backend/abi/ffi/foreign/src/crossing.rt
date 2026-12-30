@@ -11,6 +11,11 @@ ghost {
 ghost { from RattleLemmas.Tests use IsTrue };
 ghost { from RattleLemmas.Text use codes };
 
+ghost { use Rattle.foreign.specs.Signature as spec };
+ghost { from native.List use drop, get_or, length };
+ghost { from RattleLemmas.Options use IfSome };
+ghost { from std.List use List, ◌++◌ };
+
 use crate::c::{children_of, head_of};
 use base::{IdVec, ItemId, Name};
 use mir::PackedFunction;
@@ -25,7 +30,8 @@ pub struct Crossing {
     symbol: Option<Name>,
     header: PackedFunction,
     slices: IdVec<(), bool>,
-    references: IdVec<(), u8>,
+    references: Vec<u8>,
+    signature: Vec<u8>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,10 +47,10 @@ pub enum Role {
     ThreadEnd = 4,
 }
 
-/// All that follows the function's id.
+/// All that follows the signature.
 type Rest = (
     (Name, u8),
-    (Option<Name>, (PackedFunction, (IdVec<(), bool>, IdVec<(), u8>))),
+    (Option<Name>, (PackedFunction, IdVec<(), bool>)),
 );
 
 impl Crossing {
@@ -70,6 +76,20 @@ impl Crossing {
             → IsTrue (is_needed item.now)
             → IsSome result
         }
+        ensures signed {
+            (it : Signature)
+            → item.now.kind ≡ ItemKind.Function it
+            → IfSome result λ crossing.
+                crossing.signature ≡ spec.signature_of items.now item.now.table (spec.children_in item.now.table it.ty)
+        }
+        ensures words {
+            (it : Signature)
+            → item.now.kind ≡ ItemKind.Function it
+            → IfSome result λ crossing.
+                crossing.references
+                  ≡ spec.parameter_words items.now item.now.table
+                      (drop 1 (spec.children_in item.now.table it.ty))
+        }
     {
         let ItemKind::Function(function) = item.kind() else {
             return None;
@@ -83,11 +103,11 @@ impl Crossing {
             _ => return None,
         };
 
-        let (parts, mut slices, mut references) = (children_of(item, function.ty()), IdVec::new(), IdVec::new());
+        let (parts, mut slices) = (children_of(item, function.ty()), IdVec::new());
         for index in 1..parts.len() {
             slices.push(is_slice(items, head_of(item, parts[index])));
-            references.push(reference_words(items, item, parts[index]));
         }
+        let (signature, references) = signature_of(items, item, parts);
         Some(Crossing {
             function: item.id(),
             name: Name::new(item.path().as_str()),
@@ -96,6 +116,7 @@ impl Crossing {
             header,
             slices,
             references,
+            signature,
         })
     }
 
@@ -107,8 +128,13 @@ impl Crossing {
         function.child("extern-crossing")
     }
 
-    /// They start with the function's id, so most other constants are told apart at once.
-    pub fn into_bytes(self) -> Vec<u8> {
+    /// They start with the function's id, so most other constants are told apart at once. The signature is next, where a
+    /// theorem about a declared C function reads it.
+    pub fn into_bytes(self) -> Vec<u8>
+        ensures signed {
+            (id : List ℕ) × (rest : List ℕ) × (length id ≡ 8) × (result ≡ id ++ self.signature ++ rest)
+        }
+    {
         let Crossing {
             function,
             name,
@@ -116,11 +142,14 @@ impl Crossing {
             symbol,
             header,
             slices,
-            references,
+            references: _,
+            signature,
         } = self;
-        let rest: Rest = ((name, role as u8), (symbol, (header, (slices, references))));
+        let rest: Rest = ((name, role as u8), (symbol, (header, slices)));
 
         let mut bytes = function.to_bits().to_le_bytes().to_vec();
+        let mut signed = signature;
+        bytes.append(&mut signed);
         bytes.append(&mut encoding::to_bytes(&rest));
         bytes
     }
@@ -136,8 +165,11 @@ impl Crossing {
 
     #[total]
     pub fn from_bytes(bytes: &[u8]) -> Option<Crossing> {
-        let (function, rest) = split(bytes)?;
-        let ((name, number), (symbol, (header, (slices, references)))) = encoding::from_bytes::<Rest>(rest).ok()?;
+        let (function, after) = split(bytes)?;
+        let (length, references) = read_signature(after)?;
+        let (signature, rest) = after.split_at_checked(length)?;
+        let signature = signature.to_vec();
+        let ((name, number), (symbol, (header, slices))) = encoding::from_bytes::<Rest>(rest).ok()?;
 
         // An author's static can pass for a crossing, and a zero would end its entry in the image's table.
         if matches!(&symbol, Some(it) if it.as_str().as_bytes().contains(&0)) {
@@ -160,6 +192,7 @@ impl Crossing {
             header,
             slices,
             references,
+            signature,
         })
     }
 
@@ -195,12 +228,22 @@ impl Crossing {
         matches!(self.slices.as_slice().get(parameter), Some(&true))
     }
 
+    /// The signature's bytes, as `specs/Signature.antt` says them.
+    #[total]
+    pub fn signature(&self) -> &[u8]
+        ensures { result.now ≡ self.now.signature }
+    {
+        self.signature.as_slice()
+    }
+
     /// The words that C gets for the parameter if it is a reference that a declared C function may take in a proved
     /// build for macOS: 1 to an integer, a `bool` or an array of them, 2 to a slice of integers. 0 otherwise, also
     /// for a `&mut` of `bool`s. MIR's header has only `NonNull` for a reference, and `u32` for `char`, so the
-    /// source's types are read here.
+    /// source's types are read by `new`.
     #[total]
-    pub fn reference_words(&self, parameter: usize) -> u8 {
+    pub fn reference_words(&self, parameter: usize) -> u8
+        ensures { result ≡ get_or self.now.references parameter 0 }
+    {
         self.references.as_slice().get(parameter).copied().unwrap_or(0)
     }
 }
@@ -214,43 +257,176 @@ fn split(bytes: &[u8]) -> Option<(ItemId, &[u8])> {
     Some((ItemId::from_bits(bits), bytes.get(8..)?))
 }
 
-fn reference_words(items: &Items, item: &Item, ty: types::Ty) -> u8 {
+/// The number of bytes of the signature that these start with, and the words of each parameter.
+#[total]
+fn read_signature(bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let &[1, count, ..] = bytes else {
+        return None;
+    };
+    let mut words = Vec::new();
+    let mut at: usize = 2;
+    for _ in 0..count {
+        let (size, taken) = match bytes.get(at)? {
+            0 => (1, 0),
+            1 => (2, 0),
+            2 => (3, 2),
+            3 => (11, 1),
+            _ => return None,
+        };
+        words.push(taken);
+        at = at.saturating_add(size);
+    }
+    Some((at.saturating_add(1), words))
+}
+
+/// The signature of a function whose type has these parts, the result and then the parameters; and the words of each
+/// parameter, as `reference_words` gives them.
+fn signature_of(items: &Items, item: &Item, parts: &[types::Ty]) -> (Vec<u8>, Vec<u8>)
+    ensures bytes { result.0.now ≡ spec.signature_of items.now item.now.table parts.now }
+    ensures words { result.1.now ≡ spec.parameter_words items.now item.now.table (drop 1 parts.now) }
+{
+    let (mut signature, mut words) = (Vec::new(), Vec::new());
+    let [result, parameters @ ..] = parts else {
+        signature.push(1);
+        signature.push(0);
+        signature.push(0);
+        return (signature, words);
+    };
+    signature.push(1);
+    signature.push(if parameters.len() < 255 { parameters.len() as u8 } else { 255 });
+    add_parameters(items, item, parameters, &mut signature, &mut words);
+    signature.push(result_code(head_of(item, *result)));
+    (signature, words)
+}
+
+fn add_parameters(items: &Items, item: &Item, parameters: &[types::Ty], signature: &mut Vec<u8>, words: &mut Vec<u8>)
+    ensures bytes {
+        signature.new ≡ signature.old ++ spec.parameters_bytes items.now item.now.table parameters.now
+    }
+    ensures words { words.new ≡ words.old ++ spec.parameter_words items.now item.now.table parameters.now }
+{
+    if let [first, rest @ ..] = parameters {
+        words.push(add_parameter(items, item, *first, signature));
+        add_parameters(items, item, rest, signature, words);
+    }
+}
+
+/// One parameter's bytes, and the words that C gets for it if it is a reference.
+fn add_parameter(items: &Items, item: &Item, ty: types::Ty, signature: &mut Vec<u8>) -> u8
+    ensures bytes { signature.new ≡ signature.old ++ spec.parameter_bytes items.now item.now.table ty }
+    ensures words { result ≡ spec.words_in (spec.parameter_bytes items.now item.now.table ty) }
+{
     let head = head_of(item, ty);
+    if let Head::Scalar(_) = head {
+        let code = scalar_code(head);
+        if code != 0 {
+            signature.push(1);
+            signature.push(code);
+            return 0;
+        }
+    }
     let &[inner, ..] = children_of(item, ty) else {
+        signature.push(0);
         return 0;
     };
     if let Head::Named(id) = head {
-        // C could write another byte than 0 or 1 into a `bool`.
-        if let Some(named) = items.find(id)
-            && matches!(named.lang(), Some(LangItem::RefSlice | LangItem::MutSlice))
-            && is_integer(head_of(item, inner))
-        {
-            return 2;
+        if let Some(named) = items.find(id) {
+            let is_mut = match named.lang() {
+                Some(LangItem::RefSlice) => Some(0),
+                Some(LangItem::MutSlice) => Some(1),
+                _ => None,
+            };
+            // C could write another byte than 0 or 1 into a `bool`.
+            let element = integer_code(head_of(item, inner));
+            if let Some(is_mut) = is_mut
+                && element != 0
+            {
+                signature.push(2);
+                signature.push(is_mut);
+                signature.push(element);
+                return 2;
+            }
         }
+        signature.push(0);
         return 0;
     }
     let is_mut = match head {
         Head::Reference(Access::Shared) => false,
         Head::Reference(Access::Unique) => true,
-        _ => return 0,
+        _ => {
+            signature.push(0);
+            return 0;
+        }
     };
-    let element = match (head_of(item, inner), children_of(item, inner)) {
-        (Head::Array, &[element, ..]) => head_of(item, element),
-        (it, _) => it,
-    };
-    if is_integer(element) || (!is_mut && matches!(element, Head::Scalar(Scalar::Bool))) {
-        1
+    let pointee = head_of(item, inner);
+    let (element, count) = if let Head::Array = pointee {
+        let &[element, count, ..] = children_of(item, inner) else {
+            signature.push(0);
+            return 0;
+        };
+        let Head::Number(count) = head_of(item, count) else {
+            signature.push(0);
+            return 0;
+        };
+        (head_of(item, element), count)
     } else {
-        0
+        (pointee, 1)
+    };
+    let element = if is_mut { integer_code(element) } else { scalar_code(element) };
+    if element == 0 {
+        signature.push(0);
+        return 0;
     }
+    signature.push(3);
+    signature.push(if is_mut { 1 } else { 0 });
+    signature.push(element);
+    signature.push((count % 256) as u8);
+    signature.push((count / 256 % 256) as u8);
+    signature.push((count / 65536 % 256) as u8);
+    signature.push((count / 16777216 % 256) as u8);
+    signature.push((count / 4294967296 % 256) as u8);
+    signature.push((count / 1099511627776 % 256) as u8);
+    signature.push((count / 281474976710656 % 256) as u8);
+    signature.push((count / 72057594037927936 % 256) as u8);
+    1
 }
 
 /// An integer of one word or less. `char` isn't one here.
-fn is_integer(head: Head) -> bool {
+fn integer_code(head: Head) -> u8
+    ensures { result ≡ spec.integer_code head }
+{
     let Head::Scalar(Scalar::Int(it)) = head else {
-        return false;
+        return 0;
     };
-    !matches!(it, types::IntTy::U128 | types::IntTy::I128)
+    match it {
+        types::IntTy::U8 => 2,
+        types::IntTy::I8 => 3,
+        types::IntTy::U16 => 4,
+        types::IntTy::I16 => 5,
+        types::IntTy::U32 => 6,
+        types::IntTy::I32 => 7,
+        types::IntTy::U64 | types::IntTy::Usize => 8,
+        types::IntTy::I64 | types::IntTy::Isize => 9,
+        types::IntTy::U128 | types::IntTy::I128 => 0,
+    }
+}
+
+fn scalar_code(head: Head) -> u8
+    ensures { result ≡ spec.scalar_code head }
+{
+    if let Head::Scalar(Scalar::Bool) = head {
+        return 1;
+    }
+    integer_code(head)
+}
+
+fn result_code(head: Head) -> u8
+    ensures { result ≡ spec.result_code head }
+{
+    if let Head::Scalar(Scalar::Unit) = head {
+        return 10;
+    }
+    scalar_code(head)
 }
 
 fn is_slice(items: &Items, head: Head) -> bool {

@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A function's signature at the border, as bytes.** MIR keeps only `NonNull` for a reference, so what a parameter
+-- refers to is said here, from the source's types. `Crossing` has these bytes right after the function's id
+-- (`Crossing::new`, `into_bytes`), in the constant that every program has in its MIR. So a theorem about a declared C
+-- function reads the signature from the program (`mac_objects`' `Signature.antt`), and whoever uses it can't say another.
+--
+-- The bytes: the version (1), the number of parameters, each parameter, and the result's code.
+--
+-- - A scalar: 1 and its code.
+-- - A slice (`&[T]`, `&mut [T]`): 2, 0 or 1 for `mut`, and the element's code.
+-- - A reference to `T` or `[T; N]`: 3, 0 or 1 for `mut`, the element's code, and the count in 8 bytes, lowest first.
+-- - Anything else: 0.
+--
+-- The codes: `bool` 1, `u8` 2, `i8` 3, `u16` 4, `i16` 5, `u32` 6, `i32` 7, `u64` and `usize` 8, `i64` and `isize` 9;
+-- of a result also `()` 10; anything else 0. Behind a `&mut`, and in a slice, `bool` is 0: C could write another byte
+-- than 0 or 1, and `&[bool]` was not asked for.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌
+from Rattle.types.specs.Layout.Lookup use Items, item_at
+from Rattle.types.specs.Layout.Storage use Table
+from Rattle.types.specs.Table use node_at
+from Rattle.types.specs.Types.ItemHeader use Header
+from Rattle.types.types use
+    head-Access as Access, head-Head as Head, head-IntTy as IntTy, head-Scalar as Scalar, lang-LangItem as LangItem,
+    table-Ty as Ty
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as None, some as Some
+
+abbrev pub int_code : IntTy → ℕ
+int_code IntTy.U8 = 2
+int_code IntTy.I8 = 3
+int_code IntTy.U16 = 4
+int_code IntTy.I16 = 5
+int_code IntTy.U32 = 6
+int_code IntTy.I32 = 7
+int_code IntTy.U64 = 8
+int_code IntTy.Usize = 8
+int_code IntTy.I64 = 9
+int_code IntTy.Isize = 9
+int_code IntTy.U128 = 0
+int_code IntTy.I128 = 0
+
+-- An integer's code, or 0.
+abbrev pub integer_code : Head → ℕ
+integer_code (Head.Scalar (Scalar.Int it)) = int_code it
+integer_code _ = 0
+
+-- A scalar's: an integer's, or `bool`'s.
+abbrev pub scalar_code : Head → ℕ
+scalar_code (Head.Scalar Scalar.Bool) = 1
+scalar_code head = integer_code head
+
+abbrev pub result_code : Head → ℕ
+result_code (Head.Scalar Scalar.Unit) = 10
+result_code head = scalar_code head
+
+-- The head and the parts of a type of the item's table. A type that isn't there has `Error`'s and none.
+abbrev pub head_in : Table → Ty → Head
+head_in table ty = cond (ltb ty.index (length table.entries)) (node_at table ty).head Head.Error
+
+abbrev pub children_in : Table → Ty → List Ty
+children_in table ty = cond (ltb ty.index (length table.entries)) (node_at table ty).children []
+
+-- ## A parameter
+
+abbrev pub unknown : List ℕ
+unknown = [ 0 ]
+
+-- Eight bytes, lowest first.
+abbrev pub count_bytes : ℕ → List ℕ
+count_bytes n =
+    [ n % 256, n / 256 % 256, n / 65536 % 256, n / 16777216 % 256, n / 4294967296 % 256, n / 1099511627776 % 256,
+      n / 281474976710656 % 256, n / 72057594037927936 % 256 ]
+
+abbrev pub bit : Bool → ℕ
+bit false = 0
+bit true = 1
+
+abbrev pub slice_bytes : (is_mut : Bool) → (element : ℕ) → List ℕ
+slice_bytes is_mut element = cond (eqb element 0) unknown [ 2, bit is_mut, element ]
+
+abbrev pub fixed_bytes : (is_mut : Bool) → (element : ℕ) → (count : ℕ) → List ℕ
+fixed_bytes is_mut element count = cond (eqb element 0) unknown (3 ∷ bit is_mut ∷ element ∷ count_bytes count)
+
+-- The element's code behind a `&` or a `&mut`.
+abbrev pub behind : (is_mut : Bool) → Head → ℕ
+behind false head = scalar_code head
+behind true head = integer_code head
+
+-- What a reference refers to: one value, or the `N` values of a `[T; N]`.
+abbrev pub pointee_bytes : Table → (is_mut : Bool) → (pointee : Ty) → List ℕ
+pointee_bytes table is_mut pointee =
+    elim (head_in table pointee) [
+      | Head.Array ↦ elim (children_in table pointee) [
+          | [] ↦ unknown
+          | element ∷ others ↦ elim others [
+              | [] ↦ unknown
+              | count ∷ _ ↦ elim (head_in table count) [
+                  | Head.Number n ↦ fixed_bytes is_mut (behind is_mut (head_in table element)) n
+                  | _ ↦ unknown
+                ]
+            ]
+        ]
+      | _ ↦ fixed_bytes is_mut (behind is_mut (head_in table pointee)) 1
+    ]
+
+-- Whether a `&` or a `&mut`; no other reference is covered.
+abbrev pub is_unique : Access → Option Bool
+is_unique Access.Shared = Some false
+is_unique Access.Unique = Some true
+is_unique _ = None
+
+abbrev pub access_bytes : Table → Option Bool → (pointee : Ty) → List ℕ
+access_bytes _ None _ = unknown
+access_bytes table (Some is_mut) pointee = pointee_bytes table is_mut pointee
+
+abbrev pub is_slice_lang : Option LangItem → Option Bool
+is_slice_lang (Some LangItem.RefSlice) = Some false
+is_slice_lang (Some LangItem.MutSlice) = Some true
+is_slice_lang _ = None
+
+abbrev pub lang_of : Option Header → Option LangItem
+lang_of None = None
+lang_of (Some item) = item.lang
+
+-- `&[T]` and `&mut [T]` are core's `RefSlice` and `MutSlice` of `T`.
+abbrev pub named_bytes : Table → Option Bool → (argument : Ty) → List ℕ
+named_bytes _ None _ = unknown
+named_bytes table (Some is_mut) argument = slice_bytes is_mut (integer_code (head_in table argument))
+
+abbrev pub parameter_bytes : Items → Table → Ty → List ℕ
+parameter_bytes items table ty =
+    elim (head_in table ty) [
+      | Head.Scalar it ↦ cond (eqb (scalar_code (Head.Scalar it)) 0) unknown [ 1, scalar_code (Head.Scalar it) ]
+      | Head.Named id ↦ elim (children_in table ty) [
+          | [] ↦ unknown
+          | argument ∷ _ ↦ named_bytes table (is_slice_lang (lang_of (item_at items id))) argument
+        ]
+      | Head.Reference access ↦ elim (children_in table ty) [
+          | [] ↦ unknown
+          | pointee ∷ _ ↦ access_bytes table (is_unique access) pointee
+        ]
+      | _ ↦ unknown
+    ]
+
+-- The words that C gets for a reference of these bytes: 1 for one to a value or an array, 2 for a slice. 0 otherwise.
+abbrev pub words_in : List ℕ → ℕ
+words_in [] = 0
+words_in (form ∷ _) = cond (eqb form 2) 2 (cond (eqb form 3) 1 0)
+
+abbrev pub parameter_words : Items → Table → List Ty → List ℕ
+parameter_words _ _ [] = []
+parameter_words items table (ty ∷ rest) =
+    words_in (parameter_bytes items table ty) ∷ parameter_words items table rest
+
+abbrev pub parameters_bytes : Items → Table → List Ty → List ℕ
+parameters_bytes _ _ [] = []
+parameters_bytes items table (ty ∷ rest) = parameter_bytes items table ty ++ parameters_bytes items table rest
+
+abbrev pub at_most_255 : ℕ → ℕ
+at_most_255 n = cond (ltb n 255) n 255
+
+-- `parts` are those of the function's type: the result, and then the parameters.
+abbrev pub signature_of : Items → Table → List Ty → List ℕ
+signature_of _ _ [] = [ 1, 0, 0 ]
+signature_of items table (result ∷ parameters) =
+    1 ∷ at_most_255 (length parameters)
+      ∷ parameters_bytes items table parameters ++ [ result_code (head_in table result) ]
