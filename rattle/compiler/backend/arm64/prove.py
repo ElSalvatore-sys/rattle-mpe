@@ -82,7 +82,7 @@ mir_library {B}bodies core foreign layout codegen object base memo encoding goal
 evidence {B}passes/common/evidence core goal_lemmas std
 lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
 mac_objects {B}build/mac core codegen x64_linking lanes object assembler runtime base goal_lemmas limits mir pool std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems mac_objects base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems mac_objects hosted base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -1698,6 +1698,19 @@ WRONG_MACOS = [
          "  kinds = [ Kind.narrow, Kind.input (Extent.fixed 24) false,",
          'name = "getattrlistbulk"; symbol = "getattrlistbulk"; fixed = none; result = Result.small;\n'
          "  kinds = [ Kind.narrow, Kind.input (Extent.fixed 23) false,")], "CalledByRow"),
+    ("call by name: a `kevent` with room for no event is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name kevent_symbol) (may_ask_row (plain_row c_kevent s) (argument s) && has_room c_kevent (argument s)) (",
+         "cond (same name kevent_symbol) (may_ask_row (plain_row c_kevent s) (argument s)) (")], "Strict"),
+    ("call by name: `kevent`'s row sends one byte less of the time limit than is loaded", "darwin/lemmas/CalledByRow.antt", [
+        ('name = "kevent"; symbol = "kevent"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 32) false, Kind.narrow, Kind.output (Extent.items 4 32) true, Kind.narrow, Kind.input (Extent.fixed 16) false ];",
+         'name = "kevent"; symbol = "kevent"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 32) false, Kind.narrow, Kind.output (Extent.items 4 32) true, Kind.narrow, Kind.input (Extent.fixed 15) false ];")], "CalledByRow"),
+    ("call by name: `kevent_change`'s row sends one byte less of each change than is loaded", "darwin/lemmas/CalledByRow.antt", [
+        ('name = "kevent_change"; symbol = "kevent"; fixed = none; result = Result.zero;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 32) false,",
+         'name = "kevent_change"; symbol = "kevent"; fixed = none; result = Result.zero;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 31) false,")], "CalledByRow"),
     ("call by name: a `fcopyfile` with other flags than the row's is a right call", "darwin/lemmas/Strict.antt", [
         ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s))",
          "cond (same name fcopyfile_symbol) (true)")], "Strict"),
