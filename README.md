@@ -35,6 +35,7 @@ including all 210 crates and the signed executable.
 |---|---|---|---|
 | **macOS** 13 or later | ARM64 (Apple M1 and newer) | [Ready to install](#on-your-mac) | The original's, extended to ARM64 and macOS: [most of the way](#status), not finished |
 | **Linux** | x86-64 with AVX2 | [Ready to install](#on-linux) | The original's, [accepted on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
+| **WebAssembly** | Any, in a browser or Node | [Try it in your browser](https://punnerud.github.io/rattle-mpe/#try), [experimental command](rattle/tools/rattle-wasm/README.md) | None |
 | **Linux** | ARM64 | Being tried, nothing to install | None |
 | **Windows** | x86-64 | Being tried, nothing to install | None |
 
