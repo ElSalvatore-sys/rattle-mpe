@@ -806,9 +806,9 @@ program that starts through C's `main` yet.
     that it can name the thread's record.
 
   **These premises hold together** (`lemmas/JoinedInstance.antt`, `holds_together`): the words of `SpawnInstance.antt` for
-  C's library, and four words that answer 0 and go back for everything that `_run_thread` calls, the closure among them,
-  with `_run_thread` its own code. It is for every setting of the stack size, a byte and the default among them. The closure
-  leaves no spare stacks, so what is asked of the routines that free a pair is met because they are never called. That
+  C's library, and short words for what `_run_thread` calls, the closure among them, with `_run_thread` its own code. It is
+  for every setting of the stack size, a byte and the default among them, and for a closure that leaves no spare stacks as
+  for one that leaves a pair (`left`): then `_borrowed_size` and each `UnmapPages` of the pair are called and answer. That
   one image holds all these words at once isn't shown.
 
 **What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
