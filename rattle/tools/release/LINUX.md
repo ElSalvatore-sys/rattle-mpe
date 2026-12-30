@@ -5,7 +5,7 @@ A **research preview** for x86-64 Ubuntu and Debian, and other x86-64 Linux by t
 prover before the program is built.
 
 You need an x86-64 processor with **AVX2** (Intel from 2013, AMD from 2015; in a virtual machine, pass the host's
-processor through), and about 4 GB of disk with the standard library's proof results, or under 1 GB without them. On a processor without AVX2 the commands say so and stop. There is no build
+processor through), and about 3.2 GB of disk with the standard library's proof results, or 0.3 GB without them. On a processor without AVX2 the commands say so and stop. There is no build
 for ARM Linux.
 
 ## Install
