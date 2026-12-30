@@ -165,6 +165,13 @@ check_with_rustc() {
 RATTLE_BIN=${RATTLE_BIN:-$(command -v rattle || true)}
 [ -n "$RATTLE_BIN" ] && [ -x "$RATTLE_BIN" ] || die "no rattle binary: put it on PATH or set RATTLE_BIN"
 RATTLE_BIN=$(absolute "$RATTLE_BIN")
+# RATTLE_FAST=1: the -O3-built compiler beside it (tools/release/build-fast.sh), which no theorem covers.
+if [ "${RATTLE_FAST:-0}" = 1 ]; then
+  fast=$(dirname "$RATTLE_BIN")/rattle-fast
+  [ -x "$fast" ] || fast=$(dirname "$RATTLE_BIN")/rattle-aarch64-macos-fast
+  [ -x "$fast" ] || die "RATTLE_FAST=1, and no rattle-fast is beside $RATTLE_BIN (install.sh --fast)"
+  RATTLE_BIN=$fast
+fi
 rsha=$(shasum -a 256 "$RATTLE_BIN" | cut -c 1-64)
 store=${store:-${RATTLE_STORE:-$HOME/Library/Caches/rattle-mac}/store-${rsha:0:12}}
 if [ $prove = 0 ]; then
@@ -206,7 +213,7 @@ if [ "$quick" = 1 ] || [ "$native_o3" = 1 ]; then
   found=0
   for meta in "$bindir" "$bindir/../share/rattle/quick"; do
     if grep -qxE '(quick_arm64|proved_quick) 1' "$meta/BUILDINFO" 2>/dev/null &&
-       grep -Fqx "$rsha  rattle-aarch64-macos" "$meta/SHA256SUMS" 2>/dev/null; then
+       grep -qxE "$rsha  rattle-aarch64-macos(-fast)?" "$meta/SHA256SUMS" 2>/dev/null; then
       found=1
       break
     fi
