@@ -14,7 +14,9 @@ ghost { from RattleLemmas.Text use codes };
 ghost { use Rattle.foreign.specs.Signature as spec };
 ghost { from native.List use drop, get_or, length };
 ghost { from RattleLemmas.Options use IfSome };
-ghost { from std.List use List, ◌++◌ };
+ghost { from std.List use List, [], ◌++◌, ◌∷◌ };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
 
 use crate::c::{children_of, head_of};
 use base::{IdVec, ItemId, Name};
@@ -244,7 +246,10 @@ impl Crossing {
     pub fn reference_words(&self, parameter: usize) -> u8
         ensures { result ≡ get_or self.now.references parameter 0 }
     {
-        self.references.as_slice().get(parameter).copied().unwrap_or(0)
+        match self.references.as_slice().get(parameter) {
+            Some(&words) => words,
+            None => 0,
+        }
     }
 }
 
@@ -282,8 +287,8 @@ fn read_signature(bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
 /// The signature of a function whose type has these parts, the result and then the parameters; and the words of each
 /// parameter, as `reference_words` gives them.
 fn signature_of(items: &Items, item: &Item, parts: &[types::Ty]) -> (Vec<u8>, Vec<u8>)
-    ensures bytes { result.0.now ≡ spec.signature_of items.now item.now.table parts.now }
-    ensures words { result.1.now ≡ spec.parameter_words items.now item.now.table (drop 1 parts.now) }
+    ensures bytes { result.0 ≡ spec.signature_of items.now item.now.table parts.now }
+    ensures words { result.1 ≡ spec.parameter_words items.now item.now.table (drop 1 parts.now) }
 {
     let (mut signature, mut words) = (Vec::new(), Vec::new());
     let [result, parameters @ ..] = parts else {
@@ -306,89 +311,156 @@ fn add_parameters(items: &Items, item: &Item, parameters: &[types::Ty], signatur
     ensures words { words.new ≡ words.old ++ spec.parameter_words items.now item.now.table parameters.now }
 {
     if let [first, rest @ ..] = parameters {
-        words.push(add_parameter(items, item, *first, signature));
+        let bytes = parameter_bytes(items, item, *first);
+        words.push(words_in(bytes.as_slice()));
+        signature.extend_from_slice(bytes.as_slice());
         add_parameters(items, item, rest, signature, words);
     }
 }
 
-/// One parameter's bytes, and the words that C gets for it if it is a reference.
-fn add_parameter(items: &Items, item: &Item, ty: types::Ty, signature: &mut Vec<u8>) -> u8
-    ensures bytes { signature.new ≡ signature.old ++ spec.parameter_bytes items.now item.now.table ty }
-    ensures words { result ≡ spec.words_in (spec.parameter_bytes items.now item.now.table ty) }
+/// The words that C gets for a parameter of these bytes, if it is a reference.
+fn words_in(bytes: &[u8]) -> u8
+    ensures { result ≡ spec.words_in bytes.now }
+{
+    match bytes {
+        [form, ..] if *form == 2 => 2,
+        [form, ..] if *form == 3 => 1,
+        _ => 0,
+    }
+}
+
+/// A parameter that isn't covered.
+fn unknown() -> Vec<u8>
+    ensures { result ≡ spec.unknown }
+{
+    vec![0]
+}
+
+fn parameter_bytes(items: &Items, item: &Item, ty: types::Ty) -> Vec<u8>
+    ensures { result ≡ spec.parameter_bytes items.now item.now.table ty }
 {
     let head = head_of(item, ty);
-    if let Head::Scalar(_) = head {
-        let code = scalar_code(head);
-        if code != 0 {
-            signature.push(1);
-            signature.push(code);
-            return 0;
-        }
-    }
-    let &[inner, ..] = children_of(item, ty) else {
-        signature.push(0);
-        return 0;
-    };
-    if let Head::Named(id) = head {
-        if let Some(named) = items.find(id) {
-            let is_mut = match named.lang() {
-                Some(LangItem::RefSlice) => Some(0),
-                Some(LangItem::MutSlice) => Some(1),
-                _ => None,
+    match head {
+        Head::Scalar(_) => number_bytes(scalar_code(head)),
+        Head::Named(id) => {
+            let &[argument, ..] = children_of(item, ty) else {
+                return unknown();
             };
-            // C could write another byte than 0 or 1 into a `bool`.
-            let element = integer_code(head_of(item, inner));
-            if let Some(is_mut) = is_mut
-                && element != 0
-            {
-                signature.push(2);
-                signature.push(is_mut);
-                signature.push(element);
-                return 2;
-            }
+            let lang = match items.find(id) {
+                Some(named) => named.lang(),
+                None => None,
+            };
+            named_bytes(item, is_slice_lang(lang), argument)
         }
-        signature.push(0);
-        return 0;
+        Head::Reference(access) => {
+            let &[pointee, ..] = children_of(item, ty) else {
+                return unknown();
+            };
+            access_bytes(item, is_unique(access), pointee)
+        }
+        _ => unknown(),
     }
-    let is_mut = match head {
-        Head::Reference(Access::Shared) => false,
-        Head::Reference(Access::Unique) => true,
-        _ => {
-            signature.push(0);
-            return 0;
-        }
+}
+
+fn number_bytes(code: u8) -> Vec<u8>
+    ensures { result ≡ cond (eqb code 0) spec.unknown [ 1, code ] }
+{
+    if code == 0 { unknown() } else { vec![1, code] }
+}
+
+fn is_slice_lang(lang: Option<LangItem>) -> Option<bool>
+    ensures { result ≡ spec.is_slice_lang lang }
+{
+    match lang {
+        Some(LangItem::RefSlice) => Some(false),
+        Some(LangItem::MutSlice) => Some(true),
+        _ => None,
+    }
+}
+
+fn named_bytes(item: &Item, is_mut: Option<bool>, argument: types::Ty) -> Vec<u8>
+    ensures { result ≡ spec.named_bytes item.now.table is_mut argument }
+{
+    let Some(is_mut) = is_mut else {
+        return unknown();
     };
-    let pointee = head_of(item, inner);
-    let (element, count) = if let Head::Array = pointee {
-        let &[element, count, ..] = children_of(item, inner) else {
-            signature.push(0);
-            return 0;
+    // C could write another byte than 0 or 1 into a `bool`.
+    slice_bytes(is_mut, integer_code(head_of(item, argument)))
+}
+
+fn slice_bytes(is_mut: bool, element: u8) -> Vec<u8>
+    ensures { result ≡ spec.slice_bytes is_mut element }
+{
+    if element == 0 { unknown() } else { vec![2, bit(is_mut), element] }
+}
+
+fn bit(it: bool) -> u8
+    ensures { result ≡ spec.bit it }
+{
+    if it { 1 } else { 0 }
+}
+
+fn is_unique(access: Access) -> Option<bool>
+    ensures { result ≡ spec.is_unique access }
+{
+    match access {
+        Access::Shared => Some(false),
+        Access::Unique => Some(true),
+        _ => None,
+    }
+}
+
+fn access_bytes(item: &Item, is_mut: Option<bool>, pointee: types::Ty) -> Vec<u8>
+    ensures { result ≡ spec.access_bytes item.now.table is_mut pointee }
+{
+    let Some(is_mut) = is_mut else {
+        return unknown();
+    };
+    pointee_bytes(item, is_mut, pointee)
+}
+
+/// The element's code behind a `&` or a `&mut`.
+fn behind(is_mut: bool, head: Head) -> u8
+    ensures { result ≡ spec.behind is_mut head }
+{
+    if is_mut { integer_code(head) } else { scalar_code(head) }
+}
+
+fn pointee_bytes(item: &Item, is_mut: bool, pointee: types::Ty) -> Vec<u8>
+    ensures { result ≡ spec.pointee_bytes item.now.table is_mut pointee }
+{
+    let head = head_of(item, pointee);
+    if let Head::Array = head {
+        let &[element, count, ..] = children_of(item, pointee) else {
+            return unknown();
         };
         let Head::Number(count) = head_of(item, count) else {
-            signature.push(0);
-            return 0;
+            return unknown();
         };
-        (head_of(item, element), count)
-    } else {
-        (pointee, 1)
-    };
-    let element = if is_mut { integer_code(element) } else { scalar_code(element) };
-    if element == 0 {
-        signature.push(0);
-        return 0;
+        return fixed_bytes(is_mut, behind(is_mut, head_of(item, element)), count);
     }
-    signature.push(3);
-    signature.push(if is_mut { 1 } else { 0 });
-    signature.push(element);
-    signature.push((count % 256) as u8);
-    signature.push((count / 256 % 256) as u8);
-    signature.push((count / 65536 % 256) as u8);
-    signature.push((count / 16777216 % 256) as u8);
-    signature.push((count / 4294967296 % 256) as u8);
-    signature.push((count / 1099511627776 % 256) as u8);
-    signature.push((count / 281474976710656 % 256) as u8);
-    signature.push((count / 72057594037927936 % 256) as u8);
-    1
+    fixed_bytes(is_mut, behind(is_mut, head), 1)
+}
+
+fn fixed_bytes(is_mut: bool, element: u8, count: u64) -> Vec<u8>
+    ensures { result ≡ spec.fixed_bytes is_mut element count }
+{
+    if element == 0 {
+        return unknown();
+    }
+    vec![
+        3,
+        bit(is_mut),
+        element,
+        (count % 256) as u8,
+        (count / 256 % 256) as u8,
+        (count / 65536 % 256) as u8,
+        (count / 16777216 % 256) as u8,
+        (count / 4294967296 % 256) as u8,
+        (count / 1099511627776 % 256) as u8,
+        (count / 281474976710656 % 256) as u8,
+        (count / 72057594037927936 % 256) as u8,
+    ]
 }
 
 /// An integer of one word or less. `char` isn't one here.
