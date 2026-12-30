@@ -1003,10 +1003,13 @@ result or none. It calls them directly, and is built with their contracts as `--
   kind, whose words are its adapter's (`mac_objects`' `signatures.rt`, with a contract). `Crossing::new` has a contract
   that the bytes, and the words of `reference_words`, are those of the source's types. Still trusted:
   - the front end puts that constant, of this function's source types, in the program's MIR (no contract of the lowering
-    says which bytes it declares), and `crates` in the theorem are the front end's;
+    says which bytes it declares), and `crates` in the theorem are the front end's. The prover keeps the constant in the
+    theorem's MIR (`select.rt`), where no contract names it, and refuses a program whose constant doesn't start with the
+    function's id and the signature of its own `Crossing::new` (`verdict/assuming.rt`); no contract says either;
   - that the codes of the two sides mean the same types: `foreign/specs/Signature.antt` (from the source's types) and
-    `Declared.shape_of` (from the list) are read side by side; `Signed.antt` computes the premise for two signatures
-    written out there, not for bytes that the compiler wrote.
+    `Declared.shape_of` (from the list) are read side by side. `Signed.antt` computes the premise for statics written
+    there by hand. That a built program meets the builder's check is tested (`declared-refused.sh`), and no lemma says
+    that the builder's "yes" gives the theorem's premise for a list.
 - Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
   also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
   them, but the sentence about the chip is stronger than what hardware does.
