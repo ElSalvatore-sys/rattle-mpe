@@ -24,7 +24,9 @@ including all 210 crates and the signed executable.
 
 **[Watch the introduction](https://youtu.be/7-bFxudJDDI)** (17 minutes): the language, changing programs while they run, and what isn't proved yet.
 
-## Try it on your Mac
+## Try it
+
+### On your Mac
 
 You’ll need macOS 13 or later and Xcode Command Line Tools.
 Install the compiler, standard library and build command with [Homebrew](https://github.com/punnerud/homebrew-rattle).
@@ -46,7 +48,9 @@ The prebuilt compiler of December 23 still has our older encoder, which isn’t 
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23c) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
-**Linux:** packages for x86-64 Ubuntu and Debian come with the next release ([what they will hold](rattle/tools/release/LINUX.md)).
+### On Linux
+
+**Coming with the next release:** `apt` packages for Ubuntu and Debian, and an install script for other Linux, all for x86-64. They are built and tested, but can't be installed yet ([what they will hold](rattle/tools/release/LINUX.md)).
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
