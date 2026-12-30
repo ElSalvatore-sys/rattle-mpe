@@ -193,7 +193,7 @@ class Doctor(unittest.TestCase):
                 rattle_native.build(source=ADD, name="add")
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(command.main(["doctor"]), 1)
-        self.assertIn("brew install punnerud/rattle/rattle-mpe", missing["rattle"])
+        self.assertIn("brew install punnerud/rattle/rattle-macos", missing["rattle"])
         self.assertIn("brew install rust", missing["rustc"])
         self.assertIn("MISSING rattle", out.getvalue())
 

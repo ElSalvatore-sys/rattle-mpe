@@ -14,7 +14,7 @@
 **Mac** (Apple silicon) · [your first program](#on-your-mac)
 
 ```sh
-brew install punnerud/rattle/rattle-mpe
+brew install punnerud/rattle/rattle-macos
 ```
 
 **Linux** (x86-64), without `sudo` · [your first program](#on-linux)
@@ -65,7 +65,7 @@ You’ll need macOS 13 or later and Xcode Command Line Tools.
 Install the compiler, standard library and build command with [Homebrew](https://github.com/punnerud/homebrew-rattle).
 
 ```sh
-brew install punnerud/rattle/rattle-mpe
+brew install punnerud/rattle/rattle-macos
 echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 rattle-mac hello.rt -o hello
 ./hello

@@ -25,7 +25,7 @@ To build crates you also need the compiler, rustc and Apple's command line tools
 them for you.
 
 ```sh
-brew install punnerud/rattle/rattle-mpe rust
+brew install punnerud/rattle/rattle-macos rust
 xcode-select --install
 python -m rattle_native doctor      # names whatever is missing
 ```

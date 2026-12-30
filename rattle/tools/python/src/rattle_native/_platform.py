@@ -13,7 +13,7 @@ NAME = "macos"
 # The oldest system that the compiler and its standard library are made for.
 OLDEST = (13, 0)
 CACHE = "~/Library/Caches/rattle-native"
-INSTALL_RATTLE = "brew install punnerud/rattle/rattle-mpe"
+INSTALL_RATTLE = "brew install punnerud/rattle/rattle-macos"
 INSTALL_RUST = "brew install rust"
 INSTALL_CLANG = "xcode-select --install"
 # The prebuilt standard library beside the compiler, and the target in its manifest.

@@ -5,7 +5,7 @@
 On an Apple Silicon Mac with macOS 13 or newer and Xcode Command Line Tools, run
 
 ```sh
-brew install punnerud/rattle/rattle-mpe
+brew install punnerud/rattle/rattle-macos
 echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 rattle-mac hello.rt -o hello
 ./hello
@@ -20,7 +20,7 @@ For the examples that use a checkout, follow the instructions below.
 
 ### Change a program while it runs
 
-This is experimental. It comes with the Homebrew package from version 2026.12.23.3: `brew upgrade rattle-mpe` updates an older one.
+This is experimental. It comes with the Homebrew package from version 2026.12.23.3: `brew upgrade rattle-macos` updates an older one.
 
 ```sh
 rattle-live new counter

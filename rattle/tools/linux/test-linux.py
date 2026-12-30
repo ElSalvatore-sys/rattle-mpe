@@ -227,7 +227,7 @@ def main(work):
         print(it.stdout + it.stderr)
         check(f"test-install.sh with {shell}", it.returncode == 0)
     script = f"{HERE}/install.sh"
-    for what, env, said in (("a Mac", {"PATH": system("Darwin", "arm64")}, "brew install punnerud/rattle/rattle-mpe"),
+    for what, env, said in (("a Mac", {"PATH": system("Darwin", "arm64")}, "brew install punnerud/rattle/rattle-macos"),
                             ("another system", {"PATH": system("FreeBSD", "amd64")}, "there is no build"),
                             ("an old processor", {"PATH": linux, "RATTLE_CPUINFO": f"{work}/old-cpu"}, "lacks avx2"),
                             ("no release yet", {"PATH": linux, "RATTLE_CPUINFO": f"{work}/cpu"}, "no release for Linux")):
