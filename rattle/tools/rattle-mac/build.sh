@@ -49,8 +49,9 @@
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
-#   --o3, -O3              imply --prove; compile the verdict's exact MIR with the experimental LLVM
-#                          ARM64 backend at O3. Unsupported lowering fails instead of producing a stub.
+#   --o3, -O3              experimental, and OUT is not proved: imply --prove; compile the verdict's exact MIR with
+#                          the LLVM ARM64 backend at O3, and link its runtime in C. The verdict covers the MIR only.
+#                          Unsupported lowering fails instead of producing a stub.
 #   --unproved-o3          compile the Rattle crates' MIR with the same LLVM backend, without a proof, and link C
 #                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
 #                          Only numbers and pointers, and structs around one, may cross extern "C"; Rust crates
@@ -338,7 +339,8 @@ if [ $prove = 1 ]; then
       rm -f "$tmp_out"
       die "could not publish the LLVM executable $out; see $work/codesign.log"
     fi
-    say "proved: $out was compiled from verdict MIR $proved_mir by experimental LLVM O3 (machine code not formally proved)"
+    say "experimental, not proved: $out was compiled by LLVM O3 from the verdict's MIR ($proved_mir). The verdict" \
+      "covers that MIR only: no theorem covers the translation, LLVM, the runtime in C or the file"
     say "built $out in $(since "$t_all") s; LLVM report: $optimized.report.json"
     [ $check = 1 ] || exit 0
     check_with_rustc
@@ -351,7 +353,7 @@ if [ $prove = 1 ]; then
     # The record of the program's SHA-256, which `shasum -a 256 -c` reads from the program's folder.
     [ ! -e "$proved.sha256" ] || cp "$proved.sha256" "$out.sha256" || die "can't write $out.sha256"
     say "proved: $out is the driver's executable, compiled from the MIR that the verdict verified;" \
-      "no theorem covers the file or the runtime in C"
+      "no theorem of this build covers the file as written. It has no C of ours"
     say "built $out in $(since "$t_all") s"
     [ $check = 1 ] || exit 0
     check_with_rustc
@@ -656,7 +658,10 @@ if [ "$slot" != none ]; then
   trap 'give_lock "$slot"' EXIT
   trap 'exit 130' INT TERM
 fi
-"$RATTLE_BIN" link ${libs[@]+"${libs[@]}"} --crate-name "$program" --output "$linked" --unproved --target aarch64-macos \
+# Foreign constructors may change the environment before main, which only the entry of `--c-entry` passes on.
+c_entry=
+if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then c_entry=--c-entry; fi
+"$RATTLE_BIN" link ${libs[@]+"${libs[@]}"} --crate-name "$program" --output "$linked" --unproved --target aarch64-macos ${c_entry:+"$c_entry"} \
   ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" > "$work/link.log" 2>&1
 st=$?
 [ "$slot" = none ] || { give_lock "$slot"; trap - EXIT INT TERM; }
@@ -668,12 +673,6 @@ say "phase link $(since "$t") s"
 # --- 7. the executable ---------------------------------------------------------------------------------
 t=$(now)
 rm -f "$out"
-# Foreign constructors may change the environment before main, which only this entry point passes on.
-entry=
-if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
-  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
-  entry=$work/entry.o
-fi
 large=
 if [ $self_link = 0 ]; then
   large=$("$here/large-link.sh" "$linked" ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2> "$work/large-link.log")
@@ -690,30 +689,16 @@ if [ $self_link = 0 ]; then
     say "about 1 GiB or more to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
   fi
 fi
-# shim.c and threads.c are linked each only if something names one of its functions (c_halves.py): a program that
-# calls no C, of its own or ours, is linked without them.
-halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" ${entry:+"$entry"} \
+# None of our own C goes into a program. shim.c and threads.c are the runtime of the older encoder, which wrote calls into
+# them: if anything names one of their functions, the build stops here and says who asked (c_halves.py).
+halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" \
   ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"}) || die "c_halves.py could not read the objects"
-halves=()
 while read -r half symbol from; do
-  [ -n "$half" ] || continue
-  halves+=("$mac/${half%.c}.o")
-  say "C half: $half, asked for by $symbol in $from"
+  [ -z "$half" ] || die "this program would link $half, C of Rattle's own: $from names \`$symbol\`. No program or library links it." \
+    "A compiler whose code needs it is older than this build.sh; build with the compiler that came with it."
 done <<< "$halves_need"
-# A linked half's calls go to a definition of the program's, if it has one of that name. The link refuses the names that
-# the runtime calls from its own code; these are the ones that only the C halves call, as the objects say. A program may
-# have an allocator of its own, as C allows.
-if [ ${#halves[@]} != 0 ]; then
-  nm -gUj "$linked" > "$work/halves-defined.txt" && nm -uj "${halves[@]}" > "$work/halves-called.txt" ||
-    die "nm could not read the objects"
-  taken=$(grep -Fx -f "$work/halves-defined.txt" "$work/halves-called.txt" | grep -vx -e _malloc -e _free | head -1)
-  if [ -n "$taken" ]; then
-    echo "error: the program defines \`${taken#_}\`, a function of libSystem that the Mac runtime calls; give it another name" >&2
-    exit 1
-  fi
-fi
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${c_entry:+-Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -725,7 +710,7 @@ else
   help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
   case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
-  natives=(${halves[@]+"${halves[@]}"} ${c_objects[@]+"${c_objects[@]}"})
+  natives=(${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
@@ -742,13 +727,7 @@ else
   fi
   if [[ $help = *--executable* ]]; then
     nat=(); for f in "${natives[@]}"; do nat+=(--native-object "$f"); done
-    if [ -n "$entry" ]; then
-      if [ $is_new = 1 ]; then
-        nat+=(--native-object "$entry" --entry _rattle_darwin_main)
-      else
-        echo "warning: this rattle has no \`link --entry\`, so main won't see what a C or Rust constructor does to the environment" >&2
-      fi
-    fi
+    [ -z "$c_entry" ] || nat+=("$c_entry" --entry _rattle_darwin_main)
     "$RATTLE_BIN" link --library-crates $LIBS --crate-name "$program" --output "$out" --unproved --target aarch64-macos \
       --executable "${nat[@]}" ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" \
       > "$work/self-link.log" 2>&1 || { tail -20 "$work/self-link.log" >&2; die "rattle link --executable failed"; }

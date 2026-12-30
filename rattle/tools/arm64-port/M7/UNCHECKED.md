@@ -25,6 +25,31 @@ Still not discharged: the premises for the compiler as a whole, `cli/rattle`. It
 `specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
 prover and driver crates are in no ARM64 script.
 
+## C of ours in a user's Mac program (29 December 2026)
+
+Libraries that a program links (libSystem, and C of its own) are not ours and aren't meant here. What is left of ours:
+
+- **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
+- **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
+  `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
+  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
+  specified words. What is assumed of `_NSGetEnviron` is assumption 25 of
+  `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
+- **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
+  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
+  new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
+  the answer and the failure paths), and what the new thread does around the way in (`pthread_detach`, the four arguments,
+  the `munmap`, `pthread_exit`). `spawn_from_run` and the theorem about threads are about `spawn_itself` of a Rattle-only
+  program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
+  theorem uses it yet.
+- **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
+  `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also `catch.c`,
+  `catch.s` and a generated `stubs.s`. None is proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
+- **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
+  generated `.sys.c` and `darwin/shim.c`, and LLVM itself. That route alone still links `shim.c`.
+- The C files of `darwin/` stay in the tree: the runtime of the older encoder, which the compiler's own binary has, names
+  them.
+
 ## Threads and Quick's and O3's code: no step of its own is missing
 
 Read from the statements, not run. A pass's `Refinement` (`codegen/optimizing/run/specs/Run.antt`) is one sequential run, with
@@ -73,7 +98,8 @@ object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-e
 which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
 
 - the slices of a thread's start and of a callback that `M7-arm-events` read (`try_start`, `_spawn` of `threads.c`, the thunk), and
-  its events for one built program; the compiler still writes such words
+  its events for one built program; the compiler still writes such words. A program that calls C has had another `_spawn`
+  since 29 December (above)
 - the run of the words of `M7-rmw-sync`'s relay as a native test
 
 ## Passes on MIR. These come first, as they change every program
@@ -1105,3 +1131,21 @@ Read from the statements by comparing the two versions (9fdfb014c and f730f1685)
   That is more to prove, not something assumed.
 - **`endless_theorem` by itself** still takes three premises about our code (`HasEvents`, `to_call`, `to_link`). The theorem
   about threads meets them; whoever uses `endless_theorem` alone has to.
+
+## `spawn` beside C: that one image holds all the words (30 December)
+
+Not shown. `SpawnInstance.holds_together` meets every premise of `spawns_a_thread_that_runs` but the ones about the image,
+which stay hypotheses: the words of `spawn`, of the stand-ins and of the way in, and what each `BL`, `ADRP` and `ADD` of them
+leads to. Each is at an address of its own, and `is_call_to` and `points_in` give such a word for any target in reach. A
+lemma that one memory holds them all would have to write the words out, about 250 of them.
+
+## What `IsDarwin` asks of X19 to X29 beyond a 64-bit processor (30 December)
+
+Argued, not proved. `IsDarwin` is asked with raw equality of X19 to X29. Every answer that keeps the low 64 bits has one that
+reads the same and that it allows (`darwin/lemmas/RealAnswers.antt`). That a run can't tell the two apart isn't proved over
+all instruction cases, nor that no run holds a value of 2^64 or more there.
+
+## A program that links C: its start (30 December)
+
+`hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+program that starts through C's `main` yet. (`darwin/lemmas/CEntry.antt`.)

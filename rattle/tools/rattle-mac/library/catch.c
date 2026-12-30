@@ -21,6 +21,7 @@
 // threads of the library and pointers that it gave out may still use it, and since nobody can enter the
 // library again, it is lost only once.
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -29,7 +30,6 @@
 #include <unistd.h>
 
 #include "library.h"
-#include "threads.h"
 
 enum { NOTHING, PANICKED, REFUSED, GAVE_UP };
 enum { MESSAGE = 4096, SLICE = 50000000 };
@@ -135,12 +135,7 @@ static void heard(const void *text, size_t size) {
   memcpy(call.message, text, call.length);
 }
 
-HIDDEN int64_t rattle_catch_report(uint64_t text, uint64_t size) {
-  heard((const void *)(uintptr_t)text, size);
-  return rattle_darwin_report(text, size);
-}
-
-// The same for code of the proved encoder, whose report is a routine of its own that calls `write$NOCANCEL`.
+// The code's report is a routine of its own that calls `write$NOCANCEL`.
 extern ssize_t write_nocancel(int file, const void *bytes, size_t size) __asm__("_write$NOCANCEL");
 HIDDEN ssize_t rattle_catch_write_nocancel(int file, const void *bytes, size_t size) {
   if (file == 2) heard(bytes, size);
@@ -176,34 +171,30 @@ HIDDEN int rattle_catch_key_create(pthread_key_t *key, void (*end)(void *)) {
 }
 
 // A panic may leave a lock held for good. So a call that waits looks at times whether the library is
-// poisoned, and then gives up, on the same terms as a panic.
-HIDDEN int64_t rattle_catch_wait(uint64_t word, uint64_t expected, uint64_t has_timeout,
-                                 uint64_t nanoseconds) {
+// poisoned, and then gives up, on the same terms as a panic. The code's wait calls `__ulock_wait2` itself and ignores
+// its answer.
+extern int __ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t timeout, uint64_t value2);
+
+HIDDEN int rattle_catch_ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t timeout,
+                                    uint64_t value2) {
   if (!can_leave()) {
-    return rattle_darwin_wait(word, expected, has_timeout, nanoseconds);
+    return __ulock_wait2(operation, address, value, timeout, value2);
   }
-  int limited = (has_timeout & 0xff) != 0;
-  uint64_t end = limited ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + nanoseconds : 0;
-  if (limited && (!nanoseconds || end < nanoseconds)) {
-    return rattle_darwin_wait(word, expected, has_timeout, nanoseconds);
+  int limited = timeout != 0;
+  uint64_t end = limited ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + timeout : 0;
+  if (limited && end < timeout) {
+    return __ulock_wait2(operation, address, value, timeout, value2);
   }
   for (;;) {
     if (atomic_load(&rattle_catch_poisoned)) leave(GAVE_UP);
     uint64_t slice = SLICE;
     if (limited) {
       uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-      if (now >= end) return -110;  // ETIMEDOUT, in Linux's numbers
+      if (now >= end) return -ETIMEDOUT;
       if (end - now < slice) slice = end - now;
     }
-    int64_t answer = rattle_darwin_wait(word, expected, 1, slice);
-    if (answer != -110) return answer;
+    int answer = __ulock_wait2(operation, address, value, slice, value2);
+    // `ULF_NO_ERRNO` gives the error as the answer; without it, `errno` has it.
+    if (answer != -ETIMEDOUT && !(answer == -1 && errno == ETIMEDOUT)) return answer;
   }
-}
-
-// The same for code of the proved encoder, whose wait calls `__ulock_wait2` itself and ignores its answer.
-HIDDEN int rattle_catch_ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t timeout,
-                                    uint64_t value2) {
-  (void)operation;
-  (void)value2;
-  return (int)rattle_catch_wait((uint64_t)(uintptr_t)address, value, timeout != 0, timeout);
 }

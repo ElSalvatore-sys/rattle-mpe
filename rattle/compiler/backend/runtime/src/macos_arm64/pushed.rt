@@ -117,6 +117,28 @@ pub fn system_call(number: u16, narrow: u8) -> Words
     w
 }
 
+/// The entry of [`super::c_entry`]. It keeps what dyld passed, and LR, around the one call.
+pub fn c_entry() -> Words
+    ensures { IsWhole result × (view result ≡ parts.c_entry) }
+{
+    let mut w = Words::new();
+    w.put(runtime_words::sub_imm(31, 31, 32));
+    w.put(runtime_words::str_x(0, 31, 0));
+    w.put(runtime_words::str_x(1, 31, 8));
+    w.put(runtime_words::str_x(3, 31, 16));
+    w.put(runtime_words::str_x(30, 31, 24));
+    w.call(Target::Foreign("_NSGetEnviron"));
+    w.put(runtime_words::ldr_x(2, 0, 0));
+    w.put(runtime_words::ldr_x(0, 31, 0));
+    w.put(runtime_words::ldr_x(1, 31, 8));
+    w.put(runtime_words::ldr_x(3, 31, 16));
+    w.put(runtime_words::ldr_x(30, 31, 24));
+    w.put(runtime_words::add_imm(31, 31, 32));
+    w.branch(Target::Start);
+    w.finish();
+    w
+}
+
 /// As `routines::calling`.
 pub fn calling(name: &'static str) -> Words
     ensures { IsWhole result × (view result ≡ parts.calling_pushed (Foreign name)) }
@@ -343,7 +365,7 @@ fn put_operation(w: &mut Words, operation: u32)
     w.put(runtime_words::movk(0, 0x100, 16));
 }
 
-/// What those four and `spawn_itself` call.
+/// What those four and `spawn_itself` call. `spawn` calls them too, and three of pthread's attribute functions.
 pub const LIBRARY: [&str; 12] = [
     "task_self_trap",
     "_kernelrpc_mach_vm_map_trap",
@@ -419,38 +441,141 @@ pub fn tail() -> Words
     w
 }
 
-/// The C function that `spawn` calls.
-pub const SPAWN: &str = "rattle_darwin_spawn_beside";
-
-/// As `spawn::spawn`, by a C function that gives the pthread at least `c_bytes` of stack for C. `through` has the
-/// routine that the thread runs instead of its entry, with the entry's descriptor in x10. C then has
-/// at least the size that the thread asks for, too.
-pub fn spawn(reserve: u64, c_bytes: u64, through: Option<Target>) -> Words
-    ensures {
-        IsWhole result
-        × (view result ≡ parts.pushed_spawn (parts.c_function (codes "rattle_darwin_spawn_beside")) reserve c_bytes through)
-    }
+/// `spawn_itself`, for a program that C may call. The pthread's size is what C gets on the thread, at least `c_bytes` and
+/// at least what the thread asks for, which a `pthread_attr_t` says. The thread begins on the pthread's stack in words
+/// that call `enter_code` as C would: it runs `run`, with the entry's descriptor in x10, on the region, and gives back
+/// C's registers. Then one `munmap` takes the guard and the region, and the thread ends.
+pub fn spawn(reserve: u64, c_bytes: u64, run: Target) -> Words
+    requires { reserve < 0x2_0000_0000 }
+    ensures { IsWhole result × (view result ≡ parts.pushed_spawn reserve c_bytes run) }
 {
     let mut w = Words::new();
+    let begin = w.label();
+    let gives_back = w.label();
+    let fails = w.label();
+    let done = w.label();
     let enter = w.label();
-    open_frame(&mut w);
+    keep(&mut w);
+    size_region(&mut w, reserve);
+    size_c_stack(&mut w, c_bytes);
+    map_region(&mut w, Target::Foreign("mmap"), Target::Foreign("mprotect"), gives_back, fails);
+    start_sized_pthread(&mut w, begin, gives_back);
+    w.put(runtime_words::movz(0, 1, 0));
+    w.jump(Jump::B, done);
 
-    w.jump(Jump::Adr(3), enter);
-    w.constant(4, reserve);
-    w.address(9, Target::LocalsEnd);
-    w.address(10, Target::LocalsStart);
-    w.put(runtime_words::sub_reg(5, 9, 10));
-    w.address(9, Target::Settings);
-    w.put(runtime_words::ldr_x(6, 9, STACK_SIZE));
-    w.constant(7, c_bytes);
-    fit_asked(&mut w, through);
-    w.call(Target::Foreign(SPAWN));
-    close_frame(&mut w);
+    // One munmap over the guard and the region.
+    w.bind(gives_back);
+    w.put(runtime_words::ldp(0, 1, 19, MAPPING));
+    w.put(runtime_words::dmb_ish());
+    w.call(Target::Foreign("munmap"));
+    w.put(runtime_words::dmb_ish());
+    w.bind(fails);
+    w.put(runtime_words::movz(0, 0, 0));
+    w.bind(done);
+    put_back(&mut w);
+
+    w.bind(begin);
+    detach_itself(&mut w, Target::Foreign("pthread_self"), Target::Foreign("pthread_detach"));
+    call_as_c(&mut w, reserve, enter);
+    end_thread(&mut w, Target::Foreign("munmap"), Target::Foreign("pthread_exit"));
 
     w.bind(enter);
-    enter_code(&mut w, through);
+    enter_code(&mut w, Some(run));
     w.finish();
     w
+}
+
+/// Below where `spawn_itself` keeps its words: the size of C's stack, what `pthread_create` answered while the
+/// attributes are taken down, and the attributes' 64 bytes.
+const C_STACK: u32 = 48;
+
+const CREATED: u32 = 56;
+
+const ATTRIBUTES_AT: u32 = 128;
+
+/// Stores the size of C's stack: `c_bytes`, or the size in x2 if that is more, and 64 KiB for what C has there before the
+/// program's own code, in whole pages. x2 is at most 2^47, after `size_region`, so nothing wraps.
+fn size_c_stack(w: &mut Words, c_bytes: u64)
+    ensures { view w.new ≡ parts.size_c_stack c_bytes (view w.old) }
+{
+    let enough = w.label();
+    w.constant(9, c_bytes);
+    w.put(runtime_words::cmp_reg(9, 2));
+    w.jump(Jump::BCond(HS), enough);
+    w.put(runtime_words::mov_reg(9, 2));
+    w.bind(enough);
+    w.constant(10, 65536 + PAGE_BYTES as u64 - 1);
+    w.put(runtime_words::add_reg(9, 9, 10));
+    w.put(runtime_words::movz(10, PAGE_BYTES, 0));
+    w.put(runtime_words::udiv(9, 9, 10));
+    w.put(runtime_words::mul(9, 9, 10));
+    w.put(runtime_words::sub_imm(11, 19, C_STACK));
+    w.put(runtime_words::str_x(9, 11, 0));
+}
+
+/// `hand_over` and `start_pthread` with attributes that say the size of the pthread's stack. They are taken down
+/// again whatever `pthread_create` answers. If any of the three calls that can refuse does, it goes to `gives_back`.
+///
+/// `hand_over` leaves the words' address in x3, which a call of C may change. So it comes after the last call before
+/// `pthread_create`, and reads only x19 and memory of ours.
+fn start_sized_pthread(w: &mut Words, begin: Label, gives_back: Label)
+    ensures { view w.new ≡ parts.start_sized_pthread begin.index gives_back.index (view w.old) }
+{
+    let answered = w.label();
+
+    // pthread_attr_init(attributes)
+    w.put(runtime_words::sub_imm(0, 19, ATTRIBUTES_AT));
+    w.call(Target::Foreign("pthread_attr_init"));
+    w.put(runtime_words::mov_w(8, 0));
+    w.jump(Jump::Cbnz(8), gives_back);
+
+    // pthread_attr_setstacksize(attributes, size). If it were ignored, C would have less room than it was promised.
+    w.put(runtime_words::sub_imm(0, 19, ATTRIBUTES_AT));
+    w.put(runtime_words::sub_imm(9, 19, C_STACK));
+    w.put(runtime_words::ldr_x(1, 9, 0));
+    w.call(Target::Foreign("pthread_attr_setstacksize"));
+    w.put(runtime_words::mov_w(8, 0));
+    w.jump(Jump::Cbnz(8), answered);
+
+    hand_over(w);
+
+    // pthread_create(id, attributes, begin, words)
+    w.put(runtime_words::sub_imm(0, 19, THREAD_ID));
+    w.put(runtime_words::sub_imm(1, 19, ATTRIBUTES_AT));
+    w.jump(Jump::Adr(2), begin);
+    w.put(runtime_words::dmb_ish());
+    w.call(Target::Foreign("pthread_create"));
+    w.put(runtime_words::mov_w(8, 0));
+
+    // pthread_attr_destroy(attributes)
+    w.bind(answered);
+    w.put(runtime_words::sub_imm(9, 19, CREATED));
+    w.put(runtime_words::str_x(8, 9, 0));
+    w.put(runtime_words::sub_imm(0, 19, ATTRIBUTES_AT));
+    w.call(Target::Foreign("pthread_attr_destroy"));
+    w.put(runtime_words::sub_imm(9, 19, CREATED));
+    w.put(runtime_words::ldr_x(8, 9, 0));
+    w.jump(Jump::Cbnz(8), gives_back);
+}
+
+/// Calls the words at `enter` as C does, with the end of the region's stack, its limit, the function and its argument,
+/// from the words at x19. Back from it, x3 has the mapping's start and x4 the stack's end, as `end_thread` wants them:
+/// C's x19 and x20 were kept.
+fn call_as_c(w: &mut Words, reserve: u64, enter: Label)
+    requires { reserve < 0x2_0000_0000 }
+    ensures { view w.new ≡ parts.call_as_c (reserve + 16384) enter.index (view w.old) }
+{
+    w.put(runtime_words::ldr_x(2, 19, 0));
+    w.put(runtime_words::ldr_x(3, 19, 8));
+    w.put(runtime_words::ldr_x(20, 19, 16));
+    w.put(runtime_words::add_imm(0, 19, HANDED_BYTES));
+    w.constant(1, reserve + PAGE_BYTES as u64);
+    w.put(runtime_words::add_reg(1, 1, 20));
+    w.put(runtime_words::mov_reg(19, 0));
+    w.jump(Jump::Adr(9), enter);
+    w.put(runtime_words::blr(9));
+    w.put(runtime_words::mov_reg(4, 19));
+    w.put(runtime_words::mov_reg(3, 20));
 }
 
 /// `routines::spawn` by libSystem itself, for a program that C doesn't call.
@@ -661,33 +786,6 @@ const HANDED_BYTES: u32 = 24;
 const ENTRY_BYTES: u64 = 16;
 
 const NOT_HIGHER: u32 = 9;
-
-fn fit_asked(w: &mut Words, through: Option<Target>)
-    ensures { view w.new ≡ parts.fit_asked through (view w.old) }
-{
-    match through {
-        Some(_) => take_asked(w),
-        None => {}
-    }
-}
-
-/// Raises x7 to x2, or to x6 if that is 0, and adds 64 KiB for what C has there before the program's own code.
-fn take_asked(w: &mut Words)
-    ensures { view w.new ≡ parts.take_asked (view w.old) }
-{
-    let asked = w.label();
-    let enough = w.label();
-    w.put(runtime_words::mov_reg(9, 2));
-    w.jump(Jump::Cbnz(9), asked);
-    w.put(runtime_words::mov_reg(9, 6));
-    w.bind(asked);
-    w.put(runtime_words::cmp_reg(7, 9));
-    w.jump(Jump::BCond(HS), enough);
-    w.put(runtime_words::mov_reg(7, 9));
-    w.bind(enough);
-    w.put(runtime_words::movz(9, 1, 16));
-    w.put(runtime_words::add_reg(7, 7, 9));
-}
 
 /// `enter(top, limit, entry, argument)`, as in spawn.rt, but sp stays where it is, so it tells where C's frame is
 /// when the function is back. Nothing here counts on what the function does with x21 and x22.

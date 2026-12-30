@@ -714,10 +714,51 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       `pthread_exit`, one thread after another, and then `main`'s return (`threads_end_then_main_returns`). std's `join` is
       verified MIR; of a followed run that ends, `main`'s verified `ensures` holds (`threads_shown_ensures`), for the
       plain, `-O3` and `--dev` builds. That a `join` returns isn't claimed (`UNCHECKED.md`).
-    - [ ] **Gap: C.** The runtime's C (`shim.c`, `threads.c`) has no atomic of its own. It synchronizes by calls of libSystem, and no theorem
-      of ours covers it. C that a program links in may have atomics, whose words its compiler chooses. With foreign code the
-      original's theorem too is about MIR alone, and trusts the linker and all other code in the image
-      ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
+    - [ ] **Gap: C.** No program and no library links C of the runtime's: the builds stop if `shim.c` or `threads.c` would
+      come in, and `entry.c` is gone (its work is done by written words, `link --c-entry`). A program that calls C starts its
+      threads by written words too. Of all these words the theorem says that they are the ones specified, and of C's way in to
+      a new thread that it gives back C's registers ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)).
+      Of `_spawn` of such a program it is proved what its words do from the routine's entry until the thread that spawns is
+      back at its caller ([`SpawnAsks`](../compiler/backend/arm64/darwin/lemmas/SpawnAsks.antt),
+      [`SpawnFails`](../compiler/backend/arm64/darwin/lemmas/SpawnFails.antt)): the answer is 0 with nothing mapped where
+      `mmap` refuses, 0 with the mapping given back where the guard page, the attributes or `pthread_create` are refused,
+      and 1 where `pthread_create` was asked, with attributes that ask for C's stack, to begin at the new thread's words
+      with the address of the three words that they read; the caller's registers and SP are as they were, and of the
+      program's memory only the routine's own frame and the new mapping are written. What C's library does in each call is a
+      premise; those of the attribute functions are assumption 26 of
+      [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). Of the new thread it is proved what it does
+      from the word where libSystem starts it to its end ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
+      it reads the closure's entry, its argument and the mapping from the three words, calls the way in with the end of the
+      new region, its limit, the entry and the argument in X0 to X3, and when the way in is back gives the whole region back
+      with `munmap` and calls `pthread_exit` with 0. `_run_thread` is a premise, and so are `pthread_self`,
+      `pthread_detach`, `munmap` and `pthread_exit`. Each such premise asks only what a function that saves and restores
+      registers and returns by `RET` gives: X19 to X29 as the processor reads them, and a return only to a place that isn't
+      protected. That the return places of these words aren't protected in a linked image is a hypothesis, not shown. `spawns_a_thread_that_runs` says this and the above as one theorem:
+      where the answer is 1 the thread that `pthread_create` was asked for finds `spawn`'s entry and argument and, if its
+      calls come back as said, ends so. It rests on assumption 21 (it begins at the address it was given, with the argument in
+      X0 and SP at a multiple of 16), 22 (`pthread_create`'s own ordering: it sees the three words) and 27 (its stack, of at
+      least the size asked for, apart from the program's memory); that 224 bytes below its SP may be used follows from the
+      size asked for. No lemma of these words needs our `DMB ISH` before `pthread_create` or the one at the new thread's
+      start. That the new thread can use what the spawning thread could, may read the word before the closure's entry, and
+      may move SP as its words do are premises of no numbered assumption
+      ([listed](../compiler/backend/arm64/darwin/README.md#what-is-assumed)). [`SpawnInstance`](../compiler/backend/arm64/darwin/lemmas/SpawnInstance.antt) proves all these
+      premises at once of a few words for each call, so they don't contradict each other; that macOS's functions meet them
+      is assumed, and no image with all the words is built. Of
+      `_rattle_darwin_main`, the entry that `--c-entry` defines, it is proved what its words do up to the runtime's start
+      ([`CEntry`](../compiler/backend/arm64/darwin/lemmas/CEntry.antt)): the start gets the count, the arguments' list, the
+      fourth argument, LR and SP as `dyld` left them, and in X2 the list of the environment that `_NSGetEnviron` leads to;
+      what `_NSGetEnviron` does is a premise. The theorems about the start don't take over from there: they take X2 to hold
+      the list that `dyld` passed. `hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+      program that starts through C's `main` yet. So of a program that links C nothing is proved from its
+      entry to its end, and this box stays open. Writing the words down for the proof found
+      that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
+      happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
+      programs. Libraries have C from `tools/rattle-mac/library`
+      (`start.c`, `panic.c`, and for some `pin.c`, `catch.c` and `catch.s`), none proved. `build.sh --o3` is outside the
+      claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
+      what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
+      may have atomics, whose words its compiler chooses. With foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in
+      the image ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
     [Linked adapter proofs](../tools/arm64-port/M7-hosted/) cover nine
     integer arguments and mixed-width stack slots. [Import pruning](../tools/arm64-port/M7-crossings/)
     covers shared symbols and thread cleanup dependencies.
