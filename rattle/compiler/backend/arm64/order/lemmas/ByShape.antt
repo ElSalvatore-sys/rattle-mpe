@@ -55,7 +55,7 @@ long_at s number = s.x number % 2 ^ 64
 
 pub data NamedCall : Type 0 where
   c_close c_lseek c_fsync c_ftruncate c_flock c_dup2 c_fchmod c_fchown c_fchdir c_fcntl c_socket c_listen c_shutdown
-    c_kqueue c_getpid c_getuid c_getentropy c_clock_gettime c_pread c_pwrite c_sendto c_nanosleep c_setsockopt c_futimens c_sigprocmask c_ioctl c_bind c_connect c_fstat c_pipe c_socketpair c_proc_pidpath c_fcopyfile c_getattrlistbulk c_kevent c_getsockname c_getpeername c_accept c_getsockopt c_poll : NamedCall
+    c_kqueue c_getpid c_getuid c_getentropy c_clock_gettime c_pread c_pwrite c_sendto c_nanosleep c_setsockopt c_futimens c_sigprocmask c_ioctl c_bind c_connect c_fstat c_pipe c_socketpair c_proc_pidpath c_fcopyfile c_getattrlistbulk c_kevent c_getsockname c_getpeername c_accept c_getsockopt c_poll c_openat : NamedCall
 
 -- `fcntl`'s command, as the row's test sees it.
 abbrev pub command_of : Registers → ℕ
@@ -83,6 +83,7 @@ shape_of c_pwrite s = counted_shape (long_at s 2)
 shape_of c_sendto s = counted_shape (long_at s 2)
 shape_of c_nanosleep _ = zero_shape
 shape_of c_poll _ = small_shape
+shape_of c_openat _ = small_shape
 shape_of c_lseek _ = wide_shape
 shape_of c_fsync _ = zero_shape
 shape_of c_ftruncate _ = zero_shape
@@ -336,6 +337,7 @@ name_of c_pwrite _ = "pwrite"
 name_of c_sendto _ = "sendto"
 name_of c_nanosleep _ = "nanosleep"
 name_of c_poll _ = "poll"
+name_of c_openat _ = "openat"
 name_of c_setsockopt s = so_name (setsockopt_of s)
 name_of c_futimens _ = "futimens"
 name_of c_sigprocmask _ = "sigprocmask_block"
@@ -405,6 +407,8 @@ arguments_of_call c_pwrite s = [ int_at s 0, long_at s 2, long_at s 3 ]
 arguments_of_call c_sendto s = [ int_at s 0, long_at s 2, int_at s 3, cond (eqb (long_at s 4) 0) (long_at s 4) 1, int_at s 5 ]
 arguments_of_call c_nanosleep s = [ cond (eqb (long_at s 0) 0) (long_at s 0) 1 ]
 arguments_of_call c_poll s = [ int_at s 1, int_at s 2 ]
+-- (A path is no argument, as in the row's transfer: its bytes are sent.)
+arguments_of_call c_openat s = [ int_at s 0, int_at s 2, int_at s 3 ]
 arguments_of_call c_setsockopt s = [ int_at s 0, int_at s 1, int_at s 2, 1, int_at s 4 ]
 arguments_of_call c_futimens s = [ int_at s 0, cond (eqb (long_at s 1) 0) (long_at s 1) 1 ]
 arguments_of_call c_sigprocmask s = [ int_at s 0, cond (eqb (long_at s 1) 0) (long_at s 1) 1, long_at s 2 ]
@@ -475,6 +479,7 @@ abbrev pub parts_of : NamedCall → ℕ
 parts_of c_sendto = 1
 parts_of c_nanosleep = 1
 parts_of c_poll = 1
+parts_of c_openat = 1025
 parts_of c_getattrlistbulk = 1
 parts_of c_kevent = 1
 parts_of c_getsockname = 2
@@ -509,6 +514,25 @@ abbrev pub option_room : (part : ℕ) → Registers → Option (ℕ × ℕ)
 option_room (suc zero) s = cond (eqb (long_at s 3) 0) none (some (s.x 3, 128))
 option_room _ _ = none
 
+-- **A path is read a byte at a time up to its first zero**, as the kernel's `copyinstr` does (`_bcopyinstr` in XNU is a
+-- loop of `ldrb`), and at most 1024 bytes (`path_limit`). A call with a path has an earlier word that sets the count of
+-- bytes read to 0, and then one earlier word for each of the 1024 bytes. The word of byte `k` loads it, unless an
+-- earlier one has found the zero, and then it touches nothing. So which byte a word loads doesn't depend on what an
+-- earlier one gave. The count is kept in X218 and whether the zero was found in X219: places of the call's own 128
+-- answers that nothing reads and that the return leaves behind, so nothing is asked of what they held before.
+abbrev pub path_limit : ℕ
+path_limit = 1024
+
+abbrev pub path_count : Registers → ℕ
+path_count s = s.x 218
+
+abbrev pub path_ended : Registers → Bool
+path_ended s = not (eqb (s.x 219) 0)
+
+-- The byte that the word of byte `k` loads.
+abbrev pub path_byte : (k : ℕ) → Registers → Option (ℕ × ℕ)
+path_byte k s = cond (path_ended s) none (some (s.x 1 % 2 ^ 64 + k, 1))
+
 abbrev pub part_of : NamedCall → (part : ℕ) → Registers → Option (ℕ × ℕ)
 part_of c_sendto _ s = some (s.x 1, s.x 2)
 part_of c_nanosleep _ s = some (s.x 0, 16)
@@ -519,6 +543,7 @@ part_of c_getsockname part s = address_size part s
 part_of c_getsockopt part s = option_size part s
 part_of c_getpeername part s = address_size part s
 part_of c_accept part s = address_size part s
+part_of c_openat (suc k) s = path_byte k s
 part_of _ _ _ = none
 
 -- **The buffer that an earlier word fills**, where it stores and doesn't load: the word stores all of it, with any
