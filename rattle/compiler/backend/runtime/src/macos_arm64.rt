@@ -59,9 +59,9 @@ mod words;
 
 use crate::{Calls, Fills, RuntimeConfig};
 use assembler::{Assembler, Instruction, Register, RelativeOp};
-use base::ItemId;
+use base::{ItemId, Name};
 use object::{
-    Code, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol, foreign_id,
+    Code, Contents, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol, foreign_id,
 };
 use words::{Target, Words};
 
@@ -85,8 +85,8 @@ fn code_reserve(reserve: u32) -> u64
     most + 16
 }
 
-/// The pthread's stack for C under a thread of such code, where C may call the program: `FOREIGN_STACK_BYTES`, what threads.c and
-/// pthreads use themselves, and the rest of the last page.
+/// The pthread's stack for C under a thread of such code, where C may call the program: `FOREIGN_STACK_BYTES`, what `_spawn`'s way in
+/// and pthreads use themselves, and the rest of the last page.
 const BESIDE_STACK_BYTES: u64 = 176 << 10;
 
 /// An object that calls `main` and returns its result to libSystem, which exits with it. The caller checks that `main`
@@ -257,8 +257,7 @@ pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRout
     ensures spawns {
         result.spawn
         ≡ code_in (
-            parts.pushed_spawn (parts.c_function (codes "rattle_darwin_spawn_beside")) (parts.reserved reserve)
-              (foreign_room foreign) (some (parts.of_hosted (codes "_run_thread")))
+            parts.pushed_spawn (parts.reserved reserve) (foreign_room foreign) (parts.of_hosted (codes "_run_thread"))
           ) main
     }
     ensures ends_thread { result.end_thread ≡ code_in (parts.from_c (parts.of_hosted (codes "_end_thread_here"))) main }
@@ -275,7 +274,7 @@ pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRout
         call_c: code_of(&pushed::call_c(code), main),
         call_c_in_registers: code_of(&pushed::call_c_in_registers(code), main),
         enter: code_of(&pushed::enter(), main),
-        spawn: code_of(&pushed::spawn(code, room, Some(Target::Hosted("_run_thread"))), main),
+        spawn: code_of(&pushed::spawn(code, room, Target::Hosted("_run_thread")), main),
         end_thread: code_of(&pushed::from_c(Target::Hosted("_end_thread_here")), main),
         call_drop_locals: code_of(&pushed::calling_target(Target::DropLocals), main),
     }
@@ -286,6 +285,25 @@ pub fn jump_to_c(name: &str) -> Code
     ensures { AreWords result.bytes }
 {
     code_of(&routines::jump(), Symbol::Function(foreign_id(name)))
+}
+
+/// The entry of a program that links foreign objects, as `_rattle_darwin_main` (`ld -e`). Their constructors run before
+/// `main` and may change the environment; dyld passes the list that the kernel gave. So this passes the current one,
+/// which libSystem's `_NSGetEnviron` gives, to the runtime's start. A program with no foreign object starts at `_main`.
+pub fn c_entry(main: Symbol) -> Code
+    ensures { result ≡ code_in parts.c_entry main }
+    ensures are_words { AreWords result.bytes }
+{
+    code_of(&pushed::c_entry(), main)
+}
+
+/// [`c_entry`] in an object of its own. The link adds it when it is asked for.
+pub fn c_entry_object() -> Object {
+    // These words don't name `main`.
+    let code = c_entry(Symbol::Runtime(Runtime::Start));
+    let entry = Definition::new(Declaration::foreign("rattle_darwin_main"), Contents::Code(code));
+    let start = Declaration::new(Symbol::Runtime(Runtime::Start), Name::new("_start"), Vec::new());
+    Object::new(vec![entry], vec![start, Declaration::foreign("_NSGetEnviron")])
 }
 
 /// `ret`, for a C function that does nothing.
@@ -326,7 +344,6 @@ pub struct ForeignRoutines {
     pub call_drop_locals: Code,
 }
 
-pub use pushed::SPAWN;
 
 /// A routine that calls this C function with up to six words and gives its answer, if `PUSHES`.
 pub fn calling_c(name: &'static str, main: Symbol) -> Code
@@ -454,6 +471,7 @@ fn symbol_of(target: Target, main: Symbol) -> Symbol
     match target {
         Target::Foreign(name) => Symbol::Function(foreign_id(name)),
         Target::Main => main,
+        Target::Start => Symbol::Runtime(Runtime::Start),
         Target::Settings => Symbol::Runtime(Runtime::Settings),
         Target::InputBounds => Symbol::Static(ItemId::input_bounds()),
         Target::Overflow => Symbol::Runtime(Runtime::Overflow),

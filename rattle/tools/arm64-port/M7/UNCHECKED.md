@@ -25,6 +25,31 @@ Still not discharged: the premises for the compiler as a whole, `cli/rattle`. It
 `specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
 prover and driver crates are in no ARM64 script.
 
+## C of ours in a user's Mac program (29 December 2026)
+
+Libraries that a program links (libSystem, and C of its own) are not ours and aren't meant here. What is left of ours:
+
+- **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
+- **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
+  `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
+  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
+  specified words. What is assumed of `_NSGetEnviron` is assumption 25 of
+  `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
+- **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
+  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
+  new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
+  the answer and the failure paths), and what the new thread does around the way in (`pthread_detach`, the four arguments,
+  the `munmap`, `pthread_exit`). `spawn_from_run` and the theorem about threads are about `spawn_itself` of a Rattle-only
+  program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
+  theorem uses it yet.
+- **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
+  `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also `catch.c`,
+  `catch.s` and a generated `stubs.s`. None is proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
+- **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
+  generated `.sys.c` and `darwin/shim.c`, and LLVM itself. That route alone still links `shim.c`.
+- The C files of `darwin/` stay in the tree: the runtime of the older encoder, which the compiler's own binary has, names
+  them.
+
 ## Threads and Quick's and O3's code: no step of its own is missing
 
 Read from the statements, not run. A pass's `Refinement` (`codegen/optimizing/run/specs/Run.antt`) is one sequential run, with
@@ -73,7 +98,8 @@ object's words against the models of `M7-fetch-add`, `M7-rmw-sync` and `M7-arm-e
 which can't link a Mac program any more, so the suites check their models only. What isn't checked for the words of today:
 
 - the slices of a thread's start and of a callback that `M7-arm-events` read (`try_start`, `_spawn` of `threads.c`, the thunk), and
-  its events for one built program; the compiler still writes such words
+  its events for one built program; the compiler still writes such words. A program that calls C has had another `_spawn`
+  since 29 December (above)
 - the run of the words of `M7-rmw-sync`'s relay as a native test
 
 ## Passes on MIR. These come first, as they change every program
@@ -344,6 +370,18 @@ events is a count of at most the room given, as the row has it (`events_shape`),
 `std`'s two calls (`std/src/sys/macos/signals.rt`: one change and no events, and no change with room for one event) are
 both followed. No program that calls `kevent` was run for this.
 
+**`getsockname`, `getpeername`, `accept`, `getsockopt` and `poll`.** With these (`getsockopt` is nine names, one per
+option), 74 of the 95 names that a build covers are followed by the theorem about programs with threads, and 21 are not (`tests/rattle-mac/followed_names.py`). Each stand-in has three
+words in the model: the first loads the 4 bytes of the address's size at X2, the second stores the 128 bytes at X1, with any
+bytes (nothing where X1 is null), and the call's own stores the 4 bytes of the size, with any bytes. That macOS writes no byte beyond the 128 and the
+4, and reads nothing but the size, is assumed (item 28 of `darwin/README.md`, which also says why the order of the
+accesses isn't); no source of Apple's says it. The row accepts only where the size given is 128, as `std` gives it, so a call with another size
+is a wrong call: a program with threads is followed only up to it. No program that calls one of them was run for this.
+The stored bytes of the second word are known to the proof only through `IsAt`, the invariant of a call that is under way.
+`poll`'s stand-in has two words, one that loads its array and its own, which stores it. A `poll` of no entries isn't
+covered (the row's test asks for one, as the row lends no array of none; `std` polls one entry), and that macOS touches
+nothing but the array is assumed (item 29 of `darwin/README.md`).
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
@@ -368,14 +406,16 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-five functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk` and `kevent`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername` and `accept`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  address with a name that the proofs ask about. `getsockname`, `getpeername` and `accept` were asked on 30 December, on
+  macOS 26 on the M3 and the M1, with every name that the proofs ask about: none shares its address. (`accept` has the
+  address of `__accept`, which isn't asked about.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
@@ -861,6 +901,10 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - **`never_race_on_macos` asks one thing more since `9fecf55c5`** (its statement's text didn't change, a definition under it did):
   `HasMoveRows` also asks for the kernel's row where a word is `to_report`. macOS's table has it (`mac_rows`), so nothing is
   lost for the programs that we build.
+- **Three theorems start where the kernel fills nothing** (`IsSame.unfilled`; their statements' texts didn't change, a
+  definition under them did): `never_race_in_turns`, `runs_in_turns` and `never_race_on_macos`. It holds at a program's start
+  (`Safe.unfilled_at_start`). A start in the middle of `getsockname`, `getpeername` or `accept`, or of another call whose
+  buffer the kernel fills, isn't covered: memory would lack what an earlier word of such a call stored.
 - **The report of a panic has a word** (`to_report`): a thread goes on past `write$NOCANCEL` to descriptor 2, with the
   bytes of the message on the trace and, after a failed call, EIO there while the registers hold -1. What the word rests
   on is what `write`'s word rests on: that the count or -1 comes back and no other memory changes, and that the count is
@@ -1026,14 +1070,22 @@ result or none. It calls them directly, and is built with their contracts as `--
   of a declared function is accepted by AnTT yet, so both steps are read from the logic, not proved.
 - `&mut bool`, `&mut [bool]`, `&mut [bool; N]` and `&[bool]` are refused, and so is every reference to a `char`: C could
   write a value that is neither. (`&[bool]` only reads; it is left out because it wasn't asked for.)
-- **Nothing compares the theorem's `declared` list with the program's references.** Whoever uses the theorem writes the
-  list, and for `&T` and `&[T; N]` (and their `&mut`) no premise ties its `T`, `N` or `mut` to the declaration in the
-  source: MIR keeps only `NonNull` for such a parameter, the adapter is the same for every `T` and `N`, and no contract
-  says that the builder's word count (`Crossing::reference_words` in `foreign`) is right. One may write, for a
-  `&mut [u64; 4]`, a list in which C reads and writes nothing. The theorem isn't false then, but what it assumes of C
-  (`IsTrueOf`) is of the list, not of the signature in the source. The words' number and widths are fixed by
-  `AreBuilt`; a wrong scalar or slice type makes the call's tree fault, which counts only if the call is reached. (Read
-  from the code, not tried in AnTT.)
+- **The theorem's `declared` list has the program's signatures** (30 December). MIR keeps only `NonNull` for a
+  reference and the adapter is the same for every element and count, so the signature is read from the constant that
+  `foreign` writes for each such function (`Crossing`: after the function's id a version, the number of parameters, each
+  parameter with `mut`, element and slice or count, and the result; `foreign/specs/Signature.antt`). The premise
+  `are_signed (all_code (map code_of crates)).statics declared ≡ true` compares it with the whole list by computation
+  (`Declared.are_signed`), and the builder's "covered" says yes only if each function has such a constant, of a covered
+  kind, whose words are its adapter's (`mac_objects`' `signatures.rt`, with a contract). `Crossing::new` has a contract
+  that the bytes, and the words of `reference_words`, are those of the source's types. Still trusted:
+  - the front end puts that constant, of this function's source types, in the program's MIR (no contract of the lowering
+    says which bytes it declares), and `crates` in the theorem are the front end's. The prover keeps the constant in the
+    theorem's MIR (`select.rt`), where no contract names it, and refuses a program whose constant doesn't start with the
+    function's id and the signature of its own `Crossing::new` (`verdict/assuming.rt`); no contract says either;
+  - that the codes of the two sides mean the same types: `foreign/specs/Signature.antt` (from the source's types) and
+    `Declared.shape_of` (from the list) are read side by side. `Signed.antt` computes the premise for statics written
+    there by hand. That a built program meets the builder's check is tested (`declared-refused.sh`), and no lemma says
+    that the builder's "yes" gives the theorem's premise for a list.
 - Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
   also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
   them, but the sentence about the chip is stronger than what hardware does.
@@ -1063,6 +1115,9 @@ result or none. It calls them directly, and is built with their contracts as `--
 
 Read from the statements by comparing the two versions (9fdfb014c and f730f1685); not a proof of anything.
 
+- **Declared C functions, signatures (30 December):** `mac_declared_program_follows` and its fair form have a new
+  premise, `signed : are_signed (all_code (map code_of crates)).statics declared ≡ true`. Before it, whoever used the
+  theorem could give a reference of a fixed number of elements another element, number or `mut` than the program's.
 - **Declared C functions, references (29 December):** `mac_declared_program_follows`' premise about slices was
   `slices_laid : any_takes_slice declared ≡ true → SliceIsLaid declarations` and is
   `slices_laid : any_takes_pointer declared ≡ true → SliceIsLaid declarations`. It now asks for the layouts also of a
@@ -1087,3 +1142,21 @@ Read from the statements by comparing the two versions (9fdfb014c and f730f1685)
   That is more to prove, not something assumed.
 - **`endless_theorem` by itself** still takes three premises about our code (`HasEvents`, `to_call`, `to_link`). The theorem
   about threads meets them; whoever uses `endless_theorem` alone has to.
+
+## `spawn` beside C: that one image holds all the words (30 December)
+
+Not shown. `SpawnInstance.holds_together` meets every premise of `spawns_a_thread_that_runs` but the ones about the image,
+which stay hypotheses: the words of `spawn`, of the stand-ins and of the way in, and what each `BL`, `ADRP` and `ADD` of them
+leads to. Each is at an address of its own, and `is_call_to` and `points_in` give such a word for any target in reach. A
+lemma that one memory holds them all would have to write the words out, about 250 of them.
+
+## What `IsDarwin` asks of X19 to X29 beyond a 64-bit processor (30 December)
+
+Argued, not proved. `IsDarwin` is asked with raw equality of X19 to X29. Every answer that keeps the low 64 bits has one that
+reads the same and that it allows (`darwin/lemmas/RealAnswers.antt`). That a run can't tell the two apart isn't proved over
+all instruction cases, nor that no run holds a value of 2^64 or more there.
+
+## A program that links C: its start (30 December)
+
+`hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+program that starts through C's `main` yet. (`darwin/lemmas/CEntry.antt`.)

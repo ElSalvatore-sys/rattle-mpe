@@ -26,7 +26,7 @@
 //! 3. `rattle link --unproved` of those objects and a generated host crate whose `main` parks, which
 //!    gives a Mach-O object with the exports and the runtime; its `_main` is renamed
 //!    `_rattle_build_start` (see `macho.rs`);
-//! 4. clang of the runtime's C half (`compiler/backend/runtime/darwin`), and one static library;
+//! 4. one static library of that object, which has no C of ours;
 //! 5. the bindings, from the exports' headers, checked against the object's symbols.
 
 mod bindings;
@@ -507,21 +507,18 @@ impl Build {
         let rattle_o = self.work.join("rattle.o");
         write_if_changed(&rattle_o, &renamed)?;
 
-        // 4. The runtime's C half, and the archive.
-        let darwin = self.tree.join("compiler/backend/runtime/darwin");
-        let mut members = vec![rattle_o];
-        // The program's header says what cargo asks rustc for. The C half needs 13.0, so its objects never say less.
-        let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
-        let major = asked.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
-        let oldest = format!("-mmacosx-version-min={}", if major < 13 { "13.0" } else { &asked });
-        for part in ["shim", "threads"] {
-            let o = self.work.join(format!("{part}.o"));
-            self.run(
-                &format!("clang-{part}"),
-                Command::new("clang").args(["-arch", "arm64", "-Wall", "-Werror", "-Werror=unguarded-availability-new", "-O2", &oldest, "-c"]).arg(darwin.join(format!("{part}.c"))).arg("-o").arg(&o),
-            )?;
-            members.push(o);
+        // 4. The archive: the Rattle object alone. The runtime is in it, and none of our C goes into a library.
+        // shim.c and threads.c were the runtime of the older encoder, whose code named `rattle_darwin_*` and `rattle_linux_*`.
+        if let Some(s) = symbols.iter().find(|s| {
+            !s.defined && s.external && (s.name.starts_with("_rattle_darwin_") || s.name.starts_with("_rattle_linux_"))
+        }) {
+            return Err(format!(
+                "error: rattle-build: this library would link C of Rattle's own: its code names `{}`. The compiler is older than \
+                 rattle-build; use the one that came with it.",
+                &s.name[1..]
+            ));
         }
+        let members = vec![rattle_o];
         let library = self.out.join(format!("lib{ARCHIVE}.a"));
         let _ = fs::remove_file(&library);
         self.run("ar", Command::new("ar").arg("crs").arg(&library).args(&members))?;

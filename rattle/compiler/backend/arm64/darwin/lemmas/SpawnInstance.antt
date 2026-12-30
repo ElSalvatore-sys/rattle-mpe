@@ -1,0 +1,652 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The premises of `spawns_a_thread_that_runs` hold together** (`NewThread.antt`): for every call of C's library, a few
+-- words in the image that answer and return, on the processor's own steps (`own_way`), and `_run_thread` a `RET`. Every
+-- premise is shown of those words for every register file, with words of 2^64 and more among them, and for any set of
+-- protected places. `pthread_attr_destroy` saves X19, uses it and takes it back.
+--
+-- **Not shown.** That some image holds all these words at once: the statements about the image stay hypotheses, of the
+-- routine, of the stubs, and of where each `BL` leads. The stubs are not C's library: they keep no memory to themselves
+-- but eight bytes, `mmap` answers one address, and no page is closed.
+
+from Arm64.Decode use decode, decode_more
+from Arm64.Execute use signed, wrap
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+use Arm64.RicherRuns
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Attributes use MayPrepare, Prepared, sets_size, sets_up
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.BegunFromC use HasBegin, HasRunThread, IsHanded, when_handed
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, and_then
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
+from Rattle.arm64_darwin.specs.Lemmas.Framed use HasFrame
+from Rattle.arm64_darwin.specs.Lemmas.NewThread use
+    IsEnded, IsGivenThread, NewThread, ending_words, starting_words, spawns_a_thread_that_runs
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.SpawnAsks use
+    IsSpawned, IsPlaced, MapsBack, ProtectsBack, asking_words, bytes_from
+from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use IsBack, failing_words
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to, may_read, may_write, set, sets, steps
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use AllPass, Chip, Lands, Runs, arrives
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Image, Cpu, plain
+from RattleLanguage.Bytes use range
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, some, none, some-injective, none-ne-some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The stubs
+
+abbrev pub stub_words : List ℕ
+stub_words = [
+  -- `mmap`, from word 0: -1 for 2^40 bytes or more, and 2^42 for less.
+  0xD2C02010, 0x9AD00831, 0xB5000071, 0xD2C08000, 0xD65F03C0, 0x92800000, 0xD65F03C0,
+  -- Answer 0, from word 7.
+  0xD2800000, 0xD65F03C0,
+  -- `pthread_attr_init`, from word 9: writes a zero and answers 0.
+  0xF900001F, 0xD2800000, 0xD65F03C0,
+  -- `pthread_attr_setstacksize`, from word 12: writes the size, or answers 1 for 2^40 bytes or more.
+  0xD2C02010, 0x9AD00831, 0xB5000091, 0xF9000001, 0xD2800000, 0xD65F03C0, 0xD2800020, 0xD65F03C0,
+  -- `pthread_attr_destroy`, from word 20: saves X19 in the eight bytes at 4096, uses it, and takes it back.
+  0xD2820010, 0xF9000213, 0xD28000F3, 0xF9400213, 0xD2800000, 0xD65F03C0,
+  -- `_run_thread`, word 26.
+  0xD65F03C0
+]
+
+-- The size of the stack that the attributes at these bytes ask for.
+abbrev pub asked_in : (content : List ℕ) → ℕ
+asked_in content = load 8 0 (λ i. get_or content i 0)
+
+abbrev pub stack_in : (content : List ℕ) → Option ℕ
+stack_in content = cond (ltb (asked_in content) (2 ^ 40)) (some (asked_in content)) none
+
+abbrev pub all : (address : ℕ) → Bool
+all _ = true
+
+-- The eight bytes that are the library's own.
+abbrev pub librarys : (address : ℕ) → Bool
+librarys a = leb 4096 a && ltb a 4104
+
+abbrev pub nobodys : (address : ℕ) → Bool
+nobodys _ = false
+
+abbrev pub Mapped : (address size : ℕ) → Type 0
+Mapped address size = address + size < 2 ^ 43
+
+abbrev pub Done : (address size : ℕ) → Type 0
+Done _ _ = Unit
+
+abbrev pub Shut : (address : ℕ) → Type 0
+Shut _ = Unit
+
+abbrev pub AnyLeft : (ram : ℕ → ℕ) → Type 0
+AnyLeft _ = Unit
+
+abbrev pub Over : Cpu Registers → Type 0
+Over _ = Unit
+
+pub owns_all : (low size : ℕ) → low + size < 2 ^ 47 → Owns {readable = all} {writable = all} low size
+owns_all _ _ is_user = record { each = λ _ _ _. (refl, refl); is_user = is_user; }
+
+-- The registers after `pthread_attr_destroy`, which used X19 and took it back.
+abbrev pub saved : (x : ℕ → ℕ) → ℕ → ℕ
+saved x = set 0 0 (set 19 (x 19 % 2 ^ 64) (set 19 7 (set 16 4096 x)))
+
+-- ## What the stubs do
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (s : ℕ) (is_aligned : s % 4 ≡ 0) (is_low : s + 112 < 2 ^ 47) (stubs : HasRoutine image s stub_words) where
+  low : s < 2 ^ 47
+  low = omega only (is_low)
+
+  abbrev pub Here : (Goal : Cpu Registers → Type 0) → (flags : Flags) → (k sp : ℕ) → (x q ram : ℕ → ℕ) → Type 0
+  Here Goal flags k sp x q ram =
+      Runs (turning_with has_room may_move quiet) image (plain all all) Goal (at flags (s + 4 * k) sp x q ram)
+
+  abbrev pub Back : (Goal : Cpu Registers → Type 0) → (flags : Flags) → (sp : ℕ) → (x now q ram : ℕ → ℕ) → Type 0
+  Back Goal flags sp x now q ram = Goal (at flags (x 30 % 2 ^ 64) sp now q ram)
+
+  -- `RET`, to where X30 of `x` says, with whatever the stub has made of the registers.
+  returns : (Goal : Cpu Registers → Type 0) (flags : Flags) (k sp : ℕ) (x now q ram : ℕ → ℕ)
+      → HasWord image (s + 4 * k) 0xD65F03C0
+      → now 30 ≡ x 30
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x now q ram
+      → Here Goal flags k sp now q ram
+  unfolding decode decode_more decode_richer
+  returns Goal flags k sp x now q ram word same lands done =
+      goes_to has_room may_move quiet Goal flags s is_aligned low {to = x 30 % 2 ^ 64} {x' = now} {q' = q} {ram' = ram} k word
+        refl refl refl tt (subst⁻¹ (Lands image) (ap (λ (v : ℕ). v % 2 ^ 64) same) lands) tt
+        (ap (λ to. at flags to sp now q ram) (ap (λ (v : ℕ). v % 2 ^ 64) same))
+        (arrives done)
+
+  -- Word 7: answer 0.
+  answers_zero : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (set 0 0 x) q ram
+      → Here Goal flags 7 sp x q ram
+  unfolding decode decode_more decode_richer
+  answers_zero Goal flags sp x q ram lands done =
+      sets has_room may_move quiet Goal flags s is_aligned low {value = 0} 7 0 (stubs 7 omega refl) omega refl refl refl tt tt
+        tt refl refl
+        (returns Goal flags 8 sp x (set 0 0 x) q ram (stubs 8 omega refl) refl lands done)
+
+  -- `pthread_attr_init`.
+  sets_zero : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → AllPass all (range (x 0 % 2 ^ 64) 8)
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (set 0 0 x) q (stored 8 (x 0 % 2 ^ 64) 0 ram)
+      → Here Goal flags 9 sp x q ram
+  unfolding decode decode_more decode_richer RicherRuns.stored stored
+  sets_zero Goal flags sp x q ram may lands done =
+      let place : (x 0 % 2 ^ 64 + 0) % 2 ^ 64 ≡ x 0 % 2 ^ 64 = omega only [] in
+      steps has_room may_move quiet Goal flags s is_aligned low {x' = x} {q' = q} {ram' = stored 8 (x 0 % 2 ^ 64) 0 ram} 9
+        (stubs 9 omega refl) omega refl refl refl tt tt
+        (subst⁻¹ (λ (p : ℕ). AllPass all (range p 8)) place may)
+        (ap (λ (p : ℕ). at flags (wrap (s + 4 * 9 + 4)) sp x q (stored 8 p 0 ram)) place)
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 0} 10 0 (stubs 10 omega refl) omega refl refl refl tt
+        tt tt refl refl
+        (returns Goal flags 11 sp x (set 0 0 x) q _ (stubs 11 omega refl) refl lands done))
+
+  -- `pthread_attr_setstacksize`, for a size below 2^40.
+  takes_size : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → x 1 % 2 ^ 64 / 1099511627776 ≡ 0
+      → AllPass all (range (x 0 % 2 ^ 64) 8)
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (set 0 0 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x))) q
+          (stored 8 (x 0 % 2 ^ 64) (x 1 % 2 ^ 64) ram)
+      → Here Goal flags 12 sp x q ram
+  unfolding decode decode_more decode_richer RicherRuns.stored stored
+  takes_size Goal flags sp x q ram small may lands done =
+      let place : (x 0 % 2 ^ 64 + 0) % 2 ^ 64 ≡ x 0 % 2 ^ 64 = omega only [] in
+      let one : ℕ → ℕ = set 16 1099511627776 x in
+      let two : ℕ → ℕ = set 17 (x 1 % 2 ^ 64 / 1099511627776) one in
+      sets has_room may_move quiet Goal flags s is_aligned low {value = 1099511627776} 12 16 (stubs 12 omega refl) omega refl
+        refl refl tt tt tt refl refl
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = x 1 % 2 ^ 64 / 1099511627776} 13 17
+        (stubs 13 omega refl) omega refl refl refl tt tt tt refl (omega only [])
+      (goes_to has_room may_move quiet Goal flags s is_aligned low {to = s + 4 * 15} {x' = two} {q' = q} {ram' = ram} 14
+        (stubs 14 omega refl) refl refl refl tt tt tt
+        (ap (λ v. at flags (cond (eqb v 0) (wrap (s + 4 * 14 + 4)) (wrap (s + 4 * 14 + signed 21 (4 * 4)))) sp two q ram)
+            {x = two 17 % 2 ^ 64} {y = 0} (omega only (small))
+          ∙ ap (λ pc. at flags pc sp two q ram) (omega only (is_low)))
+      (steps has_room may_move quiet Goal flags s is_aligned low {x' = two} {q' = q}
+        {ram' = stored 8 (x 0 % 2 ^ 64) (x 1 % 2 ^ 64) ram} 15 (stubs 15 omega refl) omega refl refl refl tt tt
+        (subst⁻¹ (λ (p : ℕ). AllPass all (range p 8)) place may)
+        (ap (λ (p : ℕ). at flags (wrap (s + 4 * 15 + 4)) sp two q (stored 8 p (x 1 % 2 ^ 64) ram)) place)
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 0} 16 0 (stubs 16 omega refl) omega refl refl refl tt
+        tt tt refl refl
+        (returns Goal flags 17 sp x (set 0 0 two) q _ (stubs 17 omega refl) refl lands done)))))
+
+  -- And for a size of 2^40 or more.
+  refuses_size : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → x 1 % 2 ^ 64 / 1099511627776 ≢ 0
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (set 0 1 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x))) q ram
+      → Here Goal flags 12 sp x q ram
+  unfolding decode decode_more decode_richer
+  refuses_size Goal flags sp x q ram big lands done =
+      let one : ℕ → ℕ = set 16 1099511627776 x in
+      let two : ℕ → ℕ = set 17 (x 1 % 2 ^ 64 / 1099511627776) one in
+      sets has_room may_move quiet Goal flags s is_aligned low {value = 1099511627776} 12 16 (stubs 12 omega refl) omega refl
+        refl refl tt tt tt refl refl
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = x 1 % 2 ^ 64 / 1099511627776} 13 17
+        (stubs 13 omega refl) omega refl refl refl tt tt tt refl (omega only [])
+      (goes_to has_room may_move quiet Goal flags s is_aligned low {to = s + 4 * 18} {x' = two} {q' = q} {ram' = ram} 14
+        (stubs 14 omega refl) refl refl refl tt tt tt
+        (ap (λ v. at flags (cond v (wrap (s + 4 * 14 + 4)) (wrap (s + 4 * 14 + signed 21 (4 * 4)))) sp two q ram)
+            {x = eqb (two 17 % 2 ^ 64) 0} {y = false} (grind_qf only (big))
+          ∙ ap (λ pc. at flags pc sp two q ram) (omega only (is_low)))
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 1} 18 0 (stubs 18 omega refl) omega refl refl refl tt
+        tt tt refl refl
+        (returns Goal flags 19 sp x (set 0 1 two) q ram (stubs 19 omega refl) refl lands done))))
+
+  -- `mmap`, for fewer than 2^40 bytes.
+  gives_pages : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → x 1 % 2 ^ 64 / 1099511627776 ≡ 0
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (set 0 4398046511104 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x))) q ram
+      → Here Goal flags 0 sp x q ram
+  unfolding decode decode_more decode_richer
+  gives_pages Goal flags sp x q ram small lands done =
+      let one : ℕ → ℕ = set 16 1099511627776 x in
+      let two : ℕ → ℕ = set 17 (x 1 % 2 ^ 64 / 1099511627776) one in
+      sets has_room may_move quiet Goal flags s is_aligned low {value = 1099511627776} 0 16 (stubs 0 omega refl) omega refl
+        refl refl tt tt tt refl refl
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = x 1 % 2 ^ 64 / 1099511627776} 1 17
+        (stubs 1 omega refl) omega refl refl refl tt tt tt refl (omega only [])
+      (goes_to has_room may_move quiet Goal flags s is_aligned low {to = s + 4 * 3} {x' = two} {q' = q} {ram' = ram} 2
+        (stubs 2 omega refl) refl refl refl tt tt tt
+        (ap (λ v. at flags (cond (eqb v 0) (wrap (s + 4 * 2 + 4)) (wrap (s + 4 * 2 + signed 21 (4 * 3)))) sp two q ram)
+            {x = two 17 % 2 ^ 64} {y = 0} (omega only (small))
+          ∙ ap (λ pc. at flags pc sp two q ram) (omega only (is_low)))
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 4398046511104} 3 0 (stubs 3 omega refl) omega refl
+        refl refl tt tt tt refl refl
+        (returns Goal flags 4 sp x (set 0 4398046511104 two) q ram (stubs 4 omega refl) refl lands done))))
+
+  -- And for more.
+  refuses_pages : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → x 1 % 2 ^ 64 / 1099511627776 ≢ 0
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (set 0 18446744073709551615 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x))) q
+          ram
+      → Here Goal flags 0 sp x q ram
+  unfolding decode decode_more decode_richer
+  refuses_pages Goal flags sp x q ram big lands done =
+      let one : ℕ → ℕ = set 16 1099511627776 x in
+      let two : ℕ → ℕ = set 17 (x 1 % 2 ^ 64 / 1099511627776) one in
+      sets has_room may_move quiet Goal flags s is_aligned low {value = 1099511627776} 0 16 (stubs 0 omega refl) omega refl
+        refl refl tt tt tt refl refl
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = x 1 % 2 ^ 64 / 1099511627776} 1 17
+        (stubs 1 omega refl) omega refl refl refl tt tt tt refl (omega only [])
+      (goes_to has_room may_move quiet Goal flags s is_aligned low {to = s + 4 * 5} {x' = two} {q' = q} {ram' = ram} 2
+        (stubs 2 omega refl) refl refl refl tt tt tt
+        (ap (λ v. at flags (cond v (wrap (s + 4 * 2 + 4)) (wrap (s + 4 * 2 + signed 21 (4 * 3)))) sp two q ram)
+            {x = eqb (two 17 % 2 ^ 64) 0} {y = false} (grind_qf only (big))
+          ∙ ap (λ pc. at flags pc sp two q ram) (omega only (is_low)))
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 18446744073709551615} 5 0 (stubs 5 omega refl) omega
+        refl refl refl tt tt tt refl refl
+        (returns Goal flags 6 sp x (set 0 18446744073709551615 two) q ram (stubs 6 omega refl) refl lands done))))
+
+  -- `pthread_attr_destroy`, which saves X19, writes 7 into it, and takes it back.
+  takes_back : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x (saved x) q (stored 8 4096 (x 19 % 2 ^ 64) ram)
+      → Here Goal flags 20 sp x q ram
+  unfolding decode decode_more decode_richer RicherRuns.stored stored RicherRuns.load_bytes load RicherRuns.loaded
+  takes_back Goal flags sp x q ram lands done =
+      let one : ℕ → ℕ = set 16 4096 x in
+      let ours : AllPass all (range 4096 8) = record { each = λ _ _ _. refl; is_low = omega; } in
+      let kept : ℕ → ℕ = stored 8 4096 (x 19 % 2 ^ 64) ram in
+      let loaded : load 8 4096 kept ≡ x 19 % 2 ^ 64 = load-stored 8 4096 (x 19 % 2 ^ 64) ram ∙ omega only [] in
+      sets has_room may_move quiet Goal flags s is_aligned low {value = 4096} 20 16 (stubs 20 omega refl) omega refl refl refl
+        tt tt tt refl refl
+      (steps has_room may_move quiet Goal flags s is_aligned low {x' = one} {q' = q} {ram' = kept} 21 (stubs 21 omega refl)
+        omega refl refl refl tt tt ours refl
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 7} 22 19 (stubs 22 omega refl) omega refl refl refl tt
+        tt tt refl refl
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = x 19 % 2 ^ 64} 23 19 (stubs 23 omega refl) omega refl
+        refl refl tt tt ours refl loaded
+      (sets has_room may_move quiet Goal flags s is_aligned low {value = 0} 24 0 (stubs 24 omega refl) omega refl refl refl tt
+        tt tt refl refl
+        (returns Goal flags 25 sp x (saved x) q kept (stubs 25 omega refl) refl lands done)))))
+
+  -- `_run_thread`.
+  runs_nothing : (Goal : Cpu Registers → Type 0) (flags : Flags) (sp : ℕ) (x q ram : ℕ → ℕ)
+      → Lands image (x 30 % 2 ^ 64)
+      → Back Goal flags sp x x q ram
+      → Here Goal flags 26 sp x q ram
+  runs_nothing Goal flags sp x q ram lands done =
+      returns Goal flags 26 sp x x q ram (stubs 26 omega refl) refl lands done
+
+-- ## All the premises at once
+
+-- The program's words are anywhere that the stubs, at `s`, serve them, and the image protects whatever it likes beside
+-- the places that are returned to. The stack of the thread that spawns lies below 2^42 and above the library's bytes.
+pub which : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+which true = inl refl
+which false = inr refl
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (moves : (from to : ℕ) → may_move from to ≡ true)
+    (s : ℕ) (s_aligned : s % 4 ≡ 0) (s_low : s + 112 < 2 ^ 47) (stubs : HasRoutine image s stub_words)
+    (base top sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) (is_high : 4232 ≤ top)
+    (below : top + 8 ≤ 4398046511104)
+    (reserve c_bytes : ℕ) (entry : ℕ → ℕ) (caller : ℕ) (is_reserve : reserve < 0x2_0000_0000)
+    (is_c : c_bytes < 2 ^ 47) (is_entry : entry 4 ≡ top) (is_top : top + 16 < 2 ^ 47)
+    (are_small : (n : ℕ) → entry n < 2 ^ 64)
+    (code : HasRoutine image base (asking_words reserve c_bytes))
+    (code_fails : HasRoutine image (base + 4 * 97) failing_words)
+    (settings ends starts : ℕ) (finds_settings : Points image (base + 4 * 8) 9 settings)
+    (finds_ends : Points image (base + 4 * 15) 9 ends) (finds_starts : Points image (base + 4 * 17) 10 starts)
+    (again_ends : Points image (base + 4 * 77) 9 ends) (again_starts : Points image (base + 4 * 79) 10 starts)
+    (locals : ℕ) (are_locals : ends ≡ starts + locals) (is_locals : (locals < 2 ^ 46) × (ends < 2 ^ 47))
+    (calls_map : IsCall image (base + 4 * 56) (s + 4 * 0)) (calls_protect : IsCall image (base + 4 * 64) (s + 28))
+    (calls_init : IsCall image (base + 4 * 68) (s + 36)) (calls_size : IsCall image (base + 4 * 74) (s + 48))
+    (calls_create : IsCall image (base + 4 * 96) (s + 28))
+    (calls_destroy : IsCall image (base + 4 * 97 + 4 * 4) (s + 80))
+    (calls_unmap : IsCall image (base + 4 * 97 + 4 * 12) (s + 28))
+    (returns_at : (k : ℕ) → k ≤ 152 → Lands image (base + 4 * k))
+    (child_code : HasRoutine image (base + 4 * 121) (starting_words (reserve + 16384)))
+    (to_align to_load to_first : ℕ)
+    (way_in : HasBegin image (base + 4 * 152) (s + 104) to_align to_load to_first)
+    (calls_self : IsCall image (base + 4 * 123) (s + 28)) (calls_detach : IsCall image (base + 4 * 124) (s + 28))
+    (lands : Lands image (base + 4 * 152)) (returns_lands : Lands image (base + 4 * 137))
+    (thread_lands : Lands image (base + 4 * 184))
+    -- `spawn`'s entry is a place in the program's part of memory.
+    (is_function : (8 ≤ entry 7) × (entry 7 < 2 ^ 47))
+    (child_ending : HasRoutine image (base + 4 * 137) ending_words)
+    (finds_last_ends : Points image (base + 4 * 139) 9 ends) (finds_last_starts : Points image (base + 4 * 141) 10 starts)
+    (last_exits : ℕ) (calls_last_unmap : IsCall image (base + 4 * 148) (s + 28))
+    (calls_exit : IsCall image (base + 4 * 151) last_exits) where
+  abbrev its_chip : Chip
+  its_chip = turning_with has_room may_move quiet
+
+  -- `own_way`, spelled out so that it unfolds here: the processor's own steps, with all of memory's rights all along.
+  own_step : {Then : Cpu its_chip.Registers → Type 0} {reads writes : (address : ℕ) → Bool} {now : Cpu its_chip.Registers}
+      → (reads ≡ all) × (writes ≡ all)
+      → Runs its_chip image (plain reads writes)
+        (λ last. (reads ≡ all) × (writes ≡ all) → Runs its_chip image (plain all all) Then last) now
+      → Runs its_chip image (plain all all) Then now
+  own_step {Then} {reads} {writes} {now} (same_reads, same_writes) runs =
+      let Ends : Cpu its_chip.Registers → Type 0 = λ last.
+        (reads ≡ all) × (writes ≡ all) → Runs its_chip image (plain all all) Then last in
+      and_then (λ _ rest. rest (same_reads, same_writes))
+        (subst (λ r. Runs its_chip image (plain r all) Ends now) same_reads
+          (subst (λ w. Runs its_chip image (plain reads w) Ends now) same_writes runs))
+
+  abbrev its_way : Way its_chip image
+  its_way = record {
+    Goes = Runs its_chip image (plain all all);
+    Has = λ _ reads writes. (reads ≡ all) × (writes ≡ all);
+    is_done = arrives;
+    then_own = own_step;
+    then_on = and_then;
+  }
+
+  s_is_low : s < 2 ^ 47
+  s_is_low = omega only (s_low)
+
+  -- The bytes outside the eight that a store writes.
+  stored_else : (place value a : ℕ) (ram : ℕ → ℕ) → (a < place) ⊎ (place + 8 ≤ a) → stored 8 place value ram a ≡ ram a
+  stored_else place value a ram apart = (stored_writes 8 place value ram).keeps a apart
+
+  not_librarys : (a : ℕ) → librarys a ≡ false → (a < 4096) ⊎ (4096 + 8 ≤ a)
+  not_librarys a ours =
+      either_way (which (ltb a 4096))
+        (λ yes. inl (grind_qf only (yes)))
+        (λ no. inr (grind_qf only (no, ours)))
+
+  untouched : (d value : ℕ) (x : ℕ → ℕ) (n : ℕ) → eqb n d ≡ false → set d value x n ≡ x n
+  untouched _ value x n other = ap (λ is. cond is value (x n)) other
+
+  -- What the attributes ask for after a store of `value` at their first byte.
+  asks : (place value : ℕ) (ram : ℕ → ℕ) → value < 2 ^ 64 → place ≡ top - 128
+      → stack_in (bytes_from 64 (top - 128) (stored 8 place value ram))
+        ≡ cond (ltb value (2 ^ 40)) (some value) none
+  unfolding load stored
+  asks place value ram fits there =
+      let read : asked_in (bytes_from 64 (top - 128) (stored 8 place value ram))
+          ≡ load 8 (top - 128) (stored 8 place value ram) = refl in
+      ap (λ (v : ℕ). cond (ltb v (2 ^ 40)) (some v) none)
+        (read ∙ ap (λ (p : ℕ). load 8 (top - 128) (stored 8 p value ram)) there
+          ∙ load-stored 8 (top - 128) value ram ∙ omega only (fits))
+
+  within_bound : (v asked : ℕ) → cond (ltb v 1099511627776) (some v) none ≡ some asked → asked ≤ 1099511627776
+  within_bound v asked is =
+      either_way (which (ltb v 1099511627776))
+        (λ yes.
+          let same : some v ≡ some asked =
+            sym (ap (λ (b : Bool). cond b (some v) none) {x = ltb v 1099511627776} {y = true} (grind_qf only (yes))) ∙ is in
+          let small : v < 1099511627776 = grind_qf only (yes) in
+          omega only (some-injective _ _ same, small))
+        (λ no.
+          let nothing : none ≡ some asked =
+            sym (ap (λ (b : Bool). cond b (some v) none) {x = ltb v 1099511627776} {y = false} (grind_qf only (no))) ∙ is in
+          absurd (none-ne-some _ nothing))
+
+  -- That the processor's own steps, from the stubs, meet every premise.
+  pub holds_together : (flags : Flags) (q ram : ℕ → ℕ)
+      → load 8 top ram ≡ caller
+      → AllPass all (range (settings + 16) 8)
+      → Lands image caller
+      → Runs its_chip image (plain all all)
+        (λ last. (last.registers.pc ≡ caller) × (last.registers.sp ≡ sp))
+        (at flags (base + 4 * 0) sp entry q ram)
+  holds_together flags q ram has_back can_read lands_back =
+      its_way.then_on
+        {Also = λ last. (last.registers.pc ≡ caller) × (last.registers.sp ≡ sp)}
+        (λ last spawned. its_way.is_done (spawned.is_there, spawned.has_sp))
+        (spawns_a_thread_that_runs has_room may_move quiet its_way librarys base top sp is_aligned is_low
+          (omega only (is_high)) reserve c_bytes entry caller is_reserve is_c is_entry is_top are_small
+          (λ a low_end high_end. either_way (which (ltb a 4104))
+            (λ yes. let small : a < 4104 = grind_qf only (yes) in absurd (omega only (small, low_end, is_high)))
+            (λ no. grind_qf only (no)))
+          code code_fails settings ends starts finds_settings finds_ends finds_starts again_ends again_starts locals
+          are_locals is_locals (s + 4 * 0) (s + 28) (s + 36) (s + 48) (s + 28) (s + 80) (s + 28) calls_map calls_protect calls_init
+          calls_size calls_create calls_destroy calls_unmap returns_at stack_in Done Mapped Shut its_way nobodys child_code
+          (s + 104) to_align to_load to_first way_in (s + 28) (s + 28) calls_self calls_detach lands returns_lands
+          is_function.0 AnyLeft child_ending finds_last_ends finds_last_starts (s + 28) last_exits calls_last_unmap
+          calls_exit Over
+          -- `mmap`
+          (λ readable writable then x q' before whole owns given small lands_here has.
+            either_way (which (eqb (x 1 % 2 ^ 64 / 1099511627776) 0))
+              (λ yes.
+                let little : x 1 % 2 ^ 64 / 1099511627776 ≡ 0 = grind_qf only (yes) in
+                gives_pages has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before (grind_qf only (yes))
+                lands_here
+                ((record {
+                  reads = all;
+                  stores = all;
+                  came = record {
+                    is_there = refl;
+                    has_sp = refl;
+                    kept = λ n from_19 to_29.
+                      ap (λ (v : ℕ). v % 2 ^ 64)
+                        (untouched 0 4398046511104 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x)) n (grind_qf only (from_19))
+                          ∙ untouched 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x) n (grind_qf only (from_19, to_29))
+                          ∙ untouched 16 1099511627776 x n (grind_qf only (from_19)));
+                    writes = λ a _ _. refl;
+                    has = (refl, refl);
+                  };
+                  owns = owns_all (top - 128) 136 (omega only (is_top, is_high));
+                  answer = inr (record {
+                    in_pages = omega;
+                    is_user = omega only (given.1, small, little);
+                    is_apart = inr (omega only (below));
+                  }, (omega only (given.1, small, little), λ _ _ _. refl));
+                })))
+              (λ no. refuses_pages has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before (grind_qf only (no))
+                lands_here
+                ((record {
+                  reads = all;
+                  stores = all;
+                  came = record {
+                    is_there = refl;
+                    has_sp = refl;
+                    kept = λ n from_19 to_29.
+                      ap (λ (v : ℕ). v % 2 ^ 64)
+                        (untouched 0 18446744073709551615 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x)) n (grind_qf only (from_19))
+                          ∙ untouched 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x) n (grind_qf only (from_19, to_29))
+                          ∙ untouched 16 1099511627776 x n (grind_qf only (from_19)));
+                    writes = λ a _ _. refl;
+                    has = (refl, refl);
+                  };
+                  owns = owns_all (top - 128) 136 (omega only (is_top, is_high));
+                  answer = inl refl;
+                }))))
+          -- `mprotect`
+          (λ readable writable then x q' before mapping whole owns given mapped lands_here has.
+            answers_zero has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before lands_here
+              ((record {
+                reads = all;
+                stores = all;
+                came = record {
+                  is_there = refl;
+                  has_sp = refl;
+                  kept = λ n from_19 to_29.
+                    ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                  writes = λ a _ _. refl;
+                  has = (refl, refl);
+                };
+                owns = owns_all (top - 128) 136 (omega only (is_top, is_high));
+                closes = λ _. (tt, owns_all (mapping + 16384) (whole - 16384) (omega only (mapped.0)));
+              })))
+          -- `pthread_attr_init`
+          (λ readable writable then x q' before is_first lands_here has.
+            let there : x 0 % 2 ^ 64 ≡ top - 128 =
+              ap (λ (v : ℕ). v % 2 ^ 64) is_first ∙ omega only (is_top, is_high) in
+            sets_zero has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before
+              (may_write (owns_all (top - 128) 64 (omega only (is_top, is_high))) (top - 128) 8 there (omega only [])
+                (omega only []))
+              lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29. ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                writes = λ a _ outside. stored_else (x 0 % 2 ^ 64) 0 a before (elim outside [
+                  | inl under ↦ inl (omega only (under, there))
+                  | inr over ↦ inr (omega only (over, there))
+                ]);
+                has = has;
+              }, λ _ is_none.
+                none-ne-some _ (sym is_none ∙ asks (x 0 % 2 ^ 64) 0 before (omega only []) there))))
+          -- `pthread_attr_setstacksize`
+          (λ readable writable then x q' before is_first fits may_prepare lands_here has.
+            let there : x 0 % 2 ^ 64 ≡ top - 128 =
+              ap (λ (v : ℕ). v % 2 ^ 64) is_first ∙ omega only (is_top, is_high) in
+            either_way (which (eqb (x 1 % 2 ^ 64 / 1099511627776) 0))
+              (λ yes. takes_size has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before
+                (grind_qf only (yes))
+                (may_write (owns_all (top - 128) 64 (omega only (is_top, is_high))) (top - 128) 8 there (omega only [])
+                  (omega only []))
+                lands_here
+                ((record {
+                  is_there = refl;
+                  has_sp = refl;
+                  kept = λ n from_19 to_29.
+                    ap (λ (v : ℕ). v % 2 ^ 64)
+                      (untouched 0 0 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x)) n (grind_qf only (from_19))
+                        ∙ untouched 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x) n (grind_qf only (from_19, to_29))
+                        ∙ untouched 16 1099511627776 x n (grind_qf only (from_19)));
+                  writes = λ a _ outside. stored_else (x 0 % 2 ^ 64) (x 1 % 2 ^ 64) a before (elim outside [
+                    | inl under ↦ inl (omega only (under, there))
+                    | inr over ↦ inr (omega only (over, there))
+                  ]);
+                  has = has;
+                }, (λ _ _.
+                    asks (x 0 % 2 ^ 64) (x 1 % 2 ^ 64) before (omega only []) there
+                    ∙ ap (λ (b : Bool). cond b (some (x 1 % 2 ^ 64)) none) {x = ltb (x 1 % 2 ^ 64) 1099511627776} {y = true}
+                        (grind_qf only (yes))
+                    ∙ ap some (omega only (fits)),
+                  λ not_zero. absurd (not_zero refl)))))
+              (λ no. refuses_size has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before (grind_qf only (no))
+                lands_here
+                ((record {
+                  is_there = refl;
+                  has_sp = refl;
+                  kept = λ n from_19 to_29.
+                    ap (λ (v : ℕ). v % 2 ^ 64)
+                      (untouched 0 1 (set 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x)) n (grind_qf only (from_19))
+                        ∙ untouched 17 (x 1 % 2 ^ 64 / 1099511627776) (set 16 1099511627776 x) n (grind_qf only (from_19, to_29))
+                        ∙ untouched 16 1099511627776 x n (grind_qf only (from_19)));
+                  writes = λ a _ _. refl;
+                  has = has;
+                }, (λ is_zero _. absurd (grind_qf only (is_zero)), λ _. refl)))))
+          -- `pthread_create`
+          (λ readable writable then x q' before first mapping are mapped lands_here has.
+            answers_zero has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29. ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                writes = λ a _ _. refl;
+                has = has;
+              }, λ _. (record {
+                  flags = then;
+                  sp = 35184372088832;
+                  x = set 0 (x 3) (λ _. 0);
+                  q = λ _. 0;
+                  ram = before;
+                  has_argument = refl;
+                  has_first = refl;
+                  has_second = refl;
+                  has_third = refl;
+                }, record {
+                  is_aligned_sp = omega;
+                  size = 1099511627776;
+                  is_top = omega;
+                  is_enough = λ asked is. within_bound _ asked is;
+                  is_apart = inl (omega only (mapped.0));
+                  readable = all;
+                  writable = all;
+                  owns_stack = owns_all (35184372088832 - 1099511627776) 1099511627776 omega;
+                  hands_over = λ low_end count own. owns_all low_end count own.is_user;
+                  may = (moves _ _, moves _ _, moves _ _);
+                  may_look = record { each = λ _ _ _. refl; is_low = omega only (is_function); };
+                  has = (refl, refl);
+                }))))
+          -- `pthread_attr_destroy`, which saves and restores X19
+          (λ readable writable then x q' before is_first lands_here has.
+            takes_back has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29.
+                  either_way (which (eqb n 19))
+                    (λ yes.
+                      let at_19 : n ≡ 19 = grind_qf only (yes) in
+                      let back : saved x 19 % 2 ^ 64 ≡ x 19 % 2 ^ 64 = omega only [] in
+                      ap (λ (m : ℕ). saved x m % 2 ^ 64) at_19 ∙ back ∙ ap (λ (m : ℕ). x m % 2 ^ 64) (sym at_19))
+                    (λ no. ap (λ (v : ℕ). v % 2 ^ 64)
+                      (untouched 0 0 (set 19 (x 19 % 2 ^ 64) (set 19 7 (set 16 4096 x))) n (grind_qf only (from_19))
+                        ∙ untouched 19 (x 19 % 2 ^ 64) (set 19 7 (set 16 4096 x)) n (grind_qf only (no))
+                        ∙ untouched 19 7 (set 16 4096 x) n (grind_qf only (no))
+                        ∙ untouched 16 4096 x n (grind_qf only (from_19))));
+                writes = λ a ours _. stored_else 4096 (x 19 % 2 ^ 64) a before (not_librarys a ours);
+                has = has;
+              })))
+          -- `munmap`
+          (λ readable writable then x q' before mapping whole are lands_here has.
+            answers_zero has_room may_move quiet s s_aligned s_low stubs _ then sp x q' before lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29. ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                writes = λ a _ _. refl;
+                has = has;
+              }, tt)))
+          -- `pthread_self` and `pthread_detach`, of the new thread
+          (λ readable writable then new_sp x q' before lands_here has.
+            answers_zero has_room may_move quiet s s_aligned s_low stubs _ then new_sp x q' before lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29. ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                writes = λ a _ _. refl;
+                has = has;
+              })))
+          (λ readable writable then new_sp x q' before lands_here has.
+            answers_zero has_room may_move quiet s s_aligned s_low stubs _ then new_sp x q' before lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29. ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                writes = λ a _ _. refl;
+                has = has;
+              })))
+          -- its `munmap` and `pthread_exit`
+          (λ readable writable then new_sp x q' before first mapping are lands_here has.
+            answers_zero has_room may_move quiet s s_aligned s_low stubs _ then new_sp x q' before lands_here
+              ((record {
+                is_there = refl;
+                has_sp = refl;
+                kept = λ n from_19 to_29. ap (λ (v : ℕ). v % 2 ^ 64) (untouched 0 0 x n (grind_qf only (from_19)));
+                writes = λ a _ _. refl;
+                has = has;
+              }, tt)))
+          (λ readable writable then new_sp x q' before is_zero has. arrives tt)
+          -- `_run_thread`
+          (λ readable writable then x q' before now new_sp mapping first are handed owns has.
+            let back : now 30 % 2 ^ 64 ≡ base + 4 * 184 =
+              ap (λ (v : ℕ). v % 2 ^ 64) handed.link ∙ omega only (is_low) in
+            runs_nothing has_room may_move quiet s s_aligned s_low stubs _ then (new_sp - 224) now q' _
+              (subst⁻¹ (Lands image) back thread_lands)
+              ((record {
+                is_there = back ∙ omega only [];
+                has_sp = refl;
+                keeps_frame = λ _ _ _. refl;
+                is_left = tt;
+                ready = record { readable = readable; writable = writable; has = has; owns = owns; };
+              })))
+          flags q ram (owns_all (top - 128) 136 (omega only (is_top, is_high))) can_read has_back lands_back (refl, refl))

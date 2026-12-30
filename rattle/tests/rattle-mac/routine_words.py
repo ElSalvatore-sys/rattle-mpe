@@ -19,6 +19,7 @@ def table(text):
 BUILT = table("""
 AdapterWords getpid_words narrow_words eight_words
 BegunFromC handed_words rounding_words placing_words
+CEntry c_entry_words
 Entered entry_words goes_words again_words back_words
 Framed open_words close_words
 CallingBack back_words
@@ -37,6 +38,8 @@ Remapping remap_words
 Setting name_words entry_words compare_words found_words digit_words
 Sizing limit_words count_words choose_words cap_words
 Sleeping wake_words wait_words
+NewThread ending_words
+SpawnFails failing_words
 SpawnCode pieces
 Spawning spawn_words
 Stacking sum_words page_words ask_words guard_words above_words top_words last_words
@@ -60,6 +63,7 @@ HAND_MADE = table("""
 Failing telling_words
 Routed table_words empty_table_words
 SpawnInline pieces
+SpawnInstance stub_words
 ShortCode wake_front unmap_front wait_front map_front
 Transferring front_words empty_front_words
 """)

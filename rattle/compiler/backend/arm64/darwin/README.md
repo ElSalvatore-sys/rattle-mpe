@@ -78,6 +78,12 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
 | `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does, `pthread_setspecific` answers 0, and the premises on memory, the key and the thread's record hold. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise. Nothing instantiates either yet | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
+| `lemmas/RunningThread.antt` | `thread_is_run`: `_run_thread`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does and the closure leaves no call open. `from_c_runs_a_thread`: `begin_gives_back` with that in place of its premise. Nothing instantiates them yet | proved, on those premises |
+| `lemmas/OnOurStack.antt` | The rules that both of these use: a routine that writes one stretch of its stack and calls others from there | proved, on premises about each call |
+| `lemmas/SpawnAsks.antt`, `SpawnFails.antt` | `spawns`: the words of `spawn` of a program that C may call, for the thread that calls it, from the routine's entry back to its caller | proved |
+| `lemmas/NewThread.antt` | `spawns_a_thread_that_runs`: that, and what the new thread does from where libSystem starts it to its end. `SpawnInstance.antt` shows that its premises hold together | proved |
+| `lemmas/SpawnInstance.antt` | `holds_together`: a few words for each call of C's library meet every premise of `spawns_a_thread_that_runs`, on the processor's own steps. No image with all the words is built | proved |
+| `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -367,13 +373,34 @@ leaves by `exit`, so it never returns to C.
   a linked program has them, with the three addresses and the `BL` to `_run_thread` that the linker chose. `IsHanded` says what
   `_run_thread` gets: our stack in X4 with the way back on it, the limit, the entry, the argument and where the locals go.
 - **Premises about `_run_thread`** (`HasRunThread`): it comes back to the word after the call, with SP and the frame as they were,
-  and the thread may still use the frame. **None of this is proved from its own words, nor from the closure's.** `run_keeps` gives
-  SP and the frame for a stretch that runs with rights that leave the frame out and calls no C.
+  and the thread may still use the frame. `run_keeps` gives SP and the frame for a stretch that runs with rights that leave the frame
+  out and calls no C.
+- **`_run_thread` has that from its own instructions** (`RunningThread.antt`). `hosted` proves that its code is `RunsThread`
+  (`abi/ffi/hosted/specs/Entry.antt`), and `thread_is_run` follows that from its first word to its return: it saves the closure, asks
+  C for the ends of C's stack, puts the record on our stack, runs the closure, gives the key 0 again and goes back. The record may
+  have got a pair of spare stacks by then or not. Its own words write only the 128 bytes below the way back.
+  `from_c_runs_a_thread` puts it in `begin_gives_back`, and `finds_it` takes `RunsThread` from `hosted`'s contract for a linked program.
+- **Its premises are about what it calls**, each where it's called (`CallsDo`). Each comes back to the word after its call, with SP as
+  it was, and leaves the frame and the way back alone.
+  - `_c_pthread_self`, twice, `_c_pthread_get_stackaddr_np`, `_c_pthread_get_stacksize_np` and `_c_pthread_setspecific`, twice, call C on
+    C's stack. They leave alone what `_run_thread` has written, and R12, up to the closure also RBX, R14 and R15. C's stack isn't
+    longer than its end is high. `pthread_setspecific` answers 0. Where it doesn't, the code goes to `Overflow`, which isn't followed here.
+  - The closure, by the word before its entry. It gets its argument, the locals, the limit and the record, whose words are all said
+    (`HasRecord`). It may call C and change every register but SP. **It leaves no call open.** Where it leaves one, the code goes to
+    `pthread_exit`, which isn't followed here.
+  - `_borrowed_size` and `UnmapPages`, as for a thread's end. The record has 0 as its size, and `UnmapPages` is called with it all the same.
+  - **The routines are ours, and nothing here proves any of this from their own words, nor from the closure's.**
+- **Premises about memory there**: as for a thread's end. The thread may write the last 136 bytes of our stack. Neither the program nor the
+  key lies there or in the frame, and the two are apart. `Knows` may say nothing of either when the thread begins, and later nothing of
+  the 8 bytes that a call writes.
 - **Smaller premises there**: our stack and the frame are apart, the thread may write the last 8 bytes of our stack, and it may read
   the 8 bytes before the closure's entry. The first part, which runs in the thread that spawns, isn't covered. Nor is it proved that
   the locals' place, which `IsHanded` states as the routine computes it, is aligned.
 - **Its wrong variants**: 8, all refused. 6 change a word. The other 2 let `_run_thread` write the frame, or our stack lie where the
   frame is, and show only that these premises are used.
+- **The wrong variants of `_run_thread`**: 7, all refused. 3 change the code, in `variants.py`: its record has no mark, it goes back
+  8 bytes short, or it saves the closure's entry over the way back. The other 4, in `tests/wrong.py`, weaken what is asked of the
+  closure, of our stack and of C's, and show only that these premises are used.
 - **Not said**: with the encoder that doesn't push, what runs between the frame's two parts in the start and in a new thread. For
   these only the frame itself is proved, and no theorem finds its words in a linked program.
 
@@ -511,8 +538,10 @@ for a program that has them. What that takes for granted:
   the caller does after the call, and another as the new thread's first word, which it no longer needs. Both are in the
   routine's words (`lemmas/ThreadBarriers.antt`). The
   routine is that of the encoder that the proofs are about (`WRITES_A64` is false in `../over`'s assembler). A program that
-  C calls, or one of the encoder that writes A64, starts its threads by `../../runtime/darwin/threads.c`, which
-  has no barrier of ours and rests on POSIX's promise alone. No theorem covers it. In `order`, `pthread_create_starts` is
+  C calls, or that calls C, starts its threads by the words of `pushed_spawn`: they have the barrier before
+  `pthread_create`, with attributes for the size of C's stack. No theorem about what they do covers them, only
+  `BegunFromC.antt` on the new thread's way in. A program of the encoder that writes
+  A64 starts its threads by `../../runtime/darwin/threads.c`, without a theorem. In `order`, `pthread_create_starts` is
   assumption 22 below.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
   original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
@@ -626,11 +655,13 @@ following.
 20. `pthread_create` with no attributes, `pthread_exit`, `mprotect`, `mmap`, `munmap`, `sched_yield`, `__ulock_wait2`, `__ulock_wake`
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
-21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16. The theorem about a
+21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16, whether it was
+    created with or without attributes. The theorem about a
     program's threads in turns (`Sourced.antt`) takes of the run's calls that each asks for what the thread of its number begins
     with (`asked_for` in `FromRun`), and of each start a stack with room (`StartsAreReady`). A thread whose gate isn't opened by
     such a call never runs.
-22. **What a thread did before a granted `pthread_create` is ordered before everything that the new thread does**, and before what
+22. **What a thread did before a granted `pthread_create`, with or without attributes, is ordered before everything that the new
+    thread does**, and before what
     the threads do that the new one starts, and so on. No thread started itself through others. Sources: POSIX.1-2017, XBD 4.12
     "Memory Synchronization", C11 7.26.5.1 of `thrd_create`, and 5.1.2.4, which makes happens-before transitive. Nothing is claimed of the caller's own
     accesses after the call, of a refused call, or of a thread's end: who waits for that learns of it from a word in memory, and
@@ -666,6 +697,96 @@ following.
     were asked). The row's `Result.wide` allows any word (`limit_of` gives none). That macOS answers below 2^63 is the
     assumption under "A success is below 2^31 for an `int` function and below 2^63 for a `long` one" above, with its
     doubt about `lseek` on a device that can't seek.
+
+28. **A call that fills two buffers writes only those two.** For `getsockname`, `getpeername`, `accept` and `getsockopt` it is assumed
+    that macOS writes nothing of the program's but the 128 bytes of the address or the value, where its pointer isn't
+    null, and the 4 of the size, and reads nothing of it but the size (at X1 and X2; for `getsockopt` at X3 and X4). The 128 is the row's `Extent.fixed 128` (lines 212 to 214 of `Calls.antt`, and `gets` for `getsockopt`), and
+    the row accepts a call only where the size says 128. No source of Apple's says this.
+
+    **The order of those accesses isn't assumed**, although the stand-in's words come in one: the size is loaded, the
+    address stored, the size stored. A macOS that does them in another order reaches the same outcomes. Every byte stored is
+    any byte, so after both stores each byte of the two buffers may hold anything, whichever came last, also where the
+    two overlap, which the row allows. The loaded size decides nothing: the room is 128 on every accepted call. And another
+    thread that touches either buffer during the call races with it in either order, since no barrier and no dependency
+    stands between the three words, so no program that the theorem speaks of sees the middle.
+
+29. **`poll` touches only its array.** It is assumed that macOS reads and writes nothing of the program's but the
+    `8 × nfds` bytes at X0 (the row's `Extent.items 1 8`, line 190 of `Calls.antt`). The stand-in loads them all in one
+    word and stores them all in the call's own, with any bytes, so which of them macOS writes (the given events) and in
+    what order isn't assumed, as in 28. No source of Apple's says this.
+
+    A `poll` of no entries isn't covered: the table's row lends no array of none, whatever the pointer is, so the
+    row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
+    `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
+
+**For a program that links foreign objects** (only `lemmas/CEntry.antt` takes this)
+
+25. `_NSGetEnviron` of libSystem gives the address of the word that holds the current environment's list, comes back as a C
+    function does, and changes nothing that the program can see. The words of `_rattle_darwin_main` (`c_entry` in
+    `../../runtime/specs/Darwin.antt`) call it after the constructors of the foreign objects and give what it holds to the
+    start in X2.
+
+`hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+program that starts through C's `main` yet.
+
+**For `_spawn` of a program that C may call** (`lemmas/SpawnFails.antt`)
+
+26. `pthread_attr_init`, `pthread_attr_setstacksize` and `pthread_attr_destroy` follow C's convention, write nothing of
+    the program's but the 64 bytes of attributes that they're given, and answer 0 or an error number. What they make of
+    the attributes is in `specs/Attributes.antt`.
+27. **The stack that `pthread_create` gives a new thread** is of at least the size asked for, may be read and written by that
+    thread, and is apart from all memory that the program has mapped or holds. The new thread starts with SP at its top (less
+    what 21 says). This is of libSystem and the kernel. No theorem about `spawn_itself` takes it (`lemmas/NewThread.antt` does).
+
+**Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`):
+
+- **The new thread can read and write what the spawning thread could at the call** (`hands_over`): the threads of a process
+  share one memory. The rights in these lemmas are a set for each thread, and nothing joins two of them. What would settle it
+  is a model of the pages that all threads share, as the one that the theorem about threads uses (`Threads.antt`), under the
+  lemmas about the routine's words.
+- **The word before the closure's entry may be read** by the new thread (`may_look`): it is in the program's image, which
+  every thread may read. The same model, with the image's pages in it, would settle it.
+- **The moves of SP by the new thread's words are ones that the processor's model allows** (`may`, `may_move`), within the top
+  224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
+- **`_run_thread` comes back as a function does** (`run_thread_runs`). `thread_is_run` (`RunningThread.antt`) proves that of its
+  own instructions, with premises about what it calls. It isn't put in this premise's place yet.
+
+**What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
+back as the same numbers, and the model's register file holds any natural number, so a function that saves and restores
+them gives that only for a caller that held less than 2^64. No instruction can tell the difference:
+`lemmas/RealAnswers.antt` gives, for every answer that keeps the low 64 bits, one that `Returns` allows and that reads the same
+in every register. It does matter to whoever would prove `Returns` of words that stand for such a function: those can't
+meet it for every register file.
+
+**What a premise about a call asks, and of which words.** A call of C's library is assumed to come back to X30's low 64
+bits, with SP as it was, and with X19 to X29 as the processor reads them (their low 64 bits): a routine that saves and
+restores a register gives back no more. It is assumed only where the return place isn't protected, since the model's `RET`
+runs to no protected place. So the theorems ask that no return place of the routine's calls is protected (`returns_at`).
+Of the linked images of programs it is proved that their own aligned words other than `BL` aren't
+(`OwnWordsLand`), but no theorem links these words into an image, so that they have `returns_at` there isn't shown.
+Of X21, X22, X28 and X29, which no word writes, `_spawn`'s theorem says that they come back modulo 2^64.
+
+**The premises hold together** (`lemmas/SpawnInstance.antt`, `holds_together`). A few words in the image stand for each
+call of C's library, and `_run_thread` is a `RET`; every premise is proved of those words on the processor's own steps, for
+every register file and whatever places the image protects beside the return places. `pthread_attr_destroy`'s words save
+X19, use it and take it back. It asks three things that are worth naming:
+
+- **4232 ≤ X19 ≤ 2^42 − 8** at `spawn`'s entry. This is an address, where `spawn` keeps its words, and no size of a stack: what
+  std asks for a thread's stack doesn't enter. The theorem asks 128 ≤ X19 and X19 + 16 < 2^47. The two other bounds are of
+  the stand-ins: theirs have 8 bytes of their own at 4096, and their `mmap` answers 2^42.
+- **`spawn`'s entry is below 2^47** (the theorem asks only that it is 8 or more). It is the address of the closure's code in
+  the loaded program, and macOS on ARM64 has no user address as high as 2^47.
+- **The processor allows SP to move** (`may_move`). The stand-ins' instance allows every move. The theorem asks for three, down
+  224 bytes from the new thread's SP, there and back, which `_run_thread`'s way in makes: they are a part of the premise about
+  `pthread_create` (`may` of `IsGivenThread`), which no numbered assumption says, and nothing of them is asked of the
+  program's own code.
+
+It doesn't show that an image with all these words exists: where each word lies and where each `BL`, `ADRP` and `ADD` leads stay
+hypotheses. No two of them are about one address, and `is_call_to` and `points_in` give such a word for any target in reach;
+that one memory holds them all at once is not shown. And the words aren't C's library:
+they close no page and map nothing, so it shows that the premises don't contradict each other, not that macOS meets them.
+Writing it found three premises that could not be met, one for each of X30, the other registers a call keeps, and the
+SP with which `_run_thread` is entered; they ask less now.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
