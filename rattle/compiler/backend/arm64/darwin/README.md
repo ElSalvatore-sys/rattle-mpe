@@ -673,8 +673,8 @@ following.
     nothing but the path at X1, from its first byte up to and including the first zero, and writes nothing. Where Apple's
     published kernel does this: `bsd/vfs/vfs_lookup.c` (`namei` copies the path in with `copyinstr`), `osfmk/arm64/copyio.c`
     (`copyinstr`) and `osfmk/arm64/machine_routines_asm.s` (`_bcopyinstr` loads a byte, stores it in the kernel's buffer and
-    stops after the zero). It also copies no more than 1024 bytes (`MAXPATHLEN`) unless the process has asked for long
-    paths; the proof doesn't use that. No order of the accesses is assumed.
+    stops after the zero). No order of the accesses is assumed. (A remark, which nothing rests on: macOS also copies no
+    more than 1024 bytes, `MAXPATHLEN`, unless the process has asked for long paths.)
 
     **The model's kernel is given more than macOS looks at.** The stand-in reads the path up to its zero, or 4096 bytes where
     there is none within them (the row's bound), one word for each byte, and keeps the bytes unwritten from its first word to

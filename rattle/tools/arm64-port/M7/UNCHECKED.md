@@ -365,6 +365,13 @@ safe program's runs has none; this is how a path that changes between the scan a
 program that calls `openat` was run for this, and no instance that meets every premise of a theorem about threads with
 an `openat` was built yet.
 
+**What the theorem about a safe program no longer says at a word of a path.** Two of its statements about a step at a
+word of a call with more than one, `rest_is` and `finished_silent` (`InSource`, `darwin/lemmas/Sourced.antt`), ask that
+the word isn't one of a path (`scans_path (part_call word) ≡ false`). Of a step at one of `openat`'s words it is then not
+said that the bytes of a later buffer are what the next step loads, nor, where the step asks for nothing, that its call
+sends nothing. `openat` is neither `write` nor `read`, so what the theorem says is on the trace is as before. Whoever
+applies the statements supplies the premise; it holds at every step of a program that opens no file.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
