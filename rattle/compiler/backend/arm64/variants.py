@@ -38,7 +38,7 @@ REFUSED = [
     ("a schedule's graph in which a load reads from itself", "has_source", ["arm64_order contracts"], [
         ("order/lemmas/ByTurns.antt", "source = λ x. (conf (turn_of x)).last (location_of x (role x));", "source = λ x. x;")]),
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
-    ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
+    ("a call of `write` that loads one byte too few", "moves_touches", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
          "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))"),
         # The run that shows the order theorem's premises follows, or its own computation is refused first.
@@ -947,6 +947,13 @@ pub arrives_at : {image"""),
         (ENTRY, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n"),
         (ROUTINES, "at(Rsp, 8), R10", "at(Rsp, 24), R10"),
         (RUNNING, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n")]),
+    # The size of a spare pair of stacks (`darwin/lemmas/SizedHere.antt`), the same way.
+    ("a pair's size that is the locals' size", "enter-borrowed_size-returns", HOSTED, [
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Mov(R13, Reg(Rsi)));\n    if adapters", "    asm.emit(Mov(R13, Reg(Rcx)));\n    if adapters")]),
+    ("a pair's size in pages of 8 KiB", "sizes_here", TO_ENDED, [
+        (ENTRY, "Is (Alu And R13 (Imm (negsuc 16383)))", "Is (Alu And R13 (Imm (negsuc 8191)))"),
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Alu(Add, R13, Imm(16383)));\n        asm.emit(Alu(And, R13, Imm(-16384)));\n    }\n}",
+         "    asm.emit(Alu(Add, R13, Imm(16383)));\n        asm.emit(Alu(And, R13, Imm(-8192)));\n    }\n}")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.

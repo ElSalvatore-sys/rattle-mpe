@@ -26,13 +26,13 @@ curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
 **Linux on ARM64**, also Raspberry Pi 4 and 5: experimental, without proofs · [your first program](#on-arm64-linux)
 
 ```sh
-curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64 | sh
+curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30-2/install-linux-arm64 | sh
 ```
 
-**Windows** (x86-64), in PowerShell: experimental, without proofs · [your first program](#on-windows-itself)
+**Windows** (x86-64), in PowerShell: experimental; proofs through WSL · [your first program](#on-windows-itself)
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy RemoteSigned -File install.ps1
 ```
 
@@ -49,9 +49,9 @@ including all 210 crates and the signed executable.
 | **Mac**, ARM64 | [Ready](#on-your-mac) | [Most](#status) |
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
-| **Linux**, ARM64 | [Try it](#on-arm64-linux) | None |
+| **Linux**, ARM64 | [Try it](#on-arm64-linux) | None yet |
 | **Windows**, in WSL | [Ready](#on-windows-in-wsl) | As Linux |
-| **Windows**, native | [Try it](#on-windows-itself) | None |
+| **Windows**, native | [Try it](#on-windows-itself) | Your code, through WSL |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
 You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental.
@@ -115,17 +115,17 @@ For Ubuntu and Debian there are also [`.deb` packages](https://github.com/punner
 ### On ARM64 Linux
 
 This build is **experimental, and nothing in it is proved**: it checks no contract and no proof in your program, and `--prove` isn't there yet.
-It needs a 64-bit system, and installs in `~/.local`, without `sudo` ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64)):
+It needs a 64-bit system, and installs in `~/.local`, without `sudo` ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30-2/install-linux-arm64)):
 
 ```sh
-curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64 | sh
+curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30-2/install-linux-arm64 | sh
 echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 ~/.local/bin/rattle build hello.rt -o hello
 ./hello
 ```
 
 It passes its tests on an ARM64 server, and in an emulator as a Raspberry Pi 4 and 5. No real Pi has run it yet, so
-[tell us](https://github.com/punnerud/rattle-mpe/issues) if you try. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30)
+[tell us](https://github.com/punnerud/rattle-mpe/issues) if you try. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30-2)
 
 ### On Windows, in WSL
 
@@ -140,11 +140,11 @@ Then open Ubuntu and do as [on Linux](#on-linux). Installing, compiling and `--p
 
 ### On Windows itself
 
-This build is **experimental, and nothing in it is proved**: it checks no contract and no proof in your program, and `--prove` isn't there yet.
-For proofs, use WSL, as above. It needs no administrator rights ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30/install.ps1)). In PowerShell:
+This build is **experimental, and nothing in it is proved**. Without `--prove` it checks no contract and no proof in your program.
+`rattle app.rt --prove -o app.exe` has the Linux version in [WSL](#on-windows-in-wsl) check your contracts and proofs, and builds the program only if they hold. Nothing is proved about the `.exe` itself. Installing needs no administrator rights ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1)). In PowerShell:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy RemoteSigned -File install.ps1
 ```
 
@@ -156,7 +156,7 @@ rattle hello.rt -o hello.exe
 .\hello.exe
 ```
 
-What you build are ordinary `.exe` files. All 299 tests of the standard library that apply pass on Windows. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30)
+What you build are ordinary `.exe` files. 874 of our test programs pass on Windows and none fails; 80 aren't run there yet or don't apply. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
@@ -182,6 +182,18 @@ The finished theorems about ARM64 can be [checked again on a Mac](rattle/compile
 [Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md#apple-silicon-comparison) · Side-by-side table of installation, code generation, libraries and proof coverage.
 
 **Contributions are welcome**, as an [issue](https://github.com/punnerud/rattle-mpe/issues) or a pull request. Best of all is finished code with a test.
+
+### In GitHub Actions
+
+```yaml
+- uses: actions/checkout@v4
+- uses: punnerud/rattle-mpe/rattle/tools/setup-rattle@main
+- run: rattle-ci app.crates app
+  shell: bash
+```
+
+It works on GitHub's Mac, Linux (x86-64 and ARM64) and Windows runners, and keeps what it can between runs. With `prove: 'true'` and
+`rattle-ci --prove`, x86-64 Linux and the Mac check your proofs too. [Inputs, times and limits](rattle/tools/setup-rattle/README.md).
 
 ## Status
 

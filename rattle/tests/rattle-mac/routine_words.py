@@ -39,6 +39,7 @@ Setting name_words entry_words compare_words found_words digit_words
 Sizing limit_words count_words choose_words cap_words
 Sleeping wake_words wait_words
 NewThread ending_words
+SwitchedToC open_words close_words
 SpawnFails failing_words
 SpawnCode pieces
 Spawning spawn_words
@@ -64,6 +65,7 @@ Failing telling_words
 Routed table_words empty_table_words
 SpawnInline pieces
 SpawnInstance stub_words
+JoinedInstance back_words leaving_words clean_words sizing_words
 ShortCode wake_front unmap_front wait_front map_front
 Transferring front_words empty_front_words
 """)
