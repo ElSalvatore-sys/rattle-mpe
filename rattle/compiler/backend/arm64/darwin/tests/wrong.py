@@ -42,7 +42,7 @@ RN = "lemmas/RunningThread.antt"
 SW = "lemmas/SwitchedToC.antt"
 UH, SH = "lemmas/UnmappedHere.antt", "lemmas/SizedHere.antt"
 EI, RI = "lemmas/EndedInstance.antt", "lemmas/RunningInstance.antt"
-TC = "lemmas/TiedCalls.antt"
+TC, TH = "lemmas/TiedCalls.antt", "lemmas/ThreadsHere.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -166,6 +166,8 @@ wrong = {
     "`from_c` calls the run of a thread, not its end": (TC, '(from_c_code end_here)', '(from_c_code run_here)', "ends_tied"),
     "`_end_thread_here` comes back to `from_c` a word late": (TC, '"_end_thread")) + 80)', '"_end_thread")) + 84)', "ends_tied"),
     "`_borrowed_size` lies where `_end_thread_here` does": (TC, "(linked.address says_size) size_end", "(linked.address end_here) size_end", "has_freeing"),
+    "C ends a thread by calling `_end_thread_here` itself": (TH, 'ends_base = address (routine (codes "_end_thread"))', 'ends_base = address (routine (codes "_end_thread_here"))', "ends_here"),
+    "`pthread_self` is asked where `pthread_get_stackaddr_np` is": (TH, "CDoes runs early (address has.asked.self)", "CDoes runs early (address has.asked.high)", "running_does"),
 }
 # Any program that asks the system for nothing: its start code, the check and the third program.
 wrong |= {
