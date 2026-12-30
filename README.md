@@ -50,7 +50,19 @@ The prebuilt compiler of December 23 still has our older encoder, which isn’t 
 
 ### On Linux
 
-**Coming with the next release:** `apt` packages for Ubuntu and Debian, and an install script for other Linux, all for x86-64. They are built and tested, but can't be installed yet ([what they will hold](rattle/tools/release/LINUX.md)).
+You’ll need an x86-64 processor with AVX2 (most from 2015 on). There is no build for ARM Linux.
+This installs in `~/.local`, without `sudo` ([read the script first](https://punnerud.github.io/rattle-mpe/install.sh)):
+
+```sh
+curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
+echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
+~/.local/bin/rattle-linux hello.rt -o hello
+./hello
+```
+
+It brings the finished proofs of the standard library, about 3 GB on disk. `sh -s -- --without-proofs` leaves them out (0.3 GB).
+For Ubuntu and Debian there are also [`.deb` packages](https://github.com/punnerud/rattle-mpe/releases/tag/linux-2026-12-30)
+([how to use them](rattle/tools/release/LINUX.md)). An `apt` repository comes later.
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
