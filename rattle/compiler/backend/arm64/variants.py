@@ -926,6 +926,14 @@ pub arrives_at : {image"""),
     ("a call by name that leaves its error number in another register", "returns_named", TO_MOVED, [
         (CALLS, "x = λ n. cond (eqb n 32) (error_of (shape_of c s) (answer s 0) (answer s 80))",
          "x = λ n. cond (eqb n 33) (error_of (shape_of c s) (answer s 0) (answer s 80))")]),
+    # What `runtime_beside_c` defines (`specs/Own.antt` in hosted): the routines that a thread needs, each by its name.
+    ("C ends a thread by the way in that any caller takes", "routines-runtime_beside_c-loop-name-init", HOSTED, [
+        (ROUTINES, "own.push(define(routine(\"_end_thread\"), routines.end_thread.clone()));", "own.push(define(routine(\"_end_thread\"), routines.enter.clone()));")]),
+    ("`_run_thread` by a name that `_spawn` doesn't call", "routines-runtime_beside_c-loop-name-init", HOSTED, [
+        (ROUTINES, "own.push(define(routine(\"_run_thread\"), run_thread()));", "own.push(define(routine(\"_run_threads\"), run_thread()));")]),
+    ("a thread can't ask C which one it is", "asks_all", HOSTED, [
+        ("../abi/ffi/hosted/src/boundary.rt", "    \"pthread_key_create\",\n    \"pthread_self\",\n    \"pthread_setspecific\",\n];\n\n/// What `_spawn`",
+            "    \"pthread_key_create\",\n    \"pthread_detach\",\n    \"pthread_setspecific\",\n];\n\n/// What `_spawn`")]),
     # The end of a thread (`darwin/lemmas/EndingThread.antt`). The first changes only the code. The code and what hosted says of
     # it change in the other two, so hosted accepts them, and what the code does is left to fail.
     ("a thread's end that leaves 1 in the key", "enter-forget_record-returns-clause-appends", HOSTED, [
