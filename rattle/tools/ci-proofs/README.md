@@ -44,6 +44,7 @@ prover, which the usual run doesn't have (`parts=x86-all` does).
 | `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
+| `x86-library` 1 to 3 | [The theorems of the standard library for x86-64 Linux](#the-part-x86-library), only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 12, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `verdicts-ground`, `verdicts-builds` | [The original's verdict over crates of the compiler](#the-part-verdicts) as checked for ARM64, first over `mac_objects` with the wrong variants, then over the two builds above it, only if the part `verdicts` is named | `build`, then `verdicts-ground` |
@@ -125,8 +126,8 @@ aren't known; each may take 350 minutes.
 
 ## The parts of a round, and the part `shared`
 
-We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
-`x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
+We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all`, `x86-tests` and `x86-library` are a run of their own,
+`x86 x86-all x86-tests x86-library`, which holds up no round. Its verdict says that it is no full check.
 
 `shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
 of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-long-*` and `x86-shared-*`, as they
@@ -151,6 +152,25 @@ says `full: no`, since it is no full check.
 
 **`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
 start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
+
+## The part `x86-library`
+
+The original proves its standard library for x86-64 Linux, with a `theorem_test` for each crate (`bazel test //library/...`). `x86-library` does
+that for the library as it is here, which isn't the original's file for file: `theorem` and `typing` of each crate that `targets.py --library`
+lists, which adds `redundant`, ours. Start it with `-f parts=x86-library`. Its verdict says `full: no`.
+
+- **Each crate gets the original's own words**, as `bazel/proofs.bzl` and `rattle-prove` give them: `--max-type-depth` from `needs_type_depth`,
+  `--sliced`, and `--unproved-module` for each module that its `BUILD.bazel` lists as unproved.
+- **Left out:** those modules, in `core`, `alloc` and `std`, which the original leaves unproved too. The verdict names them. The library's tests
+  aren't proved, and no program's verdict is built.
+- It starts from `x86-ground`, which has the logic and the interfaces and contracts of the crates that the compiler uses. A job makes those of
+  the others (`arena`, `bump` and `redundant`) itself. So a fault of `x86-ground`, in a crate of the compiler, also keeps this part from running.
+- Its steps are [taken from earlier runs](#what-is-reused) as those of the other parts are. Their names are `x86 library CRATE theorem`, as part
+  `x86` also proves `heap`, without those words.
+- The jobs are cut by [times.json](times.json), and by a guess from the files' sizes until a run is in it.
+- **Memory and time.** `core`'s and `std`'s theorems are large, so each gets one thread (`THEOREM_THREADS` has neither). On an M3 Pro, with a
+  compiler for the Mac built with -O3, those took 8.5 GB and 380 s, and 8.1 GB and 446 s, and no other step over 1.7 GB. All ten crates, one after
+  another, took 20 minutes. On GitHub's machines neither is measured.
 
 ## Before a push
 
