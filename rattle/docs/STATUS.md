@@ -368,7 +368,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
     and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
-    that, and that the thread is gone isn't said; of what is written, it says each followed thread's own calls of `write` and `read`
+    that, and that the thread is gone isn't said; of the 95 names that a build covers, 64 are followed
+    (`tests/rattle-mac/followed_names.py`), `getsockname`, `getpeername` and `accept` among them since 30 December; of what is written, it says each followed thread's own calls of `write` and `read`
     (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access (from its start, for a thread that has made none), `goes_to` takes each thread
     that the process has on to a step that the reader names, its calls of `close` and the like on the trace, and `ends_there` says that where it
     stands at `_exit`, C's `exit` or `pthread_exit` the model's process can end with that status, or lose that thread. `return_ends` draws the
@@ -412,7 +413,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`Pieces.antt`](../compiler/backend/arm64/theorems/lemmas/Pieces.antt)).
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
-      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the gap below. Accepted
+      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the gap below. It,
+      `runs_in_turns` and `never_race_on_macos` start where the kernel fills nothing, as at a program's start: a start in the middle of
+      `getsockname`, `getpeername` or `accept`, or of another call whose buffer the kernel fills, isn't covered, since memory would
+      lack what an earlier word stored. Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
       Since that run the theorem has lost two premises (the next box, and the one on closed pages). That form is accepted

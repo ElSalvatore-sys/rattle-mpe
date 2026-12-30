@@ -640,6 +640,10 @@ following.
     | `proc_pidpath` | X2's low half; a larger answer is told as a failure | 251, `fills 2` |
     | `kevent` without changes | X4's low half, the events | 195 and 196, `Kind.output (Extent.items 4 32) true` |
 
+    `getsockname`, `getpeername` and `accept` count no bytes: their address's room is fixed (the row's
+    `Extent.fixed 128`, lines 212 to 214), and that macOS writes no byte beyond those 128, nor beyond the 4 of the size,
+    is assumed in the same way.
+
     `read` and `write` are in 14. No other call by name that is followed bounds its answer by a buffer
     (`getattrlistbulk`'s row counts no buffer). Apart from these counts, a stand-in tells an answer outside the C type
     as 0 (`count_of`, `../order/lemmas/ByShape.antt`): 0 alone, below 2^31 or below 2^32, as the row's `Result` also has

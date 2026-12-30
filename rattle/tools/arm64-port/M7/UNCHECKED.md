@@ -344,6 +344,15 @@ events is a count of at most the room given, as the row has it (`events_shape`),
 `std`'s two calls (`std/src/sys/macos/signals.rt`: one change and no events, and no change with room for one event) are
 both followed. No program that calls `kevent` was run for this.
 
+**`getsockname`, `getpeername` and `accept`.** With these three, 64 of the 95 names that a build covers are followed by
+the theorem about programs with threads, and 31 are not (`tests/rattle-mac/followed_names.py`). Each stand-in has three
+words in the model: the first loads the 4 bytes of the address's size at X2, the second stores the 128 bytes at X1, with any
+bytes (nothing where X1 is null), and the call's own stores the 4 bytes of the size, with any bytes. That macOS stores the
+address before the size, loads the size before both, and writes no byte beyond the 128 and the 4 is assumed; no source of
+Apple's says the order. The row accepts only where the size given is 128, as `std` gives it, so a call with another size
+is a wrong call: a program with threads is followed only up to it. No program that calls one of them was run for this.
+The stored bytes of the second word are known to the proof only through `IsAt`, the invariant of a call that is under way.
+
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
@@ -368,14 +377,16 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-five functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-eight functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk` and `kevent`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername` and `accept`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  address with a name that the proofs ask about. `getsockname`, `getpeername` and `accept` were asked on 30 December, on
+  macOS 26 on the M3 and the M1, with every name that the proofs ask about: none shares its address. (`accept` has the
+  address of `__accept`, which isn't asked about.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
@@ -861,6 +872,10 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
 - **`never_race_on_macos` asks one thing more since `9fecf55c5`** (its statement's text didn't change, a definition under it did):
   `HasMoveRows` also asks for the kernel's row where a word is `to_report`. macOS's table has it (`mac_rows`), so nothing is
   lost for the programs that we build.
+- **Three theorems start where the kernel fills nothing** (`IsSame.unfilled`; their statements' texts didn't change, a
+  definition under them did): `never_race_in_turns`, `runs_in_turns` and `never_race_on_macos`. It holds at a program's start
+  (`Safe.unfilled_at_start`). A start in the middle of `getsockname`, `getpeername` or `accept`, or of another call whose
+  buffer the kernel fills, isn't covered: memory would lack what an earlier word of such a call stored.
 - **The report of a panic has a word** (`to_report`): a thread goes on past `write$NOCANCEL` to descriptor 2, with the
   bytes of the message on the trace and, after a failed call, EIO there while the registers hold -1. What the word rests
   on is what `write`'s word rests on: that the count or -1 comes back and no other memory changes, and that the count is

@@ -1716,6 +1716,17 @@ WRONG_MACOS = [
          "cond (same name fcopyfile_symbol) (true)")], "Strict"),
     ("call by name: a `fcopyfile` asked with `COPYFILE_METADATA`", "darwin/lemmas/CalledByRow.antt", [
         ("test = Table.Test.has_command 2 [ 0, 8 ];", "test = Table.Test.has_command 2 [ 0, 7 ];")], "CalledByRow"),
+    # The calls that give a socket's address, whose two earlier words and own word `arm64_theorems` takes through the
+    # turns. Each is refused there, which `arm64_darwin`'s run checks first. Two more are in order/tests/check.py.
+    ('call by name: the size of an address is stored elsewhere', 'order/lemmas/ByShape.antt', [
+        ('fills_of c_getsockname s = some (s.x 2, 4)',
+         'fills_of c_getsockname s = some (s.x 1, 4)')], "InProcess"),
+    ('call by name: the answers of the two stores are exchanged', 'theorems/lemmas/InProcess.antt', [
+        ('received_in s (one ∷ two ∷ []) = [ part_in s one, kept_in s two ]',
+         'received_in s (one ∷ two ∷ []) = [ kept_in s one, part_in s two ]')], "InProcess"),
+    ('call by name: the turns may start where the kernel fills a buffer', 'theorems/lemmas/InProcess.antt', [
+        ("    -- The process's kernel is filling no buffer.\n    pub unfilled : (t : ThreadId) (a : ℕ) → is_being_filled (now.tasks t) a ≡ false\n",
+         "    -- The process's kernel is filling no buffer.\n    pub unfilled : (t : ThreadId) (a : ℕ) → is_being_filled (now.tasks t) a ≡ is_being_filled (now.tasks t) a\n")], "InProcess"),
 ]
 
 
@@ -1732,7 +1743,7 @@ def wrong_macos(tree, proof):
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
-        elif not re.search(rf"--> \S*arm64/darwin/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        elif not re.search(rf"--> \S*arm64/(?:darwin|theorems)/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else:
             refused.keep(OUT + "/said", name, said)
             print(f"refused in {module}: {name}", flush=True)
