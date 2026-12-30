@@ -27,6 +27,7 @@ if [ -z "$bundle" ]; then
   bundle=$work/bundle.tar.gz
   python3 "$repo/rattle/tools/release/pack-lib.py" "$work/first/app.build/last-build.json" "$work/first/store" "$bundle" \
     rattle-lib-aarch64-macos "$rsha" moved moved "$mac"
+  [ -z "${BUNDLE_OUT:-}" ] || cp "$bundle" "$BUNDLE_OUT"  # to compare two folders' bundles
 fi
 
 git -C "$repo" archive HEAD rattle | tar -x -C "$work/second"
