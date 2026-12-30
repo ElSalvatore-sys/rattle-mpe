@@ -31,25 +31,29 @@ Rattle is a Rust-like language that lets you state what a function should do and
 On a Mac and on Linux you can build a program, check its proofs and run it natively. On a Mac the [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
 including all 210 crates and the signed executable.
 
-| System | Processor | Installation | Proofs |
-|---|---|---|---|
-| **macOS** 13 or later | ARM64 (Apple M1 and newer) | [Ready to install](#on-your-mac) | The original's, extended to ARM64 and macOS: [most of the way](#status), not finished |
-| **Linux** | x86-64 with AVX2 | [Ready to install](#on-linux) | The original's, [accepted on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
-| **WebAssembly** | Any, in a browser or Node | [Try it in your browser](https://punnerud.github.io/rattle-mpe/#try), [experimental command](rattle/tools/rattle-wasm/README.md) | None |
-| **Linux** | ARM64 | Being tried, nothing to install | None |
-| **Windows** | x86-64 | Being tried, nothing to install | None |
+| System | Install | Proofs |
+|---|---|---|
+| **Mac**, ARM64 | [Ready](#on-your-mac) | [Most](#status) |
+| **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
+| **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
+| **Linux**, ARM64 | Not yet | None |
+| **Windows**, x86-64 | Not yet | None |
 
-The Mac's compiler builds for the Mac, and Linux's for Linux. One that builds for both is planned next.
+The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
+You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental,
+and ARM64 Linux and Windows are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
 
 **Three compilers in one.** Pick one for each build, from the same source:
 
-| Compiler | Best for | On a Mac | On Linux |
-|---|---|---|---|
-| **Baseline** | Proved builds on a Mac (`--prove`) | the default | `--baseline` |
-| **Quick** | Fast builds while you develop | `--quick` | the default |
-| **O3** | [Fast programs](rattle/docs/BENCHMARKS.md) | `--native-o3` | `-O3` |
+| Compiler | Mac | Linux |
+|---|---|---|
+| **Baseline** | default | `--baseline` |
+| **Quick** | `--quick` | default |
+| **O3** | `--native-o3` | `-O3` |
 
-<sub>On a Mac: `rattle-mac app.crates --native-o3 -o app`. Quick and O3 are experimental there, and don't take `--prove` yet. On Linux they are options of `rattle build`.</sub>
+**Baseline** is the one for proved builds on a Mac (`--prove`), **Quick** builds fast while you develop, and **O3** makes
+[fast programs](rattle/docs/BENCHMARKS.md). On a Mac: `rattle-mac app.crates --native-o3 -o app`. Quick and O3 are experimental there, and don't
+take `--prove` yet. On Linux they are options of `rattle build`.
 
 **[Watch the introduction](https://youtu.be/7-bFxudJDDI)** (17 minutes): the language, changing programs while they run, and what isn't proved yet.
 
