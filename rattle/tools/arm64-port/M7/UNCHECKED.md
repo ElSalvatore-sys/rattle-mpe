@@ -41,10 +41,16 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   the crate's `main`, C's `exit`). Before it in that object are the key's word and `_lend`, `_take_back`,
   `_adopt_thread`, `_borrowed_size` and `_end_thread_here`, each with its written words (`AreEnterDefinitions`; how much
   room they reserve isn't said there). That object imports the drop of the thread locals, the crate's `main` and the
-  C functions that `called_in_c` names, and nothing else. **Not said:** what else the added objects define, and what the runtime's three import, among them
-  `_run_thread`, `_enter`, `_call_c`, `_end_thread`, `_spawn` and the calls of libc; that the runtime's start calls
-  `_hosted_main`; that no other definition has one of these names; the runtime's objects, its fills and its limits. No
-  theorem says what these words do when run, and nothing is said of `ld` or of C's code.
+  C functions that `called_in_c` names, and nothing else. One of the added objects defines the runtime's start, and that
+  start calls `_hosted_main` (`IsStartOf`, `runtime/specs/Made.antt`); `ids` and `holes` there are those of the statics
+  that the start fills, and that they are those of the crates' copies is not known. **Not said:** what else the added
+  objects define, and what the runtime's three import, among them `_run_thread`, `_enter`, `_call_c`, `_end_thread`,
+  `_spawn` and the calls of libc; that the other definitions of the runtime are as `IsMacRuntime` has them (the moved
+  `_spawn` and `exit_group` aren't); the limits of the tables' code. No theorem says what these words do when run, and
+  nothing is said of `ld` or of C's code. That no other definition has one of these names is no part of this contract:
+  the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
+  Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
+  call's target.
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
   new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
