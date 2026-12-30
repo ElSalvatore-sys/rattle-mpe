@@ -748,7 +748,8 @@ program that starts through C's `main` yet.
   every thread may read. The same model, with the image's pages in it, would settle it.
 - **The moves of SP by the new thread's words are ones that the processor's model allows** (`may`, `may_move`), within the top
   224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
-- **`_run_thread` comes back as a function does** (`run_thread_runs`). A proof of its words would settle it.
+- **`_run_thread` comes back as a function does** (`run_thread_runs`). `thread_is_run` (`RunningThread.antt`) proves that of its
+  own instructions, with premises about what it calls. It isn't put in this premise's place yet.
 
 **What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
 back as the same numbers, and the model's register file holds any natural number, so a function that saves and restores
