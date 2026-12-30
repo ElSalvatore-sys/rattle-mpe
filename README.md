@@ -185,7 +185,7 @@ The finished theorems about ARM64 can be [checked again on a Mac](rattle/compile
 - **[Trace back to code](rattle/tools/trace-back/README.md).** Mark something on a running program's page, get the code behind it,
   change it and swap it in. For programs written with the `traceable` crate. The Homebrew package has this and hot swap as
   [`rattle-trace` and `rattle-live`](rattle/tools/trace-back/README.md#write-your-own-program).
-- **[Python](rattle/tools/python/README.md).** Call a Rattle file from Python with typed arguments. A panic becomes a Python exception.
+- **[Python](rattle/tools/python/README.md).** Call a Rattle file from Python with typed arguments. A panic becomes a Python exception. On the Mac: `pip install rattle-native` ([PyPI](https://pypi.org/project/rattle-native/)).
   Risky calls can run in a separate process, or twice with the answers compared. `rattle-native` proves nothing unless you ask for it.
 - **[WebAssembly](rattle/tools/rattle-wasm/README.md).** Build a program that runs under Node or [in your browser](https://punnerud.github.io/rattle-mpe/).
   Not verified, and without threads and sockets. The generator comes from [RattleForge](https://github.com/raysaeed/RattleForge).
