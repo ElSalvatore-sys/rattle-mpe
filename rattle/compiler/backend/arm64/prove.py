@@ -745,7 +745,7 @@ def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor
 # About several threads: what `arm64_theorems` says of accesses, pages and turns. Each names the module that has to refuse it.
 WRONG_RACES = [
     # Several accesses in one instruction.
-    ("a `pwrite`'s bytes aren't on the trace", [('++ call_filled (sends_of c s); unshown = 0;', '; unshown = 0;')], "InProcess"),
+    ("a `pwrite`'s bytes aren't on the trace", [('++ call_filled (sends_of c s)); unshown = 0;', '); unshown = 0;')], "InProcess"),
     ("between the two words of a `sendto` the kernel holds the first buffer only", [
         ("move_transfer (by_part c _ _) s = called_of c s",
          "move_transfer (by_part c _ _) s = record (called_of c s) { sent = call_filled (part_of c 0 s) }")], "InProcess"),
