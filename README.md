@@ -85,7 +85,7 @@ Since 30 December the prebuilt compiler writes its code with our proved ARM64 en
 
 ### On Linux
 
-You’ll need an x86-64 processor with AVX2 (most from 2015 on). There is no build for ARM Linux.
+You’ll need an x86-64 processor with AVX2 (most from 2015 on). ARM64 Linux has [its own experimental build](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30).
 This installs in `~/.local`, without `sudo` ([read the script first](https://punnerud.github.io/rattle-mpe/install.sh)):
 
 ```sh
@@ -191,6 +191,13 @@ We have that on a Mac for programs that the baseline, Quick or O3 builds, within
 order of memory, programs that call C, and more than one system from the same compiler. Neither project proves
 the kernel or the processor: both are trusted, on Linux and on macOS alike. What we have to trust is
 [listed](rattle/compiler/backend/arm64/README.md#what-is-assumed), and a box is ticked only when nothing in it is missing.
+
+**Checked with others' tools and data.** The kernel that accepts our proofs is Anthropic's, [unchanged](antt/kernels/judge), and it runs on GitHub's
+machines, where [the logs are public](https://github.com/punnerud/rattle-mpe/actions). Our model of the ARM64 processor also agrees with
+all [1,024 function calls](rattle/tools/arm64-model-cases/README.md) that an independent project,
+[a64-crosscheck](https://github.com/ethaenall/a64-crosscheck), recorded on an Apple processor.
+What no tool can check is whether our theorems say the right thing. Nobody outside this project has reviewed all of
+them yet. If you'd like to, please [open an issue](https://github.com/punnerud/rattle-mpe/issues).
 
 ## Read more
 
