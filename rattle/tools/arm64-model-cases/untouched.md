@@ -1,0 +1,145 @@
+# Forms that no recorded case runs
+
+Written by generate.py. The 1024 cases run 16 of the 153 forms of instruction that our decoder gives
+(the constructors of `Instr` and `Richer`, with the operation where `Instr` names one). The others, which this recording
+never compares with a processor. That doesn't mean that no processor has seen them: the hardware test of the model
+(`hardware` in compiler/backend/arm64/prove.py, with tests/compare.py) draws words of all of these forms and runs them
+on a Mac. The list:
+
+- `logic and`
+- `logic orr`
+- `sum adcs`
+- `sum sbcs`
+- `shift_by lslv`
+- `shift_by lsrv`
+- `shift_by asrv`
+- `shift_by rorv`
+- `madd`
+- `msub`
+- `umulh`
+- `sdiv`
+- `udiv`
+- `csel`
+- `csinc`
+- `clz`
+- `rbit`
+- `extr`
+- `movz`
+- `movk`
+- `ubfm`
+- `sbfm`
+- `bfm`
+- `ldr bits8`
+- `ldr bits16`
+- `ldr bits32`
+- `ldr bits64`
+- `str bits8`
+- `str bits16`
+- `str bits32`
+- `str bits64`
+- `ldrsw_literal`
+- `adr`
+- `branch`
+- `br`
+- `branch_nonzero`
+- `ccmp`
+- `cfinv`
+- `swpal bits8`
+- `swpal bits16`
+- `swpal bits32`
+- `swpal bits64`
+- `ldaddal bits8`
+- `ldaddal bits16`
+- `ldaddal bits32`
+- `ldaddal bits64`
+- `casal bits8`
+- `casal bits16`
+- `casal bits32`
+- `casal bits64`
+- `hint`
+- `ldur_q`
+- `stur_q`
+- `cmeq_2d`
+- `dup_2d`
+- `umov_d`
+- `cnt_8b`
+- `addv_8b`
+- `arithmetic fadd`
+- `arithmetic fsub`
+- `arithmetic fmul`
+- `arithmetic fdiv`
+- `single fsqrt`
+- `single frintn`
+- `single frintm`
+- `single frintp`
+- `single frintz`
+- `fmadd`
+- `fcmp`
+- `scvtf`
+- `fcvtzs`
+- `fcvt`
+- `mrs_nzcv`
+- `msr_nzcv`
+- `fmov_to_d`
+- `fmov_from_d`
+- `fmov_from_s`
+- `Richer.bitwise_constant`
+- `Richer.sum_of_half`
+- `Richer.sum_carry`
+- `Richer.move_wide`
+- `Richer.field`
+- `Richer.extract`
+- `Richer.shift_by`
+- `Richer.product`
+- `Richer.long_product`
+- `Richer.high_product`
+- `Richer.quotient`
+- `Richer.turn`
+- `Richer.select`
+- `Richer.compare_constant`
+- `Richer.set_flags`
+- `Richer.page_address`
+- `Richer.call_register`
+- `Richer.branch_bit`
+- `Richer.prefetch`
+- `Richer.moves`
+- `Richer.moves_vector`
+- `Richer.load_acquire`
+- `Richer.store_release`
+- `Richer.compare_floats_if`
+- `Richer.float_of_int`
+- `Richer.int_of_float`
+- `Richer.float_of_word`
+- `Richer.lanewise`
+- `Richer.add_pairs`
+- `Richer.shuffle_table`
+- `Richer.add_long_pairs`
+- `Richer.shuffle`
+- `Richer.whole`
+- `Richer.whole_not`
+- `Richer.alone`
+- `Richer.reverse_words`
+- `Richer.cut`
+- `Richer.long`
+- `Richer.grow`
+- `Richer.shift_left`
+- `Richer.shift_right`
+- `Richer.shift_right_signed`
+- `Richer.repeat`
+- `Richer.repeat_word`
+- `Richer.put_lane`
+- `Richer.take_half`
+- `Richer.join_at`
+- `Richer.fill`
+- `Richer.sum_halves`
+- `Richer.floats`
+- `Richer.fused_floats`
+- `Richer.float_alone`
+- `Richer.widen_floats`
+- `Richer.narrow_floats`
+- `Richer.sum_constant_at`
+- `Richer.sum_extended`
+- `Richer.pair_vector`
+- `Richer.barrier`
+- `Richer.flags_of_floats`
+- `Richer.equal_floats`
