@@ -1488,6 +1488,8 @@ WRONG_MACOS = [
     ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x100002A2, 0xD5033BBF, 0,", "0x100002A2, 0xD503201F, 0,")], "ThreadBarriers"),
     ("no barrier before the `munmap` of a start that failed", "darwin/lemmas/Spawning.antt", [("0xA97E0660, 0xD5033BBF, 0,", "0xA97E0660, 0xD503201F, 0,")], "ThreadBarriers"),
     ("no barrier at the new thread's start", "darwin/lemmas/Child.antt", [("child_words = [\n    0xD5033BBF,", "child_words = [\n    0xD503201F,")], "ThreadBarriers"),
+    ("declared C functions: a list is signed whatever its first function says", "darwin/specs/Declared.antt", [("are_signed statics (first ∷ rest) = is_signed_as statics first && are_signed statics rest", "are_signed statics (first ∷ rest) = are_signed statics rest")], "Signed"),
+    ("declared C functions: every reference of a fixed length is signed as one of four elements", "darwin/specs/Declared.antt", [("    Shape.fixed (bit_of is_mut) (ty_code (ty_of element)) (count_bytes count)", "    Shape.fixed (bit_of is_mut) (ty_code (ty_of element)) (count_bytes 4)")], "Signed"),
     ("only a comment in `Chosen`", "darwin/lemmas/Chosen.antt", [("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("an import may change X19", "theorems/lemmas/InProcess.antt", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "Answers"),
     ("the looser kernel may give an answer of another form", "darwin/lemmas/Loosest.antt", [
