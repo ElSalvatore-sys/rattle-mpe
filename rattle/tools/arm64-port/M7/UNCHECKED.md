@@ -385,8 +385,10 @@ nothing but the array is assumed (item 29 of `darwin/README.md`).
 **The calls with a path.** `openat` was the first whose path is read by the stand-in: 4097 words, one that takes the call
 and one for each byte up to the zero, or 4096. `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` are done the same way.
 With them, 79 of the 95 names that a build covers are followed by the theorem about programs with threads, and 16 are not.
-For the four after `openat` there is no built program with `--prove` yet and no kernel like the one below, and
-`guarded_alone.py` has asked the M3 alone about their names. That macOS reads no byte of the path after its first zero, and writes nothing of the
+For the four after `openat`, one program whose thread calls each of them by its name in `std::os::macos` was built with
+`--prove` on 30 December: at `-O3` and `--baseline` the build said "covered by the theorem: yes", and it ran. The same
+with `std::fs::create_dir` and `remove_file` was covered "in part", up to the first call of `fstatat`. There is no kernel
+like the one below for the four, and `guarded_alone.py` has asked the M3 alone about their names. That macOS reads no byte of the path after its first zero, and writes nothing of the
 program's, is assumed (item 30 of `darwin/README.md`); it was read in Apple's published kernel and not run. A write by
 another thread to a byte of the path up to the zero during the call is a data race in the model, so the theorem about a
 safe program's runs has none; this is how a path that changes between the scan and the call is ruled out. One program
