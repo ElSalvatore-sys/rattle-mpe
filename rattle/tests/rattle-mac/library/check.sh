@@ -13,6 +13,15 @@ if "$mac/library.sh" collision collision/src/lib.rt "$work/rejected" 2>"$work/co
 fi
 grep -Fq 'reserved runtime symbol' "$work/conflict"
 test ! -e "$work/rejected"
+# So is a name of panic.o's.
+mkdir "$work/collision"
+sed 's/rattle_library_init/rattle_library_panic/' collision/src/lib.rt >"$work/collision/lib.rt"
+if "$mac/library.sh" collision "$work/collision/lib.rt" "$work/rejected" 2>"$work/conflict"; then
+    echo "reserved symbol was accepted" >&2
+    exit 1
+fi
+grep -Fq 'reserved runtime symbol' "$work/conflict"
+test ! -e "$work/rejected"
 
 ../../../tools/rattle-mac/library.sh kit ../../../tools/cargo/tests/boundary/rattle/kit/src/lib.rt "$OUT_DIR"
 cd "$work"
@@ -58,6 +67,10 @@ echo "count example passed"
 clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$testdir/messages.c" "$lib" -o messages
 perl -e 'alarm 30; exec @ARGV or die $!' ./messages
 echo "messages passed"
+# The words find the library's state by ADRP and ADD, as the lemma about them says: `ld` turned the load through the
+# GOT, which the object asks for, into that.
+otool -tv -p _rattle_library_explain messages >words
+sed -n '4p' words | grep -Eq 'add[[:space:]]+x8, x8,'
 
 # A separate archive shares one runtime between two dependent Rattle crates.
 export OUT_DIR="$work/multi output"
@@ -92,6 +105,11 @@ if nm -gUj "$dyn/libkit.dylib" | grep -Ev '^_(kit_.*|rattle_library_init)$'; the
     echo "the dylib exports runtime symbols" >&2
     exit 1
 fi
+# What start.c and panic.o share stays the library's, though `panic.o`'s are in an object of the compiler's.
+nm -m "$dyn/libkit.dylib" >names
+for name in explain panic state; do
+    grep -Eq "non-external \(was a private external\) _rattle_library_$name$" names
+done
 perl -e 'alarm 30; exec @ARGV or die $!' ./dynamic-c
 perl -e 'alarm 30; exec @ARGV or die $!' ./dynamic-load "$dyn/libkit.dylib" "$work/dynamic multi/libtop.dylib"
 echo "dylibs passed"

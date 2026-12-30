@@ -1,0 +1,830 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `rattle_library_explain` and `rattle_library_panic` do (`library_explain` and `library_panic` in
+-- `runtime/specs/Darwin.antt`), the routines that `link --panic-object` writes for a library for C.
+--
+-- `explains`: from its first word, `rattle_library_explain` comes back as a function does, to X30 with SP and X19 to X29
+-- as they were, and until then it writes only the 96 bytes below SP and what is C's own. If the state's byte is 2 (not
+-- started) or 3 (failed), it has called `writev` with descriptor 2 and three parts. If not, it has written nothing.
+--
+-- `panics`: from its first word, `rattle_library_panic` is at the word after its `BL`, which is `UDF #0`, from where the
+-- processor has no step (`processor/lemmas/Stops.antt`, `is_udf`). So it never comes back to its caller, and until then
+-- it writes only the 96 bytes below SP and what is C's own.
+--
+-- **What is printed isn't stated.** That the three parts are "rattle: ", the path cut to 1024 bytes and the rest of the
+-- message is compared byte for byte by a test (`tests/rattle-mac/library/messages.c`), and is in no lemma.
+--
+-- What `dladdr`, `strnlen` and `writev` do is a premise: each comes back as a function does, as `IsBack`
+-- (`SpawnFails.antt`) says, and writes nothing of ours but where it is told to, which is `dladdr`'s 32 bytes.
+
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.Execute use signed, total, wrap
+from Arm64.Richer use ahead, decode_richer, moves, page_address, sum_constant
+from Arm64.RicherRuns use bits_of, cut_to, extended
+from Arm64.State use Registers, reg
+use Arm64.Richer
+use Arm64.RicherRuns
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, flags_of, is_at, same_word
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use same_store
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
+from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use IsBack
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use
+    Flags, Owns, at, gets, goes_to, is_whole, laid, laid_has, laid_writes, may_read, may_write, moves_sp, registers_at, saves_one, set, sets, steps
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.assembler.specs.Follows use AllPass, Runs, arrives, Lands
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime.specs.Darwin use library_explain, library_panic
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Bits use zero-bit_or
+from native.List use get_or, length
+from std.Bool use Bool, false, true, false≢true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The words. 0 stands for each pair of `ADRP` and `ADD` and for each `BL`, whose fields the linker fills in.
+abbrev pub explain_words : List ℕ
+explain_words = [
+  0, 0, 0x39400108, 0xD1000909, 0xB4000089, 0xD1000D09, 0xB4000049, 0xD65F03C0,
+  0xD10183FF, 0xF9002BE8, 0xF9002FFE, 0, 0, 0x9100C3E1, 0, 0x2A0003E0,
+  0xB4000060, 0xF9401BE0, 0x14000003, 0, 0, 0xF9000BE0, 0xD2808001, 0,
+  0xF9000FE0, 0, 0, 0xF90003E9, 0xD2800109, 0xF90007E9, 0xF9402BE8, 0xD1000D09,
+  0xB40000A9, 0, 0, 0xD2800D4A, 0x14000004, 0, 0, 0xD2800ACA,
+  0xF90013E9, 0xF90017EA, 0xD2800040, 0x910003E1, 0xD2800062, 0, 0xF9402FFE, 0x910183FF,
+  0xD65F03C0,
+]
+
+-- These are `library_explain`'s own words, but for those that the linker fills in.
+pub is_explain : library_explain.words
+    ≡ [
+      get_or library_explain.words 0 0, get_or library_explain.words 1 0, 0x39400108, 0xD1000909,
+      0xB4000089, 0xD1000D09, 0xB4000049, 0xD65F03C0,
+      0xD10183FF, 0xF9002BE8, 0xF9002FFE, get_or library_explain.words 11 0,
+      get_or library_explain.words 12 0, 0x9100C3E1, get_or library_explain.words 14 0, 0x2A0003E0,
+      0xB4000060, 0xF9401BE0, 0x14000003, get_or library_explain.words 19 0,
+      get_or library_explain.words 20 0, 0xF9000BE0, 0xD2808001, get_or library_explain.words 23 0,
+      0xF9000FE0, get_or library_explain.words 25 0, get_or library_explain.words 26 0, 0xF90003E9,
+      0xD2800109, 0xF90007E9, 0xF9402BE8, 0xD1000D09,
+      0xB40000A9, get_or library_explain.words 33 0, get_or library_explain.words 34 0, 0xD2800D4A,
+      0x14000004, get_or library_explain.words 37 0, get_or library_explain.words 38 0, 0xD2800ACA,
+      0xF90013E9, 0xF90017EA, 0xD2800040, 0x910003E1,
+      0xD2800062, get_or library_explain.words 45 0, 0xF9402FFE, 0x910183FF,
+      0xD65F03C0,
+    ]
+unfolding native.List.replicate
+is_explain = refl
+
+-- And these are `library_panic`'s: a `BL` and `UDF #0`.
+pub is_panic : library_panic.words ≡ [ get_or library_panic.words 0 0, 0 ]
+unfolding native.List.replicate
+is_panic = refl
+
+-- A 64-bit register is read whole.
+pub cut_whole : (v : ℕ) → cut_to true (v % 2 ^ 64) ≡ v % 2 ^ 64
+unfolding cut_to bits_of std.Bool.cond
+cut_whole v = omega only []
+
+pub next_word : {image : Image} (base k : ℕ) {word : ℕ} → HasWord image (base + 4 * k + 4) word
+    → HasWord image (base + 4 * suc k) word
+next_word {image} base k {word} has = subst (λ at. HasWord image at word) (omega only []) has
+
+pub decide : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+decide true = inl refl
+decide false = inr refl
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) (theirs : (address : ℕ) → Bool)
+    {readable writable : (address : ℕ) → Bool}
+    -- SP at the entry, with the frame below it.
+    (sp : ℕ) (is_whole_sp : sp % 16 ≡ 0) (is_high : 96 ≤ sp) (is_user : sp < 2 ^ 47) where
+  -- The registers that a function keeps are as they were, in the 64 bits that a register has.
+  abbrev pub Keeps : (x now : ℕ → ℕ) → Type 0
+  Keeps x now = (n : ℕ) → 19 ≤ n → n ≤ 29 → now n % 2 ^ 64 ≡ x n % 2 ^ 64
+
+  -- Only the frame and what is C's own have changed.
+  abbrev pub WritesBelow : (old new : ℕ → ℕ) → Type 0
+  WritesBelow old new = (a : ℕ) → theirs a ≡ false → (a < sp - 96) ⊎ (sp ≤ a) → new a ≡ old a
+
+  pub record IsExplained (Wrote : Type 0) (x ram : ℕ → ℕ) (state : ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ x 30 % 2 ^ 64
+    pub has_sp : last.registers.sp ≡ sp
+    pub kept : Keeps x last.registers.x
+    pub writes : WritesBelow ram last.bytes
+    pub wrote : (state ≡ 2) ⊎ (state ≡ 3) → Wrote
+    pub silent : (state ≡ 2 → ⊥) → (state ≡ 3 → ⊥) → last.bytes ≡ ram
+    pub has : way.Has last readable writable
+
+  -- In the frame: the state at 80 and LR at 88, and nothing changed but the frame and what is C's own.
+  pub record Held (state link : ℕ) (old ram : ℕ → ℕ) : Type 0 where
+    pub has_state : load 8 (sp - 16) ram ≡ state
+    pub has_link : load 8 (sp - 8) ram ≡ link
+    pub outside : WritesBelow old ram
+
+  -- ## `rattle_library_panic`
+
+  pub record IsTrapped (Wrote : Type 0) (trap state : ℕ) (ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ trap
+    -- The word there is `UDF #0`, from where the processor has no step.
+    pub is_trap : HasWord image last.registers.pc 0
+    pub has_sp : last.registers.sp ≡ sp
+    pub writes : WritesBelow ram last.bytes
+    pub wrote : (state ≡ 2) ⊎ (state ≡ 3) → Wrote
+    pub has : way.Has last readable writable
+
+  mod _ (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 200 < 2 ^ 47)
+                  (code : HasRoutine image base explain_words)
+                  (state own unnamed prefix early late : ℕ) (is_state : state < 2 ^ 47)
+                  (finds_state : Points image (base + 4 * 0) 8 state) (finds_own : Points image (base + 4 * 11) 0 own)
+                  (finds_unnamed : Points image (base + 4 * 19) 0 unnamed) (finds_prefix : Points image (base + 4 * 25) 9 prefix)
+                  (finds_early : Points image (base + 4 * 33) 9 early) (finds_late : Points image (base + 4 * 37) 9 late)
+                  (dladdr strnlen writev : ℕ) (calls_dladdr : IsCall image (base + 4 * 14) dladdr)
+                  (calls_strnlen : IsCall image (base + 4 * 23) strnlen) (calls_writev : IsCall image (base + 4 * 45) writev)
+                  (returns_at : (k : ℕ) → k ≤ 48 → Lands image (base + 4 * k))
+                  (owns : Owns {readable = readable} {writable = writable} (sp - 96) 96)
+                  (reads_state : AllPass readable (range state 1))
+                  (may : (may_move sp (sp - 96) ≡ true) × (may_move (sp - 96) sp ≡ true))
+      -- C's memory isn't the frame.
+                  (is_ours : (a : ℕ) → sp - 96 ≤ a → a < sp → theirs a ≡ false)
+                  (Wrote : Type 0)
+                  (dladdr_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 1 ≡ sp - 48
+        → Lands image (x 30 % 2 ^ 64)
+        → way.Has (at flags dladdr (sp - 96) x q ram) readable writable
+        → way.Goes (IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              (sp - 96) x ram (sp - 48) 32) (at flags dladdr (sp - 96) x q ram))
+                  (strnlen_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 1 ≡ 1024
+        → Lands image (x 30 % 2 ^ 64)
+        → way.Has (at flags strnlen (sp - 96) x q ram) readable writable
+        → way.Goes (IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              (sp - 96) x ram 0 0) (at flags strnlen (sp - 96) x q ram))
+                  (writev_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+        → (x 0 ≡ 2) × (x 1 ≡ sp - 96) × (x 2 ≡ 3)
+        → Lands image (x 30 % 2 ^ 64)
+        → way.Has (at flags writev (sp - 96) x q ram) readable writable
+        → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              (sp - 96) x ram 0 0 last × Wrote) (at flags writev (sp - 96) x q ram)) where
+    low : base < 2 ^ 47
+    low = omega only (is_low)
+
+    word : (j : ℕ) → j < 49 → eqb (get_or explain_words j 0) 0 ≡ false
+        → HasWord image (base + 4 * j) (get_or explain_words j 0)
+    word j inside is = code j (omega only (inside)) is
+
+    abbrev bottom : ℕ
+    bottom = sp - 96
+
+    is_bottom : bottom % 16 ≡ 0
+    is_bottom = omega only (is_whole_sp, is_high)
+
+    -- A register that the caller doesn't ask for may be set.
+    keeps_set : (d w : ℕ) (x now : ℕ → ℕ) → (d < 19) ⊎ (29 < d) → Keeps x now → Keeps x (set d w now)
+    keeps_set d w x now apart kept n from_19 to_29 =
+        let differs : (same : Bool) → eqb n d ≡ same → eqb n d ≡ false = λ same. elim same as (λ b. eqb n d ≡ b → eqb n d ≡ false) [
+          | true ↦ λ is.
+              let equal : n ≡ d = (eqb-eq-true_iff n d).0 is in
+              absurd (elim apart [
+                | inl under ↦ omega only (equal, under, from_19)
+                | inr over ↦ omega only (equal, over, to_29)
+              ])
+          | false ↦ λ is. is
+        ] in
+        ap (λ same. std.Bool.cond same w (now n) % 2 ^ 64) (differs (eqb n d) refl) ∙ kept n from_19 to_29
+
+    -- A call leaves what the frame holds, if what it was handed is below the two words.
+    over_call : {x ram ram' : ℕ → ℕ} {s link from size : ℕ} {last : Cpu Registers}
+        → Held s link ram ram'
+        → IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+            bottom x ram' from size last
+        -- What it was handed is in the frame, or is nothing, and lies below the two words.
+        → ((a : ℕ) → (a < bottom) ⊎ (sp ≤ a) → (a < from) ⊎ (from + size ≤ a))
+        → from + size ≤ sp - 16
+        → Held s link ram last.bytes
+    over_call {ram' = ram'} {from = from} {size = size} {last = last} held back clear below =
+        let same : Same (sp - 16) 16 ram' last.bytes = λ a from_slot to_slot.
+          back.writes a (is_ours a (omega only (from_slot, is_high)) (omega only (to_slot, is_high)))
+            (inr (omega only (from_slot, below))) in
+        record {
+          has_state = same_word 8 (sp - 16) same (omega only []) (omega only []) ∙ held.has_state;
+          has_link = same_word 8 (sp - 8) same (omega only (is_high)) (omega only (is_high)) ∙ held.has_link;
+          outside = λ a mine apart.
+            back.writes a mine (clear a apart)
+            ∙ held.outside a mine apart;
+        }
+
+    -- So does a store below them.
+    over_store : {ram ram' : ℕ → ℕ} {s link : ℕ} (o value : ℕ)
+        → Held s link ram ram'
+        → o + 8 ≤ 80
+        → Held s link ram (stored 8 (bottom + o) value ram')
+    over_store {ram' = ram'} o value held inside =
+        let keeps = (stored_writes 8 (bottom + o) value ram').keeps in
+        let same : Same (sp - 16) 16 ram' (stored 8 (bottom + o) value ram') = λ a from_slot _.
+          keeps a (inr (omega only (from_slot, inside, is_high))) in
+        record {
+          has_state = same_word 8 (sp - 16) same (omega only []) (omega only []) ∙ held.has_state;
+          has_link = same_word 8 (sp - 8) same (omega only (is_high)) (omega only (is_high)) ∙ held.has_link;
+          outside = λ a mine apart.
+            keeps a (elim apart [
+              | inl under ↦ inl (omega only (under))
+              | inr over ↦ inr (omega only (over, inside, is_high))
+            ])
+            ∙ held.outside a mine apart;
+        }
+
+    abbrev Final : (x ram : ℕ → ℕ) (s : ℕ) → Cpu Registers → Type 0
+    Final x ram s = IsExplained Wrote x ram s
+
+    abbrev Later : (x ram : ℕ → ℕ) (s : ℕ) → Cpu Registers → Type 0
+    Later x ram s now = way.Has now readable writable → way.Goes (Final x ram s) now
+
+    abbrev Here : (x ram : ℕ → ℕ) (s : ℕ) (flags : Flags) (k stack : ℕ) (now q bytes : ℕ → ℕ) → Type 0
+    Here x ram s flags k stack now q bytes =
+        Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later x ram s)
+          (at flags (base + 4 * k) stack now q bytes)
+
+    -- `STR` of a register, somewhere in the frame.
+    puts_word : {x ram : ℕ → ℕ} {s word : ℕ} (flags : Flags) {now q bytes : ℕ → ℕ} (k t o : ℕ)
+        → HasWord image (base + 4 * k) word
+        → k < 1000
+        → decode word ≡ some (richer (moves Richer.store 3 (ahead 31 o) t))
+        → o + 8 ≤ 96
+        → let value = reg (registers_at flags (base + 4 * k) bottom now q) t in
+          Here x ram s flags (suc k) bottom now q (stored 8 (bottom + o) value bytes)
+        → Here x ram s flags k bottom now q bytes
+    puts_word {x} {ram} {s} flags {now} {q} {bytes} k t o word near means inside =
+        let value : ℕ = reg (registers_at flags (base + 4 * k) bottom now q) t in
+        let allowed : AllPass writable (range (bottom + o) 8) =
+          may_write owns (bottom + o) 8 refl (omega only []) (omega only (inside)) in
+        let place : (bottom % 2 ^ 64 + o) % 2 ^ 64 ≡ bottom + o = omega only (allowed.is_low) in
+        steps has_room may_move quiet (Later x ram s) flags base is_aligned low
+          {i = richer (moves Richer.store 3 (ahead 31 o) t)} k word near means (is_whole bottom is_bottom) refl tt tt
+          (subst⁻¹ (λ to. AllPass writable (range to 8)) place allowed)
+          (ap (λ new. at flags (wrap (base + 4 * k + 4)) bottom now q new)
+            (same_store 8 _ value bytes ∙ ap (λ to. stored 8 to value bytes) place))
+
+
+    -- From where the second part's base is in X9 and its length in X10.
+    ends : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Held s (x 30 % 2 ^ 64) ram bytes
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 40 bottom now q bytes
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    ends {x} {ram} {s} flags now q bytes is_said held kept lands_back =
+        let first : ℕ = now 9 % 2 ^ 64 in
+        let second : ℕ = now 10 % 2 ^ 64 in
+        let one : ℕ → ℕ = stored 8 (bottom + 32) first bytes in
+        let filled : ℕ → ℕ = stored 8 (bottom + 40) second one in
+        let held_filled : Held s (x 30 % 2 ^ 64) ram filled = over_store 40 second (over_store 32 first held omega) omega in
+        let zeroth : ℕ → ℕ = set 0 2 now in
+        let pointed : ℕ → ℕ = set 1 bottom zeroth in
+        let three : ℕ → ℕ = set 2 3 pointed in
+        let asked : ℕ → ℕ = set 30 ((base + 4 * 45 + 4) % 2 ^ 64) three in
+        let kept_asked : Keeps x asked =
+          keeps_set 30 _ x three (inr omega) (keeps_set 2 3 x pointed (inl omega)
+            (keeps_set 1 bottom x zeroth (inl omega) (keeps_set 0 2 x now (inl omega) kept))) in
+        let after : way.Has (at flags writev bottom asked q filled) readable writable
+            → (last : Cpu Registers)
+            → IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom asked filled 0 0 last × Wrote
+            → way.Goes (Final x ram s) last = λ _ last got.
+          let back = got.0 in
+          let held_back : Held s (x 30 % 2 ^ 64) ram last.bytes = over_call held_filled back (λ a _. inr (omega only [])) (omega only (is_high)) in
+          let own_x = last.registers.x in
+          let linked : ℕ → ℕ = set 30 (load 8 (bottom + 88) last.bytes) own_x in
+          let ended : ℕ → ℕ = set 31 sp linked in
+          let link : load 8 (bottom + 88) last.bytes ≡ x 30 % 2 ^ 64 =
+            ap (λ a. load 8 a last.bytes) (omega only (is_high)) ∙ held_back.has_link in
+          let kept_ended : Keeps x ended =
+            keeps_set 31 sp x linked (inr omega) (keeps_set 30 _ x own_x (inr omega)
+              (λ n from_19 to_29. back.kept n from_19 to_29 ∙ kept_asked n from_19 to_29)) in
+          let goes_back : (load 8 (bottom + 88) last.bytes) % 2 ^ 64 ≡ x 30 % 2 ^ 64 =
+            ap (λ (v : ℕ). v % 2 ^ 64) link ∙ omega only [] in
+          way.then_own back.has
+            (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later x ram s))
+              (is_at last {pc = base + 4 * 46} (back.is_there ∙ omega only (is_low)) back.has_sp)
+              (gets has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {n = 31} {offset = 88} 46 30
+                (bottom + 88) (word 46 (omega) refl) (omega) refl (is_whole _ is_bottom) (omega only (is_user))
+                (may_read owns (bottom + 88) 8 refl (omega only []) (omega only []))
+              (moves_sp has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low 47 (word 47 (omega) refl)
+                (omega) refl refl tt tt refl (omega only (is_high, is_user)) refl may.1 tt
+              (goes_to has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {to = x 30 % 2 ^ 64}
+                {x' = ended} {q' = last.registers.q} {ram' = last.bytes} 48 (word 48 (omega) refl) refl refl refl tt
+                (subst⁻¹ (Lands image) goes_back lands_back) tt
+                (ap (λ to. at (flags_of last) to sp ended last.registers.q last.bytes) goes_back)
+              (arrives λ stopped. way.is_done (record {
+                is_there = refl;
+                has_sp = refl;
+                kept = kept_ended;
+                writes = held_back.outside;
+                wrote = λ _. got.1;
+                silent = λ not_two not_three. elim is_said [
+                  | inl is ↦ absurd (not_two is)
+                  | inr is ↦ absurd (not_three is)
+                ];
+                has = stopped;
+              })))))) in
+        puts_word flags 40 9 32 (word 40 (omega) refl) (omega) refl omega
+        (puts_word flags 41 10 40 (word 41 (omega) refl) (omega) refl omega
+        (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 2} 42 0 (word 42 (omega) refl) omega
+              refl refl refl tt tt tt refl (refl)
+        (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = bottom} 43 1 (word 43 (omega) refl) omega
+              refl refl refl tt tt tt refl (omega only (is_user, is_high))
+        (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 3} 44 2 (word 44 (omega) refl) omega
+              refl refl refl tt tt tt refl (refl)
+        (calls has_room may_move quiet base is_aligned low 45 (Later x ram s) flags bottom three q filled refl calls_writev
+            (arrives λ still. way.then_on (after still)
+              (writev_runs flags asked q filled (refl, refl, refl)
+                (subst⁻¹ (Lands image) {x = (base + 4 * 45 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) (returns_at 46 omega)) still)))))))
+
+    late_one : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes4 : ℕ → ℕ)
+        → s ≡ 3
+        → Held s (x 30 % 2 ^ 64) ram bytes4
+        → Keeps x now
+        → now 8 ≡ 3
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 31 bottom now q bytes4
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    late_one {x = x} {ram = ram} {s = s} flags now q bytes4 is held4 kept has_three lands_back =
+        let compared : ℕ → ℕ = set 9 0 now in
+        let kept_compared : Keeps x compared = keeps_set 9 _ x now (inl omega) kept in
+        sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 0} 31 9
+          (word 31 (omega) refl) (omega) refl refl refl tt tt tt refl
+          (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 3) 1)) has_three ∙ omega only [])
+        (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 37}
+              {x' = compared} {q' = q} {ram' = bytes4} 32 (word 32 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc bottom compared q bytes4)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 32 + 20)) (wrap (base + 4 * 32 + 4))) (ap (λ v. eqb v 0) (cut_whole 0))
+                  ∙ omega only (is_low)))
+            (let page : ℕ = ((base + 4 * 37) / 4096 * 4096 + extended 21 64 finds_late.imm21 * 4096) % 2 ^ 64 in
+            let found : (page % 2 ^ 64 + finds_late.imm12) % 2 ^ 64 ≡ late =
+              ap (λ v. (v + finds_late.imm12) % 2 ^ 64) (omega only []) ∙ finds_late.finds in
+            sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = page}
+              {i = richer (page_address finds_late.imm21 9)} 37 9 finds_late.has_page (omega) finds_late.page_means refl refl tt tt tt refl refl
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = late}
+              {i = richer (sum_constant true false false finds_late.imm12 9 9)} 38 9 (next_word base 37 finds_late.has_add) omega
+              finds_late.add_means refl refl tt tt tt refl (omega only (found))
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 86} 39 10 (word 39 (omega) refl) omega
+              refl refl refl tt tt tt refl (refl)
+            (ends flags _ q bytes4 is_said held4 (keeps_set 10 86 x _ (inl omega) (keeps_set 9 late x _ (inl omega) (keeps_set 9 page x compared (inl omega) kept_compared))) lands_back)))))
+      where
+        is_said : (s ≡ 2) ⊎ (s ≡ 3)
+        is_said = inr is
+
+    early_one : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes4 : ℕ → ℕ)
+        → s ≡ 2
+        → Held s (x 30 % 2 ^ 64) ram bytes4
+        → Keeps x now
+        → now 8 ≡ 2
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 31 bottom now q bytes4
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    early_one {x = x} {ram = ram} {s = s} flags now q bytes4 is held4 kept has_two lands_back =
+        let compared : ℕ → ℕ = set 9 18446744073709551615 now in
+        let kept_compared : Keeps x compared = keeps_set 9 _ x now (inl omega) kept in
+        sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 18446744073709551615} 31 9
+          (word 31 (omega) refl) (omega) refl refl refl tt tt tt refl
+          (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 3) 1)) has_two ∙ omega only [])
+        (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 33}
+              {x' = compared} {q' = q} {ram' = bytes4} 32 (word 32 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc bottom compared q bytes4)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 32 + 20)) (wrap (base + 4 * 32 + 4))) (ap (λ v. eqb v 0) (cut_whole 18446744073709551615))
+                  ∙ omega only (is_low)))
+            (let page : ℕ = ((base + 4 * 33) / 4096 * 4096 + extended 21 64 finds_early.imm21 * 4096) % 2 ^ 64 in
+            let found : (page % 2 ^ 64 + finds_early.imm12) % 2 ^ 64 ≡ early =
+              ap (λ v. (v + finds_early.imm12) % 2 ^ 64) (omega only []) ∙ finds_early.finds in
+            sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = page}
+              {i = richer (page_address finds_early.imm21 9)} 33 9 finds_early.has_page (omega) finds_early.page_means refl refl tt tt tt refl refl
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = early}
+              {i = richer (sum_constant true false false finds_early.imm12 9 9)} 34 9 (next_word base 33 finds_early.has_add) omega
+              finds_early.add_means refl refl tt tt tt refl (omega only (found))
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 106} 35 10 (word 35 (omega) refl) omega
+              refl refl refl tt tt tt refl (refl)
+            (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 40}
+              {x' = (set 10 106 (set 9 early (set 9 page compared)))} {q' = q} {ram' = bytes4} 36 (word 36 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc bottom (set 10 106 (set 9 early (set 9 page compared))) q bytes4) (omega only (is_low)))
+            (ends flags _ q bytes4 is_said held4 (keeps_set 10 106 x _ (inl omega) (keeps_set 9 early x _ (inl omega) (keeps_set 9 page x compared (inl omega) kept_compared))) lands_back))))))
+      where
+        is_said : (s ≡ 2) ⊎ (s ≡ 3)
+        is_said = inl is
+
+    -- From where the state is in X8: which of the two messages.
+    chooses : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Lands image (x 30 % 2 ^ 64)
+        → Held s (x 30 % 2 ^ 64) ram bytes
+        → Keeps x now
+        → now 8 ≡ s
+        → Here x ram s flags 31 bottom now q bytes
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    chooses {x = x} {ram = ram} {s = s} flags now q bytes is_said lands_back held kept has_state =
+        elim is_said [
+          | inl is ↦ early_one flags now q bytes is held kept (has_state ∙ is) lands_back
+          | inr is ↦ late_one flags now q bytes is held kept (has_state ∙ is) lands_back
+        ]
+
+    -- From where the prefix's address is in X9.
+    pointed : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Lands image (x 30 % 2 ^ 64)
+        → Held s (x 30 % 2 ^ 64) ram bytes
+        → Keeps x now
+        → Here x ram s flags 27 bottom now q bytes
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    pointed {x = x} {ram = ram} {s = s} flags now q bytes is_said lands_back held kept =
+        let first : ℕ = now 9 % 2 ^ 64 in
+        let bytes1 : ℕ → ℕ = stored 8 (bottom + 0) first bytes in
+        let held1 : Held s (x 30 % 2 ^ 64) ram bytes1 = over_store 0 first held omega in
+        let one : ℕ → ℕ = set 9 8 now in
+        let bytes2 : ℕ → ℕ = stored 8 (bottom + 8) 8 bytes1 in
+        let held2 : Held s (x 30 % 2 ^ 64) ram bytes2 = over_store 8 8 held1 omega in
+        let value : ℕ = load 8 (bottom + 80) bytes2 in
+        let is_value : value ≡ s =
+          ap (λ a. load 8 a bytes2) (omega only (is_high)) ∙ held2.has_state in
+        let two : ℕ → ℕ = set 8 s one in
+        let kept_two : Keeps x two = keeps_set 8 s x one (inl omega) (keeps_set 9 8 x now (inl omega) kept) in
+        puts_word flags 27 9 0 (word 27 (omega) refl) (omega) refl omega
+        (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 8} 28 9 (word 28 (omega) refl) omega
+              refl refl refl tt tt tt refl (refl)
+        (puts_word flags 29 9 8 (word 29 (omega) refl) (omega) refl omega
+        (gets has_room may_move quiet (Later x ram s) flags base is_aligned low {n = 31} {offset = 80} 30 8
+          (bottom + 80) (word 30 (omega) refl) (omega) refl (is_whole _ is_bottom) (omega only (is_user))
+          (may_read owns (bottom + 80) 8 refl (omega only []) (omega only []))
+        (subst⁻¹ (λ v. Here x ram s flags 31 bottom (set 8 v one) q bytes2) is_value
+          (chooses flags two q bytes2 is_said lands_back held2 kept_two refl)))))
+
+    -- From `strnlen`'s answer.
+    measured : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Lands image (x 30 % 2 ^ 64)
+        → Held s (x 30 % 2 ^ 64) ram bytes
+        → Keeps x now
+        → Here x ram s flags 24 bottom now q bytes
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    measured {x = x} {ram = ram} {s = s} flags now q bytes is_said lands_back held kept =
+        let size : ℕ = now 0 % 2 ^ 64 in
+        let bytes1 : ℕ → ℕ = stored 8 (bottom + 24) size bytes in
+        let held1 : Held s (x 30 % 2 ^ 64) ram bytes1 = over_store 24 size held omega in
+        puts_word flags 24 0 24 (word 24 (omega) refl) (omega) refl omega
+        (let page : ℕ = ((base + 4 * 25) / 4096 * 4096 + extended 21 64 finds_prefix.imm21 * 4096) % 2 ^ 64 in
+            let found : (page % 2 ^ 64 + finds_prefix.imm12) % 2 ^ 64 ≡ prefix =
+              ap (λ v. (v + finds_prefix.imm12) % 2 ^ 64) (omega only []) ∙ finds_prefix.finds in
+            sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = page}
+              {i = richer (page_address finds_prefix.imm21 9)} 25 9 finds_prefix.has_page (omega) finds_prefix.page_means refl refl tt tt tt refl refl
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = prefix}
+              {i = richer (sum_constant true false false finds_prefix.imm12 9 9)} 26 9 (next_word base 25 finds_prefix.has_add) omega
+              finds_prefix.add_means refl refl tt tt tt refl (omega only (found))
+            (pointed flags (set 9 prefix (set 9 page now)) q bytes1 is_said lands_back held1
+              (keeps_set 9 prefix x _ (inl omega) (keeps_set 9 page x now (inl omega) kept)))))
+
+    -- From where the path is in X0.
+    named : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q bytes : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Held s (x 30 % 2 ^ 64) ram bytes
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 21 bottom now q bytes
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    named {x} {ram} {s} flags now q bytes is_said held kept lands_back =
+        let path : ℕ = now 0 % 2 ^ 64 in
+        let bytes1 : ℕ → ℕ = stored 8 (bottom + 16) path bytes in
+        let held1 : Held s (x 30 % 2 ^ 64) ram bytes1 = over_store 16 path held omega in
+        let one : ℕ → ℕ = set 1 1024 now in
+        let asked : ℕ → ℕ = set 30 ((base + 4 * 23 + 4) % 2 ^ 64) one in
+        let kept_asked : Keeps x asked =
+          keeps_set 30 _ x one (inr omega) (keeps_set 1 1024 x now (inl omega) kept) in
+        let after : way.Has (at flags strnlen bottom asked q bytes1) readable writable
+            → (last : Cpu Registers)
+            → IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom asked bytes1 0 0 last
+            → way.Goes (Final x ram s) last = λ _ last back.
+          way.then_own back.has
+            (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later x ram s))
+              (is_at last {pc = base + 4 * 24} (back.is_there ∙ omega only (is_low)) back.has_sp)
+              (measured (flags_of last) last.registers.x last.registers.q last.bytes is_said lands_back
+                (over_call held1 back (λ a _. inr (omega only [])) (omega only (is_high)))
+                (λ n from_19 to_29. back.kept n from_19 to_29 ∙ kept_asked n from_19 to_29))) in
+        puts_word flags 21 0 16 (word 21 (omega) refl) (omega) refl omega
+        (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 1024} 22 1 (word 22 (omega) refl) omega
+              refl refl refl tt tt tt refl (refl)
+        (calls has_room may_move quiet base is_aligned low 23 (Later x ram s) flags bottom one q bytes1 refl calls_strnlen
+            (arrives λ still. way.then_on (after still)
+              (strnlen_runs flags asked q bytes1 refl
+                (subst⁻¹ (Lands image) {x = (base + 4 * 23 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) (returns_at 24 omega)) still))))
+
+    -- From `dladdr`'s answer.
+    answered : {x ram : ℕ → ℕ} {s : ℕ} (last : Cpu Registers)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Lands image (x 30 % 2 ^ 64)
+        → Held s (x 30 % 2 ^ 64) ram last.bytes
+        → Keeps x last.registers.x
+        → Here x ram s (flags_of last) 15 bottom last.registers.x last.registers.q last.bytes
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    answered {x = x} {ram = ram} {s = s} last is_said lands_back held2 kept =
+        let found : ℕ = last.registers.x 0 % 2 ^ 32 in
+        let answered : ℕ → ℕ = set 0 found last.registers.x in
+        let kept_answered : Keeps x answered = keeps_set 0 found x last.registers.x (inl omega) kept in
+        sets has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {value = found} 15 0
+          (word 15 (omega) refl) (omega) refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only [])
+        (either_way (decide (eqb (found % 2 ^ 64) 0))
+          (λ none_.
+            goes_to has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {to = base + 4 * 19}
+              {x' = answered} {q' = last.registers.q} {ram' = last.bytes} 16 (word 16 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at (flags_of last) pc bottom answered last.registers.q last.bytes)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 16 + 12)) (wrap (base + 4 * 16 + 4))) (ap (λ v. eqb v 0) (cut_whole _) ∙ none_)
+                  ∙ omega only (is_low)))
+            (let page : ℕ = ((base + 4 * 19) / 4096 * 4096 + extended 21 64 finds_unnamed.imm21 * 4096) % 2 ^ 64 in
+            let found : (page % 2 ^ 64 + finds_unnamed.imm12) % 2 ^ 64 ≡ unnamed =
+              ap (λ v. (v + finds_unnamed.imm12) % 2 ^ 64) (omega only []) ∙ finds_unnamed.finds in
+            sets has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {value = page}
+              {i = richer (page_address finds_unnamed.imm21 0)} 19 0 finds_unnamed.has_page (omega) finds_unnamed.page_means refl refl tt tt tt refl refl
+            (sets has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {value = unnamed}
+              {i = richer (sum_constant true false false finds_unnamed.imm12 0 0)} 20 0 (next_word base 19 finds_unnamed.has_add) omega
+              finds_unnamed.add_means refl refl tt tt tt refl (omega only (found))
+            (named (flags_of last) (set 0 unnamed (set 0 page answered)) last.registers.q last.bytes is_said held2
+              (keeps_set 0 unnamed x _ (inl omega) (keeps_set 0 page x answered (inl omega) kept_answered)) lands_back))))
+          (λ some_.
+            goes_to has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {to = base + 4 * 17}
+              {x' = answered} {q' = last.registers.q} {ram' = last.bytes} 16 (word 16 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at (flags_of last) pc bottom answered last.registers.q last.bytes)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 16 + 12)) (wrap (base + 4 * 16 + 4))) (ap (λ v. eqb v 0) (cut_whole _) ∙ some_)
+                  ∙ omega only (is_low)))
+            (gets has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {n = 31} {offset = 48} 17 0
+              (bottom + 48) (word 17 (omega) refl) (omega) refl (is_whole _ is_bottom) (omega only (is_user))
+              (may_read owns (bottom + 48) 8 refl (omega only []) (omega only []))
+            (goes_to has_room may_move quiet (Later x ram s) (flags_of last) base is_aligned low {to = base + 4 * 21}
+              {x' = set 0 (load 8 (bottom + 48) last.bytes) answered} {q' = last.registers.q} {ram' = last.bytes} 18 (word 18 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at (flags_of last) pc bottom (set 0 (load 8 (bottom + 48) last.bytes) answered) last.registers.q last.bytes) (omega only (is_low)))
+            (named (flags_of last) _ last.registers.q last.bytes is_said held2 (keeps_set 0 _ x answered (inl omega) kept_answered) lands_back)))))
+
+    -- From the two words kept, to `dladdr` and on.
+    asks : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q second : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → Lands image (x 30 % 2 ^ 64)
+        → Held s (x 30 % 2 ^ 64) ram second
+        → Keeps x now
+        → Here x ram s flags 11 bottom now q second
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    asks {x = x} {ram = ram} {s = s} flags now q second is_said lands_back held kept =
+        let pointed : ℕ → ℕ = λ n. set 1 (sp - 48) (set 0 own (set 0 (((base + 4 * 11) / 4096 * 4096 + extended 21 64 finds_own.imm21 * 4096) % 2 ^ 64) now)) n in
+        let asked : ℕ → ℕ = set 30 ((base + 4 * 14 + 4) % 2 ^ 64) pointed in
+        let kept_asked : Keeps x asked =
+          keeps_set 30 _ x pointed (inr omega) (keeps_set 1 _ x _ (inl omega) (keeps_set 0 own x _ (inl omega)
+            (keeps_set 0 _ x now (inl omega) kept))) in
+        let after : way.Has (at flags dladdr bottom asked q second) readable writable
+            → (last : Cpu Registers)
+            → IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom asked second (sp - 48) 32 last
+            → way.Goes (Final x ram s) last = λ _ last back.
+          way.then_own back.has
+            (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later x ram s))
+              (is_at last {pc = base + 4 * 15} (back.is_there ∙ omega only (is_low)) back.has_sp)
+              (answered last is_said lands_back (over_call held back (λ a apart. elim apart [
+                  | inl under ↦ inl (omega only (under, is_high))
+                  | inr over ↦ inr (omega only (over, is_high))
+                ]) (omega only (is_high)))
+                (λ n from_19 to_29. back.kept n from_19 to_29 ∙ kept_asked n from_19 to_29))) in
+        let page : ℕ = ((base + 4 * 11) / 4096 * 4096 + extended 21 64 finds_own.imm21 * 4096) % 2 ^ 64 in
+            let found : (page % 2 ^ 64 + finds_own.imm12) % 2 ^ 64 ≡ own =
+              ap (λ v. (v + finds_own.imm12) % 2 ^ 64) (omega only []) ∙ finds_own.finds in
+            sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = page}
+              {i = richer (page_address finds_own.imm21 0)} 11 0 finds_own.has_page (omega) finds_own.page_means refl refl tt tt tt refl refl
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = own}
+              {i = richer (sum_constant true false false finds_own.imm12 0 0)} 12 0 (next_word base 11 finds_own.has_add) omega
+              finds_own.add_means refl refl tt tt tt refl (omega only (found))
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = sp - 48} 13 1 (word 13 (omega) refl) omega
+              refl refl refl tt tt tt refl (omega only (is_user, is_high))
+            (calls has_room may_move quiet base is_aligned low 14 (Later x ram s) flags bottom pointed q second refl calls_dladdr
+            (arrives λ still. way.then_on (after still)
+              (dladdr_runs flags asked q second refl
+                (subst⁻¹ (Lands image) {x = (base + 4 * 14 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) (returns_at 15 omega)) still)))))
+
+    -- From where the routine knows that it has something to say, with the state in X8.
+    says : {x ram : ℕ → ℕ} {s : ℕ} (flags : Flags) (now q : ℕ → ℕ)
+        → (s ≡ 2) ⊎ (s ≡ 3)
+        → now 8 ≡ s
+        → now 30 % 2 ^ 64 ≡ x 30 % 2 ^ 64
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 8 sp now q ram
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    says {x} {ram} {s} flags now q is_said has_state has_link kept lands_back =
+        let is_small : s < 4 = elim is_said [ | inl is ↦ omega only (is) | inr is ↦ omega only (is) ] in
+        let moved : ℕ → ℕ = set 31 bottom now in
+        let first : ℕ → ℕ = laid 8 (s ∷ []) (sp - 16) ram in
+        let second : ℕ → ℕ = laid 8 (s ∷ x 30 % 2 ^ 64 ∷ []) (sp - 16) ram in
+        let held : Held s (x 30 % 2 ^ 64) ram second = record {
+          has_state = ap (λ a. load 8 a second) (omega only (is_high))
+            ∙ laid_has 8 (s ∷ x 30 % 2 ^ 64 ∷ []) (sp - 16) ram 0 omega ∙ omega only (is_small);
+          has_link = ap (λ a. load 8 a second) (omega only (is_high))
+            ∙ laid_has 8 (s ∷ x 30 % 2 ^ 64 ∷ []) (sp - 16) ram 1 omega ∙ omega only [];
+          outside = λ a _ apart.
+            (laid_writes 8 (s ∷ x 30 % 2 ^ 64 ∷ []) (sp - 16) ram).keeps a (elim apart [
+              | inl under ↦ inl (omega only (under, is_high))
+              | inr over ↦ inr (omega only (over, is_high))
+            ]);
+        } in
+        let kept_moved : Keeps x moved = keeps_set 31 bottom x now (inr omega) kept in
+        moves_sp has_room may_move quiet (Later x ram s) flags base is_aligned low 8 (word 8 (omega) refl) (omega) refl
+          refl tt tt refl (omega only (is_high, is_user)) refl may.0 tt
+        (saves_one has_room may_move quiet (Later x ram s) flags base is_aligned low 9 80 (sp - 16) [] (word 9 (omega) refl)
+          (omega) refl is_bottom (omega only (is_high)) (may_write owns (bottom + 80) 8 refl (omega only []) (omega only []))
+        (subst⁻¹ (λ v. Here x ram s flags 10 bottom moved q (laid 8 (v ∷ []) (sp - 16) ram))
+            (ap (λ (v : ℕ). v % 2 ^ 64) has_state ∙ omega only (is_small))
+        (saves_one has_room may_move quiet (Later x ram s) flags base is_aligned low 10 88 (sp - 16) (s ∷ []) (word 10 (omega) refl)
+          (omega) refl is_bottom (omega only (is_high)) (may_write owns (bottom + 88) 8 refl (omega only []) (omega only []))
+        (subst⁻¹ (λ v. Here x ram s flags 11 bottom moved q (laid 8 (s ∷ v ∷ []) (sp - 16) ram)) has_link
+        (asks flags moved q second is_said lands_back held kept_moved)))))
+
+    not_started : (s : ℕ) (flags : Flags) (x ram now q : ℕ → ℕ)
+        → s ≡ 2
+        → now 8 ≡ s
+        → now 30 % 2 ^ 64 ≡ x 30 % 2 ^ 64
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 3 sp now q ram
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    not_started s flags x ram now q is has8 has30 kept lands_back =
+        let said : (s ≡ 2) ⊎ (s ≡ 3) = inl is in
+        let first : ℕ → ℕ = set 9 0 now in
+        sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 0} 3 9 (word 3 (omega) refl) omega
+              refl refl refl tt tt tt refl (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 2) 1)) (has8 ∙ is) ∙ omega only [])
+        (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 8}
+              {x' = first} {q' = q} {ram' = ram} 4 (word 4 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc sp first q ram) (omega only (is_low)))
+            (says flags first q said has8 has30 (keeps_set 9 0 x now (inl omega) kept) lands_back))
+
+    failed : (s : ℕ) (flags : Flags) (x ram now q : ℕ → ℕ)
+        → s ≡ 3
+        → now 8 ≡ s
+        → now 30 % 2 ^ 64 ≡ x 30 % 2 ^ 64
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 3 sp now q ram
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    failed s flags x ram now q is has8 has30 kept lands_back =
+        let said : (s ≡ 2) ⊎ (s ≡ 3) = inr is in
+        let first : ℕ → ℕ = set 9 1 now in
+        let second : ℕ → ℕ = set 9 0 first in
+        let kept_first : Keeps x first = keeps_set 9 1 x now (inl omega) kept in
+        sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 1} 3 9 (word 3 (omega) refl) omega
+              refl refl refl tt tt tt refl (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 2) 1)) (has8 ∙ is) ∙ omega only [])
+        (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 5}
+              {x' = first} {q' = q} {ram' = ram} 4 (word 4 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc sp first q ram)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 4 + 16)) (wrap (base + 4 * 4 + 4))) (ap (λ v. eqb v 0) (cut_whole 1))
+                  ∙ omega only (is_low)))
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = 0} 5 9 (word 5 (omega) refl) omega
+              refl refl refl tt tt tt refl (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 3) 1)) (has8 ∙ is) ∙ omega only [])
+            (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 8}
+              {x' = second} {q' = q} {ram' = ram} 6 (word 6 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc sp second q ram) (omega only (is_low)))
+            (says flags second q said has8 has30 (keeps_set 9 0 x first (inl omega) kept_first) lands_back))))
+
+    neither : (s : ℕ) (flags : Flags) (x ram now q : ℕ → ℕ)
+        → s < 256
+        → (s ≡ 2 → ⊥)
+        → (s ≡ 3 → ⊥)
+        → now 8 ≡ s
+        → now 30 ≡ x 30
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 3 sp now q ram
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    neither s flags x ram now q is_byte not_two not_three has8 has30 kept lands_back =
+        let one : ℕ = (s + (2 ^ 64 - 2)) % 2 ^ 64 in
+        let other : ℕ = (s + (2 ^ 64 - 3)) % 2 ^ 64 in
+        let first : ℕ → ℕ = set 9 one now in
+        let second : ℕ → ℕ = set 9 other first in
+        let kept_second : Keeps x second = keeps_set 9 other x first (inl omega) (keeps_set 9 one x now (inl omega) kept) in
+        let one_is : eqb (one % 2 ^ 64) 0 ≡ false = not_zero (one % 2 ^ 64) (λ is. not_two (omega only (is, is_byte))) in
+        let other_is : eqb (other % 2 ^ 64) 0 ≡ false = not_zero (other % 2 ^ 64) (λ is. not_three (omega only (is, is_byte))) in
+        let back : now 30 % 2 ^ 64 ≡ x 30 % 2 ^ 64 = ap (λ v. v % 2 ^ 64) has30 in
+        sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = one} 3 9 (word 3 (omega) refl) omega
+              refl refl refl tt tt tt refl (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 2) 1)) has8 ∙ omega only (is_byte))
+        (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 5}
+              {x' = first} {q' = q} {ram' = ram} 4 (word 4 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc sp first q ram)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 4 + 16)) (wrap (base + 4 * 4 + 4))) (ap (λ v. eqb v 0) (cut_whole _) ∙ one_is)
+                  ∙ omega only (is_low)))
+            (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = other} 5 9 (word 5 (omega) refl) omega
+              refl refl refl tt tt tt refl (ap (λ v. wrap (total (v % 2 ^ 64) (2 ^ 64 - 1 - 3) 1)) has8 ∙ omega only (is_byte))
+            (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = base + 4 * 7}
+              {x' = second} {q' = q} {ram' = ram} 6 (word 6 (omega) refl) refl refl refl tt tt tt
+              (ap (λ pc. at flags pc sp second q ram)
+                (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 6 + 8)) (wrap (base + 4 * 6 + 4))) (ap (λ v. eqb v 0) (cut_whole _) ∙ other_is)
+                  ∙ omega only (is_low)))
+            (goes_to has_room may_move quiet (Later x ram s) flags base is_aligned low {to = x 30 % 2 ^ 64}
+              {x' = second} {q' = q} {ram' = ram} 7 (word 7 (omega) refl) refl refl refl tt
+              (subst⁻¹ (Lands image) back lands_back) tt (ap (λ to. at flags to sp second q ram) back)
+            (arrives λ stopped. way.is_done (record {
+              is_there = refl;
+              has_sp = refl;
+              kept = kept_second;
+              writes = λ _ _ _. refl;
+              wrote = λ said. absurd (elim said [ | inl is ↦ not_two is | inr is ↦ not_three is ]);
+              silent = λ _ _. refl;
+              has = stopped;
+            }))))))
+      where
+        not_zero : (v : ℕ) → (v ≡ 0 → ⊥) → eqb v 0 ≡ false
+        not_zero v apart =
+            either_way (decide (eqb v 0))
+              (λ yes. absurd (apart ((eqb-eq-true_iff v 0).0 yes)))
+              (λ no. no)
+
+
+    -- From where the state's address is in X8.
+    loaded : (s : ℕ) (x ram : ℕ → ℕ) → load 1 state ram ≡ s → (flags : Flags) (now q : ℕ → ℕ)
+        → now 8 ≡ state
+        → now 30 ≡ x 30
+        → Keeps x now
+        → Lands image (x 30 % 2 ^ 64)
+        → Here x ram s flags 2 sp now q ram
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    loaded s x ram is_s flags now q has_state has_link kept lands_back =
+        let is_byte : s < 256 = subst (λ v. v < 256) is_s (load-lt 1 state ram) in
+        let read : ℕ → ℕ = set 8 s now in
+        let kept_read : Keeps x read = keeps_set 8 s x now (inl omega) kept in
+        let place : (now 8 % 2 ^ 64 + 0) % 2 ^ 64 ≡ state = omega only (has_state, is_state) in
+        sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = s}
+          {i = richer (moves Richer.load 0 (ahead 8 0) 8)} 2 8 (word 2 (omega) refl) (omega) refl refl refl tt tt
+          (subst⁻¹ (λ at. AllPass readable (range at 1)) place reads_state) refl
+          (same_load 1 _ ram ∙ ap (λ at. load 1 at ram) place ∙ is_s)
+        (either_way (decide (eqb s 2))
+          (λ two. not_started s flags x ram read q (omega only ((eqb-eq-true_iff s 2).0 two)) refl (ap (λ v. v % 2 ^ 64) has_link) kept_read lands_back)
+          (λ not_two. either_way (decide (eqb s 3))
+            (λ three. failed s flags x ram read q (omega only ((eqb-eq-true_iff s 3).0 three)) refl (ap (λ v. v % 2 ^ 64) has_link) kept_read lands_back)
+            (λ not_three. neither s flags x ram read q is_byte
+              (λ is. false≢true (sym not_two ∙ (eqb-eq-true_iff s 2).1 is))
+              (λ is. false≢true (sym not_three ∙ (eqb-eq-true_iff s 3).1 is))
+              refl has_link kept_read lands_back)))
+
+    pub explains : (flags : Flags) (x q ram : ℕ → ℕ)
+        → Lands image (x 30 % 2 ^ 64)
+        → way.Has (at flags (base + 4 * 0) sp x q ram) readable writable
+        → way.Goes (Final x ram (load 1 state ram)) (at flags (base + 4 * 0) sp x q ram)
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    explains flags x q ram lands_back has =
+        let s : ℕ = load 1 state ram in
+        way.then_own has (starts s refl lands_back flags q)
+      where
+        starts : (s : ℕ) → load 1 state ram ≡ s → Lands image (x 30 % 2 ^ 64) → (flags : Flags) → (q : ℕ → ℕ)
+            → Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later x ram s)
+              (at flags (base + 4 * 0) sp x q ram)
+        starts s is_s lands_back flags q =
+            let page : ℕ = ((base + 4 * 0) / 4096 * 4096 + extended 21 64 finds_state.imm21 * 4096) % 2 ^ 64 in
+                let found : (page % 2 ^ 64 + finds_state.imm12) % 2 ^ 64 ≡ state =
+                  ap (λ v. (v + finds_state.imm12) % 2 ^ 64) (omega only []) ∙ finds_state.finds in
+                sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = page}
+                  {i = richer (page_address finds_state.imm21 8)} 0 8 finds_state.has_page (omega) finds_state.page_means refl refl tt tt tt refl refl
+                (sets has_room may_move quiet (Later x ram s) flags base is_aligned low {value = state}
+                  {i = richer (sum_constant true false false finds_state.imm12 8 8)} 1 8 (next_word base 0 finds_state.has_add) omega
+                  finds_state.add_means refl refl tt tt tt refl (omega only (found))
+                (loaded s x ram is_s flags (set 8 state (set 8 page x)) q refl refl
+                  (keeps_set 8 state x _ (inl omega) (keeps_set 8 page x x (inl omega) (λ _ _ _. refl))) lands_back))
+
+
+    -- ## `rattle_library_panic`
+
+    pub panics : (at_ : ℕ) → at_ % 4 ≡ 0 → at_ + 8 < 2 ^ 47
+        → IsCall image (at_ + 4 * 0) (base + 4 * 0)
+        → HasWord image (at_ + 4) 0
+        → Lands image (at_ + 4)
+        → (flags : Flags) (x q ram : ℕ → ℕ)
+        → way.Has (at flags (at_ + 4 * 0) sp x q ram) readable writable
+        → way.Goes (IsTrapped Wrote (at_ + 4) (load 1 state ram) ram) (at flags (at_ + 4 * 0) sp x q ram)
+    panics at_ aligned near calls_explain has_trap lands_trap flags x q ram has =
+        let linked : ℕ → ℕ = set 30 ((at_ + 4) % 2 ^ 64) x in
+        let Trapped : Cpu Registers → Type 0 = IsTrapped Wrote (at_ + 4) (load 1 state ram) ram in
+        let Then : Cpu Registers → Type 0 = λ now. way.Has now readable writable → way.Goes Trapped now in
+        way.then_own has
+          (calls has_room may_move quiet at_ aligned (omega only (near)) 0 Then flags sp x q ram
+            (omega only []) calls_explain
+          (arrives λ still. way.then_on
+            (λ last (done : Final linked ram (load 1 state ram) last).
+              let is_there : last.registers.pc ≡ at_ + 4 = done.is_there ∙ omega only (near) in
+              way.is_done (record {
+                is_there = is_there;
+                is_trap = subst⁻¹ (λ pc. HasWord image pc 0) is_there has_trap;
+                has_sp = done.has_sp;
+                writes = done.writes;
+                wrote = done.wrote;
+                has = done.has;
+              }))
+            (explains flags linked q ram (subst⁻¹ (Lands image) {x = (at_ + 4) % 2 ^ 64 % 2 ^ 64} (omega only (near)) lands_trap)
+              still)))
