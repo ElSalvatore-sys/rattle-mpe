@@ -312,7 +312,8 @@ ABI.
 
 Call one of the two and require zero before the first export. Both may be called
 again, in any order and from several threads. A call into a library that wasn't
-started ends the process with a message that names `rattle_library_init`.
+started ends the process with a message that names `rattle_library_init`. Calling
+either from the thread that is starting the library waits for ever.
 
 C and C++ include the header and link the dylib (several dylibs may be linked,
 but only one static archive):
