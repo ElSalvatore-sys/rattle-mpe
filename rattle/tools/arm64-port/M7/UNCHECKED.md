@@ -372,6 +372,9 @@ bytes that no word has stored yet. The path stays held until the call returns: a
 that time is a data race in the model (`sends_are_pinned`), so the theorem about a safe program's runs has none. A part
 word's buffer is now said at the word's own index (`run_call`, `said_of_two`, `said_of_loads`); of every other call a word
 that says anything is the first (`said_is_first`), so what they say of those is what they said.
+**`readlinkat`** is the 82nd, and 13 names are not followed. Its stand-in is `fstatat`'s, with a fill of as many bytes as
+the call asks, and its result is a whole register. What is said above of the reply that is on the trace before a byte is
+stored, and of the path that stays held, is true of it too. `std::fs::read_link` and, at a link, `canonicalize` call it.
 For the four after `openat`, one program whose thread calls each of them by its name in `std::os::macos` was built with
 `--prove` on 30 December: at `-O3` and `--baseline` the build said "covered by the theorem: yes", and it ran. The same
 with `std::fs::create_dir` and `remove_file` was covered "in part", up to the first call of `fstatat`. There is no kernel
@@ -402,7 +405,9 @@ such buffer, so they find no transfer there, and `Behaves` assumes nothing of it
 buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes with a pointer that is neither null nor 1
 (`lends_sendto`, `darwin/lemmas/NamedServing.antt`). And for a `bind` or a `connect` whose address is of 0 bytes with a
 pointer that is neither null nor 1 (`lends_bind`, `lends_connect`); `std` never makes one (`Socket::bind` and `try_connect`
-refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`). And for a `getattrlistbulk` with a
+refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`).
+And for a `readlinkat` into no bytes at a pointer other than 1 (`lends_readlinkat`), which no program makes: every
+buffer of a source program may be lent (`IsReading.lends`, `runtime/theory/lemmas/SystemCalls.antt`). And for a `getattrlistbulk` with a
 buffer of no bytes at a pointer that is neither null nor 1 (`lends_getattrlistbulk`): a program with threads is followed only
 up to a call of `getattrlistbulk` with an empty buffer at another address than 1 or null. And for a `kevent` that is
 given no change but a pointer to a list of changes that isn't null, or room for no event (`lends_kevent_changes`,
@@ -420,9 +425,9 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-seven functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-eight functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat` and `readlinkat`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
