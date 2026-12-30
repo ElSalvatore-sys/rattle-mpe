@@ -38,7 +38,7 @@ REFUSED = [
     ("a schedule's graph in which a load reads from itself", "has_source", ["arm64_order contracts"], [
         ("order/lemmas/ByTurns.antt", "source = λ x. (conf (turn_of x)).last (location_of x (role x));", "source = λ x. x;")]),
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
-    ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
+    ("a call of `write` that loads one byte too few", "moves_touches", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
          "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))"),
         # The run that shows the order theorem's premises follows, or its own computation is refused first.
