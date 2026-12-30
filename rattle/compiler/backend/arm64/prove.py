@@ -1003,10 +1003,23 @@ WRONG_SYSTEM = [
     ("a `pwritev` that writes at the file's position", "../specs/Listed", listed_words("pwritev", "find_vectored (false, at_cursor) word", False), "NamedListed"),
     ("a `recvmsg` that stores nothing into the listed buffers", "../specs/Listed", listed_words("recvmsg", "find_message false word", False), "NamedListed"),
     ("a `recvmsg` whose header isn't written back", "../specs/Listed", NO_WRITE_BACK, "NamedListed"),
-    # `__fcntl`'s stub serves commands that write memory (`F_GETPATH` writes 1024 bytes), so it has no word of this kind.
-    ("`__fcntl` given the word of a call that touches no memory", "CallPlaces",
-     [("(cond (eqb a (stub_of (call_text c_nanosleep))) (some c_nanosleep)\n      none))))))))))))))))))))",
-       "(cond (eqb a (stub_of (call_text c_nanosleep))) (some c_nanosleep)\n      (cond (eqb a (stub_of (call_text c_fcntl))) (some c_fcntl)\n      none)))))))))))))))))))))")], "CallPlaces"),
+    # `__fcntl`'s stub serves commands that write memory too (`F_GETPATH` writes 1024 bytes).
+    ("a stub of the list answered as another call", "CallPlaces",
+     [("cond (eqb a (stub_of (call_text c))) (some c) (called_in rest a)",
+       "cond (eqb a (stub_of (call_text c))) (some c_getuid) (called_in rest a)")], "CallPlaces"),
+    ("an `F_GETPATH` that fills a byte less than it may", "CalledByRow",
+     [("filled = [ range (s.x 2 % 2 ^ 64) (1024 % 2 ^ 64) ]; lent = none;", "filled = [ range (s.x 2 % 2 ^ 64) (1023 % 2 ^ 64) ]; lent = none;")], "CalledByRow"),
+    ("an `ioctl` of `FIONBIO` that reads a byte less than C does", "CalledByRow",
+     [("Kind.wide, Kind.input (Extent.fixed 4) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);",
+       "Kind.wide, Kind.input (Extent.fixed 3) false ]; test = (Table.Test.has_command 1 [ 0x8004_667e ]);")], "CalledByRow"),
+    ("a `futimens` that reads a byte less than its two times", "CalledByRow",
+     [("Kind.input (Extent.fixed 32) false ]; test = Table.Test.anything;", "Kind.input (Extent.fixed 31) false ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `fstat` that fills a byte less than its `struct stat`", "CalledByRow",
+     [("Kind.output (Extent.fixed 144) true ]; test = Table.Test.anything;",
+       "Kind.output (Extent.fixed 143) true ]; test = Table.Test.anything;")], "CalledByRow"),
+    ("a `socketpair` whose descriptors the kernel only reads, so another thread may too during the call", "CalledByRow",
+     [("Kind.output (Extent.fixed 8) true ]; test = Table.Test.plain_socket;",
+       "Kind.input (Extent.fixed 8) false ]; test = Table.Test.plain_socket;")], "CalledByRow"),
     ("the words of `writev` written out as a function", "../specs/Listed", listed_words("writev", "find_vectored (false, at_cursor) (λ i. word i)", False), None),
     # The barriers around a call that maps memory, which the theorem about threads has from the text check and assumes of
     # no run (`NeverBad.antt`). `../../../` leads to the check's own specs, whose contracts are then proved again first.
@@ -1672,7 +1685,39 @@ WRONG_MACOS = [
     ("filling call: a `pread` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
         ("(cond (same name pread_symbol) (may_ask_row pread_row (argument s) && has_room c_pread (argument s))\n",
          "(cond (same name pread_symbol) (may_ask_row pread_row (argument s))\n")], "Strict"),
+    ("filling call: a `proc_pidpath` that answers 0 has not failed", "order/lemmas/ByShape.antt", [
+        ("is_failure as_length word = eqb (word % 2 ^ 32) 0\n", "is_failure as_length word = false\n")], "CalledByRow"),
+    ("filling call: a `proc_pidpath` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s) && has_room c_proc_pidpath (argument s))",
+         "cond (same name proc_pidpath_symbol) (may_ask_row (plain_row c_proc_pidpath s) (argument s))")], "Strict"),
+    ("filling call: a `getattrlistbulk` whose buffer of no bytes can't be lent is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name getattrlistbulk_symbol) (may_ask_row (plain_row c_getattrlistbulk s) (argument s) && has_room c_getattrlistbulk (argument s)) (",
+         "cond (same name getattrlistbulk_symbol) (may_ask_row (plain_row c_getattrlistbulk s) (argument s)) (")], "Strict"),
+    ("call by name: `getattrlistbulk`'s row sends one byte less of the attribute list than is loaded", "darwin/lemmas/CalledByRow.antt", [
+        ('name = "getattrlistbulk"; symbol = "getattrlistbulk"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.fixed 24) false,",
+         'name = "getattrlistbulk"; symbol = "getattrlistbulk"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.fixed 23) false,")], "CalledByRow"),
+    ("call by name: a `kevent` with room for no event is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name kevent_symbol) (may_ask_row (plain_row c_kevent s) (argument s) && has_room c_kevent (argument s)) (",
+         "cond (same name kevent_symbol) (may_ask_row (plain_row c_kevent s) (argument s)) (")], "Strict"),
+    ("call by name: `kevent`'s row sends one byte less of the time limit than is loaded", "darwin/lemmas/CalledByRow.antt", [
+        ('name = "kevent"; symbol = "kevent"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 32) false, Kind.narrow, Kind.output (Extent.items 4 32) true, Kind.narrow, Kind.input (Extent.fixed 16) false ];",
+         'name = "kevent"; symbol = "kevent"; fixed = none; result = Result.small;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 32) false, Kind.narrow, Kind.output (Extent.items 4 32) true, Kind.narrow, Kind.input (Extent.fixed 15) false ];")], "CalledByRow"),
+    ("call by name: `kevent_change`'s row sends one byte less of each change than is loaded", "darwin/lemmas/CalledByRow.antt", [
+        ('name = "kevent_change"; symbol = "kevent"; fixed = none; result = Result.zero;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 32) false,",
+         'name = "kevent_change"; symbol = "kevent"; fixed = none; result = Result.zero;\n'
+         "  kinds = [ Kind.narrow, Kind.input (Extent.items 2 31) false,")], "CalledByRow"),
+    ("call by name: a `fcopyfile` with other flags than the row's is a right call", "darwin/lemmas/Strict.antt", [
+        ("cond (same name fcopyfile_symbol) (may_ask_row (plain_row c_fcopyfile s) (argument s) && has_room c_fcopyfile (argument s))",
+         "cond (same name fcopyfile_symbol) (true)")], "Strict"),
+    ("call by name: a `fcopyfile` asked with `COPYFILE_METADATA`", "darwin/lemmas/CalledByRow.antt", [
+        ("test = Table.Test.has_command 2 [ 0, 8 ];", "test = Table.Test.has_command 2 [ 0, 7 ];")], "CalledByRow"),
 ]
+
 
 
 def wrong_macos(tree, proof):

@@ -1,22 +1,35 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- A `&[u8]` argument of a declared C function: what the value is, the two words that a caller puts it in, and MIR's
+-- A slice argument of a declared C function: what the value is, the two words that a caller puts it in, and MIR's
 -- loads of its bytes.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid, byte_slice_ty, slice_value
+from Rattle.mac_objects.specs.SliceLayout use LaidAs, slice_ty, slice_value
+from Rattle.arm64_darwin.specs.Declared use bytes_stored, places, storing
 from Rattle.arm64_darwin.specs.Declared use
-    byte_slice, is_given, numbers_in, read_at, reading, run_at
-from Rattle.arm64_darwin.specs.Chip use AllRead
+    Kind, counted, is_given, numbers_in, pointer, read_at, reading, run_at, ty_of
+from Rattle.arm64_darwin.specs.Chip use AllRead, written
+from Rattle.arm64_darwin.specs.Lemmas.Filled use covered, written_agrees
 from Rattle.assembler.specs.Lemmas.Running use From, Goal, Runner, World, has_faulted, use_memory
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use Core
 from Rattle.x64_refinement.specs.Convention use
     Holds, direct_passing, in_two_words, passing_by_size, type_of, word_bytes
 from RattleDenotation.Operations use Call, Op, on_memory
+from RattleFunction.Agreement use Agree, block_is, is_own, own_part
+from RattleFunction.Processor use Setting
+from RattleFunction.Proofs.Blocks use Changes, by_equality, by_test, set_changes, store_is_possible, store_writes
+from RattleFunction.Proofs.Frame use Grows, change_agrees, change_grows, grows_reflexive, grows_transitive, own_view, stays_public
+from RattleFunction.Proofs.Moves use from_done, has_reached_bytes, store_keeps_bytes
+from RattleLanguage.Bytes use Range, overwrite
+from RattleLanguage.Options use only_if
+from RattleLanguage.MemoryOp use store
+from RattleLanguage.Value use BlockId, Byte, byte, no_provenance, to_block, uninit
+from RattleMemory.Memory use store_bytes
+from RattleMemory.Result use done, require, ◌>>◌
 from RattleFunction.Agreement use Encodes, IsPublic, has_byte
 from RattleFunction.Operations use
-    HasFaulted, IsShared, is_readable, resumed, touched_after
+    HasFaulted, IsShared, is_readable, is_writable, resumed, touched_after
 from RattleFunction.Proofs.Blocks use any_at, load_is_possible
 from RattleFunction.Proofs.Moves use loaded_from, mapped_done, may_follow_shared, public_is_shared
 from RattleIntegers.Integer use ℤ
@@ -26,8 +39,8 @@ from RattleLanguage.MemoryOp use load
 from RattleLanguage.Options use any, bind, traverse
 from RattleLanguage.Proofs.Bytes use same_type_iff
 from RattleLanguage.Proofs.Value use eq_of_eqb_IntTy
-from RattleLanguage.Syntax use IntTy, u64
-from RattleLanguage.Types use Declarations, same_type
+from RattleLanguage.Syntax use IntTy, Ty, u64
+from RattleLanguage.Types use Concrete, Declarations, same_type
 from RattleLanguage.Value use
     Byte, Pointer, Provenance, Value, Values, aggregate, byte, fits, int, next_value, no_provenance, no_values, uninit
 from RattleMachine.History use Access
@@ -37,12 +50,13 @@ from RattleMemory.Memory use Block, Memory, load_bytes
 from RattleTrees.Node use fault, op, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use Tree, node, root
-from native.List use get_elem?, length
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.List use drop, get_elem?, get_or, length
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 option_cases : {A : Type 0} (found : Option A) → (found ≡ none) ⊎ ((a : A) × (found ≡ some a))
 option_cases none = inl refl
@@ -50,58 +64,60 @@ option_cases (some a) = inr (a, refl)
 
 -- ## The value
 
-pub slice_shape : (value : Value) → is_given byte_slice value ≡ true
+pub slice_shape : (is_mut : Bool) (element : Kind) (value : Value)
+    → is_given (pointer is_mut element counted) value ≡ true
     → (start : Pointer) × (count : ℤ)
-      × (value ≡ aggregate byte_slice_ty 0 (next_value (Value.ptr start) (next_value (int u64 count) no_values)))
+      × (value ≡ aggregate (slice_ty is_mut (ty_of element)) 0 (next_value (Value.ptr start) (next_value (int u64 count) no_values)))
       × (fits u64 count ≡ true)
-slice_shape (aggregate ty variant (next_value (Value.ptr start) (next_value (int width count) no_values)))
-    passes =
-    let is_ty : same_type ty byte_slice_ty ≡ true = grind_qf only passes in
+slice_shape is_mut element
+    (aggregate ty variant (next_value (Value.ptr start) (next_value (int width count) no_values))) passes =
+    let is_ty : same_type ty (slice_ty is_mut (ty_of element)) ≡ true = grind_qf only passes in
     let is_first : variant ≡ 0 = grind_qf only passes in
     let is_wide : width ≡ u64 = eq_of_eqb_IntTy width u64 (grind_qf only passes) in
     let does_fit : fits width count ≡ true = grind_qf only passes in
     (start, count,
-      (λ i. aggregate ((same_type_iff ty byte_slice_ty).0 is_ty i) (is_first i)
+      (λ i. aggregate ((same_type_iff ty (slice_ty is_mut (ty_of element))).0 is_ty i) (is_first i)
         (next_value (Value.ptr start) (next_value (int (is_wide i) count) no_values))),
       subst (λ (it : IntTy). fits it count ≡ true) is_wide does_fit)
-slice_shape Value.unit never = absurd (cc only never)
-slice_shape (Value.bool _) never = absurd (cc only never)
-slice_shape (int _ _) never = absurd (cc only never)
-slice_shape (Value.float _ _) never = absurd (cc only never)
-slice_shape (Value.maybe_nan _ _) never = absurd (cc only never)
-slice_shape (Value.ptr _) never = absurd (cc only never)
-slice_shape (Value.any_bytes _ _) never = absurd (cc only never)
-slice_shape (aggregate _ _ no_values) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value Value.unit _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.bool _) _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (int _ _) _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.float _ _) _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.maybe_nan _ _) _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.any_bytes _ _) _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.aggregate _ _ _) _)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) no_values)) never = absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value Value.unit _))) never =
+slice_shape is_mut element Value.unit never = absurd (cc only never)
+slice_shape is_mut element (Value.bool _) never = absurd (cc only never)
+slice_shape is_mut element (int _ _) never = absurd (cc only never)
+slice_shape is_mut element (Value.float _ _) never = absurd (cc only never)
+slice_shape is_mut element (Value.maybe_nan _ _) never = absurd (cc only never)
+slice_shape is_mut element (Value.ptr _) never = absurd (cc only never)
+slice_shape is_mut element (Value.any_bytes _ _) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ no_values) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value Value.unit _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.bool _) _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (int _ _) _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.float _ _) _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.maybe_nan _ _) _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.any_bytes _ _) _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.aggregate _ _ _) _)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) no_values)) never = absurd (cc only never)
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value Value.unit _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.bool _) _))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.bool _) _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.float _ _) _))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.float _ _) _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.maybe_nan _ _) _))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.maybe_nan _ _) _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.ptr _) _))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.ptr _) _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.any_bytes _ _) _))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.any_bytes _ _) _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.aggregate _ _ _) _))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (Value.aggregate _ _ _) _))) never =
     absurd (cc only never)
-slice_shape (aggregate _ _ (next_value (Value.ptr _) (next_value (int _ _) (next_value _ _)))) never =
+slice_shape is_mut element (aggregate _ _ (next_value (Value.ptr _) (next_value (int _ _) (next_value _ _)))) never =
     absurd (cc only never)
 
 -- ## Its two words
 
-pub slice_passed : (declarations : Declarations) → SliceIsLaid declarations
-    → direct_passing declarations byte_slice_ty ≡ in_two_words
-slice_passed declarations laid =
+pub slice_passed : (declarations : Declarations) (is_mut : Bool) (element : Ty)
+    → LaidAs declarations (slice_ty is_mut element)
+    → direct_passing declarations (slice_ty is_mut element) ≡ in_two_words
+slice_passed declarations is_mut element laid =
     ap (λ (found : Option Layout). passing_by_size (elim found [ some l ↦ l.size | none ↦ 0 ]))
       laid.is_layout
     ∙ ap passing_by_size laid.size
@@ -127,21 +143,21 @@ same_word a b a_small b_small h0 h1 h2 h3 h4 h5 h6 h7 =
     omega only (h0, e1)
 
 -- The bytes of a slice's two words are those of the address and of the length.
-pub slice_words : (declarations : Declarations) → SliceIsLaid declarations
+pub slice_words : (declarations : Declarations) (ty : Concrete) → LaidAs declarations ty
     → (Describes : Provenance → Type 0) (memory : Memory) (start : Pointer) (count low high : ℕ)
     → count < 18446744073709551616
     → low < 18446744073709551616
     → high < 18446744073709551616
-    → Holds declarations (Encodes Describes memory) (slice_value start count)
+    → Holds declarations (Encodes Describes memory) (slice_value ty start count)
         (word_bytes (low + 18446744073709551616 * high))
     → (low ≡ start.address % 18446744073709551616) × (high ≡ count)
       × IsPublic Describes memory start.provenance
-slice_words declarations laid Describes memory start count low high count_small low_small high_small held =
+slice_words declarations ty laid Describes memory start count low high count_small low_small high_small held =
     let word = low + 18446744073709551616 * high in
     let same_layout : held.layout ≡ laid.layout =
       some-injective _ _ (sym held.has_layout ∙ laid.is_layout) in
-    let encodes : laid.layout.encode held.nans (slice_value start count) ≡ some held.bytes =
-      subst (λ (l : Layout). l.encode held.nans (slice_value start count) ≡ some held.bytes) same_layout
+    let encodes : laid.layout.encode held.nans (slice_value ty start count) ≡ some held.bytes =
+      subst (λ (l : Layout). l.encode held.nans (slice_value ty start count) ≡ some held.bytes) same_layout
         held.encodes in
     let is_wide : held.layout.size ≡ 16 = ap (λ (l : Layout). l.size) same_layout ∙ laid.size in
     let words = laid.words held.nans start count held.bytes count_small encodes in
@@ -188,10 +204,6 @@ run_same first second place (suc count) same =
     λ i. head i ∷ tail i
 
 -- The place and the length of each range, the place as a register has it.
-abbrev pub places : List (Pointer × ℕ) → List (ℕ × ℕ)
-places [] = []
-places ((start, count) ∷ rest) = (start.address % 18446744073709551616, count) ∷ places rest
-
 abbrev pub AllShared : Memory → List (Pointer × ℕ) → Type 0
 AllShared _ [] = Unit
 AllShared memory ((start, _) ∷ rest) = IsShared memory start × AllShared memory rest
@@ -291,7 +303,8 @@ mod _ {linked : Linked} {runner : Runner linked} {goal : Goal runner} (w : World
   Then touched ranges read =
       (after : List Access)
       → ((test : Access → Bool) → any test touched ≡ true → any test after ≡ true)
-      → AllRead (is_readable runner.setting w.memory after) (places ranges)
+      → AllRead (λ (a : ℕ). any (λ (it : Access). in_range it.location.addresses a) after)
+          (places ranges)
       → AllRead (λ (a : ℕ). any (has_byte a) w.memory) (places ranges)
       → From goal (reading_at after [] (read ++ read_at bytes (places ranges))) pc s
 
@@ -374,7 +387,7 @@ mod _ {linked : Linked} {runner : Runner linked} {goal : Goal runner} (w : World
                     found
                     (do_loads others (read ++ more) after shared.1 λ last keeps readable has.
                       let is_readable_here : (a : ℕ) → in_range (range place count) a ≡ true
-                          → (is_readable runner.setting w.memory last a ≡ true)
+                          → (any (λ (it : Access). in_range it.location.addresses a) last ≡ true)
                             × (any (has_byte a) w.memory ≡ true) = λ a inside.
                           let i = a - place in
                           let few : i < count = grind_qf only inside in
@@ -403,7 +416,7 @@ mod _ {linked : Linked} {runner : Runner linked} {goal : Goal runner} (w : World
                             subst⁻¹ (λ new. any test (touched_after new touched) ≡ true) is_access
                               (grind_qf only in_it) in
                           let still : any test last ≡ true = keeps test here in
-                          (grind_qf only (has_a, still), has_a) in
+                          (still, has_a) in
                       subst
                         (λ (it : List ℕ). From goal (reading_at last [] it) pc s)
                         (ap (λ (front : List ℕ). read ++ (front ++ read_at bytes (places others)))
@@ -414,3 +427,324 @@ mod _ {linked : Linked} {runner : Runner linked} {goal : Goal runner} (w : World
                           (λ a inside. (is_readable_here a inside).0, readable)
                           (λ a inside. (is_readable_here a inside).1, has)))
             ]))
+
+-- ## The stores into the `&mut [u8]`
+--
+-- MIR writes them before C does: its accesses are what lets C write the same bytes. What holds of its memory after
+-- them, from the memory, the accesses and the machine's bytes before.
+
+abbrev pub Disjoint : Memory → Type 0
+Disjoint memory =
+    (id other : BlockId) (address : ℕ)
+    → block_is (has_byte address) memory id && block_is (has_byte address) memory other ≡ true
+    → id ≡ other
+
+pub record Stored (setting : Setting) (Describes : Provenance → Type 0) (memory : Memory) (touched : List Access)
+    (bytes : ℕ → ℕ) (ranges : List (ℕ × ℕ)) (values : List ℕ) (after : Memory) (now : List Access) : Type 0 where
+  pub agree : Agree Describes after (written ranges values bytes)
+  pub grows : Grows setting memory after
+  pub same_bytes : (a : ℕ) → any (has_byte a) after ≡ any (has_byte a) memory
+  pub same_own : (id : BlockId) → own_part setting after id ≡ own_part setting memory id
+  pub keeps : (test : Access → Bool) → any test touched ≡ true → any test now ≡ true
+  pub covers : (a : ℕ) → covered ranges a ≡ true → any (has_byte a) memory ≡ true
+  pub writable : AllRead (is_writable setting after now) ranges
+
+agree_same : (Describes : Provenance → Type 0) (memory : Memory) (bytes other : ℕ → ℕ)
+    → ((a : ℕ) → bytes a ≡ other a)
+    → Agree Describes memory bytes
+    → Agree Describes memory other
+agree_same Describes memory bytes other same agree id block address found has =
+    subst (λ (n : ℕ). Encodes Describes memory (block.contents address) n) (same address)
+      (agree id block address found has)
+
+either_of : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either_of true _ _ = inl refl
+either_of false _ holds = inr holds
+
+nothing_stored : (memory : Memory) (start : Pointer) (new : Bytes) (changed : Memory)
+    → store_bytes memory start zero 1 new ≡ done changed
+    → memory ≡ changed
+nothing_stored memory start new changed went =
+    let aligned : start.address % 1 ≡ 0 = omega in
+    from_done memory changed
+      (subst (λ (n : ℕ). (require (eqb n 0) >> done memory) ≡ done changed) aligned went)
+
+not_in_empty : (place address : ℕ) → in_range (range place zero) address ≡ false
+not_in_empty place address = grind
+
+shared_grows : (setting : Setting) (Describes : Provenance → Type 0) (memory after : Memory)
+    → Grows setting memory after
+    → (ranges : List (Pointer × ℕ))
+    → AllShared memory ranges
+    → AllShared after ranges
+shared_grows _ _ _ _ _ [] _ = tt
+shared_grows setting Describes memory after grows ((_, _) ∷ rest) (first, others) =
+    ((λ id same. stays_public Describes grows (to_block id) (first id same)),
+      shared_grows setting Describes memory after grows rest others)
+
+-- What was read stays readable, and what is written now becomes writable.
+pub still_readable : (setting : Setting) (after : Memory) (now : List Access) (a : ℕ)
+    → any (has_byte a) after ≡ true
+    → any (λ (it : Access). in_range it.location.addresses a) now ≡ true
+    → is_readable setting after now a ≡ true
+still_readable setting after now a has was = grind_qf only (has, was)
+
+-- A writable range stays so while blocks keep their bytes and accesses aren't forgotten.
+writable_kept : (setting : Setting) (memory after : Memory) (touched now : List Access)
+    → ((a : ℕ) → any (has_byte a) after ≡ any (has_byte a) memory)
+    → ((test : Access → Bool) → any test touched ≡ true → any test now ≡ true)
+    → (a : ℕ) → any (has_byte a) memory ≡ true
+    → any (λ (it : Access). it.writes && in_range it.location.addresses a) touched ≡ true
+    → is_writable setting after now a ≡ true
+writable_kept setting memory after touched now same keeps a has was =
+    let still = keeps (λ (it : Access). it.writes && in_range it.location.addresses a) was in
+    let mapped : any (has_byte a) after ≡ true = same a ∙ has in
+    grind_qf only (mapped, still)
+
+mod _ {linked : Linked} {runner : Runner linked} {goal : Goal runner} (callers : List Caller)
+    (tail : Tree (Op ⊕ Call) Value) {pc : ℕ} {s : Core} (Describes : Provenance → Type 0) where
+  abbrev pub storing_at : World runner → List (Pointer × ℕ) → List ℕ → World runner
+  storing_at w ranges values = record w { thread = at_node (root (storing ranges values tail)) callers }
+
+  pub do_stores : (w : World runner) (ranges : List (Pointer × ℕ)) (values : List ℕ) (bytes : ℕ → ℕ)
+      → AllShared w.memory ranges
+      → Disjoint w.memory
+      → Agree Describes w.memory bytes
+      → ((a : ℕ) → any (has_byte a) w.memory ≡ true → a < 140737488355328)
+      → ((after : Memory) (now : List Access)
+          → Stored runner.setting Describes w.memory w.touched bytes (places ranges) values after now
+          → From goal (record w { thread = at_node (root tail) callers; memory = after; touched = now }) pc s)
+      → From goal (storing_at w ranges values) pc s
+  do_stores w [] values bytes _ _ agree _ rest =
+      rest w.memory w.touched (record {
+        agree = agree;
+        grows = grows_reflexive;
+        same_bytes = λ _. refl;
+        same_own = λ _. refl;
+        keeps = λ _ holds. holds;
+        covers = λ _ never. absurd (cc only never);
+        writable = tt;
+      })
+  do_stores w ((start, zero) ∷ others) values bytes shared disjoint agree is_mapped rest =
+      let new : Bytes = bytes_stored values in
+      let next : Unit → Computation = λ _. storing others values tail in
+      let place : ℕ = start.address % 18446744073709551616 in
+      subst⁻¹
+        (λ (thread : Thread). From goal (record w { thread = thread }) pc s)
+        (ap (λ it. at_node it callers) (root-node (op (inl (on_memory (store start zero 1 new))) next)))
+      (use_memory (store start zero 1 new) next callers
+        refl
+        tt (may_follow_shared runner.setting w.memory start shared.0)
+        (λ _. store_is_possible w.memory start zero 1 new)
+        λ _ answer memory gives.
+          let (changed, went, same) =
+            mapped_done (store_bytes w.memory start zero 1 new) (λ own. (tt, own))
+              (answer, memory) gives in
+          let after = touched_after (access_at start zero true false) w.touched in
+          let is_same : w.memory ≡ changed = nothing_stored w.memory start new changed went in
+          let grown : ((test : Access → Bool) → any test w.touched ≡ true → any test after ≡ true) =
+            λ test holds. keeps_after test _ w.touched holds in
+          subst
+            (λ (pair : Unit × Memory).
+              From goal
+                (record w {
+                  thread = resumed (next pair.0) callers;
+                  memory = pair.1;
+                  touched = after;
+                })
+                pc s)
+            same
+            (subst
+              (λ (memory : Memory). From goal
+                (record w {
+                  thread = resumed (storing others values tail) callers;
+                  memory = memory;
+                  touched = after;
+                }) pc s)
+              is_same
+              (do_stores (record w { touched = after }) others values bytes shared.1 disjoint agree is_mapped
+                λ last now done. rest last now (record {
+                  agree = agree_same Describes last (written (places others) values bytes)
+                      (written ((place, zero) ∷ places others) values bytes)
+                      (λ a. written_agrees (places others) values bytes
+                        (λ at. cond (in_range (range place zero) at) (get_or values (at - place) 0 % 256) (bytes at))
+                        a
+                        (sym (ap (λ (t : Bool). cond t (get_or values (a - place) 0 % 256) (bytes a))
+                            (not_in_empty place a))))
+                      done.agree;
+                  grows = done.grows;
+                  same_bytes = done.same_bytes;
+                  same_own = done.same_own;
+                  keeps = λ test holds. done.keeps test (grown test holds);
+                  covers = λ a found. done.covers a
+                      (subst (λ (t : Bool). t || covered (places others) a ≡ true) (not_in_empty place a) found);
+                  writable =
+                    ((λ a inside. absurd (false≢true (sym (not_in_empty place a) ∙ inside))), done.writable);
+                }))))
+  do_stores w ((start, suc less) ∷ others) values bytes shared disjoint agree is_mapped rest =
+      let size = suc less in
+      let new : Bytes = bytes_stored values in
+      let next : Unit → Computation = λ _. storing others (drop size values) tail in
+      let place : ℕ = start.address % 18446744073709551616 in
+      subst⁻¹
+        (λ (thread : Thread). From goal (record w { thread = thread }) pc s)
+        (ap (λ it. at_node it callers) (root-node (op (inl (on_memory (store start size 1 new))) next)))
+      (use_memory (store start size 1 new) next callers
+        refl
+        tt (may_follow_shared runner.setting w.memory start shared.0)
+        (λ _. store_is_possible w.memory start size 1 new)
+        λ _ answer memory gives.
+          let (changed, went, same) =
+            mapped_done (store_bytes w.memory start size 1 new) (λ own. (tt, own))
+              (answer, memory) gives in
+          let after = touched_after (access_at start size true false) w.touched in
+          subst
+            (λ (pair : Unit × Memory).
+              From goal
+                (record w {
+                  thread = resumed (next pair.0) callers;
+                  memory = pair.1;
+                  touched = after;
+                })
+                pc s)
+            same
+            (
+          let positive : 0 < size = omega only tt in
+          let (id, old, points, set_is) =
+            store_writes w.memory start size 1 new changed positive went in
+          let part = range start.address size in
+          let block = record old { contents = overwrite part new old.contents } in
+          let changes : Changes w.memory id block changed =
+            subst (Changes w.memory id block) set_is (set_changes w.memory id old block points.1) in
+          let is_shared : IsShared w.memory start = shared.0 in
+          let reached = has_reached_bytes w.memory start size id old is_shared points in
+          let grows : Grows runner.setting w.memory changed =
+            change_grows changes λ other found.
+              let equal = some-injective old other (sym points.1 ∙ found) in
+              (λ i. (equal i).kind, λ i. (equal i).addresses) in
+          let same_bytes = store_keeps_bytes w.memory start size 1 new changed positive went in
+          let mapped : (a : ℕ) → in_range part a ≡ true → any (has_byte a) w.memory ≡ true =
+            λ a inside. any_at (has_byte a) w.memory id old points.1 (reached.1 a inside) in
+          let is_at : place ≡ start.address =
+            let small = is_mapped start.address
+                (mapped start.address (grind_qf only positive)) in
+            omega only (small) in
+          let first_bytes : ℕ → ℕ =
+            λ at. cond (in_range (range place size) at) (get_or values (at - place) 0 % 256) (bytes at) in
+          let same_part : range place size ≡ part = λ i. range (is_at i) size in
+          let now_agrees : Agree Describes changed first_bytes =
+            change_agrees changes Describes bytes first_bytes grows agree
+              (λ address has.
+                by_test (in_range part address)
+                  (λ is_in.
+                    let stored_here : block.contents address ≡ new (address - start.address) = rw is_in refl in
+                    subst⁻¹ (λ (it : Byte). Encodes Describes w.memory it (first_bytes address)) stored_here
+                      (ap (λ (p : ℕ). cond (in_range (range p size) address)
+                              (get_or values (address - p) 0 % 256) (bytes address)) is_at
+                          ∙ rw is_in refl, tt))
+                  λ is_out.
+                    let kept : first_bytes address ≡ bytes address =
+                      ap (λ (p : ℕ). cond (in_range (range p size) address)
+                            (get_or values (address - p) 0 % 256) (bytes address)) is_at
+                      ∙ rw is_out refl in
+                    let was_here : block.contents address ≡ old.contents address = rw is_out refl in
+                    subst⁻¹ (λ (it : Byte). Encodes Describes w.memory it (first_bytes address)) was_here
+                      (subst⁻¹ (λ (n : ℕ). Encodes Describes w.memory (old.contents address) n) kept
+                        (agree id old address points.1 has)))
+              (λ other it address differs found has.
+                by_test (in_range (range place size) address)
+                  (λ is_in. absurd (differs
+                    (disjoint other id address
+                      (rw (found, points.1)
+                        (ap₂ ◌&&◌ has (reached.1 address (ap (λ (r : Range). in_range r address) (sym same_part)
+                          ∙ is_in)))))))
+                  λ is_out. sym (rw is_out refl)) in
+          let same_view : own_view runner.setting (some block) ≡ own_view runner.setting (some old) =
+            let erased = record old { contents = λ _. uninit; exposed = false } in
+            ap (only_if (old.live && is_own runner.setting old)) (
+              ap (λ it. cond it erased block) reached.0
+              ∙ ap (λ it. cond it erased old) (sym reached.0)) in
+          let same_own : (other : BlockId)
+              → own_part runner.setting changed other ≡ own_part runner.setting w.memory other =
+            λ other.
+              by_equality other id
+                (λ same.
+                  ap (own_part runner.setting changed) same
+                  ∙ ap (own_view runner.setting) changes.here
+                  ∙ same_view
+                  ∙ ap (own_view runner.setting) (sym points.1)
+                  ∙ ap (own_part runner.setting w.memory) (sym same))
+                λ differs. elim (changes.elsewhere other differs) [
+                  | inl same ↦ ap (own_view runner.setting) same
+                  | inr (missing, filler) ↦
+                      ap (own_view runner.setting) filler ∙ ap (own_view runner.setting) (sym missing)
+                ] in
+          let same_block : (a : ℕ) (other : BlockId)
+              → block_is (has_byte a) changed other ≡ block_is (has_byte a) w.memory other =
+            λ a other.
+              by_equality other id
+                (λ same.
+                  ap (block_is (has_byte a) changed) same
+                  ∙ ap (λ (it : Option Block). elim it [ some b ↦ has_byte a b | none ↦ false ])
+                      changes.here
+                  ∙ ap (λ (it : Option Block). elim it [ some b ↦ has_byte a b | none ↦ false ])
+                      (sym points.1)
+                  ∙ ap (block_is (has_byte a) w.memory) (sym same))
+                λ differs. elim (changes.elsewhere other differs) [
+                  | inl same ↦ ap (λ (it : Option Block). elim it [ some b ↦ has_byte a b | none ↦ false ]) same
+                  | inr (missing, filler) ↦
+                      ap (λ (it : Option Block). elim it [ some b ↦ has_byte a b | none ↦ false ]) filler
+                      ∙ ap (λ (it : Option Block). elim it [ some b ↦ has_byte a b | none ↦ false ])
+                          (sym missing)
+                ] in
+          let disjoint_after : Disjoint changed =
+            λ a b address both.
+              disjoint a b address
+                (subst (λ (it : Bool). it ≡ true)
+                  (ap₂ ◌&&◌ (same_block address a) (same_block address b)) both) in
+          let shared_after : AllShared changed others =
+            shared_grows runner.setting Describes w.memory changed grows others shared.1 in
+          let grown : ((test : Access → Bool) → any test w.touched ≡ true → any test after ≡ true) =
+            λ test holds. keeps_after test _ w.touched holds in
+          let wrote : (a : ℕ) → in_range (range place size) a ≡ true
+              → (any (has_byte a) w.memory ≡ true)
+                × (any (λ (it : Access). it.writes && in_range it.location.addresses a) after ≡ true) =
+            λ a inside.
+              let in_part : in_range part a ≡ true =
+                ap (λ (r : Range). in_range r a) (sym same_part) ∙ inside in
+              let access : Access = record {
+                location = record { block = id; addresses = part };
+                writes = true;
+                is_atomic = false;
+              } in
+              let is_access : access_at start size true false ≡ some access =
+                ap (λ found. bind found λ id. some (record {
+                    location = record { block = id; addresses = range start.address size };
+                    writes = true;
+                    is_atomic = false;
+                  }))
+                  points.0 in
+              let test = λ (it : Access). it.writes && in_range it.location.addresses a in
+              let here : any test after ≡ true =
+                subst⁻¹ (λ new. any test (touched_after new w.touched) ≡ true) is_access
+                  (grind_qf only in_part) in
+              (mapped a in_part, here) in
+          do_stores (record w { memory = changed; touched = after }) others (drop size values) first_bytes
+            shared_after disjoint_after now_agrees
+            (λ a has. is_mapped a (sym (same_bytes a) ∙ has))
+            λ last now done. rest last now (record {
+              agree = done.agree;
+              grows = grows_transitive grows done.grows;
+              same_bytes = λ a. done.same_bytes a ∙ same_bytes a;
+              same_own = λ other. done.same_own other ∙ same_own other;
+              keeps = λ test holds. done.keeps test (grown test holds);
+              covers = λ a found. elim (either_of (in_range (range place size) a) (covered (places others) a) found) [
+                | inl here ↦ (wrote a here).0
+                | inr later ↦ sym (same_bytes a) ∙ done.covers a later
+              ];
+              writable =
+                ((λ a inside.
+                    writable_kept runner.setting changed last after now done.same_bytes done.keeps a
+                      (same_bytes a ∙ (wrote a inside).0) (wrote a inside).1),
+                  done.writable);
+            })))

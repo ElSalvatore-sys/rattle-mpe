@@ -12,7 +12,7 @@ use cli::{disk, steps};
 use codegen::NoBackend;
 use foreign::Role;
 use mac_objects::CFunction;
-use mir::{IntTy, List, Term, Ty};
+use mir::{IntTy, Ty};
 use pool::Pool;
 use prover::{ConditionalVerdict, Import};
 use runtime::macos_arm64::stubs;
@@ -55,13 +55,14 @@ pub fn write_program(arguments: &Arguments<'_>, verdict: &ConditionalVerdict, id
     };
     let imports = verdict.imports();
     let mut parameters: Vec<Vec<Ty>> = Vec::with_capacity(imports.len());
-    // Whether some function takes a slice: then it gets more words than it has parameters.
+    // Whether some function takes a reference: then the program's layout of slices is looked at.
     let mut sliced = false;
     for import in imports {
         let Some(words) = words_of(import) else {
             return Err(String::from("error: internal: an import's signature changed"));
         };
-        sliced |= words.len() != import.function().item().get().parameters.len();
+        sliced |= (0..import.function().item().get().parameters.len())
+            .any(|index| import.crossing().reference_words(index) != 0);
         parameters.push(words);
     }
     let mut declared = Vec::with_capacity(imports.len());
@@ -153,70 +154,46 @@ fn check_import(import: &Import) -> Result<(), String> {
     if words_of(import).is_none() {
         return Err(format!(
             "error: the declared C function `{name}` has a signature that isn't covered yet: it takes integers, \
-             `bool`s and `&[u8]`s, at most 8 words of C's in all (a slice is two: its address, then its length), \
-             and returns an integer, a `bool` or nothing, none of them `u128` or `i128`"
+             `bool`s, references to integers (`&T`, `&[T; N]`, `&[T]` and their `&mut`), `&bool` and `&[bool; N]`, \
+             at most 8 words of C's in all (a slice is two: its address, then its length), and returns an integer, a \
+             `bool` or nothing, none of them `u128` or `i128`"
         ));
     }
     Ok(())
 }
 
-/// The words that C gets, as the adapter's writer takes them: one for an integer or a `bool`, and two for a `&[u8]`,
-/// its address and then its length. `None` for a signature that isn't covered. `mac_objects::declared_adapter` gives
-/// no adapter for the other types, so a mistake here stops the build and says less.
+/// The words that C gets, as the adapter's writer takes them: one for an integer, a `bool` or a reference to one or to
+/// an array, and two for a slice, its address and then its length. `None` for a signature that isn't covered.
+/// `mac_objects::declared_adapter` gives no adapter for the other types, so a mistake here stops the build and says
+/// less.
 #[never_panics]
 fn words_of(import: &Import) -> Option<Vec<Ty>> {
     let header = import.function().item().get();
     if !matches!(header.result, Ty::Unit) && !is_covered(header.result) {
         return None;
     }
-    let terms = header.generics.terms;
     let mut parameters = header.parameters;
     let mut words = Vec::new();
+    let mut index: usize = 0;
     while let Some(it) = parameters.next() {
         if words.len() >= 8 {
             return None;
         }
         if is_covered(it) {
             words.push(it);
-        } else if is_byte_slice(&terms, it) && words.len() < 7 {
-            words.push(Ty::Usize);
-            words.push(Ty::Usize);
         } else {
-            return None;
+            match import.crossing().reference_words(index) {
+                1 => words.push(Ty::Usize),
+                2 if words.len() < 7 => {
+                    words.push(Ty::Usize);
+                    words.push(Ty::Usize);
+                }
+                _ => return None,
+            }
         }
+        index = index.saturating_add(1);
     }
     Some(words)
-}
-
-/// Whether the type is `&[u8]`: core's shared slice, of `u8`. A `&mut [u8]` is another type, and is refused.
-#[never_panics]
-fn is_byte_slice(terms: &List<'_, Term<'_>>, ty: Ty) -> bool {
-    let Ty::Term(index) = ty else {
-        return false;
-    };
-    let Some(Term::Named(id, mut arguments)) = term_at(terms, index) else {
-        return false;
-    };
-    if id != ItemId::root("core").child("slice").child("RefSlice") {
-        return false;
-    }
-    let Some(element) = arguments.next() else {
-        return false;
-    };
-    matches!(term_at(terms, element), Some(Term::Type(Ty::Int(IntTy::U8))))
-}
-
-#[never_panics]
-fn term_at<'a>(terms: &List<'a, Term<'a>>, index: u32) -> Option<Term<'a>> {
-    let mut rest = terms.clone();
-    let mut at: u32 = 0;
-    while let Some(term) = rest.next() {
-        if at == index {
-            return Some(term);
-        }
-        at = at.saturating_add(1);
-    }
-    None
 }
 
 #[never_panics]

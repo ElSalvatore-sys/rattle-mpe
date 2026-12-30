@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- A program whose declaration of `core::slice::RefSlice` is the compiler's lays `&[u8]` out as two words, the address
--- and then the length (`SliceLayout.SliceIsLaid`).
+-- A program whose declarations of `core::slice::RefSlice` and `core::slice::MutSlice` are the compiler's lays `&[u8]`
+-- and `&mut [u8]` out as two words, the address and then the length (`SliceLayout.SliceIsLaid`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.mac_objects.specs.SliceLayout use
-    SliceIsLaid, byte_slice_ty, ref_slice_definition, ref_slice_id, slice_value
+    LaidAs, SliceIsLaid, mut_slice_id, ref_slice_definition, ref_slice_id, slice_id, slice_ty, slice_value
 from RattleGuarantees.Crates use with_id
 from RattleLanguage.Bytes use Bytes, number_bytes, overwrite, range
 from RattleLanguage.Layout use Layout, layout_of
@@ -13,9 +13,9 @@ from RattleLanguage.Layout.Scalars use int_layout, pointer_layout
 from RattleLanguage.Layout.Shapes use Shape, aggregate_layout
 from RattleLanguage.Proofs.Bytes use same_type_iff
 from RattleLanguage.Proofs.Value use fits-from_bits, to_bits-from_bits
-from RattleLanguage.Syntax use Impl, ImplId, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId, u64
+from RattleLanguage.Syntax use Impl, ImplId, StaticId, ThreadLocal, TraitId, Ty, TypeDefinition, TypeId, u64
 from RattleLanguage.Target use Target, little_endian, x86_64
-from RattleLanguage.Types use Declarations, same_type
+from RattleLanguage.Types use Concrete, Declarations, same_type
 from RattleLanguage.Value use Pointer, byte, from_bits, no_provenance, uninit
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -65,8 +65,8 @@ two_words start count (suc (suc (suc (suc (suc (suc (suc zero))))))) _ =
 two_words _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) few = absurd (omega only few)
 
 -- The layout of a program that has the compiler's declaration, and nothing else in it.
-abbrev pub slice_layout : Layout
-slice_layout =
+abbrev pub slice_layout : (is_mut : Bool) (element : Ty) → Layout
+slice_layout is_mut element =
     elim (layout_of
         (record {
           target = x86_64;
@@ -76,12 +76,13 @@ slice_layout =
           any_trait = 0;
           thread_locals = λ _. none;
         })
-        byte_slice_ty)
+        (slice_ty is_mut element))
       [ some it ↦ it | none ↦ pointer_layout x86_64 0 ]
 
 pub of_parts : (d : ℕ) (types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl)
     (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
-    → types ref_slice_id ≡ some ref_slice_definition
+    → (is_mut : Bool) (element : Ty)
+    → types (slice_id is_mut) ≡ some ref_slice_definition
     → layout_of
         (record {
           target = x86_64;
@@ -91,25 +92,34 @@ pub of_parts : (d : ℕ) (types : TypeId → Option TypeDefinition) (impls : Imp
           any_trait = any_trait;
           thread_locals = thread_locals;
         })
-        byte_slice_ty ≡ some slice_layout
-of_parts d types impls any_trait thread_locals given = rw given refl
+        (slice_ty is_mut element) ≡ some (slice_layout is_mut element)
+of_parts d types impls any_trait thread_locals false element given = rw given refl
+of_parts d types impls any_trait thread_locals true element given = rw given refl
 
 pub laid_by_definition : (declarations : Declarations)
     → declarations.target ≡ x86_64
     → declarations.types ref_slice_id ≡ some ref_slice_definition
+    → declarations.types mut_slice_id ≡ some ref_slice_definition
     → 0 < declarations.limits.max_type_depth
     → SliceIsLaid declarations
-laid_by_definition declarations is_target found deep = record {
-  layout = slice_layout;
-  is_layout = elsewhere declarations.limits.max_type_depth refl deep;
-  size = refl;
-  words = words;
+laid_by_definition declarations is_target shared mutable deep = record {
+  laid_as = one;
 }
   where
-    elsewhere : (depth : ℕ) → declarations.limits.max_type_depth ≡ depth → 0 < depth
-        → layout_of declarations byte_slice_ty ≡ some slice_layout
-    elsewhere zero _ never = absurd (omega only never)
-    elsewhere (suc d) is _ =
+    size_of : (is_mut : Bool) (element : Ty) → (slice_layout is_mut element).size ≡ 16
+    size_of false _ = refl
+    size_of true _ = refl
+
+    found_of : (is_mut : Bool) → declarations.types (slice_id is_mut) ≡ some ref_slice_definition
+    found_of false = shared
+    found_of true = mutable
+
+    elsewhere : (is_mut : Bool) (element : Ty)
+        → declarations.types (slice_id is_mut) ≡ some ref_slice_definition
+        → (depth : ℕ) → declarations.limits.max_type_depth ≡ depth → 0 < depth
+        → layout_of declarations (slice_ty is_mut element) ≡ some (slice_layout is_mut element)
+    elsewhere _ _ _ zero _ never = absurd (omega only never)
+    elsewhere is_mut element found (suc d) is _ =
         subst⁻¹
           (λ (target : Target).
             layout_of
@@ -121,7 +131,7 @@ laid_by_definition declarations is_target found deep = record {
                 any_trait = declarations.any_trait;
                 thread_locals = declarations.thread_locals;
               })
-              byte_slice_ty ≡ some slice_layout)
+              (slice_ty is_mut element) ≡ some (slice_layout is_mut element))
           is_target
           (subst⁻¹
             (λ (n : ℕ).
@@ -134,20 +144,21 @@ laid_by_definition declarations is_target found deep = record {
                   any_trait = declarations.any_trait;
                   thread_locals = declarations.thread_locals;
                 })
-                byte_slice_ty ≡ some slice_layout)
+                (slice_ty is_mut element) ≡ some (slice_layout is_mut element))
             is
             (of_parts d declarations.types declarations.impls declarations.any_trait
-              declarations.thread_locals found))
+              declarations.thread_locals is_mut element found))
 
-    words : (nans : ℕ) (start : Pointer) (count : ℕ) (bytes : Bytes)
+    words : (is_mut : Bool) (element : Ty) (nans : ℕ) (start : Pointer) (count : ℕ) (bytes : Bytes)
         → count < 2 ^ 64
-        → slice_layout.encode nans (slice_value start count) ≡ some bytes
+        → (slice_layout is_mut element).encode nans (slice_value (slice_ty is_mut element) start count)
+          ≡ some bytes
         → (i : ℕ) → i < 8
         → (bytes i ≡ byte (start.address / 256 ^ i % 256) start.provenance)
           × (bytes (8 + i) ≡ byte (count / 256 ^ i % 256) no_provenance)
-    words nans start count bytes small encodes =
-        let same : same_type byte_slice_ty byte_slice_ty ≡ true =
-          (same_type_iff byte_slice_ty byte_slice_ty).1 refl in
+    words false element nans start count bytes small encodes =
+        let same : same_type (slice_ty false element) (slice_ty false element) ≡ true =
+          (same_type_iff (slice_ty false element) (slice_ty false element)).1 refl in
         let fit = fits-from_bits u64 count small in
         let back = to_bits-from_bits u64 count small in
         let computed = rw back at (rw fit at (rw same at encodes)) in
@@ -166,3 +177,32 @@ laid_by_definition declarations is_target found deep = record {
               let never : none ≡ some bytes = rw guard at computed in
               absurd (none-ne-some _ never)
         ] refl
+    words true element nans start count bytes small encodes =
+        let same : same_type (slice_ty true element) (slice_ty true element) ≡ true =
+          (same_type_iff (slice_ty true element) (slice_ty true element)).1 refl in
+        let fit = fits-from_bits u64 count small in
+        let back = to_bits-from_bits u64 count small in
+        let computed = rw back at (rw fit at (rw same at encodes)) in
+        elim (leb 1 start.address && ltb start.address (256 ^ 8)) as (λ b.
+            (leb 1 start.address && ltb start.address (256 ^ 8)) ≡ b
+              → (i : ℕ) → i < 8
+              → (bytes i ≡ byte (start.address / 256 ^ i % 256) start.provenance)
+                × (bytes (8 + i) ≡ byte (count / 256 ^ i % 256) no_provenance)) [
+          | true ↦ λ guard i few.
+              let is : some (both start count) ≡ some bytes = rw guard at computed in
+              let each = two_words start count i few in
+              let held = some-injective _ _ is in
+              (sym (ap (λ (all : Bytes). all i) held) ∙ each.0,
+                sym (ap (λ (all : Bytes). all (8 + i)) held) ∙ each.1)
+          | false ↦ λ guard.
+              let never : none ≡ some bytes = rw guard at computed in
+              absurd (none-ne-some _ never)
+        ] refl
+
+    one : (is_mut : Bool) (element : Ty) → LaidAs declarations (slice_ty is_mut element)
+    one is_mut element = record {
+      layout = slice_layout is_mut element;
+      is_layout = elsewhere is_mut element (found_of is_mut) declarations.limits.max_type_depth refl deep;
+      size = size_of is_mut element;
+      words = words is_mut element;
+    }

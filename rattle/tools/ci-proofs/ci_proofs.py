@@ -21,7 +21,17 @@ script or to its lists comes along. $COMMIT and $RUN say what is checked, and in
 takes those that a run from nothing ran, by the checker that pin.json names."""
 import contextlib, functools, glob, hashlib, importlib.util, io, itertools, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
-import one_step, own_checks, pin, rows
+import one_step, pin, rows
+
+
+class Later:
+    """A module that is imported when something of it is first asked for. A job of wrong variants has no file of own_checks.py
+    (rows.LEFT_OUT) and asks it for nothing, so no row can rest on it."""
+    def __init__(self, name): self.name = name
+    def __getattr__(self, it): return getattr(importlib.import_module(self.name), it)
+
+
+own_checks = Later("own_checks")  # the original's own checks, and those that the ground job and `hardware` run after their steps
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
@@ -31,7 +41,7 @@ FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get
 DAILY = os.environ.get("DAILY") == "yes"  # the ordinary mode, with pin.json's daily checker in the place of the commit's own
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
-MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared", "library", "verdicts")
+MORE = ("x86", "x86-all", "x86-tests", "x86-library", "o3", "quick", "shared", "library", "verdicts")
 # The jobs of part `verdicts`, each with the root of arm64/verdict.py that it is about. The first hands on what it proved to the second.
 VERDICT_JOBS = {"verdicts-ground": "objects", "verdicts-builds": "builds"}
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
@@ -43,7 +53,7 @@ X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_i
 UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 2, "arm64-wrong": 14, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 6, "o3-wrong": 12, "quick-theorems": 3, "quick-wrong": 8, "darwin-wrong": 7}
+GROUPS = {"arm64-theorems": 2, "arm64-wrong": 14, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-library": 3, "x86-shared": 6, "o3-wrong": 12, "quick-theorems": 3, "quick-wrong": 8, "darwin-wrong": 7}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "proof_terms": 7300, "statements": 2900, "simplify": 2100, "resolve": 1500, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
@@ -252,12 +262,43 @@ def told_library(parts):
             + (f" Modules that the build files list as unproved are left out: {'; '.join(left)}." if left else "")]
 
 
+# ---------------------------------------------------------------------------------------------------- the library for x86-64 Linux
+
+def left_unproved(c):
+    """The modules of a library crate that the original's BUILD.bazel lists as unproved. Its theorem is about all the others."""
+    with open(f"{REPO}/rattle/library/{c}/BUILD.bazel") as f: it = attribute(f.read(), "unproved")
+    return re.findall(r'"([^"]+)"', it) if it else []
+
+
+def library_words(prove, crate, step):
+    """What the original gives a step of a library crate beside what every crate gets, as bazel/proofs.bzl and tools/prove/rattle-prove
+    do: its depth of types, the modules that it leaves unproved, and that it is sliced."""
+    rule = "\n" + rule_of(folder_of(prove.CRATES[crate][0]), crate)
+    words, depth = [], attribute(rule, "needs_type_depth")
+    if depth is not None and step in ("contracts", "theorem"): words += ["--max-type-depth", depth]
+    if step == "theorem": words += [w for m in left_unproved(crate) for w in ("--unproved-module", m)]
+    if attribute(rule, "sliced") == "True" and step in ("theorem", "typing"): words += ["--sliced"]
+    return words
+
+
+def told_x86_library(parts):
+    """What the verdict says about part `x86-library`: each crate, and what its theorem leaves out."""
+    if "x86-library" not in parts: return []
+    each = [f"- `{c}`" + (f": without the unproved modules {', '.join(left)}" if (left := left_unproved(c)) else "") for c in library_crates()]
+    return ["Part `x86-library` checks `theorem` and `typing` of each crate of the standard library, about these sources, ours, for "
+            "x86_64-linux. A step that isn't accepted is a fault. No program's verdict is built, and the library's tests aren't proved. "
+            "The modules that the original's build files list as unproved are left out here too.", "", *each, ""]
+
+
 TESTS_LEFT = "The theorems of the compiler's own tests weren't checked here: that is part `x86-tests`."
 
 
 def not_here(parts):
     """What the parts that ran leave to say about the x86-64 theorems, from the build files."""
     if not {"x86", "x86-all", "x86-tests"} & set(parts):
+        if "x86-library" in parts:
+            return ["Of the theorems about x86-64, only the library's" + (" and those of part `shared`" if "shared" in parts else "")
+                    + " were checked here. The others are the parts `x86`, `x86-all` and `x86-tests`."]
         return [("Of the theorems about x86-64, only those of part `shared` were checked here. The others are" if "shared" in parts else "No theorem about x86-64 was checked here: they are")
                 + " the parts `x86`, `x86-all` and `x86-tests`, a run of their own."]
     if "x86-all" not in parts: return [] if "x86-tests" in parts or "x86" not in parts else [TESTS_LEFT]
@@ -265,7 +306,8 @@ def not_here(parts):
     said += [f"{c} has no theorem, by its BUILD.bazel." for c in without_theorem(crates)]
     library = [c for c in crates if is_library(crates, c) and not (c in X86 and "x86" in parts)]
     more = [n for n in sorted(os.listdir(REPO + "/rattle/library")) if n not in crates and n != "third_party" and os.path.isdir(f"{REPO}/rattle/library/{n}")]
-    said.append(f"The library's theorems weren't checked here: {', '.join(library + more)}.")
+    if "x86-library" in parts: library = more = []
+    else: said.append(f"The library's theorems weren't checked here: {', '.join(library + more)}.")
     for c in library:
         if left := attribute(rule_of(folder_of(crates[c][0]), c), "unproved"): said.append(f"{c} has unproved modules, by its BUILD.bazel: {', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', left)[::2])}.")
     if "x86" not in parts: said.append(f"The theorems of part x86 weren't checked here: {', '.join(X86)}.")
@@ -344,14 +386,19 @@ def crates_of_tests():
 
 def for_x86(prove, kind="x86"):
     """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/. In the jobs `x86-all`,
-    `x86-shared`, `x86-long` and `x86-tests` it is about the crates of those parts, and not those in X86."""
+    `x86-shared`, `x86-long` and `x86-tests` it is about the crates of those parts, and not those in X86. In `x86-library` it is about the
+    library's crates, each with the original's own words for them (`library_words`)."""
     with_tests = {l.split(":")[1].removesuffix(".tests") for l in crates_of_tests() if l.endswith(".tests")} if kind == "x86-tests" else set()
     tops = {"x86-all": theorem_tests()[0], "x86-shared": theorem_tests()[0], "x86-long": theorem_tests()[0], "x86-tests": [l.removesuffix(".tests") for l in crates_of_tests()]}.get(kind, [])
+    library = library_crates() if kind == "x86-library" else []
+    if library:
+        tops = [f"library/{c}" for c in library]
+        prove.LIBRARY = [*prove.LIBRARY, *(c for c in library if c not in prove.LIBRARY)]
     import layers
     prove.CRATES.clear(); prove.CRATES.update(x86_crates([*X86_TOPS, *tops]))
     # A crate below another is built without its tests, so one can't be both.
     if both := sorted(with_tests & {d for it in prove.CRATES.values() for d in it[1:]}): raise SystemExit(f"these are proved with their tests, and other crates use them: {', '.join(both)}")
-    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else the_shared() if kind in ("x86-shared", "x86-long") else [l.split(":")[-1] for l in tops] if tops else X86)}
+    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else the_shared() if kind in ("x86-shared", "x86-long") else library if library else [l.split(":")[-1] for l in tops] if tops else X86)}
     prove.below.cache_clear()
     for c in X86:
         if c in UNPROVED or not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no theorem")
@@ -390,7 +437,8 @@ def for_x86(prove, kind="x86"):
             named = layers.words(self.out, layer + "-tests", libraries, {layer + "-tests": len(libraries)})
             if not os.path.exists(layers.folder(self.out, layer + "-tests")):
                 with open(f"{self.out}/hashes-{layer}-tests", "w") as f: f.write("".join(self.line_of(*it) for it in libraries))
-                self.must(layer + "-tests", "logic", ["--threads", prove.THREADS, *named], os.path.basename(layers.folder(self.out, layer + "-tests")))
+                # The step's crate name has to be an identifier, which the names of the folders and files here aren't.
+                self.must(layer + "_tests", "logic", ["--threads", prove.THREADS, *named], os.path.basename(layers.folder(self.out, layer + "-tests")))
             old = ["--checked-logic", layers.folder(self.out, "whole"), *layers.words(self.out, "whole", every, sizes)]
             at = words.index("--checked-logic")
             if words[at:at + len(old)] != old: raise prove.Surprise(f"{crate} has another logic than its test logic stands on")
@@ -404,7 +452,9 @@ def for_x86(prove, kind="x86"):
                 with open(f"{self.src}/{folder}/{file}", "rb") as f: text += f.read() + b"\0"
             return f"{name} {hashlib.sha256(struct.pack('<Q', len(text)) + text).hexdigest()} {' '.join(its)}\n"
 
-        def step(self, crate, step, words, end): return super().step(crate, step, ["--tests", *words] if crate in with_tests else words, end)
+        def step(self, crate, step, words, end):
+            if library: words = [*library_words(prove, crate, step), *words]
+            return super().step(crate, step, ["--tests", *words] if crate in with_tests else words, end)
 
         def source(self, crate):
             path = prove.CRATES[crate][0]
@@ -419,7 +469,7 @@ def for_x86(prove, kind="x86"):
             rule = "\n" + rule_of(folder_of(prove.CRATES[crate][0]), crate)
             axioms = re.search(r"\n    axioms = \[(.*?)\]", rule, re.S)
             asks = re.findall(r'"([^"]+)"', axioms[1]) if axioms else []
-            if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
+            if "\n    unproved = " in rule and not library or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
             # needs_type_depth and sliced aren't passed on either, but without them a step only refuses more.
             for name in ("processor", "crate_features", "debug_assertions", "crate_edition", "crate_env"):
                 if attribute(rule, name): raise prove.Surprise(f"{crate} is proved with {name}, which this step doesn't pass on")
@@ -552,6 +602,7 @@ def group(prove, job):
     if kind == "darwin-wrong": return split(darwin_names(), GROUPS[kind], darwin_weight)[int(number) - 1]
     if kind == "x86-long": return [c for c in LONG[int(number) - 1:int(number)] if c in prove.THEOREMS]
     if kind == "x86-shared": return split([c for c in prove.THEOREMS if c not in LONG], GROUPS[kind], lambda c: timed(kind, c) or guess(prove, c))[int(number) - 1]
+    if kind == "x86-library": return split(list(prove.THEOREMS), GROUPS[kind], lambda c: timed(kind, c) or guess(prove, c))[int(number) - 1]
     if kind in ("x86-all", "x86-tests"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
     if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: weight_of(prove, c))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: timed("arm64", c) or SECONDS.get(c, 60))[int(number) - 1]
@@ -573,6 +624,7 @@ def jobs(parts):
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
            "shared": ["x86-ground", *(f"{k}-{i + 1}" for k in ("x86-long", "x86-shared") for i in range(GROUPS[k]))],
            "x86-tests": ["x86-ground", *(f"x86-tests-{i + 1}" for i in range(GROUPS["x86-tests"]))],
+           "x86-library": ["x86-ground", *(f"x86-library-{i + 1}" for i in range(GROUPS["x86-library"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
            "darwin": ["arm64-ground", *(f"darwin-wrong-{i + 1}" for i in range(GROUPS["darwin-wrong"]))],
@@ -594,7 +646,8 @@ def steps_of(job):
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")] + (own_checks.mac_steps() if job == "arm64-ground" else [])
-    if re.search(r"-(theorems|all|tests|shared|long)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
+    if kind_of(job) == "x86-library": side = "x86 library"  # not the names of part x86's steps, which has some of these crates too
+    if re.search(r"-(theorems|all|tests|shared|long|library)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = controls_of(prove)
         its = group(prove, job)
@@ -901,7 +954,7 @@ def may_keep(job):
     """Jobs whose steps a later run may take. The wrong variants are taken row by row (`run_rows`), and `recheck` always reads
     all terms, and so do the verdicts."""
     if job in VERDICT_JOBS: return False
-    return re.search(r"-(ground|theorems|all|shared|long)(-|$)|^x86-tests-", job) is not None
+    return re.search(r"-(ground|theorems|all|shared|long|library)(-|$)|^x86-tests-", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -945,7 +998,7 @@ def given(Proof, prove):
     return Given
 
 
-def x86_all(prove, Proof, tree, crates, result):
+def x86_all(prove, Proof, tree, crates, result, of="x86"):
     """The theorems of these crates. Unlike in the other jobs, one that is refused doesn't keep the rest from being tried.
     The contracts of crates that X86_TOPS don't reach aren't in the ground, so they are made here."""
     own, proof = Proof(tree, prove.OUT + "/proved"), given(Proof, prove)(tree, prove.OUT + "/proved")
@@ -953,7 +1006,7 @@ def x86_all(prove, Proof, tree, crates, result):
     found = prove.parts.left_out(own, prove.CRATES, needed, prove.THEOREMS)
     if gone := prove.parts.told(found): raise prove.Surprise(gone)
     def note(crate, step, code):
-        if step in ("theorem", "typing"): result.step(f"x86 {crate} {step}", "refused" if code else "accepted")
+        if step in ("theorem", "typing"): result.step(f"{of} {crate} {step}", "refused" if code else "accepted")
     prove.run = measured(result, note, result.keeps)
     memory = lambda c: int(attribute(rule_of(folder_of(prove.CRATES[c][0]), c), "proof_megabytes") or 0)
     refused = []
@@ -968,7 +1021,7 @@ def x86_all(prove, Proof, tree, crates, result):
         except (prove.Surprise, OutOfMemory) as e:
             refused.append(crate)
             for s in ("theorem", "typing"):
-                if f"x86 {crate} {s}" not in result.has["steps"]: result.step(f"x86 {crate} {s}", "not tried")
+                if f"{of} {crate} {s}" not in result.has["steps"]: result.step(f"{of} {crate} {s}", "not tried")
             print(f"REFUSED: {crate}: {e}", flush=True)
     if refused: raise prove.Surprise(f"refused, with the reasons in the log: {', '.join(refused)}")
 
@@ -1116,6 +1169,8 @@ def one_by_one(prove, what, call, lists, done, bad, back):
 ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong": "o3-ground", "quick-wrong": "quick-ground"}
 # The rows' tables in the scripts, which aren't a part of the code that a row's key has. A row's own value is.
 TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
+# The same in variants.py, from which prove.py makes rows of WRONG_THEOREMS, each of which has its value in its key.
+VARIANTS = r"REFUSED|CONTROLS|ORDER_ONLY|END_REFUSED|END_CONTROLS"
 # Where the rows of a list are run. These functions and all that they reach here are in each row's key.
 # Where the reach that a row's key has of this file starts: what runs and judges a row, what makes the copy that it runs in
 # (`run_in_copy`) and what puts in place what its job starts from (`unpack`).
@@ -1124,7 +1179,14 @@ RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows", "run_in_c
 # runs no row again.
 CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
        r"|script_wrong|earlier|earlier_rows|earlier_library|result_names|CRATE_JOBS")
+KEY_DIFFERS = "the row, a file that it rests on, the checker or the code that judges it has changed"
 COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
+
+
+def foreign(kind):
+    """The start of the paths that only the scripts of another list load, or None: quick/'s script and its tables. A job of this
+    list runs without them, and its rows' keys don't have them."""
+    return None if kind == "quick-wrong" else os.path.relpath(f"{ARM64}/quick", REPO) + "/"
 
 
 class Rows:
@@ -1134,6 +1196,7 @@ class Rows:
         self.tree = prove.OUT + "/tree" if prove else None
         self.of = {v[0]: v for v in its.WRONG} if its else {}
         self.owned = self.written = None
+        self.moved, self.coded = {}, None
 
     def names(self):
         if self.kind == "darwin-wrong": return darwin_names()
@@ -1188,30 +1251,36 @@ class Rows:
         return its + [DARWIN] * (self.part == "darwin")
 
     def code(self):
-        """The code that runs a row of this list and judges it."""
+        """The code that runs a row of this list and judges it. A job's scripts don't change while it runs, so it's read once."""
+        if self.coded: return self.coded
         arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
         scripts = self.scripts()
-        return [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
-                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
+        variants = f"{ARM64}/variants.py"
+        self.coded = [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
+                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py"),
+                *(rows.data_module(it, VARIANTS, tuple(scripts)) for it in [variants] if os.path.isfile(it))]
+        return self.coded
 
     def owners(self):
-        """Each keyed file of the repository with the crate folder that it belongs to, or None."""
+        """Each keyed file of the repository with the crate folder that it belongs to, or None. A crate is one that the scripts
+        list, or any folder that holds a crate's root."""
         if self.owned is None:
-            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()}
-            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
             over = f"rattle/{self.prove.A}over/"
-            self.owned = {p: rows.owner(p, crates, (), shared) for p in rows.listing(REPO)}
-            for path in self.owned:  # a file of over/ belongs to the crate that it takes the place of
-                if path.startswith(over): self.owned[path] = rows.owner("rattle/" + path.removeprefix(over), crates, (), shared)
+            # a file of over/ belongs to the crate that it takes the place of
+            placed = {p: "rattle/" + p.removeprefix(over) if p.startswith(over) else p for p in rows.listing(REPO)}
+            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()} | rows.crate_folders(placed.values())
+            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
+            self.owned = {p: rows.owner(at, crates, (), shared) for p, at in placed.items()}
         return self.owned
 
     def read(self, folders):
         """The files of the repository that are in the key of a row whose commands name these folders: all but those of other
-        crates, and the scripts whose text is in `code`, without the rows' tables."""
-        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts())}
+        crates, those of other lists' scripts, and the scripts whose text is in `code`, without the rows' tables."""
+        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts(), f"{ARM64}/variants.py")}
         covered.add(os.path.relpath(pin.HERE + "/pin.json", REPO))  # which earlier results count, and no command reads it
-        named, owners = {path for _, path in folders}, self.owners()
-        return [(p, what) for p, what in sorted(rows.listing(REPO).items()) if p not in covered and (owners[p] is None or owners[p] in named)]
+        named, owners, other = {path for _, path in folders}, self.owners(), foreign(self.kind)
+        return [(p, what) for p, what in sorted(rows.listing(REPO).items())
+                if p not in covered and not (other and p.startswith(other)) and (owners[p] is None or owners[p] in named)]
 
     def made(self):
         """The files of the tree that lay_out writes, instead of linking them: what they are made from may belong to a crate that
@@ -1222,16 +1291,45 @@ class Rows:
             self.written = sorted((os.path.relpath(p, self.tree), rows.file_sum(p)) for p in found if not os.path.islink(p))
         return self.written
 
-    def key(self, row, folders):
-        code = self.code()
-        read = hashlib.sha256("".join(f"{path}\0{what}\n" for path, what in self.read(folders)).encode())
+    def inputs(self, row, folders):
+        """What a key is made of: the checker, the code, the row's value, the written files, and the files of the repository."""
         tools = [rows.file_sum(os.environ[t]) for t in ("RATTLE", "ANTT", "ANTT_CORE") if os.path.isfile(os.environ.get(t, ""))]
-        return rows.key([self.kind, row, tools, code, self.value(row), self.made(), read.hexdigest()])
+        return tools, self.code(), self.value(row), self.made(), self.read(folders)
+
+    @staticmethod
+    def listed(files): return rows.text_sum("".join(f"{path}\0{what}\n" for path, what in files))
+
+    def key(self, row, folders):
+        tools, code, value, made, files = self.inputs(row, folders)
+        return rows.key([self.kind, row, tools, code, value, made, self.listed(files)])
+
+    def parts(self, row, folders):
+        """A short sum of each part of the key, and of the files of each folder, so that a later run can say which of them
+        stopped the row. Nothing is taken or refused by these."""
+        tools, code, value, made, files = self.inputs(row, folders)
+        owners, by = self.owners(), {}
+        for it in files: by.setdefault(owners[it[0]], []).append(it)
+        return {"checker": rows.part(tools), "code": rows.part(code), "row": rows.part([row, value]), "made": rows.part(made),
+                "runner": rows.part([rows.VERSION, rows.image(), rows.environment()]), "other files": rows.part(self.listed(by.get(None, []))),
+                "folders": [rows.part(self.listed(by.get(path, []))) for _, path in folders]}
+
+    def stopped(self, row, entry):
+        """The parts of the key that differ from the stored entry's: names of parts, and folders."""
+        try:
+            now, then = self.parts(row, entry["folders"]), entry["parts"]
+            found = [n for n in now if n != "folders" and now[n] != then[n]]
+            return found + [path for (_, path), a, b in zip(entry["folders"], now["folders"], then["folders"]) if a != b]
+        except Exception: return []
 
     def unneeded(self, crate):
         """The files that a command about this crate is run without, or about none."""
         needed = {path for _, path in self.closure(crate)} if crate in self.prove.CRATES else set()
         return [p for p, of in self.owners().items() if of is not None and of not in needed]
+
+    def away(self, crate):
+        """What is moved aside for such a command: `unneeded`, as whole folders where nothing else is in them."""
+        if crate not in self.moved: self.moved[crate] = rows.tops(self.unneeded(crate), self.owners())
+        return self.moved[crate]
 
     def refuses(self, row, entry):
         """Why an earlier result of the row isn't taken, or None."""
@@ -1240,7 +1338,7 @@ class Rows:
         try:
             if not rows.usable(entry) or set(entry["steps"]) != set(self.steps(row)): return "the earlier result is too old, not whole, or of another version"
             if TOGETHER and not counts(entry): return "the earlier result doesn't count as proved from nothing"
-            if entry["key"] != self.key(row, entry["folders"]): return "the row, a file that it rests on, the checker or the code that judges it has changed"
+            if entry["key"] != self.key(row, entry["folders"]): return KEY_DIFFERS
         except Exception as e: return f"the earlier result can't be read: {type(e).__name__}: {e}"
         return None
 
@@ -1264,7 +1362,7 @@ class Recorder:
             try: crate = words[words.index("--crate-name") + 1]; self.command(words[1], crate)
             except Exception as e: self.edited["?"] = False; print(f"  not noted, so the row isn't stored: {e}", flush=True)
             if not self.aside or crate is None: return run(words, cwd)
-            with self.lock, rows.hidden(REPO, self.its.unneeded(crate)): return run(words, cwd)
+            with self.lock, rows.hidden(REPO, self.its.away(crate)): return run(words, cwd)
         return recorded
 
     def command(self, step, crate):
@@ -1345,12 +1443,15 @@ def shared_out(of, job, out):
 def run_rows(of, job, result):
     """Takes each of the job's rows whose earlier result still stands, runs the others, and notes what a later run may take."""
     mine, entries, sample = shared_out(of, job, of.prove.OUT)
-    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": []}
+    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": [], "stopped": {}}
     todo = []
     for name in mine:
         entry = entries.get(name)
         why = of.refuses(name, entry) or name in sample and "it could be taken, and runs as the check on that"
-        if why: said["ran"][name] = why; todo.append(name); continue
+        if why:
+            said["ran"][name] = why; todo.append(name)
+            if why == KEY_DIFFERS: said["stopped"][name] = {"commit": entry.get("commit"), "parts": of.stopped(name, entry)}
+            continue
         said["taken"][name] = {"run": entry["run"], "date": entry["date"]}
         said["kept"][name] = entry
         print(f"  {name}: from run {entry['run']}", flush=True)
@@ -1363,7 +1464,7 @@ def run_rows(of, job, result):
     recorder, keep = Recorder(of, of.tree), refused.keep
     def kept(folder, name, text): recorder.texts.append(text or ""); keep(folder, name, text)
     refused.keep = kept
-    fault = None
+    fault, steps = None, {name: of.steps(name) for name in todo}  # asked now: `one_by_one` takes bad rows out of prove.py's lists
     try: {"arm64-wrong": arm64_rows, "darwin-wrong": darwin_run_rows}.get(of.kind, script_rows)(of, todo, result, recorder)
     except of.prove.Surprise as e: fault = e
     finally: refused.keep = keep
@@ -1372,7 +1473,7 @@ def run_rows(of, job, result):
     for name, it in recorder.found.items():
         if name not in todo: continue
         said["seconds"][name] = it["seconds"]
-        got = {step: result.has["steps"].get(step, "not tried") for step in of.steps(name)}
+        got = {step: result.has["steps"].get(step, "not tried") for step in steps[name]}
         new = None
         try:
             folders = sorted(map(list, it["folders"] | {tuple(f) for f in of.declared(name)}))
@@ -1389,7 +1490,7 @@ def run_rows(of, job, result):
         if not new or not clean or not recorder.aside or not all(v.startswith("accepted") for v in got.values()): continue
         if it["unread"]: print(f"  {name}: no command read the crate of {', '.join(os.path.relpath(p, of.tree) for p in it['unread'])}, so the row isn't stored", flush=True); continue
         if not it["folders"] and not of.declared(name): print(f"  {name}: nothing says what it reads, so the row isn't stored", flush=True); continue
-        try: said["kept"][name] = new | {"key": of.key(name, folders)}
+        try: said["kept"][name] = new | {"key": of.key(name, folders), "parts": of.parts(name, folders)}
         except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
     result.write()
     if said["stale"]: raise of.prove.Surprise(f"an earlier run's stored result no longer holds, though its key is the same: {'; '.join(said['stale'])}" + (f"\n{fault}" if fault else ""))
@@ -1593,6 +1694,59 @@ def pooled(want, by_job):
     return found
 
 
+def changed_since(commit):
+    """The files that changed from an earlier run's commit to this one's, as far as git can say."""
+    try:
+        pin.have(commit)
+        return pin.names(commit, os.environ.get("COMMIT") or "HEAD")
+    except (OSError, TypeError, subprocess.SubprocessError): return []
+
+
+def stopped_by(results, changed=changed_since):
+    """Of each list, the rows that had an earlier result and weren't taken, or had none: how many each cause stopped, the one
+    that stopped most first. A row with several causes counts under each."""
+    said = [r["rows"] for r in results if "rows" in r]
+    if not said: return []
+    changed, found = functools.cache(changed), []
+    ownerless = None
+    for kind in dict.fromkeys(r["kind"] for r in said):
+        its = [r for r in said if r["kind"] == kind]
+        taken = {n for r in its for n in r["taken"]}
+        ran = {n: why for r in its for n, why in r["ran"].items() if n not in taken}
+        stopped = {n: it for r in its for n, it in r.get("stopped", {}).items()}
+        causes = {}
+        for name, why in ran.items():
+            if why != KEY_DIFFERS: causes.setdefault((why, None), set()).add(name); continue
+            it = stopped.get(name, {})
+            for part in it.get("parts") or ["a part that the earlier result doesn't name"]: causes.setdefault((part, it.get("commit")), set()).add(name)
+        found.append(f"- `{kind}`: {len(taken)} of {len(taken | set(ran))} taken" + (". Not taken, by cause:" if ran else "."))
+        merged = {}
+        for (part, commit), names in causes.items():
+            files = []
+            if commit and ("/" in part or part == "other files"):
+                every = changed(commit)
+                if part == "other files":
+                    if ownerless is None: ownerless = outside_crates()
+                    files = [p for p in every if ownerless(p)]
+                else:
+                    over = "rattle/compiler/backend/arm64/over/"
+                    files = [p for p in every if (("rattle/" + p.removeprefix(over)) if p.startswith(over) else p).startswith(part + "/")]
+            names_, files_ = merged.setdefault(part, (set(), set()))
+            names_ |= names; files_ |= set(files)
+        for part, (names, files) in sorted(merged.items(), key=lambda it: (-len(it[1][0]), it[0]))[:8]:
+            short = sorted(p.removeprefix("rattle/") for p in files)
+            found.append(f"  - {len(names)}: {part.removeprefix('rattle/')}" + (f" ({', '.join(short[:3])}{f' and {len(short) - 3} more' if len(short) > 3 else ''})" if short else ""))
+        if len(merged) > 8: found.append(f"  - and {len(merged) - 8} causes that stopped fewer")
+    return found
+
+
+def outside_crates():
+    """Whether a path is a file that the key of every row has, leaving the scripts aside: keyed, and in no crate's folder."""
+    keyed = set(rows.keyed(REPO))
+    crates = rows.crate_folders(keyed)
+    return lambda p: p in keyed and rows.owner(p, crates) is None
+
+
 def rows_told(results, now=None):
     """What the verdict says of the rows, and what is wrong with how they were taken."""
     said = [r["rows"] for r in results if "rows" in r]
@@ -1760,6 +1914,7 @@ def run(job, out):
             if job.startswith("x86"): Proof = for_x86(prove, kind_of(job)); lay_out_x86(prove, tree)
             if job == "x86-ground": ground(prove, Proof, tree, result)
             elif kind_of(job) in ("x86-all", "x86-tests", "x86-shared"): x86_all(prove, Proof, tree, group(prove, job), result)
+            elif kind_of(job) == "x86-library": x86_all(prove, Proof, tree, group(prove, job), result, of="x86 library")
             elif kind_of(job) == "x86-long": x86_long(prove, Proof, tree, group(prove, job), result)
             else:
                 side = job.split("-")[0]
@@ -1822,7 +1977,7 @@ def tested(run, repo):
 
 
 # The jobs that share crates out among themselves. The two kinds of the compiler's shared crates are one family.
-CRATE_JOBS = re.compile(r"(x86-shared|x86-long|x86-all|x86-tests|x86-theorems|arm64-theorems|quick-theorems)-\d+")
+CRATE_JOBS = re.compile(r"(x86-shared|x86-long|x86-all|x86-tests|x86-library|x86-theorems|arm64-theorems|quick-theorems)-\d+")
 
 
 def earlier(job, folder):
@@ -2092,6 +2247,7 @@ def verdict(parts, folder, needs):
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
     of_rows, more = rows_told(results)
     found += more
+    if of_rows and (causes := stopped_by(results)): of_rows += "\n\n" + "\n".join(causes)
     taken = len({(r["rows"]["kind"], n) for r in results if "rows" in r for n in r["rows"]["taken"]})
     whole = [r["whole"]["run"] for r in results if r.get("whole", {}).get("taken")]
     old = ([f"{taken} WRONG VARIANTS TAKEN from earlier runs"] if taken else []) + [f"THE LIBRARY'S PROOFS TAKEN WHOLE from run {run}" for run in whole]
@@ -2108,7 +2264,7 @@ def verdict(parts, folder, needs):
     daily, differ = pin.pin()["daily"] if DAILY else {}, []
     if DAILY:
         found += [f"{name} has the sum {sum or 'of nothing'}, and pin.json's daily checker has {daily[name]}" for name, sum in tools.items() if sum != daily[name]]
-        try: pin.have(daily["commit"]); differ = pin.changed(daily["commit"], commit)
+        try: pin.have(daily["commit"]); differ = pin.daily_changed(daily["commit"], commit)
         except (OSError, subprocess.SubprocessError) as e: found.append(f"the files that differ from the pinned compiler's can't be listed: {e}")
         if found: head = "FAILED"
         else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, " + (
@@ -2154,6 +2310,7 @@ def verdict(parts, folder, needs):
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
     said += [*(l.replace(LIBRARY_RAN, f"as run {', '.join(whole)} proved them from the same input, and not again here") if whole else l for l in told_library(parts)), ""]
+    said += told_x86_library(parts)
     if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     if of_rows: said += [of_rows, ""]
@@ -2174,7 +2331,8 @@ def run_in_copy(job, out):
     `rows.keyed` names and no others, so that no result can rest on a file that isn't in its row's key."""
     out = os.path.abspath(out)
     copy = out + "-keyed"
-    rows.export(REPO, copy)
+    if job in ROWS.values(): rows.export(REPO, copy, also=os.path.relpath(HERE, REPO) + "/")
+    else: rows.export(REPO, copy, without=foreign(job.rsplit("-", 1)[0]))
     words = [sys.executable, "-B", f"{copy}/rattle/tools/ci-proofs/ci_proofs.py", "run", job, out]
     return subprocess.run(words, cwd=copy, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).returncode
 

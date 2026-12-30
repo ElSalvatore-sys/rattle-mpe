@@ -76,7 +76,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
-| `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise | proved, on those premises |
+| `lemmas/EndingThread.antt` | `thread_is_ended`: `_end_thread_here`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does, `pthread_setspecific` answers 0, and the premises on memory, the key and the thread's record hold. `from_c_ends_a_thread`: `from_c_gives_back` with that in place of its premise. Nothing instantiates either yet | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
 | `lemmas/RunningThread.antt` | `thread_is_run`: `_run_thread`, run from hosted's own instructions for it, comes back with SP and the frame as they were, if each routine that it calls does and the closure leaves no call open. `from_c_runs_a_thread`: `begin_gives_back` with that in place of its premise | proved, on those premises |
 | `lemmas/OnOurStack.antt` | The rules that both of these use: a routine that writes one stretch of its stack and calls others from there | proved, on premises about each call |
@@ -181,8 +181,11 @@ for a large block: every other program is to look in `Sourced.antt`.
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
 - **Foreign functions** may be in the program if each has code that is shown to do what MIR says of it
   (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
-  those that compute a number from their arguments (`Computes`): they come back, call nothing of the program's, leave its
-  memory alone and may change `errno`. **Only one call has such
+  those that compute from their arguments, and from the bytes that these name, a number and what to write into the places
+  that they are handed (`Computes`): they come back, call nothing of the program's, change no other byte of its memory and
+  may change `errno`. A declared function takes integers, `bool`s, references to integers (`&T`,
+  `&[T; N]`, `&[T]` and their `&mut`), `&bool` and `&[bool; N]` (`Declared.antt`); nothing is assumed about a call where
+  a range is misaligned or a `&mut` shares a byte with another reference. **Only one call has such
   a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
@@ -343,7 +346,9 @@ leaves by `exit`, so it never returns to C.
   (`abi/ffi/hosted/specs/Entry.antt`), and `thread_is_ended` follows that whichever way it goes: C ended a thread of
   ours, a call is still open before the destructors or after them, or the record is freed, with a pair of spare stacks or without.
   Its own words write only the 64 bytes below the way back. `from_c_ends_a_thread` puts it in `from_c_gives_back`, and `finds_it`
-  takes `EndsThread` from `hosted`'s contract for a linked program.
+  takes `EndsThread` from `hosted`'s contract for a linked program. It gives it wherever that code is loaded, and no lemma ties
+  that place to the address of `_end_thread_here` that `from_c_ends_a_thread` uses. Nothing instantiates `thread_is_ended` or
+  `from_c_ends_a_thread` yet, so no accepted example shows that their premises can all hold.
 - **Its premises are about the routines that it calls**, each where it's called (`CallsDo`): `_c_pthread_setspecific`, twice, and
   `_call_drop_locals`, which call C on C's stack, `_borrowed_size`, and `UnmapPages`, up to three times. Each comes back to the word after its call, with SP and
   R12 as they were, and leaves `from_c`'s frame and the way back alone. `pthread_setspecific` answers 0. Where it doesn't, the code goes
@@ -356,7 +361,7 @@ leaves by `exit`, so it never returns to C.
   `WritesApart` and the two places for SP are premises here as in `Within.antt` and for `from_c`.
 - **Smaller premises**: SP is a multiple of 16 when C calls, as Apple's convention has it. C calls from no protected
   place (`Lands`), as for `_enter`. The thread may use the frame, and for
-  `from_c` also the 8 bytes below it. The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
+  `from_c` also the 8 bytes below it, or 72 bytes below it where `_end_thread_here` is proved (`from_c_ends_a_thread`). The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
   `from_c` the two by 4080 bytes as well.
 - **No assumption about macOS or the processor is new.** What C must leave alone is inside the premises above.
 - **The wrong variants of both**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
@@ -660,7 +665,7 @@ following.
     - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
       A panic and an overflow end the process by the signal's default action, and a guard page does too.
     - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
-      the C functions that the model lets a program call (`Computes`) only compute a number. `std` has nothing for it
+      the C functions that the model lets a program call (`Computes`) only compute a number and write buffers. `std` has nothing for it
       either: `std::signal` reads signals from a descriptor.
     - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
       the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.
@@ -695,6 +700,27 @@ following.
 23. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
+24. **A count is at most the room that was given.** With threads, the stand-in's word of a call by name whose row counts a
+    buffer never tells the thread of a success above that buffer's size, so a run in which macOS answers more isn't among
+    those that the theorem speaks of. `Behaves` says no such bound (its `resumes` gives the C type of the answer alone):
+    it is assumed, and its source is the call's row in macOS's table (`logic/macos/calls/src/Calls.antt`), where the
+    buffer is marked `true`, which `allows_count` reads (`logic/linux/calls/src/Translation.antt`):
+
+    | Call | Bound of a success | Row (line of `Calls.antt`) |
+    |---|---|---|
+    | `pread` | X2 | 134, `fills 2` |
+    | `pwrite` | X2 | 135, `reads 2` |
+    | `sendto` | X2 | 218, `reads 2` |
+    | `proc_pidpath` | X2's low half; a larger answer is told as a failure | 251, `fills 2` |
+    | `kevent` without changes | X4's low half, the events | 195 and 196, `Kind.output (Extent.items 4 32) true` |
+
+    `read` and `write` are in 14. No other call by name that is followed bounds its answer by a buffer
+    (`getattrlistbulk`'s row counts no buffer). Apart from these counts, a stand-in tells an answer outside the C type
+    as 0 (`count_of`, `../order/lemmas/ByShape.antt`): 0 alone, below 2^31 or below 2^32, as the row's `Result` also has
+    it. **One limit isn't the row's**: below 2^63 for a `long` (`lseek`, and a counted answer where 2^63 bytes or more
+    were asked). The row's `Result.wide` allows any word (`limit_of` gives none). That macOS answers below 2^63 is the
+    assumption under "A success is below 2^31 for an `int` function and below 2^63 for a `long` one" above, with its
+    doubt about `lseek` on a device that can't seek.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in

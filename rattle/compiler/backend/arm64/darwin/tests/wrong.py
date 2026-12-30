@@ -232,7 +232,7 @@ wrong |= {
     "a routine that asks for no room": (LT3, "(has_room : MayCall quiet may_call start.registers.sp)", "(has_room : MayCall quiet may_call start.registers.pc)", "asks_it"),
     # A call of C.
     "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
-    "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
+    "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "places_in"),
     "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
     "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
     # The word, its instruction and the step's reasons change together, so what is refused is the claim.
@@ -317,7 +317,7 @@ wrong |= {
     "a C function with another's place in the page": (AP, "slot = 152", "slot = 144", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
-    "a C function whose result depends on what it is given": (AP, "gives = λ _ _. answer }", "gives = λ x _. x 0 }", "is_constant"),
+    "a C function whose result depends on what it is given": (AP, "gives = λ _ _. answer;", "gives = λ x _. x 0;", "is_constant"),
     "a C function without room": (CE, "λ _ sp. leb (2 ^ 42) sp", "λ _ sp. ltb sp (2 ^ 42)", "the_call_has_room"),
     "C called with SP a word too low": (CE, "→ cpu.registers.sp ≡ 2 ^ 42", "→ cpu.registers.sp ≡ 2 ^ 42 - 8", "the_call_has_room"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
