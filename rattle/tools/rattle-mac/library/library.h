@@ -6,8 +6,8 @@
 
 #define HIDDEN __attribute__((visibility("hidden")))
 
-// panic.o defines the state, which is NOT_STARTED from the first, so a call that comes before any code of the library's
-// has run gets the message too. Its words know NOT_STARTED and FAILED by these numbers.
+// start.c defines the state, which is NOT_STARTED from the first, so a call that comes before any code of the library's
+// has run gets the message too. panic.o's words know NOT_STARTED and FAILED by these numbers.
 enum { STARTED = 1, NOT_STARTED, FAILED };
 extern HIDDEN _Atomic int rattle_library_state;
 

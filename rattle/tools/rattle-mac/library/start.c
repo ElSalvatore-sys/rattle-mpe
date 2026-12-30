@@ -33,6 +33,9 @@ struct found {
     struct found *next;
 };
 
+// What `panic.o`'s words read: until `finish`, a call into the library says that it hasn't started.
+HIDDEN _Atomic int rattle_library_state = NOT_STARTED;
+
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
