@@ -11,12 +11,17 @@
 
 **Install it ready-built, and compile your first program right away.** The compiler and the standard library are already built, so there is no long build first.
 
+**Mac** (Apple silicon) · [your first program](#on-your-mac)
+
 ```sh
-brew install punnerud/rattle/rattle-mpe                                  # Mac (Apple silicon)
-curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh         # Linux (x86-64), without sudo
+brew install punnerud/rattle/rattle-mpe
 ```
 
-[Your first program on a Mac](#on-your-mac) · [on Linux](#on-linux), where the standard library's finished proofs come along too
+**Linux** (x86-64), without `sudo` · [your first program](#on-linux)
+
+```sh
+curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
+```
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
 with Apple Silicon (M1 and newer) and on x86-64 Linux.
