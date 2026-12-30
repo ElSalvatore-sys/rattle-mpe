@@ -7,6 +7,17 @@ A box is ticked only when all of it is done.
 function that names it. No automatic proof covers that use (`a use of a thread local`), as in the original, whose own
 example proves it by hand ([tests/programs/local](../tests/programs/local/proofs/Visit.antt)).
 
+**The `-O3`-built compiler (`rattle-aarch64-macos-fast`), not released yet.** [build-fast.sh](../tools/release/build-fast.sh)
+compiles the compiler's own crates at `-O3`, with no C of ours, and checks that the result builds itself again to the same
+bytes. It writes the same bytes as the ordinary compiler for every library and compiler crate and every test program.
+Measured on an M3 Pro while other jobs ran (load 9 to 27): the standard library and a hello built from an empty store in
+6 s instead of 95 to 99 s; proving a small program with the library already proved in 85 to 107 s instead of 208 to 608 s
+(3 rounds), and 100 instead of 594 billion instructions; from an empty cache 4450 instead of 13700 billion instructions,
+most of what is left being AnTT, which is the same program in both. Building one small program with the library already
+built takes the same few seconds with either. The compiler's crates aren't verified and no theorem covers this file;
+that it builds itself to the same bytes proves nothing about it. The ordinary compiler stays the default. `install.sh --fast`
+puts it beside `rattle` as `rattle-fast`, and `RATTLE_FAST=1` makes `rattle-mac` and `rattle-prove` use it.
+
 Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
