@@ -714,8 +714,19 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       with the address of the three words that they read; the caller's registers and SP are as they were, and of the
       program's memory only the routine's own frame and the new mapping are written. What C's library does in each call is a
       premise, of which no instance is shown; those of the attribute functions are assumption 26 of
-      [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). What the other new words do isn't proved (the
-      new thread around C's way in, and `--c-entry`'s), so this box stays open. Writing the words down for the proof found
+      [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). Of the new thread it is proved what it does
+      from the word where libSystem starts it until C's way in is back ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
+      it reads the closure's entry, its argument and the mapping from the three words and calls the way in with the end of
+      the new region, its limit, the entry and the argument in X0 to X3; `_run_thread` is a premise, and so are
+      `pthread_self` and `pthread_detach`. `spawns_a_thread_that_runs` says this and the above as one theorem: where the
+      answer is 1 the thread that `pthread_create` was asked for finds `spawn`'s entry and argument and gets that far. That
+      such a thread begins at the address it was given, with the argument in X0 and SP at a multiple of 16, is assumption 21;
+      that it sees the three words is assumption 22 (`pthread_create`'s own ordering). No lemma of these words needs our
+      `DMB ISH` before `pthread_create` or the one at the new thread's start. That the thread may use the new region and
+      224 bytes below its SP, that libSystem's stack for it lies apart from the region, and that C's memory isn't in the
+      region are premises too, of no numbered assumption. No instance of these premises is shown. What the other new words
+      do isn't proved (the new thread's words after the way in, which unmap the region and end the thread, and
+      `--c-entry`'s), so this box stays open. Writing the words down for the proof found
       that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
       happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
       programs. Libraries have C from `tools/rattle-mac/library`
