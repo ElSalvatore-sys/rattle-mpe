@@ -642,6 +642,9 @@ following.
     `../../runtime/specs/Darwin.antt`) call it after the constructors of the foreign objects and give what it holds to the
     start in X2.
 
+`hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+program that starts through C's `main` yet.
+
 **For `_spawn` of a program that C may call** (`lemmas/SpawnFails.antt`)
 
 26. `pthread_attr_init`, `pthread_attr_setstacksize` and `pthread_attr_destroy` follow C's convention, write nothing of

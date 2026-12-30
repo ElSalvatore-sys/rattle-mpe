@@ -1073,3 +1073,8 @@ lemma that one memory holds them all would have to write the words out, about 25
 Argued, not proved. `IsDarwin` is asked with raw equality of X19 to X29. Every answer that keeps the low 64 bits has one that
 reads the same and that it allows (`darwin/lemmas/RealAnswers.antt`). That a run can't tell the two apart isn't proved over
 all instruction cases, nor that no run holds a value of 2^64 or more there.
+
+## A program that links C: its start (30 December)
+
+`hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+program that starts through C's `main` yet. (`darwin/lemmas/CEntry.antt`.)

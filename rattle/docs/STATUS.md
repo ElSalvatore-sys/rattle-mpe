@@ -736,8 +736,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`CEntry`](../compiler/backend/arm64/darwin/lemmas/CEntry.antt)): the start gets the count, the arguments' list, the
       fourth argument, LR and SP as `dyld` left them, and in X2 the list of the environment that `_NSGetEnviron` leads to;
       what `_NSGetEnviron` does is a premise. The theorems about the start don't take over from there: they take X2 to hold
-      the list that `dyld` passed. So of a program that links C nothing is proved from its entry to its end, and this box
-      stays open. Writing the words down for the proof found
+      the list that `dyld` passed. `hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+      program that starts through C's `main` yet. So of a program that links C nothing is proved from its
+      entry to its end, and this box stays open. Writing the words down for the proof found
       that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
       happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
       programs. Libraries have C from `tools/rattle-mac/library`
