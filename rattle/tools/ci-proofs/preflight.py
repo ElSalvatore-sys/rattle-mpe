@@ -12,6 +12,7 @@ compiler and the name of the log. Where HEAD has the same ids, the result holds.
 Besides that it looks at the lists: each wrong variant's text is found in its file, and the lemma, module, crate and step that have to refuse it exist;
 each name that a variant brings in stands in some source;
 the lists of theorems name crates that the scripts prove; Quick's entry points are those that enable.py was written for; targets.tsv and UNCHECKED.md are right;
+the lists of words that lemmas of arm64/darwin write out are in a table of tests/rattle-mac/routine_words.py;
 and the sources that a Python script below tools/arm64-port names are there, as far as its text gives the path.
 
 A list that it doesn't know is a fault too. Its shape goes into `edits_of`."""
@@ -418,6 +419,21 @@ def entry_points():
     for module, name in sorted(known - has): fault(f"{line_of(path, f'("{module}", "{name}")')}: names {module}.{name}, which the encoder doesn't have")
 
 
+def of_routine_words():
+    """routine_words.py fails on a list of words that is in none of its tables, and only after a Mac's build of its programs.
+    Here the names alone are compared, so that it shows before a push."""
+    path = "rattle/tests/rattle-mac/routine_words.py"
+    if path not in files(): return
+    spec = importlib.util.spec_from_file_location("routine_words", f"{ROOT}/{path}")
+    it = importlib.util.module_from_spec(spec); spec.loader.exec_module(it)
+    known = it.BUILT | it.PROVED_BUILD | it.HAND_MADE
+    for key, _ in it.lists():
+        count("lists of words")
+        if key not in known:
+            file = A + f"darwin/lemmas/{key[0]}.antt"
+            fault(f"{line_of(file, f'{key[1]} :')}: {key[0]}.{key[1]} is a list of words that routine_words.py doesn't know. Add it to one of its tables")
+
+
 def by_itself(what, *words):
     """A check that a script has already."""
     r = subprocess.run([sys.executable, "-B", *words], capture_output=True, text=True, cwd=ROOT); count(what)
@@ -462,7 +478,7 @@ def look():
         if part not in its: continue
         crates = set(its[part].prove.CRATES)
         of_script(its[part], part, crates); rows(f"{A}{folder}statements.tsv", crates)
-    of_names(); of_darwin(); of_words(); entry_points(); of_port(); of_macos_hash()
+    of_names(); of_darwin(); of_words(); of_routine_words(); entry_points(); of_port(); of_macos_hash()
     by_itself("targets.tsv", A + "targets.py")
     if hasattr(ci, "same_unchecked"): by_itself("UNCHECKED.md", "rattle/tools/ci-proofs/ci_proofs.py", "unchecked")
     by_itself("original.tsv", "rattle/tools/ci-proofs/original.py")
