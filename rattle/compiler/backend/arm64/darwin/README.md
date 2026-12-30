@@ -640,10 +640,6 @@ following.
     | `proc_pidpath` | X2's low half; a larger answer is told as a failure | 251, `fills 2` |
     | `kevent` without changes | X4's low half, the events | 195 and 196, `Kind.output (Extent.items 4 32) true` |
 
-    `getsockname`, `getpeername` and `accept` count no bytes: their address's room is fixed (the row's
-    `Extent.fixed 128`, lines 212 to 214), and that macOS writes no byte beyond those 128, nor beyond the 4 of the size,
-    is assumed in the same way.
-
     `read` and `write` are in 14. No other call by name that is followed bounds its answer by a buffer
     (`getattrlistbulk`'s row counts no buffer). Apart from these counts, a stand-in tells an answer outside the C type
     as 0 (`count_of`, `../order/lemmas/ByShape.antt`): 0 alone, below 2^31 or below 2^32, as the row's `Result` also has
@@ -651,6 +647,18 @@ following.
     were asked). The row's `Result.wide` allows any word (`limit_of` gives none). That macOS answers below 2^63 is the
     assumption under "A success is below 2^31 for an `int` function and below 2^63 for a `long` one" above, with its
     doubt about `lseek` on a device that can't seek.
+
+28. **A call that fills two buffers writes only those two.** For `getsockname`, `getpeername` and `accept` it is assumed
+    that macOS writes nothing of the program's but the 128 bytes at X1, where X1 isn't null, and the 4 of the size at X2,
+    and reads nothing of it but the size. The 128 is the row's `Extent.fixed 128` (lines 212 to 214 of `Calls.antt`), and
+    the row accepts a call only where the size says 128. No source of Apple's says this.
+
+    **The order of those accesses isn't assumed**, although the stand-in's words come in one: the size is loaded, the
+    address stored, the size stored. A macOS that does them in another order reaches the same outcomes. Every byte stored is
+    any byte, so after both stores each byte of the two buffers may hold anything, whichever came last, also where the
+    two overlap, which the row allows. The loaded size decides nothing: the room is 128 on every accepted call. And another
+    thread that touches either buffer during the call races with it in either order, since no barrier and no dependency
+    stands between the three words, so no program that the theorem speaks of sees the middle.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in

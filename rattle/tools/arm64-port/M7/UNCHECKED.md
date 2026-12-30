@@ -347,9 +347,9 @@ both followed. No program that calls `kevent` was run for this.
 **`getsockname`, `getpeername` and `accept`.** With these three, 64 of the 95 names that a build covers are followed by
 the theorem about programs with threads, and 31 are not (`tests/rattle-mac/followed_names.py`). Each stand-in has three
 words in the model: the first loads the 4 bytes of the address's size at X2, the second stores the 128 bytes at X1, with any
-bytes (nothing where X1 is null), and the call's own stores the 4 bytes of the size, with any bytes. That macOS stores the
-address before the size, loads the size before both, and writes no byte beyond the 128 and the 4 is assumed; no source of
-Apple's says the order. The row accepts only where the size given is 128, as `std` gives it, so a call with another size
+bytes (nothing where X1 is null), and the call's own stores the 4 bytes of the size, with any bytes. That macOS writes no byte beyond the 128 and the
+4, and reads nothing but the size, is assumed (item 28 of `darwin/README.md`, which also says why the order of the
+accesses isn't); no source of Apple's says it. The row accepts only where the size given is 128, as `std` gives it, so a call with another size
 is a wrong call: a program with threads is followed only up to it. No program that calls one of them was run for this.
 The stored bytes of the second word are known to the proof only through `IsAt`, the invariant of a call that is under way.
 
