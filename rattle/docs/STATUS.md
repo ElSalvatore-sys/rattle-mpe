@@ -59,7 +59,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 - [x] **Libraries and FFI**. Build an [ARM64 static library](../tools/rattle-mac/README.md#standalone-arm64-static-library-for-c-and-rust)
   with `library.sh`, test external C and Rust consumers and document foreign-call assumptions.
   The wrapper supports [multiple Rattle crates](../tests/rattle-mac/library/multi/library.crates)
-  in one archive. Direct library output from `rattle link` remains open.
+  in one archive. Direct library output from `rattle link` remains open. Libraries are tested from C, C++, Swift and
+  `dlopen`, one and two at a time. The C that starts them, and by which `rattle_library_init` finds the other libraries,
+  is our own and unproved.
   - [x] **Fixed: an export with a libSystem name took the runtime's calls.** A function exported with
     `#[unsafe(no_mangle)]` or `#[export_name]` under the name of a function that the Mac runtime calls (such as
     `getrlimit`, `write` or `mmap`) got the runtime's own calls: the program could die as it started. rustc keeps

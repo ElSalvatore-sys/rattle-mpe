@@ -44,7 +44,9 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   theorem uses it yet.
 - **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
   `tools/rattle-mac/library/start.c`; a dylib also has an object from `rattle link --pin-object` (tested, not proved); with `--catch-panics` also `catch.c`,
-  `catch.s` and a generated `stubs.s`. None is proved. The panic routine and what it says before the start are written
+  `catch.s` and a generated `stubs.s`. None is proved. Unproved code of ours in it: that `rattle_library_init` finds the
+  other Rattle libraries of the process and starts them (a dyld callback and a list, in `start.c`).
+  `NAME_library_init` starts one library without any of that, so it is the call that a proof can cover first. The panic routine and what it says before the start are written
   words (`panic.o`, `link --panic-object`), with a lemma (`darwin/lemmas/LibraryPanic.antt`): it never comes back to its
   caller and writes only in its frame and in C's memory. **What it prints isn't stated** (`messages.c` compares it), what
   `dladdr`, `strnlen` and `writev` do is a premise, and that `ld` turns the GOT load of the state's address into `ADRP`

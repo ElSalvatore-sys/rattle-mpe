@@ -138,13 +138,25 @@ static int start_all(void) {
     return first;
 }
 
-int rattle_library_init(void) {
-    // Cancellation at cond_wait reacquires the mutex before unwinding.
-    // Defer it until after unlock so other initializers cannot be stranded.
+// Cancellation at cond_wait reacquires the mutex before unwinding.
+// Defer it until after unlock so other initializers cannot be stranded.
+static int uncancelled(int (*start_some)(void)) {
     int previous;
     int status = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous);
     if (status) return status;
-    status = start_all();
+    status = start_some();
     pthread_setcancelstate(previous, NULL);
     return status;
 }
+
+int rattle_library_init(void) {
+    return uncancelled(start_all);
+}
+
+// `library.sh` defines LIBRARY_INIT as the library's name and `_library_init`. It starts this library alone, so it
+// needs nothing of the list of the others.
+#ifdef LIBRARY_INIT
+int LIBRARY_INIT(void) {
+    return uncancelled(start_this);
+}
+#endif
