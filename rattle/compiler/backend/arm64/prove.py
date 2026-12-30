@@ -1499,6 +1499,8 @@ WRONG_MACOS = [
     ("a started thread's caller is told that it was not", 'darwin/lemmas/SpawnFails.antt', [('  0xD2800020,  -- MOVZ X0, #1', '  0xD2800000,  -- MOVZ X0, #1'), ('≡ unlinked failing_words\n', '≡ take 24 (drop 97 (pushed_spawn reserve c_bytes run).words)\n')], 'SpawnFails'),
     ('a library call is said to keep only the low 32 bits of a register that it saves', 'darwin/lemmas/SpawnFails.antt', [('last.registers.x n % 2 ^ 64 ≡ x n % 2 ^ 64', 'last.registers.x n % 2 ^ 32 ≡ x n % 2 ^ 32')], 'SpawnFails'),
     ("`environ`'s answer is said to keep only the low 32 bits of a register that it saves", 'darwin/lemmas/CEntry.antt', [('last.registers.x n % 2 ^ 64 ≡ x n % 2 ^ 64', 'last.registers.x n % 2 ^ 32 ≡ x n % 2 ^ 32')], 'CEntry'),
+    ('`pthread_create` is said to come back to the word that calls it', 'darwin/lemmas/SpawnAsks.antt', [('(returns_at 97 omega)', '(returns_at 96 omega)')], 'SpawnAsks'),
+    ("`pthread_detach`'s return place is taken for `pthread_self`'s", 'darwin/lemmas/NewThread.antt', [('returns_detach) still', 'returns_self) still')], 'NewThread'),
     ("`RET` is said to go to X30's low 32 bits", 'darwin/lemmas/SpawnFails.antt', [('pub is_there : last.registers.pc ≡ x 30 % 2 ^ 64', 'pub is_there : last.registers.pc ≡ x 30 % 2 ^ 32')], 'SpawnFails'),
     ('`mmap` is said to be asked for less than 4 GiB', 'darwin/lemmas/SpawnAsks.antt', [('→ whole < 2 ^ 64\n', '→ whole < 2 ^ 32\n')], 'SpawnAsks'),
     ('`pthread_attr_setstacksize` is said to be given less than 4 GiB', 'darwin/lemmas/SpawnAsks.antt', [('→ x 1 < 2 ^ 64\n', '→ x 1 < 2 ^ 32\n')], 'SpawnAsks'),

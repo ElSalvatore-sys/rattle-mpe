@@ -719,7 +719,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       it reads the closure's entry, its argument and the mapping from the three words, calls the way in with the end of the
       new region, its limit, the entry and the argument in X0 to X3, and when the way in is back gives the whole region back
       with `munmap` and calls `pthread_exit` with 0. `_run_thread` is a premise, and so are `pthread_self`,
-      `pthread_detach`, `munmap` and `pthread_exit`. `spawns_a_thread_that_runs` says this and the above as one theorem:
+      `pthread_detach`, `munmap` and `pthread_exit`. Each such premise asks only what a function that saves and restores
+      registers and returns by `RET` gives: X19 to X29 as the processor reads them, and a return only to a place that isn't
+      protected. That the return places of these words aren't protected in a linked image is a hypothesis, not shown. `spawns_a_thread_that_runs` says this and the above as one theorem:
       where the answer is 1 the thread that `pthread_create` was asked for finds `spawn`'s entry and argument and, if its
       calls come back as said, ends so. It rests on assumption 21 (it begins at the address it was given, with the argument in
       X0 and SP at a multiple of 16), 22 (`pthread_create`'s own ordering: it sees the three words) and 27 (its stack, of at

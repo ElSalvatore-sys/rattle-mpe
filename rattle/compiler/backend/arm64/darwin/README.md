@@ -662,6 +662,14 @@ following.
   224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
 - **`_run_thread` comes back as a function does** (`run_thread_runs`). A proof of its words would settle it.
 
+**What a premise about a call asks, and of which words.** A call of C's library is assumed to come back to X30's low 64
+bits, with SP as it was, and with X19 to X29 as the processor reads them (their low 64 bits): a routine that saves and
+restores a register gives back no more. It is assumed only where the return place isn't protected, since the model's `RET`
+runs to no protected place. So the theorems ask that no return place of the routine's calls is protected (`returns_at`).
+Of the linked images of programs it is proved that their own aligned words other than `BL` aren't
+(`OwnWordsLand`), but no theorem links these words into an image, so that they have `returns_at` there isn't shown.
+Of X21, X22, X28 and X29, which no word writes, `_spawn`'s theorem says that they come back modulo 2^64.
+
 **What an instance of those premises takes** (read off the statements; none is built). The model needs nothing new:
 `own_way` (`lemmas/CalledFromC.antt`) is a `Way` of the processor's own steps, so each call of libSystem can be a few words in the
 image that answer and return, and `_run_thread` a `RET`. It takes: an image with `pushed_spawn`'s words and those stubs, with
