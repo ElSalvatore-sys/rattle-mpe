@@ -17,7 +17,7 @@
 brew install punnerud/rattle/rattle-macos
 ```
 
-**Linux** (x86-64), without `sudo` · [your first program](#on-linux)
+**Linux** (x86-64), without `sudo`, also [in WSL on Windows](#on-windows) · [your first program](#on-linux)
 
 ```sh
 curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
@@ -37,11 +37,11 @@ including all 210 crates and the signed executable.
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
 | **Linux**, ARM64 | Not yet | None |
-| **Windows**, x86-64 | Not yet | None |
+| **Windows**, x86-64 | [Ready, in WSL](#on-windows) | As Linux |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
 You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental,
-and ARM64 Linux and Windows are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
+and ARM64 Linux and programs that run on Windows itself are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
 
 **Three compilers in one.** Pick one for each build, from the same source:
 
@@ -97,6 +97,17 @@ echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 It brings the finished proofs of the standard library, about 3 GB on disk. `sh -s -- --without-proofs` leaves them out (0.3 GB).
 For Ubuntu and Debian there are also [`.deb` packages](https://github.com/punnerud/rattle-mpe/releases/tag/linux-2026-12-30)
 ([how to use them](rattle/tools/release/LINUX.md)). An `apt` repository comes later.
+
+### On Windows
+
+Rattle runs in [WSL](https://learn.microsoft.com/windows/wsl/install), Microsoft’s Linux inside Windows, on an x86-64 processor with AVX2. In PowerShell:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Then open Ubuntu and do as [on Linux](#on-linux). Installing, compiling and `--prove` were
+[tried on Windows with WSL 2](https://github.com/punnerud/rattle-mpe/actions/runs/52756851771). What you build are Linux programs, which run in WSL.
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
