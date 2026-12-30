@@ -767,7 +767,8 @@ program that starts through C's `main` yet.
     the program's but the 64 bytes of attributes that they're given, and answer 0 or an error number. What they make of
     the attributes is in `specs/Attributes.antt`.
 27. **The stack that `pthread_create` gives a new thread** is of at least the size asked for, may be read and written by that
-    thread, and is apart from all memory that the program has mapped or holds. The new thread starts with SP at its top (less
+    thread, and is apart from all memory that the program has mapped or holds, the image and the runtime's words in it among
+    that. The new thread starts with SP at its top (less
     what 21 says). This is of libSystem and the kernel. No theorem about `spawn_itself` takes it (`lemmas/NewThread.antt` does).
 
 **Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`; `lemmas/JoinedThread.antt`):
@@ -795,8 +796,10 @@ program that starts through C's `main` yet.
     the pages that `spawn` maps.
   - **What the new thread calls leaves a byte at each address**, and `pthread_create` gives such a memory. It is asked of
     the calls' own premises, over the way of `KeepingBytes.antt`; of the processor's own steps it is proved.
-  - **The stack that `spawn` asks for is a page at least** (`a_page`). The 360 bytes of the new region that `_run_thread`
-    takes lie in it.
+  - **The words of `spawn` are built with at least what the tables need below each stack's limit** (`is_built`,
+    `reserved 4112 ≤ reserve`), as every build's are. So the 360 bytes of the new region that `_run_thread` takes lie above
+    the closed page, however small a stack is asked for. The floor of `code_reserve` alone, 256 bytes, would not be enough:
+    it rounds what it is given up to 240 bytes and 16 more.
 
 **What a premise about a call asks beyond a 64-bit processor.** `Returns` (`specs/System.antt`) asks that X19 to X29 come
 back as the same numbers, and the model's register file holds any natural number, so a function that saves and restores

@@ -36,6 +36,7 @@ from Rattle.assembler.specs.Follows use AllPass, Lands
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, stored_writes
 from Rattle.assembler.specs.Machine use load
 from Rattle.hosted.specs.Entry use RunsThread, key
+from Rattle.runtime.specs.Darwin use reserved
 from Rattle.runtime_theory.specs.Lemmas.Runs use Site
 from RattleFunction.Processor use Cpu
 from RattleLanguage.Bytes use range
@@ -53,15 +54,11 @@ pub record ApartFrom (site : Site) (Looked : (a : ℕ) → Type 0) (address size
   pub image : (a n : ℕ) → site.image.bytes a ≡ some n → (a < address) ⊎ (address + size ≤ a)
   pub at_key : (site.at.image.address key + 8 ≤ address) ⊎ (address + size ≤ site.at.image.address key)
 
--- What is known at the start of the memory of the thread that calls `spawn`. `default` is the size of a stack that is
--- taken where `spawn` asks for none.
-pub record StandsAtStart (site : Site) (Knows : Stage → (ram : ℕ → ℕ) → Type 0) (settings default : ℕ) (ram : ℕ → ℕ)
-    : Type 0 where
+-- What is known at the start of the memory of the thread that calls `spawn`.
+pub record StandsAtStart (site : Site) (Knows : Stage → (ram : ℕ → ℕ) → Type 0) (ram : ℕ → ℕ) : Type 0 where
   pub knows : Knows begun ram
   pub image : (a n : ℕ) → site.image.bytes a ≡ some n → ram a ≡ n
   pub has_key : 1 ≤ load 8 (site.at.image.address key) ram
-  -- A page at least. The 360 bytes of the new thread's region that `_run_thread` takes lie in it.
-  pub a_page : 4096 ≤ asked_size (load 8 (settings + 16) ram) default
 
 -- The places that nobody writes: neither thread writes them as C's memory (`theirs` and `child_theirs` are the sets of
 -- `IsSpawned.writes` and `IsAtWayIn.writes`), and they aren't in the frame of `spawn`, which ends at `top`. The image holds
@@ -86,7 +83,9 @@ pub record SharedAt (site : Site) (Looked : (a : ℕ) → Type 0) (then new : �
   pub looked : (a : ℕ) → Looked a → new a ≡ then a
   pub reads_image : (a n : ℕ) → site.image.bytes a ≡ some n → reads a ≡ true
   pub reads_key : AllPass reads (range (site.at.image.address key) 8)
+  -- Assumption 27.
   pub image_above : (a n : ℕ) → site.image.bytes a ≡ some n → (a + 1 ≤ sp - 224) ⊎ (sp ≤ a)
+  -- Assumption 27.
   pub key_above : (site.at.image.address key + 8 ≤ sp - 224) ⊎ (sp ≤ site.at.image.address key)
 
 -- ## The two threads
@@ -137,7 +136,11 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
     -- The places that what they know at the start speaks of. It holds wherever those are the same.
     (Looked : (a : ℕ) → Type 0)
     (knows_looks : (old new : ℕ → ℕ) → ((a : ℕ) → Looked a → new a ≡ old a) → Knows begun old → Knows begun new)
-    (unwritten : Unwritten site Looked theirs child_theirs top) where
+    (unwritten : Unwritten site Looked theirs child_theirs top)
+    -- What `spawn`'s words are built with below each stack's limit: every build gives them the tables' 4112 bytes at least.
+    -- The 360 bytes of the new region that `_run_thread` takes lie above the closed page for it, however small a stack is
+    -- asked for.
+    (is_built : reserved 4112 ≤ reserve) where
   -- The new thread's states hold bytes (`KeepingBytes.antt`): `pthread_create` gives such a state, and what the thread
   -- calls leaves one.
   abbrev pub child_way : Way (turning_with quiet.has_room may_move quiet) site.image
@@ -300,7 +303,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
         → load 8 top ram ≡ caller
         → Lands site.image caller
         → way.Has (at flags (base + 4 * 0) sp entry q ram) readable writable
-        → StandsAtStart site Knows settings (entry 2) ram
+        → StandsAtStart site Knows ram
         → way.Goes (IsSpawned quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve c_bytes
               entry caller is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
               finds_ends finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
@@ -318,7 +321,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
           calls_exit Exited
           maps_runs protect_runs init_runs size_runs destroy_runs unmap_runs self_runs detach_runs last_unmap_runs
             exit_runs
-          (SharedAt site Looked) (StandsAtStart site Knows settings (entry 2))
+          (SharedAt site Looked) (StandsAtStart site Knows)
           create_starts joined flags q ram owns can_read has_back lands_back_to has stands_at
       where
         joined : (then : ℕ → ℕ) (mapping : ℕ) (first : ℕ → ℕ) (thread : NewThread (base + 4 * 121) (words_at mapping
@@ -331,7 +334,7 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
                 × ((mapping + mapped_at first ≤ thread.sp - size) ⊎ (thread.sp ≤ mapping))
                 × Owns {readable = readable} {writable = writable} (thread.sp - size) size)
             → Pages mapping (mapped_at first)
-            → StandsAtStart site Knows settings (entry 2) first
+            → StandsAtStart site Knows first
             → IsGiven quiet.has_room may_move quiet way theirs base top sp is_aligned is_low is_high reserve c_bytes entry
               caller is_reserve is_c is_entry is_top are_small is_ours code code_fails settings ends starts finds_settings
               finds_ends finds_starts again_ends again_starts locals are_locals is_locals maps protects inits sizes creates
@@ -363,9 +366,10 @@ mod _ (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (apart : WritesApart
             let is_whole : whole ≡ (asked + locals + (reserve + 16423)) / 16384 * 16384 + 16384 = refl in
             let is_words : words ≡ mapping + whole - locals - 24 = refl in
             let is_region : region ≡ (words + 24) / 16 * 16 = refl in
-            -- The stack that was asked for is a page at least, so the region has the routine's 360 bytes.
+            -- The region has the routine's 360 bytes, by what lies below the limit.
+            let has_room_below : 4128 ≤ reserve = is_built in
             let deep : mapping + 16384 + 360 ≤ region =
-              omega only (is_region, is_words, is_whole, begins.a_page, asked_fits, is_locals.0) in
+              omega only (is_region, is_words, is_whole, has_room_below, asked_fits, is_locals.0) in
             let under : region ≤ mapping + whole = omega only (is_region, starting.in_region) in
             let local_small : first_local words < 2 ^ 64 = omega only [] in
             let frame_apart : (region ≤ top) ⊎ (top + 224 ≤ region - 360) =
