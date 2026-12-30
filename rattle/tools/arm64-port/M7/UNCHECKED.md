@@ -52,6 +52,11 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
   Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
   call's target.
+- **Where `ld` starts such a program** (`with_macos_c_entry`, codegen). Its contract says: the objects given are kept, and
+  one more is added whose one definition, `_rattle_darwin_main`, is the words of `c_entry` (`runtime/specs/Darwin.antt`:
+  they call `_NSGetEnviron` and go on to the runtime's start), with the imports of those two. **Not said:** that `cli`
+  calls it when it should, what `hosted::panic_in_c` changes before it, that `ld` starts the program there, or what these
+  words do when run (`darwin/lemmas/CEntry.antt` is about a list of words of its own, which no lemma ties to these).
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
   new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
