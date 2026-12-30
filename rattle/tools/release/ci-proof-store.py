@@ -107,7 +107,8 @@ def keep(compiler, cache, used, archive):
     used_now = used_folders(cache, used)
     taken = set(taken_list(cache).read_text().split()) if taken_list(cache).exists() else set()
     from_cache, proved = [f for f in used_now if f in taken], [f for f in used_now if f not in taken]
-    say(f"Library results used here: {len(from_cache)} from a cache ({', '.join(from_cache) or 'none'}), "
+    who = f"{compiler.parent.parent.name} build's compiler, sha256 {tools.sum_of(compiler)[:16]}"
+    say(f"Library results used with the {who}: {len(from_cache)} from a cache ({', '.join(from_cache) or 'none'}), "
         f"{len(proved)} proved in this run ({', '.join(proved) or 'none'}).")
     new = "yes" if proved else "no"  # nothing new: the artifact that was taken stays the newest
     if proved:
