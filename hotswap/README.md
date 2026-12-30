@@ -7,7 +7,7 @@ AnTT checks the model in `src/`. The separate [live demo](live/) runs native Rat
 
 ## Use it in your own program
 
-The next Homebrew release after 2026-12-23 has `rattle-live`, and the next Python package has
+The Homebrew package has `rattle-live`, and the next Python package has
 `python -m rattle_native live`. It runs a program and swaps in each change that you save, with the state kept:
 
 ```sh

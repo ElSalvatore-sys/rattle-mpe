@@ -8,11 +8,22 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 ## Premises that the checked theorems take
 
-The theorems of the compiler's crates that are checked here, `mac_objects`' among them, take premises about hidden fields of the
-compiler's own library types: the reader of a type's private fields, and proofs that it agrees with what the type owns. They are
-about the compiler, not about the program that it compiles. Each is proved in the theorem of the crate that owns the type, and
-nobody has put these parts together on ARM64 yet: the original's verdict for the compiler does, and none is made for ARM64.
-It is M7.8's work.
+The theorems of the compiler's crates that are checked here, `mac_objects`' among them, take two kinds of premises. One is
+about hidden fields of library types: the reader of a type's private fields, and proofs that it agrees with what the type owns.
+The other is about imports: each says that its functions meet their contracts where the functions that it uses from other
+crates meet theirs (`CrateIsProved contents imports exports`). Until 29 December 2026 only the first was named here. Both are about
+the compiler, not about the program that it compiles.
+
+[`verdict.py`](../../../compiler/backend/arm64/verdict.py) meets them for the crates below `mac_objects`, and for all crates that
+the three ARM64 scripts prove (`mac_followed` and `chosen`, so `mac_quick`, `mac_optimized` and
+`arm64_darwin` are among them), with the original's verdict over an empty program that depends on them.
+**What that says is limited, as the original's is:** the verdict checks that every premise of every crate theorem below its root
+is met; its own statement is about an empty `main`, it names no export, and the crate theorems keep their premises.
+Modules left out stay left out.
+
+Still not discharged: the premises for the compiler as a whole, `cli/rattle`. Its `backend/build` needs modules of
+`specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
+prover and driver crates are in no ARM64 script.
 
 ## Threads and Quick's and O3's code: no step of its own is missing
 
@@ -235,8 +246,7 @@ from an import: `mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`,
 the three of wait, wake and yield, and the mapping call, with their arguments and the room below SP (`Strict.antt`). It
 also gives it for fifteen calls by name that touch no memory: `close`, `lseek`, `fsync`, `ftruncate`, `flock`, `dup2`,
 `fchmod`, `fchown`, `fchdir`, `socket`, `listen`, `shutdown`, `kqueue`, `getpid` and `getuid`, with the room below SP and,
-where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has no word: some of its commands
-write memory.
+where the row has a test (`flock`, `fchmod`, `socket`), arguments that pass it. `__fcntl` has a word of its own, below.
 
 **Calls by name that fill one buffer of the caller's: `getentropy`, `clock_gettime` and `pread`.** Its word stores all of the buffer, with any bytes,
 whether the call succeeds or fails (the row asks nothing of the bytes then), and that store is an access of the calling
@@ -268,16 +278,67 @@ the first word on. The call's two events are told at the first word, with the ar
   buffer and a non-empty address may be passed over.
 - No order inside the kernel is claimed.
 
-**Calls with a buffer that the thread theorem doesn't follow: `recvfrom` and `nanosleep`.**
-`recvfrom` as `std` passes it fills the buffer and the address and reads and writes the address's size; `nanosleep` reads
-one struct and may fill another. Nothing is said of a thread that calls one of them by name. The theorem about programs
-without threads covers them as before.
+**A call by name that reads one buffer and fills another: `nanosleep`.** Two words in the model too. The first loads the
+16 bytes of the time asked (x0), the second stores 16 bytes of time left (x1). The kernel holds both ranges from the first
+word on, so no other thread reads or writes the range that it fills while the call is halfway. The bytes of the reply on
+the trace are what the store writes. No order inside the kernel is claimed, and nothing is claimed of the reply of a call that
+is cut between the two words.
+
+- **Where macOS leaves x1's 16 bytes unwritten** (a sleep that isn't interrupted), the model has them as a write of any 16
+  bytes, among them the ones that were there. That is no weaker: the range is held for the whole call, so no other thread
+  can tell.
+- **x1 = null.** The table has `nanosleep`'s x1 as a buffer that the call fills, never as null (`gives_struct`), so the
+  model fills 16 bytes at address 0, where macOS writes nothing. A kernel call's bytes that are being filled have to be
+  loaded as writable or mapped in every run of the original program (`IsSound.fills`,
+  `compiler/backend/refinement/threads/src/Runs.antt`), and the theorems ask that of every run. Where address 0 is neither,
+  a program that passes null doesn't meet that premise and nothing is concluded of it. No lemma that was found says that
+  address 0 is never mapped (the comment at `user_end` in `darwin/specs/Dyld.antt` says that the first page of user space
+  isn't), and what the source's semantics does with such a call wasn't traced further. `library/std/macos` always passes a
+  non-null x1.
+
+**A call with a buffer that the thread theorem doesn't follow: `recvfrom`.** As `std` passes it, it fills the buffer and the
+address and reads and writes the address's size. Nothing is said of a thread that calls it by name. The theorem about
+programs without threads covers it as before.
+
+**`__fcntl`, by the command in X1.** One stand-in serves the seven calls that C makes through `fcntl`: `fcntl_getfd`,
+`setfd`, `getfl`, `setfl`, `fullfsync` and `dupfd_cloexec` touch no memory, and `fcntl_getpath` (command 50) fills the 1024
+bytes at X2, all of them, as `pread`'s buffer is filled. Which row is meant is read from X1's low half (`fcntl_row`,
+`darwin/lemmas/CalledByRow.antt`), and what the call reads and writes is that row's, which `Behaves` assumes already. A
+command with no row isn't followed, and the source's calls have rows. A program with three threads that duplicate, sync and
+ask for the current directory ran in the plain, `-O3` and development builds, each without `--prove`. `fcntl_getfd`,
+`setfd`, `getfl` and `setfl` were not among what it ran. A path that two threads touch during `F_GETPATH` is a race as any
+buffer the kernel fills is; no wrong variant of that was tried for this call.
+
+**Calls by name that read one buffer: `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind` and `connect`.** Each has
+one stand-in, and the row is read from the registers: `setsockopt`'s from the level and the option (fifteen rows, one for
+each option of `std`), `ioctl`'s from the command (`TIOCGETA` fills 72 bytes, `FIONBIO` reads 4). The buffer is one word of
+the model, a load or a store of the calling thread. What the row says of macOS is what `Behaves` assumes already. Not
+followed: a call whose pointer is null where the row has a buffer of a fixed size (`setsockopt`, `ioctl`), and any option
+or command without a row. A program with three threads that makes these calls, and `F_GETFD`, `F_SETFD`, `F_GETFL` and
+`F_SETFL`, ran in the plain, `-O3` and development builds. `kevent` with changes isn't followed yet: it is the same
+function as `kevent` without changes, whose two buffers aren't followed, and one stand-in serves a function.
+
+**Calls by name that fill one buffer: `fstat`, `pipe`, `socketpair` and `proc_pidpath`.** Each has one stand-in, whose
+word is a store by the calling thread to all of the buffer: 144 bytes at X1, 8 at X0, 8 at X3, and as many bytes at X1 as
+X2's low half says. `proc_pidpath`'s `int` is 0 where it failed, as `Behaves` has it (`zero_answer`): the word tells the thread of
+a failure then, and also where the system would answer more than was asked (`is_failed`, `ByShape.antt`). What the row says of macOS is what `Behaves` assumes already. A null pointer is taken as any other address. A wrong variant of the order model has another thread load a filled
+buffer without having waited for the call (`FilledByCall`); it is one example for all calls that fill, not one of each.
+No program that calls these four was run for this.
+
+**`fcopyfile_data`.** One stand-in for `fcopyfile`, whose word has no access to the program's memory. The stricter kernel takes
+only the row's arguments (no state, `COPYFILE_DATA`) as a right call. No program that calls it was run for this.
+
+**`sysconf` isn't followed**, and it stays in `NOT_FOLLOWED`. This is open, not settled: `available_parallelism` asks
+`sysconf(58)`, so it is common in programs with threads. The start asks `sysconf(200)` at the same function, and the stricter
+kernel's `right_for` can't both let that pass and give a stand-in's word the row's own condition, 58.
 
 **What is left out, and of which theorem.** A call of 0 bytes whose pointer is neither null nor 1, the address of an empty
 slice: `getentropy`, `pread` and `pwrite`. (An empty Rust slice is followed, and for `getentropy` `NULL` too.) Their rows lend no
 such buffer, so they find no transfer there, and `Behaves` assumes nothing of it (`is_covered`). The same for a `sendto` whose
 buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes with a pointer that is neither null nor 1
-(`lends_sendto`, `darwin/lemmas/NamedServing.antt`).
+(`lends_sendto`, `darwin/lemmas/NamedServing.antt`). And for a `bind` or a `connect` whose address is of 0 bytes with a
+pointer that is neither null nor 1 (`lends_bind`, `lends_connect`); `std` never makes one (`Socket::bind` and `try_connect`
+refuse an address of 0 bytes). And for a `proc_pidpath` of no bytes at a pointer other than 1 (`lends_proc_pidpath`).
 
 - **The theorem about programs with threads** follows a run of a program that makes such a call up to the call, and says
   nothing of what comes after it.
@@ -290,14 +351,15 @@ buffer is of 0 bytes with a pointer other than 1, or whose address is of 0 bytes
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives thirty functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives forty-four functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite` and `sendto`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
-  address with a name that the proofs ask about. `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
+  address with a name that the proofs ask about. (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
@@ -354,12 +416,39 @@ that the theorem's premises can be met by a built program is `guard_turns`', whi
 - A call that has begun but isn't finished when the run ends is no step that ran: it isn't counted and isn't on the trace,
   though the system may have written some of its bytes. Of the steps that ran, only calls of length 0 after a thread's last
   turn are left out.
-- Not said: the order in which the calls of different threads reach the kernel; anything of the exit status; of a program
+- Not said: the order in which the calls of different threads reach the kernel (below); of a program
   with threads that calls `writev` and the like, nothing (they have no word of this kind). A panic's report has one (below):
   its message is on the trace, under its own name, and isn't counted as output of `write`.
 - What is shown of the run's accesses is that every load reads what it read in the real run. The ABA case (a byte written
   twice with the same value between), Arm's order among atomic operations and the kernel's real order between threads are
   not shown.
+
+**The ends of a program with threads and of its threads** (`Sourced.antt`: `exit_status`, `main_return_status`,
+`pthread_exit_leaves`, `threads_end_then_main_returns`). From any point of every thread's run, a thread at its call of
+`_exit`, or `main`'s thread at C's `exit`, has the process of the source go there and end with the status in X0's low byte,
+and a thread at `pthread_exit` is taken out, after which others can end and `main` can return.
+
+- **It says that the source has such a run**, not that macOS ends the process or the thread so: that is the kernel's row
+  for each call, as for a program without threads. Nothing is said that another thread got further than the point taken,
+  or ended.
+- **A premise about the run: the call has the stack room that libSystem needs** (`may_call ... sp`, `MayCall`). The
+  theorem about programs without threads has this from the step of the real process that it follows. Here there is a run
+  of the words, not a process. `HasThreads.new_stack_has_room` gives the room at the SP that a new thread begins with, and
+  nothing says that the run's SP at the call is that one.
+- **No concrete run is shown to meet the premises of these lemmas.** A run to the end of a built program is hundreds of
+  thousands of steps.
+
+**What `join` gives** (`ShownEnsures.antt`; `MacFollows.threads_shown_ensures`, and `threads_shown_ensures` of
+`build/mac/followed` for the `-O3` and `--dev` builds). std's `join` is std's own MIR, a wait on a flag by
+`__ulock_wait2` and `__ulock_wake`, verified against its contract; it isn't `pthread_join`. What is concluded of a run is
+**`main`'s own verified `ensures`**, of the exit status and the calls shown, where the source shows the run as ended with a
+status. A program whose `main` has no `ensures` gets nothing from it, and a contract of `join` reaches the run only as far
+as `main`'s proof used it. **Nothing says that a `join` ever returns.** A process that is killed isn't spoken of.
+
+**The order of different threads' calls at the kernel isn't claimed.** What could be said: if a call of one thread happens
+before (a release and an acquire of the run) an access that comes before another thread's call, the first call's events come
+before the second's on the followed process's trace. Calls that nothing orders, and calls after a thread's last access,
+would have no order. That the kernel performs the calls in that order would stay an assumption about macOS.
 
 `StartsAsAsked` is asked only of turns in which each thread runs after the call that starts it (`Starts`, as `no_race` is). Until
 2026-12-26 it was asked of every `Allowed` turns, and those let a thread run before its start. What holds of every turns holds of
@@ -762,7 +851,7 @@ CPU.** Not read: arm64's expansion of those memory orders, and the fast paths be
   seen on macOS 26.7.2 and no promise; its row is Linux's `report` (`IsReporting`, `specs/Reporting.antt`). That the
   descriptor is 2 comes from the safety of the source under the stricter kernel (`Strict.right_for`), as the room does.
   The end theorem about threads takes no premise for it that it didn't take before.
-- Among the calls without a stand-in are sleep (`nanosleep`), the clock, opening files and `__fcntl`, and a thread may
+- Among the calls without a stand-in are opening files and `recvfrom`, and a thread may
   hold a lock at one. If `main` makes such a call before it starts threads, no other thread is covered.
 - **A call by name that a thread makes after its last access to memory is on the trace only of `goes_to`'s process**
   (`InSource`, `darwin/lemmas/Sourced.antt`). `thread_heard` still leaves it out. `goes_to` says that each thread that the
@@ -890,10 +979,10 @@ command line hands the writer these objects and the stubs of libSystem is truste
 that a run of the source which explains what was seen exists, not which run. It is accepted from nothing on our Mac (`82d1a0668`); no
 lemma builds a program that meets `verified` and `optimized` (`Together.antt` takes them as given).
 
-## Declared C functions of integers, bools and `&[u8]` (`mac_declared_program_follows`, 28 December)
+## Declared C functions of integers, bools, `&[u8]` and `&mut [u8]` (`mac_declared_program_follows`, 29 December)
 
-A verified program may declare C functions of integers, `bool`s and `&[u8]`s, at most 8 words of C's in all (a slice is
-two: its address, then its length), with one result or none (`usize` and `isize` among the integers; none of `u128` or
+A verified program may declare C functions of integers, `bool`s, `&[u8]`s and `&mut [u8]`s, at most 8 words of C's in
+all (a slice is two: its address, then its length), with one result or none (`usize` and `isize` among the integers; none of `u128` or
 `i128`), call them directly, and be built with their contracts as `--axiom`s. The build's record
 (`mac_objects`' `IsDeclaredBuilt`), the image step's check that each name has a stub (`image_declared`) and
 `OfBuild.are_built` give the theorem what it takes of the build. Limits:
@@ -903,14 +992,30 @@ two: its address, then its length), with one result or none (`usize` and `isize`
   two names at one address answer alike (`AreApart`). A contract that is false voids the theorem. So does a
   declaration of another width than the C function's own: `usize` for a C `int` takes 64 bits of an answer of which C
   gives only the low 32.
-- A `&[u8]`: the answer may depend on the length and on the bytes that it names, not on its address. C must read no
-  other memory of the program's, write none, and not keep the pointer after it returns. The contract of a C function
-  that does otherwise can still be given as an axiom; the theorem is then of nothing that such a function does.
-- The layout of `&[u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`, `mac_declared_objects`): it
-  compares the program's declaration of `RefSlice` with the compiler's. No program of a user's reaches the "no" of that
-  comparison, since `RefSlice` is `core`'s own, so no test runs it.
+- A slice: the answer, and what is written, may depend on the lengths and on the bytes that the slices name when C is
+  called, not on their addresses. C must read no other memory of the program's, write the bytes of its `&mut [u8]` and no
+  others, and not keep a pointer after it returns. What it writes is a function `output` of the same two, with one byte
+  for each byte of each `&mut [u8]`: a byte that `output` doesn't have is 0, so a function that leaves some bytes as they
+  were has `output` give them their old values. The contract of a C function that does otherwise can still be given as
+  an axiom; the theorem is then of nothing that such a function does.
+- A `&mut [u8]` and another slice: what C answers and writes is assumed only where the `&mut [u8]` shares no byte with
+  it (an empty slice shares none). The tree of the function faults on other arguments, so whoever proves that the tree
+  keeps the contract (the premise `Axioms`) shows that from the ownership that the signature gives (`bytes_are_apart`,
+  `logic/sep/src/Statements/Pointers.antt`). No example of such a proof for a tree of a declared function is accepted by
+  AnTT yet, so that step is read from the logic, not shown.
+- Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
+  also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
+  them, but the sentence about the chip is stronger than what hardware does.
+- Only `u8`: a slice of another type is refused.
+- That the premise can be met: `DeclaredHolds.antt` has two functions that write, one that turns a `&mut [u8]` around
+  (`reverse_is_true`) and a plain copy from a `&[u8]` to a `&mut [u8]` (`copy_is_true`). They are functions of the model,
+  not C that AnTT has read.
+- The layout of `&[u8]` and `&mut [u8]` comes from the builder's contract (`SliceLayout.SliceIsLaid`,
+  `mac_declared_objects`): it compares the program's declarations of `RefSlice` and `MutSlice` with the compiler's. No program of a user's reaches the "no" of that
+  comparison, since both are `core`'s own, so no test runs it.
 - That the command line tells the builder which functions take a slice (`sliced`) and writes their two words is trusted.
-- Not covered: callbacks, C that writes the program's memory or reads it other than a `&[u8]`'s bytes, `errno`, other signatures, a C function's
+- Not covered: callbacks, C that writes the program's memory other than a `&mut [u8]`'s bytes or reads it other than a
+  slice's, `errno`, other signatures, a C function's
   address taken as a `fn` pointer (the build refuses it), and a name that std or the runtime itself calls (refused).
 - No lemma writes out a program that meets `verified` and `built`. The joint witness (`ProcessDeclared.antt`, for
   `getgid`) takes both as given.

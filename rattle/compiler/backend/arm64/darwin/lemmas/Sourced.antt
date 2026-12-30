@@ -69,7 +69,7 @@ from RattleThreads.Runs use ProcessSteps
 from RattleThreads.Start use IsStartWith, Layouts
 from RattleThreads.Theorem use IsLinked
 from std.Bool use Bool, false, false≢true, true
-from std.List use List, [], ◌++◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -100,7 +100,7 @@ from Rattle.arm64_theorems.specs.Lemmas.Forking use
 from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, goes_twice, one_step
 from Rattle.arm64_darwin.specs.Lemmas.Starting use starting_fits_at
 from Rattle.arm64_order.specs.Lemmas.Calls use is_part, part_call
-from Rattle.arm64_order.specs.Lemmas.ByShape use part_of, c_sendto, sends_of
+from Rattle.arm64_order.specs.Lemmas.ByShape use part_of, sends_of
 from Rattle.arm64_order.specs.Lemmas.Stepped use does_load, in_all
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use call_filled, heard_at
 from RattleThreads.Kernel use in_ranges
@@ -109,6 +109,7 @@ from RattleThreads.Kernel use ends_process, ends_thread
 from RattleThreads.Machine use
     Phase, ProcessStep, absent, advancing, by_kernel, by_user, ends, enters, in_kernel, leaves, other_step, ready, with_task
 from RattleThreads.Proofs.Landing.Facts use assigned_at
+from RattleThreads.Proofs.Sharing.Sync use assigned_elsewhere
 from RattleThreads.Runs use HasStatus
 from RattleBehavior.Behavior use Status, exited
 from native.Bool use eqb, ltb
@@ -288,6 +289,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                   × IsShown source seen)
               × (service ≡ ends_thread
                 → (last : Process (processor_of (wider (silent_steps quiet)) abi)) × Goes there next last × (last.tasks i ≡ absent)
+                  × (((j : ℕ) → (j ≡ i → ⊥) → last.tasks j ≡ next.tasks j) × (last.ended ≡ none))
                   × (seen : Snapshot) × LooksLike last seen × (seen.status ≡ running) × (seen.trace ≡ next.trace)
                   × IsShown source seen)
 
@@ -340,7 +342,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         -- **The source has a run that shows the process as it now is**, still running, with those events.
         pub shown : (seen : Snapshot) × LooksLike follows.now seen × (seen.trace ≡ follows.now.trace) × IsShown source seen
         -- **The later buffers of a call with more than one.** A `sendto` is two steps of its thread, one for each of its buffers, and
-        -- it is on the trace at the first. `rest t n` has, of thread `t` and its step `n`, the bytes of the later buffer as
+        -- it is on the trace at the first. `nanosleep` is two steps too, the time asked at the first and the time left, which the
+        -- kernel fills, at the second: it sends nothing of a later buffer. `rest t n` has, of thread `t` and its step `n`, the bytes of the later buffer as
         -- `run_says` says them. Where the thread ran the next step, they are what that step's loads read (`rest_is`). **Of a call that
         -- the run cuts between the two steps nothing is said of those bytes**, and nothing of the answer that the trace has of it:
         -- no thread of the run has seen it. No order of the kernel's reading of the two buffers is claimed.
@@ -401,6 +404,10 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         -- X0's low byte), which ends the process and the source shows it ended with that status; or `pthread_exit`
         -- (`HasThreads.serves_exit`), which takes the thread out of the process. The word there is none of the model's calls. This is
         -- what the model's process can do; that the real kernel does it is what the kernel's row assumes.
+        --
+        -- It is said of every process that `goes_to`'s goes on to, with the same trace, where the thread still stands: so
+        -- threads can end one after another, and the process after them. A thread that ends is taken out, and the others
+        -- keep what they were doing.
         pub ends_there : (count : (thread : ℕ) → ℕ)
             → (ran : (t n : ℕ) → n < count t → r.ran t n)
             → (reaches : (t i : ℕ) (named : follows.name t ≡ some i) → (thread_heard t i named).0 ≤ count t)
@@ -408,7 +415,9 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                 → (thread_heard t i named).0 ≤ n → n < count t → spawns_at word_at (r.before t n) ≡ none)
             → (t i : ℕ) → follows.name t ≡ some i
             → is_for_call (word_at (r.before t (count t)).pc) ≡ false
-            → CanEnd i (goes_to count ran reaches no_start).0 (r.before t (count t))
+            → (now : Process (processor_of (wider (silent_steps quiet)) abi)) → Goes there (goes_to count ran reaches no_start).0 now → now.ended ≡ none
+            → now.trace ≡ (goes_to count ran reaches no_start).0.trace → now.tasks i ≡ ready (r.before t (count t))
+            → CanEnd i now (r.before t (count t))
 
       -- **All that a finished `sendto` sends is what the run's loads read.** Where the thread ran the step after the call's first one,
       -- both buffers are said from the loads of the two steps, with no `rest`.
@@ -429,7 +438,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       -- `thread_heard` or `unnamed_silent`) speaks of its first buffer; of the second it is said at the next step, which ran. So no
       -- finished call with an empty first buffer and a second one that isn't empty is passed over.
       pub finished_silent : (t n : ℕ) → is_part (word_at (r.before t n).pc) ≡ true → r.ran t (suc n)
-          → asks_nothing word_at (r.before t (suc n)) → sent_size (sends_of c_sendto (r.before t n)) ≡ 0
+          → asks_nothing word_at (r.before t (suc n))
+          → sent_size (sends_of (part_call (word_at (r.before t n).pc)) (r.before t n)) ≡ 0
       finished_silent t n shaped ran silent = second_silent word_at the_graph the_run is_run calls.in_parts t n shaped ran silent
 
       -- **What `goes_to` and `ends_there` ask, from the run and `parts` alone.** A thread whose step `count t` didn't run has had
@@ -441,6 +451,20 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         | yes under ↦ absurd (stops t i named ((it.thread_heard t i named).1 (count t) under))
         | no not_under ↦ omega only not_under
       ]
+
+      -- `ends_there` at the process that `goes_to` gives.
+      at_reached : (it : InSource) (count : (thread : ℕ) → ℕ)
+          → (ran : (t n : ℕ) → n < count t → r.ran t n)
+          → (reaches : (t i : ℕ) (named : it.follows.name t ≡ some i) → (it.thread_heard t i named).0 ≤ count t)
+          → (no_start : (t i : ℕ) (named : it.follows.name t ≡ some i) → (n : ℕ)
+              → (it.thread_heard t i named).0 ≤ n → n < count t → spawns_at word_at (r.before t n) ≡ none)
+          → (t i : ℕ) → it.follows.name t ≡ some i
+          → is_for_call (word_at (r.before t (count t)).pc) ≡ false
+          → CanEnd i (it.goes_to count ran reaches no_start).0 (r.before t (count t))
+      at_reached it count ran reaches no_start t i named ordinary =
+          let went = it.goes_to count ran reaches no_start in
+          it.ends_there count ran reaches no_start t i named ordinary went.0 ([], RattleThreads.Runs.stays) went.5.1 refl
+            (went.5.0 t i named ordinary)
 
       -- **Instances of `ends_there`.** The thread that stands so: where `main` returns, at C's `exit`.
       pub main_returns : (it : InSource) (started : IsStartedOnMac abi own.kernel address_of may_call) (count : (thread : ℕ) → ℕ)
@@ -459,7 +483,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           let s : Registers = r.before t (count t) in
           let says : own.kernel.service_at s ≡ some (ends_process (exited (Exit.code_of (argument s 0)))) =
             started.serves_leave s at (started.leaves_room s.sp room) in
-          (it.ends_there count ran reaches no_start t i named ordinary (ends_process (exited (Exit.code_of (argument s 0))))
+          (at_reached it count ran reaches no_start t i named ordinary (ends_process (exited (Exit.code_of (argument s 0))))
               says).0 (Exit.code_of (argument s 0)) refl
 
       -- And no step counted after the thread's last turn starts a thread if after each step that does, a later step of the same
@@ -533,8 +557,160 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           let s : Registers = r.before t (count t) in
           let says : own.kernel.service_at s ≡ some (ends_process (exited (Exit.code_of (argument s 0)))) =
             darwin.serves s exits (ends_process (exited (Exit.code_of (argument s 0)))) at may refl in
-          (it.ends_there count ran reaches no_start t i named ordinary (ends_process (exited (Exit.code_of (argument s 0))))
+          (at_reached it count ran reaches no_start t i named ordinary (ends_process (exited (Exit.code_of (argument s 0))))
               says).0 (Exit.code_of (argument s 0)) refl
+
+      -- **The exit status of a program with threads.** Take any point of every other thread's run (`count`, as `goes_to` asks it)
+      -- and thread `t` at its call of `_exit` or of C's `exit`: the process of the source can go there and end, **and then it has
+      -- ended with that call's status**, X0's low byte of the run, with each thread's calls up to its point. What the run's
+      -- status is, is the kernel row's: nothing here says that macOS ends the process so, and nothing that the other threads got
+      -- further or ended themselves. The call is asked to have the stack room that libSystem needs (`may_call`, `MayCall`).
+      abbrev pub EndedWith : (it : InSource) (count : (thread : ℕ) → ℕ)
+          → (from : Process (processor_of (wider (silent_steps quiet)) abi)) (status : ℕ) → Type 0
+      EndedWith it count from status =
+          (last : Process (processor_of (wider (silent_steps quiet)) abi)) × Goes there from last
+            × (last.ended ≡ some (exited status))
+            × ((u j : ℕ) → it.follows.name u ≡ some j
+                → of_thread j last.trace ≡ of_thread j origin.trace ++ run_says word_at the_graph the_run it.rest u j (count u))
+            × (seen : Snapshot) × LooksLike last seen × (seen.status ≡ exited status) × IsShown source seen
+
+      -- What both ends below take from `ends_there` and from `goes_to`.
+      ended_with : (it : InSource) (count : (thread : ℕ) → ℕ) (went : WentOn it.turns it.rest it.follows.name it.follows.now count)
+          → (from : Process (processor_of (wider (silent_steps quiet)) abi)) → from.trace ≡ went.0.trace → (status : ℕ)
+          → ((last : Process (processor_of (wider (silent_steps quiet)) abi)) × Goes there from last
+              × (seen : Snapshot) × LooksLike last seen × (seen.status ≡ exited status) × (seen.trace ≡ from.trace)
+              × IsShown source seen)
+          → EndedWith it count from status
+      ended_with it count went from from_trace status (last, more, seen, looks, is_status, same_trace, shown) =
+          let ended : last.ended ≡ some (exited status) =
+            subst (λ (how : Status). HasStatus last how) is_status looks.status in
+          let same : last.trace ≡ went.0.trace = looks.trace ∙ same_trace ∙ from_trace in
+          (last, more, ended, λ u j named. ap (of_thread j) same ∙ went.3 u j named, seen, looks, is_status, shown)
+
+      pub exit_status : (it : InSource) (count : (thread : ℕ) → ℕ)
+          → (ran : (t n : ℕ) → n < count t → r.ran t n)
+          → (reaches : (t i : ℕ) (named : it.follows.name t ≡ some i) → (it.thread_heard t i named).0 ≤ count t)
+          → (no_start : (t i : ℕ) (named : it.follows.name t ≡ some i) → (n : ℕ)
+              → (it.thread_heard t i named).0 ≤ n → n < count t → spawns_at word_at (r.before t n) ≡ none)
+          → (t i : ℕ) → it.follows.name t ≡ some i
+          → is_for_call (word_at (r.before t (count t)).pc) ≡ false
+          → (r.before t (count t)).pc ≡ address_of (symbol_of exits) → may_call (symbol_of exits) (r.before t (count t)).sp ≡ true
+          → EndedWith it count (it.goes_to count ran reaches no_start).0 (Exit.code_of (argument (r.before t (count t)) 0))
+      exit_status it count ran reaches no_start t i named ordinary at may =
+          let went = it.goes_to count ran reaches no_start in
+          ended_with it count went went.0 refl (Exit.code_of (argument (r.before t (count t)) 0))
+            (exit_ends it count ran reaches no_start t i named ordinary at may)
+
+      -- And where `main` returns, at the call of C's `exit` that the start makes.
+      pub main_return_status : (it : InSource) (started : IsStartedOnMac abi own.kernel address_of may_call)
+          → (count : (thread : ℕ) → ℕ)
+          → (ran : (t n : ℕ) → n < count t → r.ran t n)
+          → (reaches : (t i : ℕ) (named : it.follows.name t ≡ some i) → (it.thread_heard t i named).0 ≤ count t)
+          → (no_start : (t i : ℕ) (named : it.follows.name t ≡ some i) → (n : ℕ)
+              → (it.thread_heard t i named).0 ≤ n → n < count t → spawns_at word_at (r.before t n) ≡ none)
+          → (t i : ℕ) → it.follows.name t ≡ some i
+          → is_for_call (word_at (r.before t (count t)).pc) ≡ false
+          → (r.before t (count t)).pc ≡ address_of leave_symbol → MayCall quiet may_call (r.before t (count t)).sp
+          → EndedWith it count (it.goes_to count ran reaches no_start).0 (Exit.code_of (argument (r.before t (count t)) 0))
+      main_return_status it started count ran reaches no_start t i named ordinary at room =
+          let went = it.goes_to count ran reaches no_start in
+          ended_with it count went went.0 refl (Exit.code_of (argument (r.before t (count t)) 0))
+            (main_returns it started count ran reaches no_start t i named ordinary at room)
+
+      -- **Threads end one after another, then `main` returns**, which is the shape that a program has that joins its threads. Each
+      -- of `ended` is a thread of the run, by its number there and its number in the process, that stands at its call of
+      -- `pthread_exit` with the stack room for it; no number twice, and not the first thread's.
+      pub AmongEnded : (i : ℕ) → List (ℕ × ℕ) → Type 0
+      AmongEnded i [] = ⊥
+      AmongEnded i ((_, j) ∷ rest) = (i ≡ j) ⊎ AmongEnded i rest
+
+      pub AllLeave : (it : InSource) (count : (thread : ℕ) → ℕ) → List (ℕ × ℕ) → Type 0
+      AllLeave it count [] = Unit
+      AllLeave it count ((t, i) ∷ rest) =
+          (it.follows.name t ≡ some i) × (is_for_call (word_at (r.before t (count t)).pc) ≡ false)
+          × ((r.before t (count t)).pc ≡ address_of exit_symbol) × (may_call exit_symbol (r.before t (count t)).sp ≡ true)
+          × (AmongEnded i rest → ⊥) × (i ≡ 0 → ⊥) × AllLeave it count rest
+
+      first_not_ended : (it : InSource) (count : (thread : ℕ) → ℕ) (ended : List (ℕ × ℕ)) → AllLeave it count ended
+          → AmongEnded 0 ended → ⊥
+      unfolding AllLeave AmongEnded
+      first_not_ended it count [] _ never = never
+      first_not_ended it count ((t, i) ∷ rest) all among = elim among [
+        | inl is_first ↦ all.5 (sym is_first)
+        | inr later ↦ first_not_ended it count rest all.6 later
+      ]
+
+      -- The process that they have ended in: each of `ended` is taken out, and no other thread is touched.
+      abbrev pub Left : (from : Process (processor_of (wider (silent_steps quiet)) abi)) (ended : List (ℕ × ℕ)) → Type 0
+      Left from ended =
+          (mid : Process (processor_of (wider (silent_steps quiet)) abi)) × Goes there from mid × (mid.ended ≡ none) × (mid.trace ≡ from.trace)
+            × ((i : ℕ) → AmongEnded i ended → mid.tasks i ≡ absent)
+            × ((i : ℕ) → (AmongEnded i ended → ⊥) → mid.tasks i ≡ from.tasks i)
+
+      leave_all : (it : InSource) (threads : HasThreads abi own.kernel address_of may_call) (count : (thread : ℕ) → ℕ)
+          → (ran : (t n : ℕ) → n < count t → r.ran t n)
+          → (reaches : (t i : ℕ) (named : it.follows.name t ≡ some i) → (it.thread_heard t i named).0 ≤ count t)
+          → (no_start : (t i : ℕ) (named : it.follows.name t ≡ some i) → (n : ℕ)
+              → (it.thread_heard t i named).0 ≤ n → n < count t → spawns_at word_at (r.before t n) ≡ none)
+          → (ended : List (ℕ × ℕ)) → AllLeave it count ended
+          → (now : Process (processor_of (wider (silent_steps quiet)) abi)) → Goes there (it.goes_to count ran reaches no_start).0 now → now.ended ≡ none
+          → now.trace ≡ (it.goes_to count ran reaches no_start).0.trace
+          → ((i : ℕ) → AmongEnded i ended → now.tasks i ≡ (it.goes_to count ran reaches no_start).0.tasks i)
+          → Left now ended
+      unfolding AllLeave AmongEnded
+      leave_all it threads count ran reaches no_start [] _ now _ alive _ _ =
+          (now, ([], RattleThreads.Runs.stays), alive, refl, λ _ never. absurd never, λ _ _. refl)
+      leave_all it threads count ran reaches no_start ((t, i) ∷ rest) all now goes_now alive same standing =
+          let went = it.goes_to count ran reaches no_start in
+          let s : Registers = r.before t (count t) in
+          let ready_is : now.tasks i ≡ ready s = standing i (inl refl) ∙ went.5.0 t i all.0 all.1 in
+          let over = (it.ends_there count ran reaches no_start t i all.0 all.1 now goes_now alive same ready_is ends_thread
+              (threads.serves_exit s all.2 all.3)).1 refl in
+          let next = over.0 in
+          let others = over.3.0 in
+          let next_same : next.trace ≡ now.trace = over.5.trace ∙ over.7 in
+          let still : (j : ℕ) → AmongEnded j rest → next.tasks j ≡ went.0.tasks j =
+            λ j among.
+              let differs : j ≡ i → ⊥ = λ is. all.4 (subst (λ x. AmongEnded x rest) is among) in
+              others j differs ∙ standing j (inr among) in
+          let after = leave_all it threads count ran reaches no_start rest all.6 next (goes_twice there goes_now over.1)
+              over.3.1 (next_same ∙ same) still in
+          let mid = after.0 in
+          (mid, goes_twice there over.1 after.1, after.2, after.3 ∙ next_same,
+           λ j among. elim among [
+             | inl is ↦
+                 let kept : (AmongEnded j rest → ⊥) = λ later. all.4 (subst (λ x. AmongEnded x rest) is later) in
+                 after.5 j kept ∙ ap next.tasks is ∙ over.2
+             | inr later ↦ after.4 j later
+           ],
+           λ j not_among.
+             let differs : j ≡ i → ⊥ = λ is. not_among (inl is) in
+             after.5 j (λ later. not_among (inr later)) ∙ others j differs)
+
+      pub threads_end_then_main_returns : (it : InSource) (started : IsStartedOnMac abi own.kernel address_of may_call)
+          → (threads : HasThreads abi own.kernel address_of may_call) (count : (thread : ℕ) → ℕ)
+          → (ran : (t n : ℕ) → n < count t → r.ran t n)
+          → (reaches : (t i : ℕ) (named : it.follows.name t ≡ some i) → (it.thread_heard t i named).0 ≤ count t)
+          → (no_start : (t i : ℕ) (named : it.follows.name t ≡ some i) → (n : ℕ)
+              → (it.thread_heard t i named).0 ≤ n → n < count t → spawns_at word_at (r.before t n) ≡ none)
+          → (ended : List (ℕ × ℕ)) → AllLeave it count ended
+          → is_for_call (word_at (r.before 0 (count 0)).pc) ≡ false
+          → (r.before 0 (count 0)).pc ≡ address_of leave_symbol → MayCall quiet may_call (r.before 0 (count 0)).sp
+          → (left : Left (it.goes_to count ran reaches no_start).0 ended)
+            × EndedWith it count left.0 (Exit.code_of (argument (r.before 0 (count 0)) 0))
+      threads_end_then_main_returns it started threads count ran reaches no_start ended all ordinary at room =
+          let went = it.goes_to count ran reaches no_start in
+          let left = leave_all it threads count ran reaches no_start ended all went.0 ([], RattleThreads.Runs.stays) went.5.1 refl
+              (λ _ _. refl) in
+          let mid = left.0 in
+          let s : Registers = r.before 0 (count 0) in
+          let ready_is : mid.tasks 0 ≡ ready s =
+            left.5 0 (first_not_ended it count ended all) ∙ went.5.0 0 0 it.follows.first_named ordinary in
+          let says : own.kernel.service_at s ≡ some (ends_process (exited (Exit.code_of (argument s 0)))) =
+            started.serves_leave s at (started.leaves_room s.sp room) in
+          let over = (it.ends_there count ran reaches no_start 0 0 it.follows.first_named ordinary mid left.1 left.2 left.3
+              ready_is (ends_process (exited (Exit.code_of (argument s 0)))) says).0 (Exit.code_of (argument s 0)) refl in
+          (left, ended_with it count went mid left.3 (Exit.code_of (argument s 0)) over)
 
       -- At `pthread_exit`: the thread is taken out, and the process goes on.
       pub pthread_exit_leaves : (it : InSource) (threads : HasThreads abi own.kernel address_of may_call) (count : (thread : ℕ) → ℕ)
@@ -546,11 +722,13 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           → is_for_call (word_at (r.before t (count t)).pc) ≡ false
           → (r.before t (count t)).pc ≡ address_of exit_symbol → may_call exit_symbol (r.before t (count t)).sp ≡ true
           → (last : Process (processor_of (wider (silent_steps quiet)) abi)) × Goes there (it.goes_to count ran reaches no_start).0 last
-            × (last.tasks i ≡ absent) × (seen : Snapshot) × LooksLike last seen × (seen.status ≡ running)
+            × (last.tasks i ≡ absent)
+            × (((j : ℕ) → (j ≡ i → ⊥) → last.tasks j ≡ (it.goes_to count ran reaches no_start).0.tasks j) × (last.ended ≡ none))
+            × (seen : Snapshot) × LooksLike last seen × (seen.status ≡ running)
             × (seen.trace ≡ (it.goes_to count ran reaches no_start).0.trace) × IsShown source seen
       pthread_exit_leaves it threads count ran reaches no_start t i named ordinary at may =
           let s : Registers = r.before t (count t) in
-          (it.ends_there count ran reaches no_start t i named ordinary ends_thread (threads.serves_exit s at may)).1 refl
+          (at_reached it count ran reaches no_start t i named ordinary ends_thread (threads.serves_exit s at may)).1 refl
 
       mod _ (low : IsBounded (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) origin) where
 
@@ -1056,7 +1234,11 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                     let more : Goes there now gone = goes_twice there (one_step there i alive enters_it) (one_step there i alive leaves_it) in
                     let shown = shown_at running gone more alive refl in
                     let is_gone : gone.tasks i ≡ absent = assigned_at mid.tasks absent {id = i} {other = i} refl in
-                    (gone, more, is_gone, shown.0, shown.1, shown.2, shown.3, shown.4))
+                    let others : (j : ℕ) → (j ≡ i → ⊥) → gone.tasks j ≡ now.tasks j =
+                      λ j differs.
+                        assigned_elsewhere mid.tasks i absent j differs
+                        ∙ assigned_elsewhere now.tasks i (in_kernel s ends_thread Phase.entered) j differs in
+                    (gone, more, is_gone, (others, alive), shown.0, shown.1, shown.2, shown.3, shown.4))
 
             walked : (count : (thread : ℕ) → ℕ)
                 → (ran : (t n : ℕ) → n < count t → r.ran t n)
@@ -1069,7 +1251,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                 → (went : WentOn without.kept (rest_of word_at start the_parts ram without.kept) followed.name followed.now count)
                   × ((t i : ℕ) → followed.name t ≡ some i
                     → is_for_call (word_at (r.before t (count t)).pc) ≡ false
-                    → CanEnd i went.0 (r.before t (count t)))
+                    → (now : Process (processor_of (wider (silent_steps quiet)) abi)) → Goes there went.0 now → now.ended ≡ none → now.trace ≡ went.0.trace
+                    → now.tasks i ≡ ready (r.before t (count t)) → CanEnd i now (r.before t (count t)))
             walked count ran reaches no_start =
                 let here : State = run its_words ram without.kept in
                 let reached : (t i : ℕ) → followed.name t ≡ some i → left_at t ≤ count t =
@@ -1459,10 +1642,10 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
                       ∙ ap (λ events. of_thread i followed.now.trace ++ events) all_say
                       ∙ joined_nothing (of_thread i followed.now.trace)),
                    (stands, walk.landed.goes_on)) in
-                (went, λ t i named ordinary.
-                    let s : Registers = r.before t (count t) in
-                    let ready_is : walk.next.tasks i ≡ ready s = stands t i named ordinary in
-                    ends_from i walk.next s walk.landed.goes_on ready_is shown_at)
+                (went, λ t i named ordinary now goes_now alive same ready_is.
+                    ends_from i now (r.before t (count t)) alive ready_is (λ status last more has_status same_trace.
+                      let shown = shown_at status last (goes_twice there goes_now more) has_status (same_trace ∙ same) in
+                      (shown.0, shown.1, shown.2, shown.3 ∙ sym same, shown.4)))
 
 -- **The same from what the original asks, as it asks it**: `source_theorem_from` where the threads start at a process that
 -- `IsStartWith` describes.

@@ -76,6 +76,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
+| `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -163,7 +164,9 @@ What the memory order of ARM64 allows a program that does start threads is in `l
 ([see order](../order/README.md#from-a-safe-source-on-macos)): it takes that a new thread of the run begins as
 `pthread_create` was asked to begin it (assumption 21 below). No program is yet shown to meet every
 premise of it at once. It doesn't yet cover a real program's started thread, which calls
-`pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
+`pthread_self` before its function: the theorem follows a thread only up to such a call. What the
+ends of such a run give (a thread's end, the exit status, `main`'s `ensures`) is at the end of `lemmas/Sourced.antt` and in
+`lemmas/ShownEnsures.antt`. `lemmas/Loosest.antt` has a theorem with less to
 show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
 for a large block: every other program is to look in `Sourced.antt`.
 
@@ -171,8 +174,10 @@ for a large block: every other program is to look in `Sourced.antt`.
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
 - **Foreign functions** may be in the program if each has code that is shown to do what MIR says of it
   (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
-  those that compute a number from their arguments (`Computes`): they come back, call nothing of the program's, leave its
-  memory alone and may change `errno`. **Only one call has such
+  those that compute from their arguments, and from the bytes that these name, a number and what to write into the places
+  that they are handed (`Computes`): they come back, call nothing of the program's, change no other byte of its memory and
+  may change `errno`. A declared function takes integers, `bool`s, `&[u8]`s and `&mut [u8]`s (`Declared.antt`); of one
+  with a `&mut [u8]` and another slice, nothing is assumed about a call where the two share a byte. **Only one call has such
   a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
@@ -311,7 +316,7 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
   block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
 - **Not said**: what the code does with the arguments, and that a panic ends the program before C is reached.
 
-### The frame, and a thread's end
+### The frame, a thread's end and a new thread
 
 The runtime's specification has one frame for what C wants back: the 11 words of `open_c_frame` and the 12 of `close_c_frame`.
 `_enter` and `from_c` have it, and so has the first function of each thread in a program that C may call (`pushed_spawn`). With
@@ -336,10 +341,22 @@ leaves by `exit`, so it never returns to C.
   `from_c` also the 8 bytes below it. The frame isn't in the first 4096 bytes. SP may make the two moves of the frame, and for
   `from_c` the two by 4080 bytes as well.
 - **No assumption about macOS or the processor is new.** What C must leave alone is inside the premises above.
-- **Its wrong variants**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
+- **The wrong variants of both**: `tests/wrong.py` has 10, all refused. 7 change a word of the frame or of `from_c`. The other 3 let what runs in
   between write the frame or change X22, and show only that these premises are used.
-- **Not said**: what runs between the frame's two parts in a new thread, and in the start that has the frame. For these only the
-  frame itself is proved, and no theorem finds its words in a linked program.
+- **A new thread** (`BegunFromC.antt`): the second part of `pushed_spawn`, which C calls on the pthread's stack. `begin_gives_back`
+  follows its 45 words. `second_part` and `same_words` say that they are what the runtime's specification has, and `has_begin` that
+  a linked program has them, with the three addresses and the `BL` to `_run_thread` that the linker chose. `IsHanded` says what
+  `_run_thread` gets: our stack in X4 with the way back on it, the limit, the entry, the argument and where the locals go.
+- **Premises about `_run_thread`** (`HasRunThread`): it comes back to the word after the call, with SP and the frame as they were,
+  and the thread may still use the frame. **None of this is proved from its own words, nor from the closure's.** `run_keeps` gives
+  SP and the frame for a stretch that runs with rights that leave the frame out and calls no C.
+- **Smaller premises there**: our stack and the frame are apart, the thread may write the last 8 bytes of our stack, and it may read
+  the 8 bytes before the closure's entry. The first part, which runs in the thread that spawns, isn't covered. Nor is it proved that
+  the locals' place, which `IsHanded` states as the routine computes it, is aligned.
+- **Its wrong variants**: 8, all refused. 6 change a word. The other 2 let `_run_thread` write the frame, or our stack lie where the
+  frame is, and show only that these premises are used.
+- **Not said**: with the encoder that doesn't push, what runs between the frame's two parts in the start and in a new thread. For
+  these only the frame itself is proved, and no theorem finds its words in a linked program.
 
 ## `read`, `write` and `exit_group`
 
@@ -574,7 +591,7 @@ following.
     - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
       A panic and an overflow end the process by the signal's default action, and a guard page does too.
     - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
-      the C functions that the model lets a program call (`Computes`) only compute a number. `std` has nothing for it
+      the C functions that the model lets a program call (`Computes`) only compute a number and write buffers. `std` has nothing for it
       either: `std::signal` reads signals from a descriptor.
     - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
       the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.

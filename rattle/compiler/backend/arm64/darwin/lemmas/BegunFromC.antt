@@ -1,0 +1,579 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The way in from C by which a new thread begins, in a program that C may call: the second part of `pushed_spawn` in
+-- `runtime/specs/Darwin.antt`. C calls it on the pthread's own stack, with the end of the new region, its limit, the closure's
+-- entry and its argument in X0 to X3. It opens the frame of `Framed.antt`, finds where the thread's locals go, calls hosted's
+-- `_run_thread` with our stack in X4, closes the frame and returns to C, which unmaps the region.
+--
+-- What `_run_thread` does is a premise, as `_end_thread_here` is in `EndedFromC.antt`: it comes back with SP and the frame as
+-- they were. `run_keeps` gives both for a stretch that runs with rights that leave the frame out and calls no C.
+
+from Arm64.Decode use bits64, ldr, unscaled, decode, decode_more
+from Arm64.Execute use quotient
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, and_then, flags_of
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use all_but, no_detour, only_low
+from Rattle.arm64_darwin.specs.Lemmas.Entered use rounded_down
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, is_call_to
+from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Framed use
+    HasFrame, IsGivenBack, IsUntouched, close_words, frame_gives_back, open_words, opened, when_open
+from Rattle.arm64_darwin.specs.Lemmas.Masks use low_is_set, page_is_set
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use low_word, page_word, points_at, raw_low, raw_page
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, may_write, pushes, set, sets
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart, stays_within
+from Rattle.arm64_darwin.specs.Turning use turning_chip, turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+use Rattle.arm64_theory.specs.Lemmas.Operands
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words, word_at as moved
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Lands, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front, split_text
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Loaded use Arrives, HasText, IsLoaded, Linked, Reaches, linked_bytes, routed, through
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.object.specs.Code use Code, little_endian, overwrite, pages, relocate, set_bits, word_at
+from Rattle.object.types use
+    AdrpAdd, Branch26, FirstLocal, LoadAddress, LocalsAlign, Marker, relocation-Relocation as Relocation,
+    LocalsEnd, LocalsStart, Runtime, Settings, relocation-Field as Field, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use fit_asked, last_of_enter, pushed_spawn
+from Rattle.runtime.specs.Written use code_in, named_by
+from Rattle.runtime.types use macos_arm64-words-Target as Target
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Quantifiers use All
+from native.Bits use zero-bit_or
+use native.Nat
+from native.Nat use div-le_self
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ## The words
+
+-- X15 gets the limit, X10 the entry and X7 the argument.
+abbrev pub handed_words : List ℕ
+handed_words = [
+  0xAA0103EF,  -- MOV X15, X1
+  0xAA0203EA,  -- MOV X10, X2
+  0xAA0303E7  -- MOV X7, X3
+]
+
+-- X9 gets the locals' alignment, and X11 X0 rounded up to it.
+abbrev pub rounding_words : List ℕ
+rounding_words = [
+  0xCB0C0129,  -- SUB X9, X9, X12
+  0xD100052B,  -- SUB X11, X9, #1
+  0x8B0B000B,  -- ADD X11, X0, X11
+  0x9AC9096B,  -- UDIV X11, X11, X9
+  0x9B097D6B  -- MUL X11, X11, X9
+]
+
+-- X14 gets the locals' place less the first local's address, X4 our stack, and X16 the word after the call.
+abbrev pub placing_words : List ℕ
+placing_words = [
+  0xCB0C016E,  -- SUB X14, X11, X12
+  0x927CEC04,  -- AND X4, X0, #~15
+  0xD2800005,  -- MOV X5, #0
+  0xF85F8151,  -- LDUR X17, [X10, #-8]
+  0x10000070,  -- ADR X16, #12: word 32
+  0xF81F8C90  -- STR X16, [X4, #-8]!
+]
+
+-- MOV X22, SP
+abbrev pub keeps_frame_word : ℕ
+keeps_frame_word = 0x910003F6
+
+-- Six of the words hold parts of addresses, and one the call of `_run_thread`.
+abbrev pub words_with : (align_page align_low load_page load_low first_page first_low runs : ℕ) → List ℕ
+words_with align_page align_low load_page load_low first_page first_low runs =
+    open_words ++ (handed_words ++ ([ align_page, align_low, load_page, load_low ] ++ (rounding_words
+      ++ ([ first_page, first_low ] ++ (placing_words ++ (runs ∷ (keeps_frame_word ∷ close_words)))))))
+
+abbrev pub spawn_code : (begins : Target) (reserve c_bytes : ℕ) (run : Target) (main : Symbol) → Code
+spawn_code begins reserve c_bytes run main = code_in (pushed_spawn begins reserve c_bytes (some run)) main
+
+-- The thread that spawns has the first 55 words of `pushed_spawn`. C gets the address of the next one.
+abbrev pub begins_at : ℕ
+begins_at = 220
+
+-- What the linker makes of the second part.
+mod _ (address : Symbol → ℕ) (routine : ℕ) (run : Symbol) where
+  abbrev page_at : (d k : ℕ) (target : Symbol) → ℕ
+  page_at d k target = page_word d (pages (routine + (220 + 4 * k)) (address target))
+
+  abbrev low_at : (d : ℕ) (target : Symbol) → ℕ
+  low_at d target = low_word d (address target % 2 ^ 12)
+
+  abbrev raw_page_at : (d k : ℕ) (target : Symbol) → ℕ
+  raw_page_at d k target = raw_page d (pages (routine + (220 + 4 * k)) (address target))
+
+  abbrev raw_low_at : (d : ℕ) (target : Symbol) → ℕ
+  raw_low_at d target = raw_low d (address target % 2 ^ 12)
+
+  abbrev raw_run : ℕ
+  raw_run = branch_word (routine + 344) (address run)
+
+  abbrev linked_words : List ℕ
+  linked_words =
+      words_with (page_at 9 14 (Marker LocalsAlign)) (low_at 9 (Marker LocalsAlign))
+        (page_at 12 16 (Marker LoadAddress)) (low_at 12 (Marker LoadAddress))
+        (page_at 12 23 (Marker FirstLocal)) (low_at 12 (Marker FirstLocal)) (raw_run % 2 ^ 32)
+
+  abbrev raw_words : List ℕ
+  raw_words =
+      words_with (raw_page_at 9 14 (Marker LocalsAlign)) (raw_low_at 9 (Marker LocalsAlign))
+        (raw_page_at 12 16 (Marker LoadAddress)) (raw_low_at 12 (Marker LoadAddress))
+        (raw_page_at 12 23 (Marker FirstLocal)) (raw_low_at 12 (Marker FirstLocal)) raw_run
+
+  page_same : (d count : ℕ)
+      → d < 31
+      → bit_and (0x90000000 + d) 0x9F00001F ≡ 0x90000000 + d
+      → raw_page d count ≡ page_word d count
+  page_same d count small whole =
+      page_is_set d (count % 4) (count / 4 % 2 ^ 19) (omega only small, omega only, omega only) whole
+
+  low_same : (d number : ℕ)
+      → d < 31
+      → number < 2 ^ 12
+      → bit_and (0x91000000 + d * 2 ^ 5 + d) 0xFFC003FF ≡ 0x91000000 + d * 2 ^ 5 + d
+      → raw_low d number ≡ low_word d number
+  low_same d number small few whole =
+      low_is_set (0x91000000 + d * 2 ^ 5 + d) number (omega only few) whole (omega only small, omega only small) ∙ omega only
+
+  same_words : code_bytes raw_words ≡ code_bytes linked_words
+  unfolding code_bytes little_endian
+  same_words =
+      let a = page_same 9 (pages (routine + 276) (address (Marker LocalsAlign))) omega refl in
+      let b = low_same 9 (address (Marker LocalsAlign) % 2 ^ 12) omega (omega only) refl in
+      let c = page_same 12 (pages (routine + 284) (address (Marker LoadAddress))) omega refl in
+      let d = low_same 12 (address (Marker LoadAddress) % 2 ^ 12) omega (omega only) refl in
+      let e = page_same 12 (pages (routine + 312) (address (Marker FirstLocal))) omega refl in
+      let f = low_same 12 (address (Marker FirstLocal) % 2 ^ 12) omega (omega only) refl in
+      (λ i. code_bytes (words_with (a i) (b i) (c i) (d i) (e i) (f i) raw_run))
+      ∙ (λ i.
+        code_bytes
+            (open_words ++ (handed_words ++ ([
+                  page_at 9 14 (Marker LocalsAlign), low_at 9 (Marker LocalsAlign), page_at 12 16 (Marker LoadAddress),
+                  low_at 12 (Marker LoadAddress),
+                ] ++ (rounding_words
+                    ++ ([ page_at 12 23 (Marker FirstLocal), low_at 12 (Marker FirstLocal) ] ++ placing_words)))))
+          ++ (only_low raw_run i ++ code_bytes (keeps_frame_word ∷ close_words)))
+
+  linked_fit : AreWords linked_words
+  linked_fit =
+      all_but open_words (all_but handed_words
+        (and_word (omega only) (and_word (omega only) (and_word (omega only) (and_word (omega only)
+          (all_but rounding_words
+            (and_word (omega only) (and_word (omega only)
+              (all_but placing_words (and_word (omega only) (all_fit (keeps_frame_word ∷ close_words) refl)) refl)))
+            refl)))))
+        refl) refl
+
+  words_length : length (code_bytes linked_words) ≡ 180
+  unfolding code_bytes little_endian
+  words_length = refl
+
+-- Where each address of the routine is, and each call.
+mod _ (begins run : Target) (main : Symbol) where
+  abbrev listed : (a b c d e f g h : Field) → List (Relocation Symbol)
+  listed a b c d e f g h = [
+      record { offset = 84; field = a; target = Marker LocalsEnd },
+      record { offset = 92; field = b; target = Marker LocalsStart },
+      record { offset = 104; field = c; target = Runtime Settings },
+      record { offset = 164; field = d; target = named_by main begins },
+      record { offset = 276; field = e; target = Marker LocalsAlign },
+      record { offset = 284; field = f; target = Marker LoadAddress },
+      record { offset = 312; field = g; target = Marker FirstLocal },
+      record { offset = 344; field = h; target = named_by main run },
+    ]
+
+  refers : (reserve c_bytes : ℕ)
+      → (spawn_code begins reserve c_bytes run main).relocations
+        ≡ listed AdrpAdd AdrpAdd AdrpAdd Branch26 AdrpAdd AdrpAdd AdrpAdd Branch26
+  unfolding fit_asked last_of_enter native.List.replicate
+  refers _ _ = refl
+
+  abbrev relocated : (address : Symbol → ℕ) (routine reserve c_bytes : ℕ) → List ℕ
+  relocated address routine reserve c_bytes =
+      relocate address routine (listed AdrpAdd AdrpAdd AdrpAdd Branch26 AdrpAdd AdrpAdd AdrpAdd Branch26)
+        (spawn_code begins reserve c_bytes run main).bytes
+
+  second_part : (address : Symbol → ℕ) (routine reserve c_bytes : ℕ)
+      → relocated address routine reserve c_bytes
+        ≡ take 220 (relocated address routine reserve c_bytes) ++ code_bytes (raw_words address routine (named_by main run))
+  unfolding fit_asked last_of_enter native.List.replicate code_bytes little_endian overwrite read_le set_bits word_at
+  second_part _ _ _ _ = refl
+
+  first_length : (address : Symbol → ℕ) (routine reserve c_bytes : ℕ)
+      → length (take 220 (relocated address routine reserve c_bytes)) ≡ 220
+  unfolding fit_asked last_of_enter native.List.replicate code_bytes little_endian overwrite read_le set_bits word_at
+  first_length _ _ _ _ = refl
+
+  whole_length : (reserve c_bytes : ℕ) → length (spawn_code begins reserve c_bytes run main).bytes ≡ 400
+  unfolding fit_asked last_of_enter native.List.replicate code_bytes little_endian
+  whole_length _ _ = refl
+
+-- A detour changes nothing of an address.
+stays : (gap : Option ℕ) → through gap AdrpAdd ≡ AdrpAdd
+stays none = refl
+stays (some _) = refl
+
+-- `points_at` counts from the image's first byte. Here both are addresses.
+points_in : {image : Image} (place d target : ℕ)
+    → d < 31
+    → (place < 2 ^ 47) × (target < 2 ^ 47)
+    → (place < target + 2 ^ 31) × (target < place + 2 ^ 31)
+    → HasWord image place (page_word d (pages place target))
+    → HasWord image (place + 4) (low_word d (target % 2 ^ 12))
+    → Points image place d target
+points_in {image} place d target small low near page add =
+    let same_place : 0 + place ≡ place = omega in
+    let same_target : 0 + target ≡ target = omega in
+    subst (λ at. Points image at d target) same_place
+      (subst (Points image (0 + place) d) same_target
+        (points_at 0 place d target refl small (omega only low, omega only low) near
+          (subst⁻¹ (λ at. HasWord image at (page_word d (pages place target))) same_place page)
+          (subst⁻¹ (λ at. HasWord image (at + 4) (low_word d (target % 2 ^ 12))) same_place add)))
+
+at_part : {image : Image} {base count : ℕ} (first part rest : List ℕ)
+    → length first + length part ≤ count
+    → ((k : ℕ) → k < count → HasWord image (base + 4 * k) (get_or (first ++ (part ++ rest)) k 0))
+    → (j : ℕ) → j < length part
+    → HasWord image (base + 4 * (j + length first)) (get_or part j 0)
+at_part {image} {base} first part rest fits few j inside =
+    subst (HasWord image (base + 4 * (j + length first)))
+      (ap (λ n. get_or (first ++ (part ++ rest)) n 0) {x = j + length first} {y = length first + j} omega
+        ∙ get_or-back first (part ++ rest) j ∙ get_or-front part rest j inside)
+      (few (j + length first) (omega only (fits, inside)))
+
+-- The words from `base` on. `to_align` is as far past `to_load`, the image's start, as the locals' alignment.
+pub record HasBegin (image : Image) (base to_run to_align to_load to_first : ℕ) : Type 0 where
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base + 180 < 2 ^ 47
+  pub are_low : (to_align < 2 ^ 47) × (to_load < 2 ^ 47) × (to_first < 2 ^ 47)
+  pub opening : (k : ℕ) → k < 11 → HasWord image (base + 4 * k) (get_or open_words k 0)
+  pub handed : (j : ℕ) → j < 3 → HasWord image (base + 4 * (j + 11)) (get_or handed_words j 0)
+  pub finds_align : Points image (base + 56) 9 to_align
+  pub finds_load : Points image (base + 64) 12 to_load
+  pub rounding : (j : ℕ) → j < 5 → HasWord image (base + 4 * (j + 18)) (get_or rounding_words j 0)
+  pub finds_first : Points image (base + 92) 12 to_first
+  pub placing : (j : ℕ) → j < 6 → HasWord image (base + 4 * (j + 25)) (get_or placing_words j 0)
+  pub runs : IsCall image (base + 124) to_run
+  pub keeps : HasWord image (base + 128) keeps_frame_word
+  pub closing : (j : ℕ) → j < 12 → HasWord image (base + 132 + 4 * j) (get_or close_words j 0)
+
+-- A linked program that has `pushed_spawn` has these words 220 bytes into it, with the `_run_thread` and the addresses that the
+-- linker chose. An `ADRP` reaches them all in an image of less than 2 GiB.
+pub has_begin : {image : Image} {linked : Linked} {routine : ℕ} (begins run : Target) (reserve c_bytes : ℕ) (main : Symbol)
+    → HasCode image linked
+    → linked.end < linked.start + 2 ^ 31
+    → IsLoaded linked routine (spawn_code begins reserve c_bytes run main)
+    → HasBegin image (routine + begins_at) (linked.address (named_by main run)) (linked.address (Marker LocalsAlign))
+        (linked.address (Marker LoadAddress)) (linked.address (Marker FirstLocal))
+has_begin {image} {linked} {routine} begins run reserve c_bytes main code is_small loaded =
+    let whole = spawn_code begins reserve c_bytes run main in
+    let to_run = named_by main run in
+    let reaches = subst (λ all. All (Arrives linked loaded.detours routine) all) (refers begins run main reserve c_bytes) loaded.reaches in
+    let gap = λ (offset : ℕ). loaded.detours (routine + offset) in
+    let fourth : Relocation Symbol = record { offset = 164; field = Branch26; target = named_by main begins } in
+    let last : Relocation Symbol = record { offset = 344; field = Branch26; target = to_run } in
+    let one : gap 164 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 3 fourth (omega only tt)).1 refl) in
+    let two : gap 344 ≡ none = no_detour linked _ Branch26 _ _ refl ((reaches 7 last (omega only tt)).1 refl) in
+    let bytes_are : linked_bytes linked loaded.detours routine whole
+          ≡ relocated begins run main linked.address routine reserve c_bytes =
+      ap (λ all. relocate linked.address routine (map (routed loaded.detours routine) all) whole.bytes)
+        (refers begins run main reserve c_bytes)
+      ∙ (λ i.
+        relocate linked.address routine
+          (listed begins run main (stays (gap 84) i) (stays (gap 92) i) (stays (gap 104) i) (through (one i) Branch26)
+            (stays (gap 276) i) (stays (gap 284) i) (stays (gap 312) i) (through (two i) Branch26))
+          whole.bytes) in
+    let front = take 220 (relocated begins run main linked.address routine reserve c_bytes) in
+    let words = linked_words linked.address routine to_run in
+    let text : HasText linked.text routine (front ++ code_bytes words) =
+      subst (HasText linked.text routine)
+        (bytes_are ∙ second_part begins run main linked.address routine reserve c_bytes
+          ∙ ap (front ++◌) (same_words linked.address routine to_run))
+        loaded.has_text in
+    let base = routine + 220 in
+    let own : HasText linked.text base (code_bytes words) =
+      subst (λ size. HasText linked.text (routine + size) (code_bytes words))
+        (first_length begins run main linked.address routine reserve c_bytes)
+        (split_text front (code_bytes words) text).1 in
+    let size : length (code_bytes words) ≡ 180 = words_length linked.address routine to_run in
+    let there : HasWords image base words =
+      has_words image linked words base code own (linked_fit linked.address routine to_run) in
+    let few : (k : ℕ) → k < 45 → HasWord image (base + 4 * k) (get_or words k 0) = λ k inside.
+      Entering.word_of there k (omega only inside) in
+    let low : base + 180 < 2 ^ 47 = omega only (own.in_user_space, size) in
+    let bytes_long : length whole.bytes ≡ 400 = whole_length begins run main reserve c_bytes in
+    let goal_low : (it : Symbol) → linked.address it < 2 ^ 47 = λ it. omega only (linked.in_user_space, (linked.has_symbol it).1) in
+    let is_whole : base % 4 ≡ 0 = omega only loaded.is_aligned in
+    let near =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (routine + 344) (linked.address to_run)) two
+        ((reaches 7 last (omega only tt)).1 refl) (omega only (loaded.is_inside.1, bytes_long)) in
+    let points : (k d : ℕ) (it : Symbol)
+          → k < 44
+          → d < 31
+          → HasWord image (base + 4 * k) (page_at linked.address routine to_run d k it)
+          → HasWord image (base + 4 * k + 4) (low_word d (linked.address it % 2 ^ 12))
+          → Points image (base + 4 * k) d (linked.address it) =
+      λ k d it inside small page add.
+        points_in (base + 4 * k) d (linked.address it) small (omega only (low, inside), goal_low it)
+          (omega only (is_small, loaded.is_inside, bytes_long, linked.has_symbol it, inside),
+            omega only (is_small, loaded.is_inside, bytes_long, linked.has_symbol it, inside))
+          (subst (λ at. HasWord image (base + 4 * k) (page_word d (pages at (linked.address it)))) {x = routine + (220 + 4 * k)}
+            omega page)
+          add in
+    record {
+      is_aligned = is_whole;
+      is_low = low;
+      are_low = (goal_low (Marker LocalsAlign), goal_low (Marker LoadAddress), goal_low (Marker FirstLocal));
+      opening = λ k inside.
+          subst (HasWord image (base + 4 * k)) (get_or-front open_words (drop 11 words) k inside) (few k (omega only inside));
+      handed = at_part (take 11 words) handed_words (drop 14 words) (omega only tt) few;
+      finds_align = points 14 9 (Marker LocalsAlign) omega omega (few 14 omega) (moved omega (few 15 omega));
+      finds_load = points 16 12 (Marker LoadAddress) omega omega (few 16 omega) (moved omega (few 17 omega));
+      rounding = at_part (take 18 words) rounding_words (drop 23 words) (omega only tt) few;
+      finds_first = points 23 12 (Marker FirstLocal) omega omega (few 23 omega) (moved omega (few 24 omega));
+      placing = at_part (take 25 words) placing_words (drop 31 words) (omega only tt) few;
+      runs =
+          subst (λ at. IsCall image at (linked.address to_run)) {x = routine + 344} {y = base + 124} omega
+            (is_call_to (omega only loaded.is_aligned, near.2.2) (omega only low, goal_low to_run) (near.2.0, near.2.1)
+              (subst (λ at. HasWord image at (raw_run linked.address routine to_run % 2 ^ 32)) {x = base + 4 * 31} omega
+                (few 31 omega)));
+      keeps = few 32 omega;
+      closing = λ j inside.
+          subst⁻¹ (λ at. HasWord image at (get_or close_words j 0)) {x = base + 132 + 4 * j} {y = base + 4 * (33 + j)} (omega only tt)
+            (subst (HasWord image (base + 4 * (33 + j))) (get_or-back (take 33 words) close_words j)
+              (few (33 + j) (omega only inside)));
+    }
+
+-- ## What `_run_thread` finds
+
+-- What `SUB` gives.
+abbrev pub less : (a b : ℕ) → ℕ
+less a b = (a + 2 ^ 64 - b) % 2 ^ 64
+
+-- The first multiple of `align` from `start` on, as the routine works it out.
+abbrev pub rounded : (start align : ℕ) → ℕ
+rounded start align = quotient ((start + less align 1) % 2 ^ 64) align * align % 2 ^ 64
+
+pick : {a b : ℕ} (is : Bool) → a < 2 ^ 64 → b < 2 ^ 64 → cond is a b < 2 ^ 64
+pick true one _ = one
+pick false _ two = two
+
+-- It fits a register.
+quotient_fits : (n d : ℕ) → n < 2 ^ 64 → quotient n d < 2 ^ 64
+quotient_fits n zero _ = omega only
+quotient_fits n (suc d) small = pick {a = 0} {b = n / suc d} _ (omega only) (omega only (div-le_self n (suc d), small))
+
+mod _ (base top region : ℕ) (x : ℕ → ℕ) (to_align to_load to_first : ℕ) where
+  -- `x` is what C called with, and `now` what `_run_thread` gets.
+  pub record IsHanded (now : ℕ → ℕ) : Type 0 where
+    pub stack : now 4 ≡ region - 8
+    pub limit : now 15 ≡ x 1 % 2 ^ 64
+    pub entry : now 10 ≡ x 2 % 2 ^ 64
+    pub argument : now 7 ≡ x 3 % 2 ^ 64
+    pub zero_five : now 5 ≡ 0
+    -- The thread's first local lies at this and `to_first` together.
+    pub locals : now 14 ≡ less (rounded (x 0 % 2 ^ 64) (less to_align to_load)) to_first
+    pub link : now 30 ≡ (base + 128) % 2 ^ 64
+
+-- The frame, and below our stack's end the word that says where to come back to.
+abbrev pub when_handed : (base top region : ℕ) (x q ram : ℕ → ℕ) → ℕ → ℕ
+when_handed base top region x q ram = stored 8 (region - 8) ((base + 128) % 2 ^ 64) (when_open top x q ram)
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) (base top : ℕ) where
+  -- The thread may use the frame on C's stack and the last word of its own, and read the word before the closure's entry.
+  pub record IsReadyToBegin (region entry : ℕ) (now : Cpu Registers) : Type 0 where
+    pub readable : (address : ℕ) → Bool
+    pub writable : (address : ℕ) → Bool
+    pub has : way.Has now readable writable
+    pub owns : Owns {readable = readable} {writable = writable} top 224
+    pub owns_word : Owns {readable = readable} {writable = writable} (region - 8) 8
+    pub may_look : AllPass readable (range (entry - 8) 8)
+
+  -- `_run_thread` comes back as a call does. `Leaves` is whatever it is said to leave in memory.
+  pub record HasRunThread (Leaves : (ram : ℕ → ℕ) → Type 0) (before : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 128
+    pub has_sp : last.registers.sp ≡ top
+    pub keeps_frame : Same top 224 before last.bytes
+    pub is_left : Leaves last.bytes
+    pub ready : HasFrame has_room may_move quiet way top last
+
+  pub begin_gives_back : {to_run to_align to_load to_first : ℕ} (region : ℕ) (Leaves : (ram : ℕ → ℕ) → Type 0) (flags : Flags)
+      (x q ram : ℕ → ℕ)
+      → HasBegin image base to_run to_align to_load to_first
+      -- C called from no protected place.
+      → Lands image (x 30 % 2 ^ 64)
+      → top % 16 ≡ 0
+      → (x 0 % 2 ^ 64 / 16 * 16 ≡ region) × (8 ≤ region) × (8 ≤ x 2 % 2 ^ 64)
+      -- Our stack isn't where the frame is.
+      → (region ≤ top) ⊎ (top + 232 ≤ region)
+      → (may_move (top + 224) top ≡ true) × (may_move top top ≡ true) × (may_move top (top + 224) ≡ true)
+      → (ready : IsReadyToBegin region (x 2 % 2 ^ 64) (at flags (base + 0) (top + 224) x q ram))
+      -- `_run_thread`, from its first word.
+      → ((now : ℕ → ℕ)
+          → IsHanded base top region x to_align to_load to_first now
+          → way.Has (at flags to_run top now q (when_handed base top region x q ram)) ready.readable ready.writable
+          → way.Goes (HasRunThread Leaves (when_handed base top region x q ram))
+            (at flags to_run top now q (when_handed base top region x q ram)))
+      → way.Goes (λ last.
+          (before : Cpu Registers)
+          × IsUntouched has_room may_move quiet way top Leaves (base + 132) (when_open top x q ram) before
+          × IsGivenBack top x q before last)
+        (at flags (base + 0) (top + 224) x q ram)
+  unfolding decode decode_more decode_richer
+  begin_gives_back {to_run} {to_align} {to_load} {to_first} region Leaves flags x q ram code lands is_top is_region apart may ready runs =
+      frame_gives_back has_room may_move quiet way top Leaves base (base + 132) flags x q ram
+        (is_top, code.is_aligned, omega only code.is_low, omega only code.is_aligned, omega only code.is_low)
+        code.opening code.closing lands (may.0, may.2)
+        (record { readable = ready.readable; writable = ready.writable; has = ready.has; owns = ready.owns })
+        (λ has. way.then_own has (goes_in (λ now handed. arrives λ still. way.then_on after (runs now handed still))))
+    where
+      Next : (readable writable : (address : ℕ) → Bool) → Cpu Registers → Type 0
+      Next readable writable last =
+          way.Has last readable writable → way.Goes (IsUntouched has_room may_move quiet way top Leaves (base + 132) (when_open top x q ram)) last
+
+      Own : (readable writable : (address : ℕ) → Bool) → Cpu Registers → Type 0
+      Own readable writable =
+          Runs (turning_with has_room may_move quiet) image (plain readable writable) (Next readable writable)
+
+      goes_in :
+          ((now : ℕ → ℕ)
+            → IsHanded base top region x to_align to_load to_first now
+            → Own ready.readable ready.writable (at flags to_run top now q (when_handed base top region x q ram)))
+          → Own ready.readable ready.writable (at flags (base + 44) top (opened top x q ram) q (when_open top x q ram))
+      goes_in rest =
+          let Goal = Next ready.readable ready.writable in
+          let is_low : base < 2 ^ 47 = omega only code.is_low in
+          let is_aligned = code.is_aligned in
+          let given = code.handed in
+          let rounds = code.rounding in
+          let places = code.placing in
+          let align = code.finds_align in
+          let load_at = code.finds_load in
+          let first = code.finds_first in
+          let own = ready.owns_word.is_user in
+          let look : (x 2 % 2 ^ 64 % 2 ^ 64 + 18446744073709551608) % 2 ^ 64 ≡ x 2 % 2 ^ 64 - 8 = omega only is_region in
+          sets has_room may_move quiet Goal flags base is_aligned is_low {value = x 1 % 2 ^ 64} 11 15
+            (given 0 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = x 2 % 2 ^ 64} 12 10
+            (given 1 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = x 3 % 2 ^ 64} 13 7
+            (given 2 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 14 9
+            align.has_page omega align.page_means refl refl tt tt tt refl refl
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = to_align} 15 9
+            (moved omega align.has_add) omega align.add_means refl refl tt tt tt refl (omega only align.finds)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 16 12
+            load_at.has_page omega load_at.page_means refl refl tt tt tt refl refl
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = to_load} 17 12
+            (moved omega load_at.has_add) omega load_at.add_means refl refl tt tt tt refl (omega only load_at.finds)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = less to_align to_load} 18 9
+            (rounds 0 omega) omega refl refl refl tt tt tt refl (omega only code.are_low)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = less (less to_align to_load) 1} 19 11
+            (rounds 1 omega) omega refl refl refl tt tt tt refl (omega only)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = (x 0 % 2 ^ 64 + less (less to_align to_load) 1) % 2 ^ 64} 20 11
+            (rounds 2 omega) omega refl refl refl tt tt tt refl (omega only)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = quotient ((x 0 % 2 ^ 64 + less (less to_align to_load) 1) % 2 ^ 64) (less to_align to_load)} 21 11
+            (rounds 3 omega) omega refl refl refl tt tt tt refl
+            (let start = (x 0 % 2 ^ 64 + less (less to_align to_load) 1) % 2 ^ 64 in
+              let one : start % 2 ^ 64 ≡ start = omega only tt in
+              let two : less to_align to_load % 2 ^ 64 ≡ less to_align to_load = omega only tt in λ i. quotient (one i) (two i))
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = rounded (x 0 % 2 ^ 64) (less to_align to_load)} 22 11
+            (rounds 4 omega) omega refl refl refl tt tt tt refl
+            (let share = quotient ((x 0 % 2 ^ 64 + less (less to_align to_load) 1) % 2 ^ 64) (less to_align to_load) in
+              let one : share % 2 ^ 64 ≡ share = omega only (quotient_fits ((x 0 % 2 ^ 64 + less (less to_align to_load) 1) % 2 ^ 64) (less to_align to_load) (omega only)) in
+              let two : less to_align to_load % 2 ^ 64 ≡ less to_align to_load = omega only tt in
+              (λ i. (0 + one i * two i) % 2 ^ 64) ∙ ap (◌% 2 ^ 64) (native.Nat.zero-add (share * less to_align to_load)))
+          (sets has_room may_move quiet Goal flags base is_aligned is_low 23 12
+            first.has_page omega first.page_means refl refl tt tt tt refl refl
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = to_first} 24 12
+            (moved omega first.has_add) omega first.add_means refl refl tt tt tt refl (omega only first.finds)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = less (rounded (x 0 % 2 ^ 64) (less to_align to_load)) to_first} 25 14
+            (places 0 omega) omega refl refl refl tt tt tt refl (omega only code.are_low)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = region} 26 4
+            (places 1 omega) omega refl refl refl tt tt tt refl (ap (λ n. bit_and n 18446744073709551600) {x = x 0 % 2 ^ 64 % 2 ^ 64} {y = x 0 % 2 ^ 64 % 2 ^ 64 % 2 ^ 64} omega ∙ rounded_down (x 0 % 2 ^ 64) (omega only) ∙ is_region.0)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 27 5
+            (places 2 omega) omega refl refl refl tt tt tt refl refl
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {i = ldr bits64 unscaled 17 10 504} 28 17
+            (places 3 omega) omega refl refl refl tt tt
+            (subst⁻¹ (λ at. AllPass ready.readable (range at 8)) look ready.may_look) refl
+            (Operands.same_load 8 _ (when_open top x q ram) ∙ ap (λ at. load 8 at (when_open top x q ram)) look)
+          (sets has_room may_move quiet Goal flags base is_aligned is_low {value = base + 128} 29 16
+            (places 4 omega) omega refl refl refl tt tt tt refl (omega only is_low)
+          (pushes has_room may_move quiet Goal flags base is_aligned is_low 30 4 (places 5 omega) omega refl refl refl tt tt
+            (may_write ready.owns_word (region - 8) 8 (omega only (own, is_region)) (omega only tt) (omega only tt))
+            refl (omega only (own, is_region))
+            (Operands.same_store 8 _ ((base + 128) % 2 ^ 64) _
+              ∙ ap (λ to. stored 8 to ((base + 128) % 2 ^ 64) (when_open top x q ram)) (omega only (own, is_region)))
+          (calls has_room may_move quiet base is_aligned is_low 31 Goal flags _ _ q _ (omega only tt) code.runs
+          (rest _ (record {
+            stack = refl; limit = refl; entry = refl; argument = refl; zero_five = refl; locals = refl; link = refl;
+          }))))))))))))))))))))))
+
+      after : (last : Cpu Registers)
+          → HasRunThread Leaves (when_handed base top region x q ram) last
+          → way.Goes (IsUntouched has_room may_move quiet way top Leaves (base + 132) (when_open top x q ram)) last
+      after last ran =
+          let own = last.registers in
+          let here : last ≡ at (flags_of last) (base + 4 * 32) top own.x own.q last.bytes =
+            ap (λ pc. at (flags_of last) pc own.sp own.x own.q last.bytes) ran.is_there
+            ∙ ap (λ sp. at (flags_of last) (base + 128) sp own.x own.q last.bytes) ran.has_sp in
+          way.then_own ran.ready.has (subst⁻¹ (Own ran.ready.readable ran.ready.writable) here
+            (sets has_room may_move quiet (Next ran.ready.readable ran.ready.writable) (flags_of last) base code.is_aligned
+              (omega only code.is_low) {value = top} 32 22 code.keeps omega refl refl refl tt tt tt refl (omega only ready.owns.is_user)
+              (arrives λ still. way.is_done (record {
+                is_there = refl;
+                has_address = refl;
+                may_go = may.1;
+                keeps_frame = λ a above below.
+                    ran.keeps_frame a (omega only above) (omega only below)
+                    ∙ (stored_writes 8 (region - 8) ((base + 128) % 2 ^ 64) (when_open top x q ram)).keeps a
+                      (omega only (above, below, apart, is_region));
+                is_left = ran.is_left;
+                ready = record {
+                  readable = ran.ready.readable; writable = ran.ready.writable; has = still; owns = ran.ready.owns;
+                };
+              }))))
+
+-- ## What the rights give
+
+-- Run with rights that leave the frame out, `_run_thread` leaves SP and the frame.
+mod _ {quiet : Quiet} (may_move : (from to : ℕ) → Bool) (apart : WritesApart quiet) {image : Image}
+    (way : Way (turning_chip may_move quiet) image)
+    {readable writable few_readable few_writable : (address : ℕ) → Bool}
+    (reads_more : (a : ℕ) → few_readable a ≡ true → readable a ≡ true)
+    (writes_more : (a : ℕ) → few_writable a ≡ true → writable a ≡ true) (base top : ℕ)
+    (owns : Owns {readable = readable} {writable = writable} top 224) where
+  pub run_keeps : (Leaves : (ram : ℕ → ℕ) → Type 0) (now : Cpu Registers)
+      → way.Has now readable writable
+      → now.registers.sp ≡ top
+      → ((a : ℕ) → top ≤ a → a < top + 224 → few_writable a ≡ false)
+      → Runs (darwin_chip quiet) image (plain few_readable few_writable)
+        (λ last. (last.registers.pc ≡ base + 128) × Leaves last.bytes) now
+      → way.Goes (HasRunThread quiet.has_room may_move quiet way base top Leaves now.bytes) now
+  run_keeps Leaves now has sp frame runs =
+      way.then_own has (and_then
+        (λ last kept. arrives λ still. way.is_done (record {
+          is_there = kept.is_done.0;
+          has_sp = kept.has_sp ∙ sp;
+          keeps_frame = λ a above below. kept.leaves a (frame a above below);
+          is_left = kept.is_done.1;
+          ready = record { readable = readable; writable = writable; has = still; owns = owns };
+        }))
+        (stays_within reads_more writes_more may_move apart runs))

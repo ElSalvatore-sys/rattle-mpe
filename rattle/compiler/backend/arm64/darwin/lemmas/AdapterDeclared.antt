@@ -13,16 +13,19 @@ from Rattle.arm64_darwin.specs.Lemmas.Adapted use
 from Rattle.arm64_darwin.specs.Lemmas.Adapting use InFrame, IsFree
 from Rattle.arm64_darwin.specs.Lemmas.Marshalling use
     IsAnswer, Passed, adapter_of, callers_word, extended_low, run_marshalled
-from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid, byte_slice_ty, slice_value
+from Rattle.mac_objects.specs.SliceLayout use SliceIsLaid, laid_as, slice_ty, slice_value
 from Rattle.arm64_darwin.specs.Declared use
     Fit, IsTrueOf, Kind, Size, all_bits, are_of, bit_of, bits_of, bound_back, bound_of, bytes_back, bytes_of, eight, extended,
     flag, four, gives_declared, int_of, is_of, is_ty, number, one, two, ty_back, ty_code, ty_of, value_back, value_of
+from Rattle.arm64_darwin.specs.Declared use bytes_stored, is_apart, mut_ranges_of, places, storing, writes_of
 from Rattle.arm64_darwin.specs.Declared use
     Parameter, byte_slice, c_words, is_given, ranges_of, read_at, reading,
     reads_of, single, takes_slice, Agrees
-from Rattle.arm64_darwin.specs.Chip use AllRead
+from Rattle.arm64_darwin.specs.Chip use AllRead, written
+from Rattle.arm64_darwin.specs.Lemmas.Filled use all_covered, covered, written_outside
 from Rattle.arm64_darwin.specs.Lemmas.DeclaredSlices use
-    AllShared, do_loads, places, read_more, read_same, slice_passed, slice_shape, slice_words
+    AllShared, Stored, do_loads, do_stores, read_more, read_same, slice_passed, slice_shape, slice_words,
+    still_readable
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.x64_refinement.specs.Internal.Frame use a_bool
 from Rattle.arm64_darwin.specs.Lemmas.CallingCode use call_code, has_call, stub_code
@@ -54,7 +57,7 @@ use RattleDenotation.Program
 from RattleFunction.Agreement use Encodes, IsWellFormed, has_byte, is_private
 from RattleFunction.Cache use no_updates
 from RattleFunction.Function use BothMoved, CallSite, CallsThen, ImplementsOwn, IsExit, Simulation
-from RattleFunction.Operations use HasFaulted, is_readable, is_writable
+from RattleFunction.Operations use HasFaulted, IsShared, is_readable, is_writable
 from RattleFunction.Processor use overflow
 from RattleFunction.Proofs.Blocks use any_at, by_test
 from RattleFunction.Proofs.Moves use public_is_shared
@@ -383,16 +386,16 @@ plus_one_back _ = omega
 plus_two : (n : ℕ) → n + 2 ≡ suc (suc n)
 plus_two _ = omega
 
--- The value of a `&[u8]`.
-is_slice : (value : Value) → is_given byte_slice value ≡ true
+-- The value of a `&[u8]` or a `&mut [u8]`.
+is_slice : (is_mut : Bool) (value : Value) → is_given (byte_slice is_mut) value ≡ true
     → (start : Pointer) × (count : ℕ)
-      × (count < 18446744073709551616) × (value ≡ slice_value start count)
-is_slice value passes =
-    let (start, count, same, does_fit) = slice_shape value passes in
+      × (count < 18446744073709551616) × (value ≡ slice_value (slice_ty is_mut) start count)
+is_slice is_mut value passes =
+    let (start, count, same, does_fit) = slice_shape is_mut value passes in
     (start, to_bits u64 count, to_bits-lt u64 count,
       same
       ∙ ap
-          (λ (z : ℤ). aggregate byte_slice_ty 0
+          (λ (z : ℤ). aggregate (slice_ty is_mut) 0
               (next_value (Value.ptr start) (next_value (int u64 z) no_values)))
           (sym (from_bits-to_bits u64 count does_fit)))
 
@@ -403,9 +406,9 @@ are_fit [] [] _ = tt
 are_fit (single kind ∷ others) (value ∷ rest) passes =
     let found = both_of (is_of kind value) (are_of others rest) passes in
     ((kind_fits kind value found.0).0, are_fit others rest found.1)
-are_fit (byte_slice ∷ others) (value ∷ rest) passes =
-    let found = both_of (is_given byte_slice value) (are_of others rest) passes in
-    let (start, count, small, same) = is_slice value found.0 in
+are_fit (byte_slice is_mut ∷ others) (value ∷ rest) passes =
+    let found = both_of (is_given (byte_slice is_mut) value) (are_of others rest) passes in
+    let (start, count, small, same) = is_slice is_mut value found.0 in
     (subst⁻¹ (λ (it : Value). bits_of it < 18446744073709551616) same
         (subst⁻¹ (λ (n : ℕ). n < 18446744073709551616)
           (to_bits-from_bits u64 count small) small),
@@ -504,10 +507,11 @@ slice_taken n few =
     ∙ taken_after (suc n) few
 
 two_passed : (declarations : Declarations) → SliceIsLaid declarations
-    → (value : Value) (start : Pointer) (count : ℕ) → value ≡ slice_value start count
+    → (is_mut : Bool) (value : Value) (start : Pointer) (count : ℕ)
+    → value ≡ slice_value (slice_ty is_mut) start count
     → passing_of declarations value ≡ in_two_words
-two_passed declarations laid value start count same =
-    ap (passing_of declarations) same ∙ slice_passed declarations laid
+two_passed declarations laid is_mut value start count same =
+    ap (passing_of declarations) same ∙ slice_passed declarations is_mut (laid_as laid is_mut)
 
 all_taken : (declarations : Declarations)
     → declarations.target ≡ x86_64
@@ -518,11 +522,11 @@ all_taken : (declarations : Declarations)
     → after_arguments (passings declarations values) (taken_at n)
       ≡ taken_at (n + length (c_words parameters))
 all_taken _ _ [] [] n _ _ _ = ap taken_at (sym (plus_none n))
-all_taken declarations is_x86 (byte_slice ∷ others) (value ∷ rest) n laid passes few =
-    let found = both_of (is_given byte_slice value) (are_of others rest) passes in
-    let (start, count, _, same) = is_slice value found.0 in
+all_taken declarations is_x86 (byte_slice is_mut ∷ others) (value ∷ rest) n laid passes few =
+    let found = both_of (is_given (byte_slice is_mut) value) (are_of others rest) passes in
+    let (start, count, _, same) = is_slice is_mut value found.0 in
     let small : suc n < 8 = omega only few in
-    let word = two_passed declarations (laid refl) value start count same in
+    let word = two_passed declarations (laid refl) is_mut value start count same in
     ap (λ (p : Passing). after_arguments (passings declarations rest) (after_argument p (taken_at n)))
       word
     ∙ ap (after_arguments (passings declarations rest)) (slice_taken n small)
@@ -615,15 +619,15 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             byte_is_in_range part address has, below, bounds, small),
         small)
 
-  -- MIR's bytes are where they were.
-  still_in_sync : (last : Core)
+  -- What the machine has outside the stack below the arguments, MIR's mapped bytes have.
+  still_in_sync : (expected : ℕ → ℕ) (last : Core)
       → IsWellFormed host.setting start.memory start.cpu.bytes
       → ((address : ℕ)
           → (address < low) ⊎ (first.register Rsp ≤ address)
-          → last.bytes address ≡ first.bytes address)
-      → (block address : ℕ) → any (has_byte address) start.memory ≡ true
-      → last.bytes address ≡ first.bytes address
-  still_in_sync last was_valid leaves _ address has = elim (where_it_is address) [
+          → last.bytes address ≡ expected address)
+      → (address : ℕ) → any (has_byte address) start.memory ≡ true
+      → last.bytes address ≡ expected address
+  still_in_sync expected last was_valid leaves address has = elim (where_it_is address) [
     | inl apart ↦ leaves address apart
     | inr (above, below) ↦
         let hidden = (is_hidden was_valid address above (omega only (below, bounds))).0 in
@@ -662,8 +666,8 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
   }
 
   mod _ (function : Computes) (parameters : List Parameter) (result_kind : Option Kind)
-      (answer : List ℕ → List ℕ → ℕ)
-      (is_true : IsTrueOf function parameters result_kind answer)
+      (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ)
+      (is_true : IsTrueOf function parameters result_kind answer output)
       (laid : takes_slice parameters ≡ true → SliceIsLaid host.setting.program.declarations)
       (are_right : are_of parameters arguments ≡ true)
       (is_right : result ≡ scalar (ty_back result_kind))
@@ -678,8 +682,16 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
     abbrev number_given : Value
     number_given = value_back result_kind (answer (all_bits arguments) read_bytes)
 
+    abbrev muts : List (Pointer × ℕ)
+    muts = mut_ranges_of parameters arguments
+
+    abbrev given_bytes : List ℕ
+    given_bytes = output (all_bits arguments) read_bytes
+
     abbrev answering : List ℕ → Computation
-    answering read = pure (value_back result_kind (answer (all_bits arguments) read))
+    answering read =
+        storing muts (output (all_bits arguments) read)
+          (pure (value_back result_kind (answer (all_bits arguments) read)))
 
     abbrev Stands : Encoding
     Stands =
@@ -709,9 +721,11 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
     abbrev Says : (n : ℕ) → List Parameter → List Value → Type 0
     Says n kinds values =
         AllShared start.memory (ranges_of kinds values)
-        × ((x : ℕ → ℕ) → HasWords x n kinds
-          → Agrees x n kinds (all_bits values)
-            × (reads_of x n kinds ≡ places (ranges_of kinds values)))
+        × (AllShared start.memory (mut_ranges_of kinds values)
+          × ((x : ℕ → ℕ) → HasWords x n kinds
+            → Agrees x n kinds (all_bits values)
+              × ((reads_of x n kinds ≡ places (ranges_of kinds values))
+                × (writes_of x n kinds ≡ places (mut_ranges_of kinds values)))))
 
     callers_small : (index : ℕ) → callers_word first index < 18446744073709551616
     callers_small index =
@@ -753,6 +767,45 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
           (plus_one n i)
           (has (suc i) (omega only inside))
 
+    -- A `&mut [u8]` is one more range that is written, and a `&[u8]` none.
+    mut_range : (value : Value) (rest : List Value) (others : List Parameter)
+        (start_of : Pointer) (length_of : ℕ)
+        → length_of < 18446744073709551616
+        → value ≡ slice_value (slice_ty true) start_of length_of
+        → mut_ranges_of (byte_slice true ∷ others) (value ∷ rest)
+          ≡ (start_of, length_of) ∷ mut_ranges_of others rest
+    mut_range value rest others start_of length_of short same =
+        ap (λ (v : Value). mut_ranges_of (byte_slice true ∷ others) (v ∷ rest)) same
+        ∙ λ i. (start_of, to_bits-from_bits u64 length_of short i) ∷ mut_ranges_of others rest
+
+    mut_shared : (is_mut : Bool) (value : Value) (rest : List Value) (others : List Parameter)
+        (start_of : Pointer) (length_of : ℕ)
+        → length_of < 18446744073709551616
+        → value ≡ slice_value (slice_ty is_mut) start_of length_of
+        → IsShared start.memory start_of
+        → AllShared start.memory (mut_ranges_of others rest)
+        → AllShared start.memory (mut_ranges_of (byte_slice is_mut ∷ others) (value ∷ rest))
+    mut_shared false _ _ _ _ _ _ _ _ after = after
+    mut_shared true value rest others start_of length_of short same shared after =
+        subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all)
+          (mut_range value rest others start_of length_of short same)
+          (shared, after)
+
+    mut_written : (is_mut : Bool) (value : Value) (rest : List Value) (others : List Parameter)
+        (start_of : Pointer) (length_of : ℕ)
+        → length_of < 18446744073709551616
+        → value ≡ slice_value (slice_ty is_mut) start_of length_of
+        → (x : ℕ → ℕ) (n : ℕ)
+        → x n % 18446744073709551616 ≡ start_of.address % 18446744073709551616
+        → x (suc n) % 18446744073709551616 ≡ length_of
+        → writes_of x (n + 2) others ≡ places (mut_ranges_of others rest)
+        → writes_of x n (byte_slice is_mut ∷ others)
+          ≡ places (mut_ranges_of (byte_slice is_mut ∷ others) (value ∷ rest))
+    mut_written false _ _ _ _ _ _ _ _ _ _ _ tail = tail
+    mut_written true value rest others start_of length_of short same x n first_word second_word tail =
+        (λ i. (first_word i, second_word i) ∷ tail i)
+        ∙ sym (ap places (mut_range value rest others start_of length_of short same))
+
     each_word : (kinds : List Parameter) (values : List Value) (n : ℕ)
         → (takes_slice kinds ≡ true → SliceIsLaid host.setting.program.declarations)
         → are_of kinds values ≡ true
@@ -761,7 +814,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             (is_private host.setting start.memory)
             (passings host.setting.program.declarations values) values (taken_at n)
         → Says n kinds values
-    each_word [] [] n _ _ _ _ = (tt, λ x _. (tt, refl))
+    each_word [] [] n _ _ _ _ = (tt, (tt, λ x _. (tt, (refl, refl))))
     each_word (single kind ∷ others) (value ∷ rest) n sliced passes few given =
         let declarations = host.setting.program.declarations in
         let is_x86 = host.is_linked.is_for_x86 in
@@ -793,9 +846,9 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                   (is_private host.setting start.memory)
                   (passings declarations rest) rest taken)
               (taken_after n small) both.1) in
-        (after.0,
+        (after.0, (after.1.0,
           λ x has.
-            let later = after.1 x (further x n kind (c_words others) has) in
+            let later = after.1.1 x (further x n kind (c_words others) has) in
             let at_n = has 0 (omega only) in
             ((ap (λ (k : ℕ). x k % 18446744073709551616) (plus_none_back n)
                 ∙ at_n
@@ -804,12 +857,13 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                 ∙ ap (◌% 18446744073709551616)
                     (sym (extended_low kind (callers_word first n)) ∙ ap (extended kind) this),
               later.0),
-              later.1))
-    each_word (byte_slice ∷ others) (value ∷ rest) n sliced passes few given =
+              (later.1.0,
+                later.1.1))))
+    each_word (byte_slice is_mut ∷ others) (value ∷ rest) n sliced passes few given =
         let declarations = host.setting.program.declarations in
         let is_x86 = host.is_linked.is_for_x86 in
-        let found = both_of (is_given byte_slice value) (are_of others rest) passes in
-        let (start_of, length_of, short, same) = is_slice value found.0 in
+        let found = both_of (is_given (byte_slice is_mut) value) (are_of others rest) passes in
+        let (start_of, length_of, short, same) = is_slice is_mut value found.0 in
         let laid_here = sliced refl in
         let small : suc n < 8 = omega only few in
         let both =
@@ -820,8 +874,8 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
               × HasArguments host.setting the_signature first Stands
                   (is_private host.setting start.memory)
                   (passings declarations rest) rest (after_argument p (taken_at n)))
-            (two_passed declarations laid_here value start_of length_of same) given in
-        let holds : Holds declarations Stands (slice_value start_of length_of)
+            (two_passed declarations laid_here is_mut value start_of length_of same) given in
+        let holds : Holds declarations Stands (slice_value (slice_ty is_mut) start_of length_of)
             (word_bytes (callers_word first n + 18446744073709551616 * callers_word first (suc n))) =
           subst
             (λ (v : Value). Holds declarations Stands v
@@ -838,7 +892,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                       ∙ slot_is (suc n) small) i)
               both.0) in
         let (low_is, high_is, is_public) =
-          slice_words declarations laid_here
+          slice_words declarations (slice_ty is_mut) (laid_as laid_here is_mut)
             ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
               start.tables)
             start.memory start_of length_of (callers_word first n) (callers_word first (suc n))
@@ -851,21 +905,23 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                   (is_private host.setting start.memory)
                   (passings declarations rest) rest taken)
               (slice_taken n small) both.1) in
-        let same_ranges : ranges_of (byte_slice ∷ others) (value ∷ rest)
+        let same_ranges : ranges_of (byte_slice is_mut ∷ others) (value ∷ rest)
             ≡ (start_of, length_of) ∷ ranges_of others rest =
-          ap (λ (v : Value). ranges_of (byte_slice ∷ others) (v ∷ rest)) same
+          ap (λ (v : Value). ranges_of (byte_slice is_mut ∷ others) (v ∷ rest)) same
           ∙ λ i. (start_of, to_bits-from_bits u64 length_of short i) ∷ ranges_of others rest in
         let is_length : bits_of value ≡ length_of =
           ap bits_of same ∙ to_bits-from_bits u64 length_of short in
+        let shared_here : IsShared start.memory start_of =
+          public_is_shared
+            ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
+              start.tables)
+            start.memory start_of is_public in
         (subst⁻¹ (λ (all : List (Pointer × ℕ)). AllShared start.memory all) same_ranges
-            (public_is_shared
-              ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
-                start.tables)
-              start.memory start_of is_public,
-              after.0),
+            (shared_here, after.0),
+          (mut_shared is_mut value rest others start_of length_of short same shared_here after.1.0,
           λ x has.
             let later =
-              after.1 x
+              after.1.1 x
                 (further x (suc n) (number eight false) (c_words others)
                   (further x n (number eight false) (number eight false ∷ c_words others) has)) in
             let first_word : x n % 18446744073709551616 ≡ start_of.address % 18446744073709551616 =
@@ -883,11 +939,15 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                   (sym (plus_one_back n))
               ∙ omega only (high_is, short) in
             let tail : reads_of x (n + 2) others ≡ places (ranges_of others rest) =
-              ap (λ (k : ℕ). reads_of x k others) (plus_two n) ∙ later.1 in
+              ap (λ (k : ℕ). reads_of x k others) (plus_two n) ∙ later.1.0 in
+            let tail_written : writes_of x (n + 2) others ≡ places (mut_ranges_of others rest) =
+              ap (λ (k : ℕ). writes_of x k others) (plus_two n) ∙ later.1.1 in
             ((second_word ∙ sym is_length,
                 subst⁻¹ (λ (k : ℕ). Agrees x k others (all_bits rest)) (plus_two n) later.0),
-              (λ i. (first_word i, second_word i) ∷ tail i)
-              ∙ sym (ap places same_ranges)))
+              ((λ i. (first_word i, second_word i) ∷ tail i)
+                ∙ sym (ap places same_ranges),
+              mut_written is_mut value rest others start_of length_of short same x n first_word
+                second_word tail_written))))
     each_word [] (_ ∷ _) _ _ never _ _ = absurd (cc only never)
     each_word (_ ∷ _) [] _ _ never _ _ = absurd (cc only never)
 
@@ -907,21 +967,34 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
         ap (λ (taken : Taken). first.register Rsp + 8 + 8 * taken.stack) same
         ∙ ap (λ (k : ℕ). first.register Rsp + 8 + 8 * (k - 6)) (sym (zero_plus count))
 
-    abbrev world_after : List Access → World (runner_of host)
-    world_after touched = record (world_with (root (pure number_given))) { touched = touched }
+    abbrev Describes : Provenance → Type 0
+    Describes =
+        (Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes start.tables
 
-    gives_back : (after : List Access)
+    abbrev world_after : Memory → List Access → World (runner_of host)
+    world_after memory touched =
+        record (world_with (root (pure number_given))) { memory = memory; touched = touched }
+
+    -- What MIR's memory and accesses are after the stores.
+    abbrev Written : Memory → List Access → Type 0
+    Written changed now =
+        (touched : List Access)
+        × Stored host.setting Describes start.memory touched start.cpu.bytes (places muts) given_bytes
+            changed now
+
+    gives_back : is_apart parameters (places ranges) ≡ true
+        → (changed : Memory) (after : List Access) (stored : Written changed after)
         → AllRead (λ (a : ℕ). any (has_byte a) start.memory) (places ranges)
         → (pc : ℕ) (last : Core)
         → Passed low function (c_words parameters) result_kind first pc last
-        → From the_goal (world_after after) pc last
-    gives_back after mapped pc last done = record {
+        → From the_goal (world_after changed after) pc last
+    gives_back apart_here changed after stored mapped pc last done = record {
       reaches = λ registers steps count shows _.
           let now = λ (r : Register). ap (λ (all : Register → ℕ). all r) shows.register in
           let declarations = host.setting.program.declarations in
           let word = host.chip.register registers Rax in
           let bits = all_bits arguments in
-          let said = says.1 done.given (λ (i : ℕ) (inside : i < length (c_words parameters)).
+          let said = says.1.1 done.given (λ (i : ℕ) (inside : i < length (c_words parameters)).
                   subst
                     (λ (k : ℕ). done.given k % 18446744073709551616
                       ≡ extended (get_or (c_words parameters) i flag) (callers_word first k)
@@ -931,22 +1004,38 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
           let as_they_are : read_at done.seen (places ranges) ≡ read_bytes =
             read_same done.seen start.cpu.bytes (λ (a : ℕ). any (has_byte a) start.memory)
               (places ranges) mapped
-              (λ a has. still_in_sync (record first { bytes = done.seen }) was_valid done.seen_same 0 a
-                  has) in
+              (λ a has. still_in_sync first.bytes (record first { bytes = done.seen }) was_valid
+                  done.seen_same a has) in
+          let apart_given : is_apart parameters (reads_of done.given 0 parameters) ≡ true =
+            ap (is_apart parameters) said.1.0 ∙ apart_here in
           let gives : function.gives done.given done.seen ≡ answer bits read_bytes =
-            is_true.computes done.given done.seen bits fit said.0
-            ∙ ap (λ (all : List (ℕ × ℕ)). answer bits (read_at done.seen all)) said.1
+            is_true.computes done.given done.seen bits fit said.0 apart_given
+            ∙ ap (λ (all : List (ℕ × ℕ)). answer bits (read_at done.seen all)) said.1.0
             ∙ ap (answer bits) as_they_are in
+          let gave : function.stores done.given done.seen ≡ given_bytes =
+            is_true.stores done.given done.seen bits fit said.0 apart_given
+            ∙ ap (λ (all : List (ℕ × ℕ)). output bits (read_at done.seen all)) said.1.0
+            ∙ ap (output bits) as_they_are in
+          let writes_are : function.writes done.given ≡ places muts =
+            is_true.writes_are done.given ∙ said.1.1 in
+          -- The bytes that C wrote are MIR's.
+          let now_bytes : (address : ℕ)
+              → (address < low) ⊎ (first.register Rsp ≤ address)
+              → last.bytes address ≡ written (places muts) given_bytes first.bytes address =
+            λ address apart.
+              done.leaves address apart
+              ∙ λ i. written (writes_are i) (gave i) first.bytes address in
+          let same_private : (address : ℕ)
+              → is_private host.setting changed address ≡ is_private host.setting start.memory address =
+            λ address. ap (λ (it : Bool). in_range host.setting.stack address && not it)
+                (stored.1.same_bytes address) in
           let is_word : IsAnswer result_kind word (answer bits read_bytes) =
             subst⁻¹ (λ (it : ℕ). IsAnswer result_kind it (answer bits read_bytes)) (now Rax)
               (subst (λ (it : ℕ). IsAnswer result_kind (last.register Rax) it) gives
                 done.is_answer) in
-          let holds : Holds declarations Stands number_given (word_bytes word) =
-            back_holds declarations host.is_linked.is_for_x86
-              ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
-                start.tables)
-              start.memory result_kind (answer bits read_bytes) word
-              (is_true.answers bits read_bytes fit) is_word in
+          let holds : Holds declarations (Encodes Describes changed) number_given (word_bytes word) =
+            back_holds declarations host.is_linked.is_for_x86 Describes changed result_kind
+              (answer bits read_bytes) word (is_true.answers bits read_bytes fit) is_word in
           let passing : direct_returning declarations result ≡ way_back result_kind =
             ap (direct_returning declarations) is_right
             ∙ back_returned declarations host.is_linked.is_for_x86 result_kind in
@@ -957,21 +1046,32 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             same_frames = refl;
             is_return = record {
               in_sync = λ block part address found has.
-                  subst⁻¹ (Stands (part.contents address))
-                    (still_in_sync last was_valid done.leaves block address
-                      (any_at (has_byte address) start.memory block part found has))
-                    (is_entry.is_call.in_sync block part address found has);
+                  let mapped_now : any (has_byte address) start.memory ≡ true =
+                    sym (stored.1.same_bytes address)
+                    ∙ any_at (has_byte address) changed block part found has in
+                  subst⁻¹ (Encodes Describes changed (part.contents address))
+                    (still_in_sync (written (places muts) given_bytes first.bytes) last was_valid now_bytes
+                      address mapped_now)
+                    (stored.1.agree block part address found has);
               tables = no_updates;
               memory = record {
-                same_addresses = λ _ block found _. (block, found, refl, refl);
-                same_stack_blocks = λ _. refl;
-                same_private_bytes = λ address keeps _.
-                    done.leaves address (inr (omega only (is_past top_of address _ keeps, bounds)));
+                same_addresses = stored.1.grows.keeps;
+                same_stack_blocks = stored.1.same_own;
+                same_private_bytes = λ address keeps was_private.
+                    -- What C wrote is mapped, and so not private.
+                    let unwritten : covered (places muts) address ≡ false =
+                      by_test (covered (places muts) address)
+                        (λ found.
+                          let mapped_now = stored.1.covers address found in
+                          absurd (grind_qf only (mapped_now, was_private)))
+                        λ lacks. lacks in
+                    now_bytes address (inr (omega only (is_past top_of address _ keeps, bounds)))
+                    ∙ written_outside (places muts) given_bytes first.bytes address unwritten;
               };
               returns = record {
                 has_result =
                     subst⁻¹
-                      (λ (way : Passing). Holds declarations Stands number_given (
+                      (λ (way : Passing). Holds declarations (Encodes Describes changed) number_given (
                         result_bytes host.setting
                           (record {
                             parameters =
@@ -990,9 +1090,9 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
     }
       where
         -- Both ways of coming back read `rax`.
-        in_its_way : (back : Option Kind) → {value : Value} {ends : Core}
-            → Holds host.setting.program.declarations Stands value (word_bytes (ends.register Rax))
-            → Holds host.setting.program.declarations Stands value
+        in_its_way : (back : Option Kind) → {encoding : Encoding} {value : Value} {ends : Core}
+            → Holds host.setting.program.declarations encoding value (word_bytes (ends.register Rax))
+            → Holds host.setting.program.declarations encoding value
                 (result_bytes host.setting
                   (record {
                     parameters =
@@ -1014,25 +1114,51 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
       abbrev at : Placement
       at = record { image = linked; base = base; offset = offset; has_label = has_label }
 
-      writes : (after : List Access)
-          → IsFree low first (is_writable host.setting start.memory after)
-      writes after address above below =
-          rw (is_hidden was_valid address above (omega only (below, bounds))).0 refl
+      writes : (changed : Memory) (after : List Access)
+          → ((address : ℕ) → is_private host.setting changed address
+              ≡ is_private host.setting start.memory address)
+          → IsFree low first (is_writable host.setting changed after)
+      writes changed after same address above below =
+          let hidden : is_private host.setting changed address ≡ true =
+            same address ∙ (is_hidden was_valid address above (omega only (below, bounds))).0 in
+          rw hidden refl
 
-      reads : (after : List Access) → IsFree low first (may_read (world_after after))
-      reads after address above below =
-          rw (is_hidden was_valid address above (omega only (below, bounds))).0 refl
+      reads : (changed : Memory) (after : List Access)
+          → ((address : ℕ) → is_private host.setting changed address
+              ≡ is_private host.setting start.memory address)
+          → IsFree low first (may_read (world_after changed after))
+      reads changed after same address above below =
+          let hidden : is_private host.setting changed address ≡ true =
+            same address ∙ (is_hidden was_valid address above (omega only (below, bounds))).0 in
+          rw hidden refl
 
-      sees_image : (after : List Access)
-          → ImageIsRead host.setting.image (may_read (world_after after))
-      sees_image after address found = grind_qf only found
+      read_both : (changed : Memory) (after : List Access) {loaded_with : List Access}
+          → ((a : ℕ) → any (has_byte a) changed ≡ any (has_byte a) start.memory)
+          → ((test : Access → Bool) → any test loaded_with ≡ true → any test after ≡ true)
+          → (places_read : List (ℕ × ℕ))
+          → AllRead (λ (a : ℕ). any (λ (it : Access). in_range it.location.addresses a) loaded_with)
+              places_read
+          → AllRead (λ (a : ℕ). any (has_byte a) start.memory) places_read
+          → AllRead (may_read (world_after changed after)) places_read
+      read_both _ _ _ _ [] _ _ = tt
+      read_both changed after same keeps ((place, size) ∷ rest) (was, others) (has, more) =
+          ((λ a inside.
+              let now_readable : is_readable host.setting changed after a ≡ true =
+                still_readable host.setting changed after a (same a ∙ has a inside)
+                  (keeps (λ (it : Access). in_range it.location.addresses a) (was a inside)) in
+              rw now_readable refl),
+            read_both changed after same keeps rest others more)
 
-      is_apart : (bytes : ℕ → ℕ)
-          → IsWellFormed host.setting start.memory bytes
+      sees_image : (changed : Memory) (after : List Access)
+          → ImageIsRead host.setting.image (may_read (world_after changed after))
+      sees_image changed after address found = grind_qf only found
+
+      is_apart_image : (changed : Memory) (bytes : ℕ → ℕ)
+          → IsWellFormed host.setting changed bytes
           → (address : ℕ) → low ≤ address
           → address < first.register Rsp + 8
           → host.setting.image.bytes address ≡ none
-      is_apart bytes valid address above below =
+      is_apart_image changed bytes valid address above below =
           let on_stack : in_range host.setting.stack address ≡ true =
             grind_qf only (above, below, bounds) in
           by_test (is_some (host.setting.image.bytes address))
@@ -1042,12 +1168,13 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             λ lacks. is_none (host.setting.image.bytes address) lacks
 
       runs_adapter : {to : ℕ}
+          → is_apart parameters (places ranges) ≡ true
           → adapter_of call_c stub (c_words parameters) result_kind at base to
           → Lands host.setting.image (linked.address call_c)
           → From the_goal
               (world_with (op (inl (reserve for_frame)) λ _. reading ranges [] answering))
               base first
-      runs_adapter code call_c_lands =
+      runs_adapter apart_here code call_c_lands =
           let is_low : first.register Rsp + 8 < 2 ^ 47 = omega only (
             was_valid.is_mapped (first.register Rsp)
               (is_second _ _ _ (stack_holds (first.register Rsp) bounds refl))) in
@@ -1079,16 +1206,31 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                           let mapped = was_valid.is_mapped address (grind_qf only has) in
                           omega only (mapped))
                         ranges [] start.touched says.0
-                        λ after _
-                            (readable : AllRead (is_readable host.setting start.memory after)
+                        λ loaded_with _
+                            (was_read : AllRead
+                              (λ (a : ℕ). any (λ (it : Access). in_range it.location.addresses a) loaded_with)
                               (places ranges))
-                            mapped. (
+                            mapped.
+                          do_stores callers (pure number_given) Describes
+                            (record (world_with (root (answering read_bytes))) { touched = loaded_with })
+                            muts given_bytes start.cpu.bytes says.1.0 was_valid.are_disjoint
+                            (λ block part address found has.
+                              is_entry.is_call.in_sync block part address found has)
+                            (λ address has.
+                              let is_there = was_valid.is_mapped address (grind_qf only has) in
+                              omega only (is_there))
+                            λ changed after stored. (
+                        let private_same : (address : ℕ)
+                            → is_private host.setting changed address
+                              ≡ is_private host.setting start.memory address =
+                          λ address. ap (λ (it : Bool). in_range host.setting.stack address && not it)
+                              (stored.same_bytes address) in
                         run code.rest.rest.rest.rest.first tt tt refl (
                           run code.rest.rest.rest.rest.rest.first tt tt refl (
-                            run_marshalled low first (writes after) (reads after) count
-                              is_true.at_most (reads_stack after) stack_is_low_here function
+                            run_marshalled low first (writes changed after private_same) (reads changed after private_same) count
+                              is_true.at_most (reads_stack changed after private_same) stack_is_low_here function
                               (c_words parameters) result_kind is_true.is_sized call_c stub calls
-                              is_apart (sees_image after) call_c_lands refl can_return
+                              (is_apart_image changed) (sees_image changed after) call_c_lands refl can_return
                               is_entry.is_call.passes.lands_back
                               code.rest.rest.rest.rest.rest.rest
                               (record {
@@ -1106,21 +1248,37 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                               })
                               refl refl refl refl refl refl
                               (λ x has.
-                                let said = says.1 x (λ (i : ℕ) (inside : i < length (c_words parameters)).
+                                let said = says.1.1 x (λ (i : ℕ) (inside : i < length (c_words parameters)).
                                         subst
                                           (λ (k : ℕ). x k % 18446744073709551616
                                             ≡ extended (get_or (c_words parameters) i flag) (callers_word first k)
                                               % 18446744073709551616)
                                           (zero_plus i) (has i inside)) in
-                                subst⁻¹
+                                (subst⁻¹
                                   (λ (all : List (ℕ × ℕ)).
-                                    AllRead (may_read (world_after after)) all)
-                                  (is_true.reads_are x ∙ said.1)
-                                  (read_more (is_readable host.setting start.memory after)
-                                    (may_read (world_after after))
-                                    (λ a holds. rw holds refl)
-                                    (places ranges) readable))
-                              λ pc last done. gives_back after mapped pc last done))))))))
+                                    AllRead (may_read (world_after changed after)) all)
+                                  (is_true.reads_are x ∙ said.1.0)
+                                  (read_both changed after stored.same_bytes stored.keeps (places ranges)
+                                    was_read mapped),
+                                  subst⁻¹
+                                    (λ (all : List (ℕ × ℕ)).
+                                      AllRead (is_writable host.setting changed after) all)
+                                    (is_true.writes_are x ∙ said.1.1)
+                                    stored.writable,
+                                  subst⁻¹
+                                    (λ (all : List (ℕ × ℕ)). (address : ℕ) → low ≤ address
+                                      → address < first.register Rsp + 8
+                                      → covered all address ≡ false)
+                                    (is_true.writes_are x ∙ said.1.1)
+                                    (λ address above below.
+                                      by_test (covered (places muts) address)
+                                        (λ found.
+                                          let mapped_now = stored.covers address found in
+                                          let hidden = (is_hidden was_valid address above
+                                              (omega only (below, bounds))).0 in
+                                          absurd (grind_qf only (mapped_now, hidden)))
+                                        λ lacks. lacks)))
+                              λ pc last done. gives_back apart_here changed after (loaded_with, stored) mapped pc last done))))))))
         where
           stack_holds : (address : ℕ)
               → (first.register R15 ≡ low + 4112)
@@ -1131,14 +1289,18 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
               → in_range host.setting.stack address ≡ true
           stack_holds _ held same = grind_qf only (held, same)
 
-          reads_stack : (after : List Access) (address : ℕ)
+          reads_stack : (changed : Memory) (after : List Access)
+              → ((address : ℕ) → is_private host.setting changed address
+                  ≡ is_private host.setting start.memory address)
+              → (address : ℕ)
               → first.register Rsp + 8 ≤ address
               → address < first.register Rsp + 8 + 8 * (count - 6)
-              → may_read (world_after after) address ≡ true
-          reads_stack after address above below =
-              rw (is_hidden was_valid address (omega only (above, bounds))
-                  (omega only (below, ends))).0
-                refl
+              → may_read (world_after changed after) address ≡ true
+          reads_stack changed after same address above below =
+              let hidden : is_private host.setting changed address ≡ true =
+                same address
+                ∙ (is_hidden was_valid address (omega only (above, bounds)) (omega only (below, ends))).0 in
+              rw hidden refl
 
           stack_is_low_here : first.register Rsp + 8 + 8 * (count - 6) < 2 ^ 47
           stack_is_low_here = by_count (is_small_count count)
@@ -1161,27 +1323,38 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
 
 
   -- For any arguments and result: MIR has a meaning for these only.
+  abbrev takes : List Parameter → Option Kind → Bool
+  takes parameters result_kind =
+      are_of parameters arguments && is_ty (ty_back result_kind) result
+      && is_apart parameters (places (ranges_of parameters arguments))
+
+  abbrev stored_then : List Parameter → Option Kind → (List ℕ → List ℕ → ℕ) → (List ℕ → List ℕ → List ℕ)
+      → List ℕ → Computation
+  stored_then parameters result_kind answer output read =
+      storing (mut_ranges_of parameters arguments) (output (all_bits arguments) read)
+        (pure (value_back result_kind (answer (all_bits arguments) read)))
+
   shape : (parameters : List Parameter) (result_kind : Option Kind)
-      (answer : List ℕ → List ℕ → ℕ)
-      → (are_of parameters arguments && is_ty (ty_back result_kind) result ≡ true)
-        ⊎ (gives_declared parameters result_kind answer arguments result ≡ node fault)
-  shape parameters result_kind answer =
-      by_test (are_of parameters arguments && is_ty (ty_back result_kind) result)
+      (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ)
+      → (takes parameters result_kind ≡ true)
+        ⊎ (gives_declared parameters result_kind answer output arguments result ≡ node fault)
+  shape parameters result_kind answer output =
+      by_test (takes parameters result_kind)
         (λ passes. inl passes)
         λ lacks. inr
           (ap (λ (it : Bool).
                 cond it
-                  (reading (ranges_of parameters arguments) [] λ read.
-                    pure (value_back result_kind (answer (all_bits arguments) read)))
+                  (reading (ranges_of parameters arguments) []
+                    (stored_then parameters result_kind answer output))
                   (node fault))
             lacks)
 
   simulates : (function : Computes) (parameters : List Parameter) (result_kind : Option Kind)
-      (answer : List ℕ → List ℕ → ℕ) (call_c stub : Symbol) (code : Code)
-      → IsTrueOf function parameters result_kind answer
+      (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ) (call_c stub : Symbol) (code : Code)
+      → IsTrueOf function parameters result_kind answer output
       → (takes_slice parameters ≡ true → SliceIsLaid host.setting.program.declarations)
       → host.setting.program.functions id ≡ none
-      → host.setting.program.foreign id ≡ gives_declared parameters result_kind answer
+      → host.setting.program.foreign id ≡ gives_declared parameters result_kind answer output
       → Meets code (adapter_of call_c stub (c_words parameters) result_kind)
       → IsLoaded linked (linked.address (Symbol.Function id)) code
       → CallsC host.chip host.setting.image function (linked.address call_c) (linked.address stub)
@@ -1190,7 +1363,7 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
           (the_processor (runner_of host))
           host.setting start
           (IsExit (the_processor (runner_of host)) host.setting site start)
-  simulates function parameters result_kind answer call_c stub code is_true laid is_absent has_tree
+  simulates function parameters result_kind answer output call_c stub code is_true laid is_absent has_tree
       meets is_loaded calls
       call_c_lands =
       record {
@@ -1215,22 +1388,23 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
             (record start { thread = at_node now callers })
 
       by_result : (tree : Computation)
-          → tree ≡ gives_declared parameters result_kind answer arguments result
+          → tree ≡ gives_declared parameters result_kind answer output arguments result
           → Reached (op (inl (reserve for_frame)) λ _. tree)
-      by_result tree same = elim (shape parameters result_kind answer) [
+      by_result tree same = elim (shape parameters result_kind answer output) [
         | inr no_meaning ↦
             subst⁻¹ (λ it. Reached (op (inl (reserve for_frame)) λ _. it)) (same ∙ no_meaning)
               (by_step (reserves for_frame (λ _. node fault) callers)
                 (faults (subst⁻¹ (λ it. HasFaulted (at_node it callers)) (root-node fault) tt)))
         | inl passes ↦
+            let first_two = both_of (are_of parameters arguments && is_ty (ty_back result_kind) result)
+                (is_apart parameters (places (ranges_of parameters arguments))) passes in
             let found = both_of (are_of parameters arguments)
-                (is_ty (ty_back result_kind) result) passes in
+                (is_ty (ty_back result_kind) result) first_two.0 in
             let is_right = ty_is result_kind result found.1 in
-            let answering : List ℕ → Computation = λ read.
-              pure (value_back result_kind (answer (all_bits arguments) read)) in
             let loads : Computation =
-              reading (ranges_of parameters arguments) [] answering in
-            let is_reading : gives_declared parameters result_kind answer arguments result ≡ loads =
+              reading (ranges_of parameters arguments) []
+                (stored_then parameters result_kind answer output) in
+            let is_reading : gives_declared parameters result_kind answer output arguments result ≡ loads =
               ap (λ (it : Bool). cond it loads (node fault)) passes in
             subst⁻¹ (λ it. Reached (op (inl (reserve for_frame)) λ _. it))
               (same ∙ is_reading)
@@ -1245,14 +1419,14 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
                   })
                   (omega only tt, omega only tt)
                   (same_address (sym is_at) (
-                    runs_adapter function parameters result_kind answer is_true laid found.0 is_right valid.0
+                    runs_adapter function parameters result_kind answer output is_true laid found.0 is_right valid.0
                       (linked.address (Symbol.Function id)) placed.offset placed.has_label call_c
-                      stub calls placed.meets call_c_lands)))
+                      stub calls first_two.1 placed.meets call_c_lands)))
       ]
 
       from_start : Reaches (the_processor (runner_of host)) host.setting the_goal.Holds start
       from_start =
-          let tree = gives_declared parameters result_kind answer arguments result in
+          let tree = gives_declared parameters result_kind answer output arguments result in
           let reserved : Node (Op ⊕ Call) Value Computation =
             op (inl (reserve for_frame)) λ _. tree in
           let enters : Program.enter host.setting.program
@@ -1276,11 +1450,11 @@ mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List
 implements_declared :
     {linked : Linked} (host : Host linked) (id : FunctionId) (function : Computes)
     (parameters : List Parameter) (result_kind : Option Kind) (answer : List ℕ → List ℕ → ℕ)
-    (call_c stub : Symbol) (code : Code)
-    → IsTrueOf function parameters result_kind answer
+    (output : List ℕ → List ℕ → List ℕ) (call_c stub : Symbol) (code : Code)
+    → IsTrueOf function parameters result_kind answer output
     → (takes_slice parameters ≡ true → SliceIsLaid host.setting.program.declarations)
     → host.setting.program.functions id ≡ none
-    → host.setting.program.foreign id ≡ gives_declared parameters result_kind answer
+    → host.setting.program.foreign id ≡ gives_declared parameters result_kind answer output
     → ¬ (host.linking.has_thunk id ≡ true)
     → host.linking.executable.needs (function_item id) ≡ none
     → Meets code (adapter_of call_c stub (c_words parameters) result_kind)
@@ -1288,7 +1462,7 @@ implements_declared :
     → CallsC host.chip host.setting.image function (linked.address call_c) (linked.address stub)
     → Lands host.setting.image (linked.address call_c)
     → ImplementsOwn (the_processor (runner_of host)) host.setting id
-implements_declared {linked} host id function parameters result_kind answer call_c stub code is_true
+implements_declared {linked} host id function parameters result_kind answer output call_c stub code is_true
       laid is_absent has_tree no_thunk no_needs meets is_loaded calls call_c_lands site start is_callee has_way =
     subst⁻¹ (λ own. Simulates host start (site_with site own site.way site.callee.generic_args))
       is_callee (by_way site.way site.callee.generic_args has_way)
@@ -1298,7 +1472,7 @@ implements_declared {linked} host id function parameters result_kind answer call
         → Simulates host start (site_with site id way generic_args)
     by_way zero [] _ entered =
         simulates host id site.arguments site.result_type site.callers start entered function parameters
-          result_kind answer call_c stub code is_true laid is_absent has_tree meets is_loaded calls call_c_lands
+          result_kind answer output call_c stub code is_true laid is_absent has_tree meets is_loaded calls call_c_lands
     by_way zero (first ∷ rest) _ entered = record {
       Invariant = λ now. now ≡ start;
       at_start = refl;
@@ -1328,7 +1502,7 @@ implements_declared {linked} host id function parameters result_kind answer call
 slice_reads : (x : ℕ → ℕ) (at : ℕ) (parameters : List Parameter)
     → takes_slice parameters ≡ true → ¬ (reads_of x at parameters ≡ [])
 slice_reads _ _ [] takes = absurd (cc only takes)
-slice_reads _ _ (byte_slice ∷ _) _ = λ same. cc only same
+slice_reads _ _ (byte_slice _ ∷ _) _ = λ same. cc only same
 slice_reads x at (single _ ∷ rest) takes = slice_reads x (suc at) rest takes
 
 -- The result: called from the program, the adapter does what `gives_declared` says, wherever `dyld` put the function.
@@ -1336,17 +1510,17 @@ pub declared_runs :
     (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
     (foreign : Foreign) (definitions : List Definition) (it : Called) (id call_c stub : FunctionId)
     (code : Code) (parameters : List Parameter) (result_kind : Option Kind)
-    (answer : List ℕ → List ℕ → ℕ)
+    (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ)
     → IsIn it called
-    → IsTrueOf it.does parameters result_kind answer
-    → foreign id ≡ gives_declared parameters result_kind answer
+    → IsTrueOf it.does parameters result_kind answer output
+    → foreign id ≡ gives_declared parameters result_kind answer output
     → HasHelpers definitions it call_c stub
     → Meets code
         (adapter_of (Symbol.Function call_c) (Symbol.Function stub) (c_words parameters) result_kind)
     → RunsAsForeign (suiting false address_of may_call called) foreign definitions id code
 unfolding NoneBarred
 declared_runs address_of may_call called foreign definitions it id call_c stub code parameters result_kind answer
-      inside is_true has_tree helpers meets =
+      output inside is_true has_tree helpers meets =
     record {
       runs = λ linked x86 same_chip suits has_program is_absent same_foreign no_thunk no_needs is_loaded others.
           let host = host_beside x86 in
@@ -1356,7 +1530,7 @@ declared_runs address_of may_call called foreign definitions it id call_c stub c
           let stub_there =
             subst (IsLoaded linked (linked.address (Symbol.Function stub))) helpers.is_stub
               (others.each stub helpers.jumps) in
-          implements_declared host id it.does parameters result_kind answer (Symbol.Function call_c)
+          implements_declared host id it.does parameters result_kind answer output (Symbol.Function call_c)
             (Symbol.Function stub) code is_true
             (λ takes. has_program it inside (λ empty.
               slice_reads (λ _. 0) 0 parameters takes (sym (is_true.reads_are (λ _. 0)) ∙ empty))) is_absent (ap (λ (all : Foreign). all id) same_foreign ∙ has_tree) no_thunk

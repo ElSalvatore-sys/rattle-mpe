@@ -190,7 +190,7 @@ fn main() {
     std::process::exit(n as i32 + 2);
 }
 END
-    # One that also sleeps: the theorem follows a thread up to that call only, so the yes is in part.
+    # One that also sleeps: that call has a stand-in.
     cat > "$d/sleeps.rt" << 'END'
 #![dialect(Rust)]
 
@@ -201,17 +201,43 @@ fn main() {
     std::process::exit(n as i32 + 2);
 }
 END
+    # One that opens a file: that call has no stand-in, the theorem follows a thread up to it only, so the yes is in part.
+    cat > "$d/opens.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() {
+    let other = std::thread::spawn(|| 40u32);
+    let n = other.join().unwrap_or(0);
+    let opened = std::fs::File::open("/dev/null").is_ok();
+    std::process::exit(n as i32 + if opened { 2 } else { 0 });
+}
+END
+    # One whose `main` promises its exit status, which a joined thread's result decides: `main`'s `ensures` needs that of the
+    # closure, so the build proves it through `join`'s contract. By `threads_shown_ensures` (`MacFollows.antt`) a followed
+    # run of the baseline build that ends, ends with that status.
+    cat > "$d/joined.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    let (there, _) = std::thread::join(|| ensures { result ≡ 40 } { 40u8 }, || ());
+    there + 2
+}
+END
+    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/joined.Lib.antt"
     python3 -I "$here/followed_names.py" > "$d/followed.log" 2>&1
     check o3/followed-names $? "$(cat "$d/followed.log")"
     for case in -O3:mac_optimized_threads_follow --baseline:mac_threads_follow --dev:mac_quick_threads_follow; do
       way=${case%%:*} theorem=${case#*:}
-      for name in threads sleeps; do
+      for name in threads sleeps opens joined; do
+        proof=(); [ $name != joined ] || proof=(--proof app/Lib.antt="$d/joined.Lib.antt")
         "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work-$name$way" ${RATTLE_PROVE_ARGS:-} \
-          --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
+          ${proof[@]+"${proof[@]}"} --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
         st=$?
         want="covered by the theorem: yes ($theorem)$ending"
-        [ $name = threads ] ||
-          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`nanosleep\`$ending"
+        [ $name != opens ] ||
+          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`openat\`$ending"
         [ $st = 0 ] && [ "$(run "$d/$name$way")" = 42 ] && grep -qF "$want" "$d/$name$way.log"
         check o3/covered-$name$way $? "$(grep -o 'covered by the theorem: .*' "$d/$name$way.log") ($d/$name$way.log)"
       done

@@ -2,17 +2,18 @@
 
 -- The C functions that a program declares, as far as their arguments and results go: integers of one word or less,
 -- and `bool`; a result may also be `()`, which is `none`. `usize` and `isize` are numbers of eight bytes, as their
--- values are on this target. A parameter may also be `&[u8]`, of which C gets two words, the address and then the
--- length. A float, a raw pointer, another reference, a struct and an integer of 128 bits have neither.
+-- values are on this target. A parameter may also be `&[u8]` or `&mut [u8]`, of which C gets two words, the address and
+-- then the length; the bytes of a `&mut [u8]` it may write. A float, a raw pointer, another reference, a struct and an
+-- integer of 128 bits have neither.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Called use Called
 from Rattle.arm64_darwin.specs.Chip use Computes
 from Rattle.assembler.specs.Loaded use sign_extend
-from Rattle.mac_objects.specs.SliceLayout use byte_slice_ty
+from Rattle.mac_objects.specs.SliceLayout use slice_ty
 from RattleDenotation.Operations use on_memory
-from RattleLanguage.Bytes use Bytes, byte_number, to_list
-from RattleLanguage.MemoryOp use load
+from RattleLanguage.Bytes use Bytes, byte_number, overlap, range, to_list
+from RattleLanguage.MemoryOp use load, store
 from RattleLanguage.Options use traverse
 from RattleDenotation.Operations use Call, Op
 from RattleDenotation.Program use no_foreign_code
@@ -24,8 +25,8 @@ from RattleLanguage.Value use
 from RattleTrees.Node use Node, fault, op, ret, ◌⊕◌
 from RattleTrees.Tree use Tree, node, pure
 from native.Bool use eqb
-from native.List use length
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl
 from std.Option use Option, none, some
@@ -89,21 +90,21 @@ bit_of true = 1
 
 -- ## Parameters
 --
--- A parameter is a single word, or a `&[u8]`: core's shared slice of `u8`, a pointer and a length.
+-- A parameter is a single word, or a slice of `u8`, core's shared or mutable one: a pointer and a length.
 
 pub data Parameter : Type 0 where
   single : Kind → Parameter
-  byte_slice : Parameter
+  byte_slice : (is_mut : Bool) → Parameter
 
 -- The words that C gets, which the adapter is written for.
 abbrev pub c_words : List Parameter → List Kind
 c_words [] = []
 c_words (single kind ∷ rest) = kind ∷ c_words rest
-c_words (byte_slice ∷ rest) = number eight false ∷ number eight false ∷ c_words rest
+c_words (byte_slice _ ∷ rest) = number eight false ∷ number eight false ∷ c_words rest
 
 abbrev pub takes_slice : List Parameter → Bool
 takes_slice [] = false
-takes_slice (byte_slice ∷ _) = true
+takes_slice (byte_slice _ ∷ _) = true
 takes_slice (single _ ∷ rest) = takes_slice rest
 
 -- Whether a value is one of this kind, and its bits.
@@ -121,9 +122,10 @@ bits_of _ = 0
 
 abbrev pub is_given : Parameter → Value → Bool
 is_given (single kind) value = is_of kind value
-is_given byte_slice (aggregate ty variant (next_value (Value.ptr _) (next_value (int count n) no_values))) =
-    same_type ty byte_slice_ty && eqb variant 0 && eqb_IntTy count u64 && fits count n
-is_given byte_slice _ = false
+is_given (byte_slice is_mut)
+    (aggregate ty variant (next_value (Value.ptr _) (next_value (int count n) no_values))) =
+    same_type ty (slice_ty is_mut) && eqb variant 0 && eqb_IntTy count u64 && fits count n
+is_given (byte_slice _) _ = false
 
 abbrev pub are_of : List Parameter → List Value → Bool
 are_of [] [] = true
@@ -178,7 +180,7 @@ is_ty _ _ = false
 
 abbrev pub bound_at : Parameter → ℕ
 bound_at (single kind) = bound_of kind
-bound_at byte_slice = 2 ^ 64
+bound_at (byte_slice _) = 2 ^ 64
 
 -- Bits of arguments of these parameters, as many as there are parameters.
 abbrev pub Fit : List Parameter → List ℕ → Type 0
@@ -192,7 +194,7 @@ abbrev pub Agrees : (x : ℕ → ℕ) → (at : ℕ) → List Parameter → List
 Agrees _ _ [] [] = Unit
 Agrees x at (single kind ∷ others) (first ∷ rest) =
     (x at % 2 ^ 64 ≡ extended kind first % 2 ^ 64) × Agrees x (suc at) others rest
-Agrees x at (byte_slice ∷ others) (first ∷ rest) =
+Agrees x at (byte_slice _ ∷ others) (first ∷ rest) =
     (x (suc at) % 2 ^ 64 ≡ first) × Agrees x (at + 2) others rest
 Agrees _ _ _ _ = ⊥
 
@@ -200,7 +202,16 @@ Agrees _ _ _ _ = ⊥
 abbrev pub reads_of : (x : ℕ → ℕ) → (at : ℕ) → List Parameter → List (ℕ × ℕ)
 reads_of _ _ [] = []
 reads_of x at (single _ ∷ others) = reads_of x (suc at) others
-reads_of x at (byte_slice ∷ others) = (x at % 2 ^ 64, x (suc at) % 2 ^ 64) ∷ reads_of x (at + 2) others
+reads_of x at (byte_slice _ ∷ others) =
+    (x at % 2 ^ 64, x (suc at) % 2 ^ 64) ∷ reads_of x (at + 2) others
+
+-- Those that the `&mut [u8]` among them name, in the order of the parameters.
+abbrev pub writes_of : (x : ℕ → ℕ) → (at : ℕ) → List Parameter → List (ℕ × ℕ)
+writes_of _ _ [] = []
+writes_of x at (single _ ∷ others) = writes_of x (suc at) others
+writes_of x at (byte_slice false ∷ others) = writes_of x (at + 2) others
+writes_of x at (byte_slice true ∷ others) =
+    (x at % 2 ^ 64, x (suc at) % 2 ^ 64) ∷ writes_of x (at + 2) others
 
 abbrev pub run_at : (memory : ℕ → ℕ) → (place count : ℕ) → List ℕ
 run_at _ _ zero = []
@@ -211,37 +222,90 @@ abbrev pub read_at : (memory : ℕ → ℕ) → List (ℕ × ℕ) → List ℕ
 read_at _ [] = []
 read_at memory ((place, count) ∷ rest) = run_at memory place count ++ read_at memory rest
 
+-- ## Slices that C may write are apart from the others
+--
+-- Each `&mut [u8]` of a call shares no byte with any other slice of it; an empty slice shares none. A call where one does
+-- faults in the tree below, and of such a call nothing is asked of C. MIR's references give this to whoever proves that
+-- the tree keeps a contract: two that are owned, one of them a `&mut`, can't name the same byte.
+
+abbrev pub is_off : (ℕ × ℕ) → (ℕ × ℕ) → Bool
+is_off (place, count) (other, size) = not (overlap (range place count) (range other size))
+
+-- Of one slice against those after it.
+abbrev pub is_off_rest : (is_mut : Bool) → (ℕ × ℕ) → List Parameter → List (ℕ × ℕ) → Bool
+is_off_rest _ _ [] _ = true
+is_off_rest is_mut here (single _ ∷ others) ranges = is_off_rest is_mut here others ranges
+is_off_rest is_mut here (byte_slice other ∷ others) (there ∷ ranges) =
+    (not (is_mut || other) || is_off here there) && is_off_rest is_mut here others ranges
+is_off_rest _ _ (byte_slice _ ∷ _) [] = true
+
+-- `ranges` are those of the slices among the parameters, in their order.
+abbrev pub is_apart : List Parameter → List (ℕ × ℕ) → Bool
+is_apart [] _ = true
+is_apart (single _ ∷ others) ranges = is_apart others ranges
+is_apart (byte_slice is_mut ∷ others) (here ∷ ranges) =
+    is_off_rest is_mut here others ranges && is_apart others ranges
+is_apart (byte_slice _ ∷ _) [] = true
+
 -- ## The premise about a C function
 --
 -- It gets in X0 and up the arguments' words, each extended as `extended` says, and a slice as its address and then its
 -- length. It answers with `answer` of the arguments' bits (a slice's is its length) and of the bytes of its slices, one
--- after the other: it reads those bytes and no other, and writes none. X-registers past the arguments don't matter. So a
--- function that writes memory, reads memory beside its slices, sets `errno`, calls back into the program, doesn't come
--- back, or whose answer changes from call to call (the time, `rand`) or with the address of a slice doesn't meet it.
+-- after the other, as they were when it was called. It reads those bytes and no other. It writes the bytes of its
+-- `&mut [u8]`, and no others: `output` of the same two gives what, one such slice after the other (`written` in
+-- `Chip.antt`, so a byte that `output` doesn't have is 0). X-registers past the arguments don't matter. So a function
+-- that writes memory beside its `&mut [u8]`, reads memory beside its slices, sets `errno`, calls back into the program,
+-- doesn't come back, or whose answer or output changes from call to call (the time, `rand`) or with the address of a
+-- slice doesn't meet it.
+--
+-- What it answers and stores is asked only for slices that are apart as above: of a call where a `&mut [u8]` shares a byte
+-- with another slice nothing is said, and no verified program makes one. So a plain loop that copies meets the premise.
 pub record IsTrueOf (function : Computes) (parameters : List Parameter) (result : Option Kind)
-    (answer : List ℕ → List ℕ → ℕ) : Type 0 where
+    (answer : List ℕ → List ℕ → ℕ) (output : List ℕ → List ℕ → List ℕ) : Type 0 where
   pub at_most : length (c_words parameters) ≤ 8
   pub is_sized : function.bits ≡ 8 * bytes_back result
   pub reads_are : (x : ℕ → ℕ) → function.reads x ≡ reads_of x 0 parameters
+  pub writes_are : (x : ℕ → ℕ) → function.writes x ≡ writes_of x 0 parameters
   pub fits : (x memory : ℕ → ℕ) → function.gives x memory < 2 ^ (8 * bytes_back result)
   pub answers : (args read : List ℕ) → Fit parameters args → answer args read < bound_back result
   pub computes : (x memory : ℕ → ℕ) (args : List ℕ)
       → Fit parameters args
       → Agrees x 0 parameters args
+      → is_apart parameters (reads_of x 0 parameters) ≡ true
       → function.gives x memory ≡ answer args (read_at memory (reads_of x 0 parameters))
+  pub stores : (x memory : ℕ → ℕ) (args : List ℕ)
+      → Fit parameters args
+      → Agrees x 0 parameters args
+      → is_apart parameters (reads_of x 0 parameters) ≡ true
+      → function.stores x memory ≡ output args (read_at memory (reads_of x 0 parameters))
 
 -- ## The tree
 --
--- It reads each slice's bytes in one load, in the order of the parameters, and then gives the answer. A load of memory
--- that the program may not read, or of a byte that has no value, is a fault.
+-- It reads each slice's bytes in one load, in the order of the parameters, then writes each `&mut [u8]` in one store, in
+-- the same order, and then gives the answer. A load of memory that the program may not read, or of a byte that has no
+-- value, is a fault, and so is a store to memory that it may not write, and a call whose slices aren't apart as above.
 
 -- The pointer and the length of each slice among the arguments.
 abbrev pub ranges_of : List Parameter → List Value → List (Pointer × ℕ)
-ranges_of (byte_slice ∷ others)
+ranges_of (byte_slice _ ∷ others)
     (aggregate _ _ (next_value (Value.ptr start) (next_value (int ty n) no_values)) ∷ rest) =
     (start, to_bits ty n) ∷ ranges_of others rest
 ranges_of (single _ ∷ others) (_ ∷ rest) = ranges_of others rest
 ranges_of _ _ = []
+
+-- Those of the `&mut [u8]` alone.
+abbrev pub mut_ranges_of : List Parameter → List Value → List (Pointer × ℕ)
+mut_ranges_of (byte_slice true ∷ others)
+    (aggregate _ _ (next_value (Value.ptr start) (next_value (int ty n) no_values)) ∷ rest) =
+    (start, to_bits ty n) ∷ mut_ranges_of others rest
+mut_ranges_of (byte_slice false ∷ others) (_ ∷ rest) = mut_ranges_of others rest
+mut_ranges_of (single _ ∷ others) (_ ∷ rest) = mut_ranges_of others rest
+mut_ranges_of _ _ = []
+
+-- Where each of these ranges is, as a register holds it, and its length.
+abbrev pub places : List (Pointer × ℕ) → List (ℕ × ℕ)
+places [] = []
+places ((start, count) ∷ rest) = (start.address % 18446744073709551616, count) ∷ places rest
 
 abbrev pub numbers_in : Bytes → (count : ℕ) → Option (List ℕ)
 numbers_in got count = traverse byte_number (to_list count got)
@@ -255,14 +319,28 @@ reading ((start, count) ∷ rest) read answering =
       | some more ↦ reading rest (read ++ more) answering
     ])
 
+-- The bytes that a store of these numbers writes.
+abbrev pub bytes_stored : (values : List ℕ) → Bytes
+bytes_stored values i = byte (get_or values i 0 % 256) no_provenance
+
+abbrev pub storing :
+    List (Pointer × ℕ) → (values : List ℕ) → Tree (Op ⊕ Call) Value → Tree (Op ⊕ Call) Value
+storing [] _ after = after
+storing ((start, count) ∷ rest) values after =
+    node (op (inl (on_memory (store start count 1 (bytes_stored values)))) λ _.
+      storing rest (drop count values) after)
+
 -- As the tree of an `extern "C"` function of these parameters. MIR has no meaning for other arguments or results.
 abbrev pub gives_declared :
     (parameters : List Parameter) (result : Option Kind) (answer : List ℕ → List ℕ → ℕ)
+    (output : List ℕ → List ℕ → List ℕ)
     → (arguments : List Value) (returned : Concrete) → Tree (Op ⊕ Call) Value
-gives_declared parameters result answer arguments returned =
-    cond (are_of parameters arguments && is_ty (ty_back result) returned)
+gives_declared parameters result answer output arguments returned =
+    cond (are_of parameters arguments && is_ty (ty_back result) returned
+        && is_apart parameters (places (ranges_of parameters arguments)))
       (reading (ranges_of parameters arguments) [] λ read.
-        pure (value_back result (answer (all_bits arguments) read)))
+        storing (mut_ranges_of parameters arguments) (output (all_bits arguments) read)
+          (pure (value_back result (answer (all_bits arguments) read))))
       (node fault)
 
 -- ## The functions that a program declares
@@ -275,6 +353,7 @@ pub record Declared : Type 0 where
   pub parameters : List Parameter
   pub result : Option Kind
   pub answer : List ℕ → List ℕ → ℕ
+  pub output : List ℕ → List ℕ → List ℕ
 
 abbrev pub called_of : List Declared → List Called
 called_of [] = []
@@ -289,5 +368,5 @@ abbrev pub trees_of : List Declared → Foreign
 trees_of [] = no_foreign_code
 trees_of (first ∷ rest) = λ id arguments returned.
     cond (eqb id first.id)
-      (gives_declared first.parameters first.result first.answer arguments returned)
+      (gives_declared first.parameters first.result first.answer first.output arguments returned)
       (trees_of rest id arguments returned)

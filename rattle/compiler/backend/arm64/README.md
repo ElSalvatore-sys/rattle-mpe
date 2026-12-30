@@ -179,8 +179,12 @@ program of them, and `build/mac/quick` gives a Mac's dev build its objects; `qui
 program's run. `backend` isn't checked for ARM64.
 
 The theorems of the compiler's crates, `flat`'s and `mac_objects`' among them, also have premises about hidden fields of the
-compiler's own library types. Each is proved in the theorem of the crate that owns the type. A verdict of the compiler puts them
-together. There is none for the compiler on ARM64, so here they are assumed.
+compiler's own library types, each proved in the theorem of the crate that owns the type, and premises about their imports
+(`CrateIsProved`). [`verdict.py`](verdict.py) meets both with the original's verdict over an empty program that depends on the
+crates of the three scripts: first those below `mac_objects`, then those below `mac_followed` and `chosen`. The verdict checks that
+every premise is met. Its own statement is about that empty `main`, and the crate theorems keep their premises, as with the
+original's. The compiler as a whole (`cli/rattle`) has no verdict here: `backend/build` needs the modules that `NOT_CHECKED` names,
+and the front end, prover and driver crates are in none of the scripts.
 
 ### What O3 leaves out
 
@@ -416,7 +420,7 @@ compiler's:
 - **How far the threads of a program fit together (M7.4).** A theorem for each way to build a Mac program says that the threads take turns
   as the source allows ([`MacFollows.antt`](darwin/lemmas/MacFollows.antt) for the baseline). It takes every access, so also a plain load of
   a table's word that was filled before the table was shared. It follows each thread up to its first call of macOS that has no
-  stand-in, and thread end and `join` aren't in it (M7.6). **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
+  stand-in, and says of runs that end what a thread's end and a `join` give (`Sourced.antt`, `ShownEnsures.antt`). **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
   processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.

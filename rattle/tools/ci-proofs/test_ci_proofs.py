@@ -9,7 +9,7 @@ import ast, collections, concurrent.futures, contextlib, functools, io, json, os
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "DAILY", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
-import ci_proofs, tools
+import ci_proofs, pin, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
 for name in ("RATTLE_STORE", "RATTLE_REAL", "COPY_LAYERS"): os.environ.pop(name, None)  # ci_proofs.py stops at these, and whoever runs this may use a store
@@ -157,6 +157,17 @@ def stand_in(prove, seen, out):
     return run
 
 
+def stand_in_verdict(seen, out):
+    """The verdict's process, which verdict.py starts itself. It refuses a wrong variant at what the variant names, unless ACCEPTS_ALL."""
+    import verdict
+    def launch(words, cwd, said):
+        seen.append(tuple(w.replace(out, "OUT") for w in words[1:]))
+        refused = "verdict-wrong" in said and not os.environ.get("ACCEPTS_ALL")
+        used = types.SimpleNamespace(ru_maxrss=1, ru_utime=0, ru_stime=0)
+        return int(refused), " ".join(variant[-1] for variant in verdict.WRONG) if refused else "", used
+    verdict.launch = launch
+
+
 def play(what, out):
     """In a process of its own: check.sh's script (`whole`) or a job, with the stand-in. Prints its commands and lines."""
     prove = ci_proofs.load(out)
@@ -177,6 +188,7 @@ def play(what, out):
             return code, text
         return noted
     ci_proofs.measured, prove.run = note, run
+    if part == "verdicts": stand_in_verdict(seen, os.path.realpath(out))
     class Told: returncode, stdout = 1, ""
     prove.compare = lambda model, seed, count, *more: (count - 1, Told) if model.startswith(prove.OUT) else (count, type("Agrees", (), {"returncode": 0, "stdout": ""}))
     def order(tree=None, proof=None):  # it starts a script of its own, which has no use for a stand-in
@@ -397,6 +409,37 @@ class Steps(unittest.TestCase):
         with_control, = [j for j in ci_proofs.jobs(["quick"]) if any("control" in s for s in ci_proofs.fresh("steps", j).splitlines())]
         self.assertEqual(ci_proofs.fresh("steps", "quick-theorems-1").splitlines(), ["quick flat theorem", "quick flat typing"])
         self.runs_what_its_script_runs("quick", with_control)
+
+    def test_the_verdicts_run_what_their_steps_say(self):
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            tools = stand_in_tools(at)
+            ours = [played(j, at + "/out", JOBS="3" if j == "verdicts-ground" else "1", **tools)[0] for j in ci_proofs.jobs(["verdicts"])]
+            want, its = ci_proofs.expected(["verdicts"]), results_of(at + "/out")
+            self.assertEqual({r["job"]: sorted(r["steps"]) for r in its}, {j: sorted(steps) for j, steps in want.items()})
+            sums = {k: ci_proofs.sum_of(p) for k, p in (("rattle", tools["RATTLE"]), ("antt", tools["ANTT"]), ("antt_core", at + "/antt-core"))}
+            needs = {n: {"result": "success"} for n in ("plan", "tool-tests", "build", *want)}
+            self.assertEqual(ci_proofs.faults(want, its, needs, "c" * 40, "1", sums), [])
+            # The second job proves no crate that the first one did, and its verdict reads the theorems of both.
+            theorems = lambda commands: [c[c.index("--crate-name") + 1] for c in commands if c[0] == "theorem" and "verdict-wrong" not in " ".join(c)]
+            ground, builds = map(theorems, ours)
+            self.assertFalse(set(ground) & set(builds) - {"empty_over_objects"})
+            final, = [c for c in ours[1] if c[0] == "verdict"]
+            read = [w.removeprefix("OUT/proved/").removesuffix(".theorem") for w in final if w.endswith(".theorem")]
+            self.assertEqual(sorted(read), sorted(set(ground) - {"empty_over_objects"} | set(builds)))
+            self.assertEqual(read[-1], "empty_over_builds")
+            self.assertLessEqual({"mac_followed", "mac_quick", "mac_optimized", "mac_objects"}, set(read))
+            # A verdict that accepts a wrong variant is a fault of the job.
+            subprocess.run(["rm", "-rf", at + "/out"], check=True)
+            r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), "play", "verdicts-ground", at + "/out"], env={**os.environ, **tools, "ACCEPTS_ALL": "1"}, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("the verdict accepted it", r.stdout + r.stderr)
+        workflow = text_of(ci_proofs.REPO + "/.github/workflows/ci-proofs.yml")
+        for job in ci_proofs.jobs(["verdicts"]):
+            self.assertIn(f"\n  {job}:\n", workflow)
+            self.assertIn(f" {job},", workflow[workflow.index("\n  verdict:\n"):])
+        self.assertIn("needs: [plan, build, verdicts-ground]\n", workflow[workflow.index("\n  verdicts-builds:\n"):])
+        self.assertNotIn("verdicts", ci_proofs.PARTS)
 
     def runs_what_its_script_runs(self, part, job):
         with tempfile.TemporaryDirectory() as at:
@@ -1155,6 +1198,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ({"head_repository": {"full_name": "fork/b"}}, False)):
                 tools.gh = lambda *_: json.dumps({**good, **change})
                 self.assertEqual(tools.is_ours("1", "a/b"), is_ours, change)
+            # The workflow that builds the daily checker counts only where it's asked for by name, as pin.py does.
+            tools.gh = lambda *_: json.dumps({"path": pin.MADE_BY, "event": "workflow_dispatch", "head_repository": {"full_name": "a/b"}, "repository": {"full_name": "a/b"}})
+            self.assertFalse(tools.is_ours("1", "a/b"))
+            self.assertTrue(tools.is_ours("1", "a/b", (tools.WORKFLOW, pin.MADE_BY)))
         finally: tools.gh = kept
 
     def test_keeping_the_tools(self):

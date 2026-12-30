@@ -35,7 +35,7 @@ CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
 CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
 AP = "lemmas/AskingProgram.antt"
 EN, CC = "lemmas/Entered.antt", "lemmas/CalledFromC.antt"
-FD, FC = "lemmas/Framed.antt", "lemmas/EndedFromC.antt"
+FD, FC, FB = "lemmas/Framed.antt", "lemmas/EndedFromC.antt", "lemmas/BegunFromC.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -227,7 +227,7 @@ wrong |= {
     "a routine that asks for no room": (LT3, "(has_room : MayCall quiet may_call start.registers.sp)", "(has_room : MayCall quiet may_call start.registers.pc)", "asks_it"),
     # A call of C.
     "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
-    "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
+    "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "places_in"),
     "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
     "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
     # The word, its instruction and the step's reasons change together, so what is refused is the claim.
@@ -263,6 +263,15 @@ wrong |= {
     "`from_c` doesn't lower SP for C": (FC, "0xD13FC3FF", "0xD10003FF", "goes_in"),
     "`from_c` asks to come back a word later": (FC, "0x10000070", "0x10000090", "goes_in"),
     "`_end_thread_here` may write the frame": (FC, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
+    # The start of a new thread.
+    "a new thread's start keeps SP in X21": (FB, "0x910003F6", "0x910003F5", "after"),
+    "a new thread's start asks to come back a word later": (FB, "0x10000070", "0x10000090", "goes_in"),
+    "a new thread's start pushes that address a word too low": (FB, "0xF81F8C90", "0xF81F0C90", "goes_in"),
+    "a new thread's stack that isn't at 16": (FB, "0x927CEC04", "0xAA0003E4", "goes_in"),
+    "a new thread's locals without the first one's address": (FB, "0xCB0C016E", "0xAA0B03EE", "goes_in"),
+    "a new thread that gets the entry for its argument": (FB, "0xAA0303E7", "0xAA0203E7", "goes_in"),
+    "`_run_thread` may write the frame": (FB, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
+    "a new thread's stack where C's frame is": (FB, "(region ≤ top) ⊎ (top + 232 ≤ region)", "(region ≤ top) ⊎ (top + 8 ≤ region)", "after"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
     "a stub that loads another place of the page": (AC, ("move_word = 0xD2801311", "movz 17 152 0"),
@@ -270,7 +279,7 @@ wrong |= {
     "a C function with another's place in the page": (AP, "slot = 152", "slot = 144", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
-    "a C function whose result depends on what it is given": (AP, "gives = λ _ _. answer }", "gives = λ x _. x 0 }", "is_constant"),
+    "a C function whose result depends on what it is given": (AP, "gives = λ _ _. answer;", "gives = λ x _. x 0;", "is_constant"),
     "a C function without room": (CE, "λ _ sp. leb (2 ^ 42) sp", "λ _ sp. ltb sp (2 ^ 42)", "the_call_has_room"),
     "C called with SP a word too low": (CE, "→ cpu.registers.sp ≡ 2 ^ 42", "→ cpu.registers.sp ≡ 2 ^ 42 - 8", "the_call_has_room"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
@@ -642,7 +651,8 @@ alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "
 premises = {*solved, "a first thread's room that nothing promises",
             "a new thread's room that nothing promises",
             "the code may write the word at its SP", "the code may write C's registers in the frame",
-            "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame"}
+            "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame",
+            "`_run_thread` may write the frame", "a new thread's stack where C's frame is"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"
