@@ -18,10 +18,13 @@ def table(text):
 # In a built program, word for word.
 BUILT = table("""
 AdapterWords getpid_words narrow_words eight_words
+BegunFromC handed_words rounding_words placing_words
 Entered entry_words goes_words again_words back_words
+Framed open_words close_words
 CallingBack back_words
 Child child_words
 Copying copying_words
+EndedFromC ready_words
 Invoking calls_words
 Launching page_words measure_words
 Library keep_words back_words
