@@ -10,12 +10,21 @@
 # Rattle MPE
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
-with Apple Silicon (M1 and newer) and on x86-64 Linux. One compiler that builds for both is planned next, and Windows later.
+with Apple Silicon (M1 and newer) and on x86-64 Linux.
 A longer-term plan is [RMPE](rattle/docs/RMPE.md): programs that their users can change, with changes that can be shared and combined.
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
-On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
+On a Mac and on Linux you can build a program, check its proofs and run it natively. On a Mac the [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
 including all 210 crates and the signed executable.
+
+| System | Processor | State | Proofs |
+|---|---|---|---|
+| **macOS** 13 or later | ARM64 (Apple M1 and newer) | [Released](#on-your-mac) | The original's, extended to ARM64 and macOS: [most of the way](#status), not finished |
+| **Linux** | x86-64 with AVX2 | [Released](#on-linux) 30 December 2026 | The original's, [accepted on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
+| **Linux** | ARM64 | Not supported | None for Linux |
+| **Windows** | x86-64 | Being tried, nothing to install | None |
+
+The Mac's compiler builds for the Mac, and Linux's for Linux. One that builds for both is planned next.
 
 **Three compilers in one.** Pick one for each build, from the same source:
 
