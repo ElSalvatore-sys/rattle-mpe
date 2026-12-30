@@ -361,9 +361,12 @@ byte up to the zero, or 4096. With it, 75 of the 95 names that a build covers ar
 with threads, and 20 are not. That macOS reads no byte of the path after its first zero, and writes nothing of the
 program's, is assumed (item 30 of `darwin/README.md`); it was read in Apple's published kernel and not run. A write by
 another thread to a byte of the path up to the zero during the call is a data race in the model, so the theorem about a
-safe program's runs has none; this is how a path that changes between the scan and the call is ruled out. No built
-program that calls `openat` was run for this, and no instance that meets every premise of a theorem about threads with
-an `openat` was built yet.
+safe program's runs has none; this is how a path that changes between the scan and the call is ruled out. One program
+was built and run for this, on 30 December: a thread that opens `/dev/null` by `File::open` and drops it
+(`__openat` is among its imports). With `--prove`, by a compiler of this tree, at `-O3` and `--baseline`, the verdict
+held and the build said "covered by the theorem: yes". No AnTT term applies a theorem about threads to that program:
+what is particular to it is checked by the build and the verdict, and `CallsReach`, `FitsAt` and `IsLowPath` are not
+premises of the end theorems but proved inside them for every built program.
 
 **What the theorem about a safe program no longer says at a word of a path.** Two of its statements about a step at a
 word of a call with more than one, `rest_is` and `finished_silent` (`InSource`, `darwin/lemmas/Sourced.antt`), ask that
