@@ -1794,7 +1794,9 @@ def wrong_macos(tree, proof):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at, wrong = changed(tree, file, edits), Proof(tree, keep)
-        code, said = remake(wrong, [file], "arm64_darwin", name)
+        # A lemma of the theorems is refused by its own crate, which a run up to arm64_darwin would report as too early.
+        target = "arm64_theorems" if module and os.path.isfile(f"{HERE}/theorems/lemmas/{module}.antt") else "arm64_darwin"
+        code, said = remake(wrong, [file], target, name)
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
