@@ -947,6 +947,13 @@ pub arrives_at : {image"""),
         (ENTRY, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n"),
         (ROUTINES, "at(Rsp, 8), R10", "at(Rsp, 24), R10"),
         (RUNNING, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n")]),
+    # The size of a spare pair of stacks (`darwin/lemmas/SizedHere.antt`), the same way.
+    ("a pair's size that is the locals' size", "enter-borrowed_size-returns", HOSTED, [
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Mov(R13, Reg(Rsi)));\n    if adapters", "    asm.emit(Mov(R13, Reg(Rcx)));\n    if adapters")]),
+    ("a pair's size in pages of 8 KiB", "sizes_here", TO_ENDED, [
+        (ENTRY, "Is (Alu And R13 (Imm (negsuc 16383)))", "Is (Alu And R13 (Imm (negsuc 8191)))"),
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Alu(Add, R13, Imm(16383)));\n        asm.emit(Alu(And, R13, Imm(-16384)));\n    }\n}",
+         "    asm.emit(Alu(Add, R13, Imm(16383)));\n        asm.emit(Alu(And, R13, Imm(-8192)));\n    }\n}")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.

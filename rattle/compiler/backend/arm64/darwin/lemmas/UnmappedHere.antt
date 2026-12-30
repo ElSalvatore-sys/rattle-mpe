@@ -1,0 +1,627 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `UnmapPages` on macOS where a thread frees its memory, from the words that `Unmapping.antt` has for the theorem about programs. There
+-- the kernel's part comes from the model of a whole program. Here the routine runs on the processor's model for any thread, and what
+-- C's `munmap` does is a premise.
+
+from Arm64.Decode use Instr, bits64, branch_if, decode, decode_more, ldr, post, richer, subs, sum
+from Arm64.Execute use execute, holds, runs, wrap
+use Arm64.Execute
+from Arm64.Richer use barrier, branch_zero, decode_richer, return
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Freed use inner_end, inner_start
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, flags_of, is_at
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use all_but, no_detour, only_low
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, is_call_to
+from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use
+    Comes, ComesTo, Frame, FreesDo, HasPair, IsBack, IsPlaced, Keeps, Known, Stage, Stands, Thread, field, forgotten, freed, halved,
+    reg as reg_of, sized, unpaired
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to, may_read, registers_at, set, sets, steps
+from Rattle.arm64_darwin.specs.Lemmas.Turned use goes_one_way
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use is_above, isn't_above, unmap_words, up_to
+from Rattle.arm64_darwin.specs.Turning use turning_chip, turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord, IsNext, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Lands, Runs, advances, arrives
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_cong
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Reaches, through
+from Rattle.assembler.specs.Machine use load
+from Rattle.assembler.types use
+    R12, R13, R14, R15, Rbp, Rbx, Rdi, Rsi, instruction-Register as Register
+from Rattle.hosted.specs.Entry use routine
+from Rattle.object.specs.Code use Code, little_endian, overwrite, relocate, set_bits, word_at
+from Rattle.object.types use Branch26, UnmapPages, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use unmap_pages
+from Rattle.runtime.specs.Written use code_in, named_by
+from Rattle.runtime.types use macos_arm64-words-Target as Target
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from RattleLemmas.Text use codes
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+use native.List
+from native.List use drop, get_or, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The registers after the first words: seven of ours are in registers that C keeps.
+abbrev pub when_kept : (x : ℕ → ℕ) → ℕ → ℕ
+when_kept x =
+    set 27 (x 15 % 2 ^ 64) (set 26 (x 14 % 2 ^ 64) (set 25 (x 13 % 2 ^ 64) (set 24 (x 12 % 2 ^ 64) (set 23 (x 5 % 2 ^ 64) (set 20 (x 3 % 2 ^ 64) (set 19 (x 4 % 2 ^ 64) (x)))))))
+
+-- And before the return: they are back.
+abbrev pub when_back : (stack : ℕ) (y ram : ℕ → ℕ) → ℕ → ℕ
+when_back stack y ram =
+    set 16 (load 8 stack ram) (set 4 (stack + 8) (set 15 (y 27 % 2 ^ 64) (set 14 (y 26 % 2 ^ 64) (set 13 (y 25 % 2 ^ 64) (set 12 (y 24 % 2 ^ 64) (set 5 (y 23 % 2 ^ 64) (set 3 (y 20 % 2 ^ 64) (set 4 (stack) (y)))))))))
+
+-- The seven, as numbers, and what C is asked to unmap.
+pub record AsksUnmap (x : ℕ → ℕ) (start size : ℕ) (y : ℕ → ℕ) : Type 0 where
+  pub gives_first : y 0 ≡ inner_start start
+  pub gives_size : y 1 ≡ inner_end start size - inner_start start
+  pub has_seven :
+      (y 19 ≡ x 4 % 2 ^ 64) × (y 20 ≡ x 3 % 2 ^ 64) × (y 23 ≡ x 5 % 2 ^ 64) × (y 24 ≡ x 12 % 2 ^ 64) × (y 25 ≡ x 13 % 2 ^ 64)
+      × (y 26 ≡ x 14 % 2 ^ 64) × (y 27 ≡ x 15 % 2 ^ 64)
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) (base : ℕ)
+    (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47)
+    (word : (k : ℕ) → k < 40 → ¬ (k ≡ 29) → HasWord image (base + 4 * k) (get_or unmap_words k 0)) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+
+  abbrev Here : (flags : Flags) (k sp : ℕ) (x q ram : ℕ → ℕ) → Type 0
+  Here flags k sp x q ram = Goes (at flags (base + 4 * k) sp x q ram)
+
+  -- `CMP`, which leaves other flags.
+  compares : (flags : Flags) {word n m : ℕ} (k sp : ℕ) (x q ram : ℕ → ℕ)
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (sum subs 31 n m)
+      → Goes (cpu_of (execute (sum subs 31 n m) (machine_of (at flags (base + 4 * k) sp x q ram))))
+      → Here flags k sp x q ram
+  compares flags {n = n} {m = m} k sp x q ram word means rest =
+      let next : IsNext image (registers_at flags (base + 4 * k) sp x q) (sum subs 31 n m) = record {
+        word = _;
+        is_aligned = omega only is_aligned;
+        has_word = word;
+        means = means;
+        runs = refl;
+      } in
+      advances (inl (inl (sum subs 31 n m, record { leaves = refl }, (next, tt, tt), tt))) λ after step.
+        subst⁻¹ Goes (goes_one_way has_room may_move quiet image {rights = plain readable writable} next step) rest
+
+  -- The barrier after the call.
+  pub waits : {sp : ℕ} {x q ram : ℕ → ℕ} (flags : Flags) → Here flags 31 sp x q ram → Here flags 30 sp x q ram
+  unfolding decode decode_more decode_richer
+  waits flags rest =
+      steps has_room may_move quiet Goal flags base is_aligned is_low {i = richer barrier} 30 (word 30 omega omega) omega refl refl refl tt tt tt refl rest
+
+  -- From the 32nd word on: the seven are put back, and the way back is taken.
+  mod _ (stack : ℕ) (is_user : stack + 8 < 2 ^ 47) (reads : Owns {readable = readable} {writable = writable} stack 8) where
+    pub goes_back : {sp : ℕ} {y q ram : ℕ → ℕ} (flags : Flags)
+        → y 19 % 2 ^ 64 ≡ stack
+        → Lands image (load 8 stack ram)
+        → Goes (at flags (load 8 stack ram) sp (when_back stack y ram) q ram)
+        → Here flags 31 sp y q ram
+    unfolding decode decode_more decode_richer load RicherRuns.load_bytes Arm64.Execute.load
+    goes_back {sp = sp} {y = y} {q = q} {ram = ram} flags is_stack lands rest =
+      let first : stack % 2 ^ 64 ≡ stack = omega only is_user in
+      let past : (stack % 2 ^ 64 + 8) % 2 ^ 64 ≡ stack + 8 = omega only is_user in
+      let after = (base + 4 * 38 + 4) % 2 ^ 64 in
+      let one = RicherRuns.load_bytes 8 (stack % 2 ^ 64) ram in
+      let still = set 15 (y 27 % 2 ^ 64) (set 14 (y 26 % 2 ^ 64) (set 13 (y 25 % 2 ^ 64) (set 12 (y 24 % 2 ^ 64) (set 5 (y 23 % 2 ^ 64) (set 3 (y 20 % 2 ^ 64) (set 4 (stack) (y))))))) in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 31 4 (word 31 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only is_stack)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 32 3 (word 32 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 33 5 (word 33 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 34 12 (word 34 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 35 13 (word 35 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 36 14 (word 36 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 37 15 (word 37 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (steps has_room may_move quiet Goal flags base is_aligned is_low {i = ldr bits64 post 16 4 8} 38 (word 38 omega omega) omega refl refl refl tt tt
+        (may_read reads stack 8 first (omega only tt) (omega only tt))
+        (ap (λ to. at flags after sp (set 16 one (set 4 to still)) q ram) past
+          ∙ ap (λ it. at flags after sp (set 16 it (set 4 (stack + 8) still)) q ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) first))
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (return 16)} 39 (word 39 omega omega) refl refl refl tt
+        (subst⁻¹ (Lands image) (omega only (load-lt 8 stack ram)) lands) tt
+        (ap (λ to. at flags to sp (when_back stack y ram) q ram) (omega only (load-lt 8 stack ram)))
+      rest)))))))))
+
+  mod _ (start size : ℕ) {sp : ℕ} {x q ram : ℕ → ℕ} (is_start : x 7 % 2 ^ 64 ≡ start) (is_size : x 6 % 2 ^ 64 ≡ size) (flags : Flags) where
+    abbrev first : ℕ
+    first = inner_start start
+
+    abbrev last : ℕ
+    last = inner_end start size
+
+    -- With a size of 0 there is nothing to ask.
+    pub asks_nothing : size ≡ 0
+        → Here flags 31 sp (when_kept x) q ram
+        → Here flags 0 sp x q ram
+    unfolding decode decode_more decode_richer
+    asks_nothing is_zero rest =
+      let none_given : x 6 % 2 ^ 64 % 2 ^ 64 ≡ 0 = omega only (is_size, is_zero) in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 0 19 (word 0 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 1 20 (word 1 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 2 23 (word 2 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 3 24 (word 3 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 4 25 (word 4 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 5 26 (word 5 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 6 27 (word 6 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (branch_zero true 24 6)} 7 (word 7 omega omega) refl refl refl tt tt tt
+        (ap (λ (none : Bool). at flags (cond none ((base + 4 * 7 + 96) % 2 ^ 64) ((base + 4 * 7 + 4) % 2 ^ 64)) sp (when_kept x) q ram)
+            (ap (λ it. eqb it 0) none_given)
+          ∙ ap (λ pc. at flags pc sp (when_kept x) q ram) (omega only is_low))
+      rest))))))))
+
+    abbrev HasEnds : (top : ℕ) (y : ℕ → ℕ) → Type 0
+    HasEnds top y =
+        (y 0 ≡ first) × (y 1 ≡ top)
+        × ((y 19 ≡ x 4 % 2 ^ 64) × (y 20 ≡ x 3 % 2 ^ 64) × (y 23 ≡ x 5 % 2 ^ 64) × (y 24 ≡ x 12 % 2 ^ 64) × (y 25 ≡ x 13 % 2 ^ 64)
+          × (y 26 ≡ x 14 % 2 ^ 64) × (y 27 ≡ x 15 % 2 ^ 64))
+
+    sizes : (flags : Flags) (y : ℕ → ℕ) (top : ℕ)
+        → start + size < 2 ^ 47
+        → HasEnds top y
+        → (first ≤ top) × (top < 2 ^ 48) × (top - first ≡ last - first)
+        → ((flags : Flags) (y : ℕ → ℕ) → AsksUnmap x start size y → Here flags 29 sp y q ram)
+        → Here flags 27 sp y q ram
+    unfolding decode decode_more decode_richer
+    sizes flags y top few has above rest =
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = last - first} 27 1 (word 27 omega omega) omega refl refl refl tt tt tt refl (omega only (has.0, has.1, above, few))
+      (steps has_room may_move quiet Goal flags base is_aligned is_low {i = richer barrier} 28 (word 28 omega omega) omega refl refl refl tt tt tt refl
+      (rest flags _ (record { gives_first = has.0; gives_size = refl; has_seven = has.2 }))))
+
+    compared : (flags : Flags) (y : ℕ → ℕ)
+        → start + size < 2 ^ 47
+        → HasEnds last y
+        → ((flags : Flags) (y : ℕ → ℕ) → AsksUnmap x start size y → Here flags 29 sp y q ram)
+        → Here flags 24 sp y q ram
+    unfolding decode decode_more decode_richer
+    compared flags y few has rest =
+      let before = at flags (base + 4 * 24) sp y q ram in
+      let after = cpu_of (execute (sum subs 31 1 0) (machine_of before)) in
+      let told = flags_of after in
+      let z = after.registers.x in
+      let one : y 1 % 2 ^ 64 ≡ last = omega only (has.1, few) in
+      let none : y 0 % 2 ^ 64 ≡ first = omega only (has.0, few) in
+      compares flags 24 sp y q ram (word 24 omega omega) refl (
+        subst (λ pc. Goes (at told pc sp z q ram)) {x = base + 4 * 25} (omega only is_low)
+          (elim (up_to last first) [
+            | inl is_none ↦
+                let falls : holds 8 after.registers ≡ false =
+                  rw (one, none) (isn't_above before.registers last first (omega only few) (omega only few) is_none) in
+                (goes_to has_room may_move quiet Goal told base is_aligned is_low {i = branch_if 8 2} 25 (word 25 omega omega) refl refl refl tt tt tt
+                  (ap (λ (taken : Bool). at told (cond taken ((base + 4 * 25 + 8) % 2 ^ 64) ((base + 4 * 25 + 4) % 2 ^ 64)) sp z q ram) falls
+                    ∙ ap (λ pc. at told pc sp z q ram) (omega only is_low))
+                (sets has_room may_move quiet Goal told base is_aligned is_low {value = first} 26 1 (word 26 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ none)
+                (sizes told (set 1 first z) first few (has.0, refl, has.2) (omega only tt, omega only few, omega only is_none) rest)))
+            | inr is_left ↦
+                let taken : holds 8 after.registers ≡ true =
+                  rw (one, none) (is_above before.registers last first (omega only few) (omega only few) is_left) in
+                (goes_to has_room may_move quiet Goal told base is_aligned is_low {i = branch_if 8 2} 25 (word 25 omega omega) refl refl refl tt tt tt
+                  (ap (λ (taken : Bool). at told (cond taken ((base + 4 * 25 + 8) % 2 ^ 64) ((base + 4 * 25 + 4) % 2 ^ 64)) sp z q ram) taken
+                    ∙ ap (λ pc. at told pc sp z q ram) (omega only is_low))
+                (sizes told z last few has (omega only is_left, omega only few, refl) rest))
+          ]))
+
+    -- Else C is asked for the pages of 16 KiB that lie whole in what was given.
+    pub asks_c : ¬ (size ≡ 0)
+        → start + size < 2 ^ 47
+        → ((flags : Flags) (y : ℕ → ℕ) → AsksUnmap x start size y → Here flags 29 sp y q ram)
+        → Here flags 0 sp x q ram
+    unfolding decode decode_more decode_richer
+    asks_c is_some few rest =
+      let is_other : eqb size 0 ≡ false = grind_qf only is_some in
+      let given : x 6 % 2 ^ 64 % 2 ^ 64 ≡ size = omega only is_size in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 0 19 (word 0 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 1 20 (word 1 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 2 23 (word 2 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 3 24 (word 3 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 4 25 (word 4 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 5 26 (word 5 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 6 27 (word 6 omega omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only tt)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (branch_zero true 24 6)} 7 (word 7 omega omega) refl refl refl tt tt tt
+        (ap (λ (none : Bool). at flags (cond none ((base + 4 * 7 + 96) % 2 ^ 64) ((base + 4 * 7 + 4) % 2 ^ 64)) sp (when_kept x) q ram)
+            (ap (λ it. eqb it 0) given ∙ is_other)
+          ∙ ap (λ pc. at flags pc sp (when_kept x) q ram) (omega only is_low))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 2 ^ 62} 8 8 (word 8 omega omega) omega refl refl refl tt tt tt refl (refl)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 9 0 (word 9 omega omega) omega refl refl refl tt tt tt refl (omega only (is_start, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 10 1 (word 10 omega omega) omega refl refl refl tt tt tt refl (omega only (is_size, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 0} 11 0 (word 11 omega omega) omega refl refl refl tt tt tt refl (refl)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (branch_zero true 3 0)} 12 (word 12 omega omega) refl refl refl tt tt tt
+        (ap (λ pc. at flags pc sp (set 0 0 (set 1 0 (set 0 0 (set 8 (2 ^ 62) (when_kept x))))) q ram) (omega only is_low))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = 16384} 15 8 (word 15 omega omega) omega refl refl refl tt tt tt refl (refl)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + 16384} 16 0 (word 16 omega omega) omega refl refl refl tt tt tt refl (omega only (is_start, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + 16383} 17 0 (word 17 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = (start + 16383) / 16384} 18 0 (word 18 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = first} 19 0 (word 19 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + size} 20 1 (word 20 omega omega) omega refl refl refl tt tt tt refl (omega only (is_start, is_size, few))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = start + size + 4095} 21 1 (word 21 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = (start + size + 4095) / 16384} 22 1 (word 22 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low {value = last} 23 1 (word 23 omega omega) omega refl refl refl tt tt tt refl (omega only few)
+      (compared flags _ few (refl, refl, (refl, refl, refl, refl, refl, refl, refl)) rest)))))))))))))))))))))))
+
+-- ## In a program
+
+-- What a linked program has where `UnmapPages` is, with a `BL` to where the linker put `munmap` or a stub for it.
+pub record HasUnmap (image : Image) (base to : ℕ) : Type 0 where
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base + 160 < 2 ^ 47
+  pub words : (k : ℕ) → k < 40 → ¬ (k ≡ 29) → HasWord image (base + 4 * k) (get_or unmap_words k 0)
+  pub calls_c : IsCall image (base + 116) to
+
+abbrev front_words : List ℕ
+front_words = take 29 unmap_words
+
+abbrev back_words : List ℕ
+back_words = drop 30 unmap_words
+
+abbrev linked_words : (calls : ℕ) → List ℕ
+linked_words calls = front_words ++ (calls ∷ back_words)
+
+abbrev pub unmap_code : (c : Symbol) → Code
+unmap_code c = record {
+  bytes = code_bytes (linked_words 0x94000000);
+  relocations = [ record { offset = 116; field = Branch26; target = c } ];
+}
+
+-- What the runtime's own specification says that it is.
+pub is_what_unmap_writes : (target : Target) (main : Symbol) → code_in (unmap_pages target) main ≡ unmap_code (named_by main target)
+unfolding code_bytes native.List.replicate little_endian
+is_what_unmap_writes target main = refl
+
+pub has_unmap : {image : Image} {linked : Linked} {base : ℕ} (c : Symbol)
+    → HasCode image linked
+    → IsLoaded linked base (unmap_code c)
+    → HasUnmap image base (linked.address c)
+unfolding code_bytes little_endian overwrite set_bits word_at
+has_unmap {image} {linked} {base} c code loaded =
+    let first : Relocation Symbol = record { offset = 116; field = Branch26; target = c } in
+    let one : loaded.detours (base + 116) ≡ none =
+      no_detour linked _ Branch26 _ _ refl ((loaded.reaches 0 first (omega only tt)).1 refl) in
+    let near =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 116) (linked.address c)) one
+        ((loaded.reaches 0 first (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let word = branch_word (base + 116) (linked.address c) % 2 ^ 32 in
+    let words = linked_words word in
+    let bytes = (unmap_code c).bytes in
+    let by : (this : Option ℕ) → List ℕ = λ this.
+      relocate linked.address base [ record { offset = 116; field = through this Branch26; target = c } ] bytes in
+    let filled : by none ≡ code_bytes words = λ i.
+      code_bytes front_words
+        ++ (only_low (branch_word (base + 116) (linked.address c)) i ++ code_bytes back_words) in
+    let text : HasText linked.text base (code_bytes words) =
+      subst (HasText linked.text base) (ap by one ∙ filled) loaded.has_text in
+    let fits : AreWords words = all_but front_words (and_word (omega only) (all_fit back_words refl)) refl in
+    let there : HasWords image base words = has_words image linked words base code text fits in
+    let few : (k : ℕ) → k < 40 → HasWord image (base + 4 * k) (get_or words k 0) = λ k inside.
+      Entering.word_of there k (omega only inside) in
+    record {
+      is_aligned = loaded.is_aligned;
+      is_low = omega only text.in_user_space;
+      words = λ k inside isnt. elim (before_or_after k isnt) [
+          | inl before ↦
+              subst (HasWord image (base + 4 * k)) (get_or-front front_words (word ∷ back_words) k before ∙ sym (get_or-front front_words (0 ∷ back_words) k before))
+                (few k (omega only inside))
+          | inr (j, is) ↦
+              subst⁻¹ (λ (n : ℕ). HasWord image (base + 4 * n) (get_or unmap_words n 0)) is
+                (subst (HasWord image (base + 4 * (30 + j)))
+                  (get_or-back (front_words ++ [ word ]) back_words j ∙ sym (get_or-back (front_words ++ [ 0 ]) back_words j))
+                  (few (30 + j) (omega only (is, inside))))
+        ];
+      calls_c =
+          is_call_to (omega only loaded.is_aligned, near.2.2)
+            (omega only text.in_user_space, omega only (linked.in_user_space, (linked.has_symbol c).1))
+            (near.2.0, near.2.1) (few 29 omega);
+    }
+    where
+      before_or_after : (k : ℕ) → ¬ (k ≡ 29) → (k < 29) ⊎ ((j : ℕ) × (k ≡ 30 + j))
+      before_or_after k isnt = elim (up_to 30 k) [
+        | inl above ↦ inr (k - 30, omega only above)
+        | inr below ↦ inl (omega only (below, isnt))
+      ]
+
+-- ## From our code to `munmap` and back
+
+pub record KeepsSix (old new : Register → ℕ) : Type 0 where
+  pub keeps_rbx : new Rbx ≡ old Rbx
+  pub keeps_rbp : new Rbp ≡ old Rbp
+  pub keeps_r12 : new R12 ≡ old R12
+  pub keeps_r13 : new R13 ≡ old R13
+  pub keeps_r14 : new R14 ≡ old R14
+  pub keeps_r15 : new R15 ≡ old R15
+
+-- The seven of ours, where C keeps them.
+abbrev HasSeven : (x y : ℕ → ℕ) → Type 0
+HasSeven x y =
+    (y 19 % 2 ^ 64 ≡ x 4 % 2 ^ 64) × (y 20 % 2 ^ 64 ≡ x 3 % 2 ^ 64) × (y 23 % 2 ^ 64 ≡ x 5 % 2 ^ 64) × (y 24 % 2 ^ 64 ≡ x 12 % 2 ^ 64)
+    × (y 25 % 2 ^ 64 ≡ x 13 % 2 ^ 64) × (y 26 % 2 ^ 64 ≡ x 14 % 2 ^ 64) × (y 27 % 2 ^ 64 ≡ x 15 % 2 ^ 64)
+
+is_none_or_some : (n : ℕ) → (n ≡ 0) ⊎ ¬ (n ≡ 0)
+is_none_or_some n = omega
+
+-- What holds of memory still holds where only registers are other.
+abbrev goes_on_standing : {quiet : Quiet} (thread : Thread quiet) {now : Cpu Registers} {regs : Registers} (stands : Stands thread now)
+    → thread.way.Has (record { registers = regs; bytes = now.bytes }) stands.readable stands.writable
+    → Stands thread (record { registers = regs; bytes = now.bytes })
+goes_on_standing _ stands has = record {
+  readable = stands.readable;
+  writable = stands.writable;
+  has = has;
+  owns = stands.owns;
+  reads_image = stands.reads_image;
+  has_image = stands.has_image;
+  are_bytes = stands.are_bytes;
+  reads_key = stands.reads_key;
+  has_key = stands.has_key;
+}
+
+mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) {Index : Type 0} where
+  abbrev way : Way (turning_chip thread.may_move quiet) thread.site.image
+  way = thread.way
+
+  abbrev low : ℕ
+  low = frame.low
+
+  -- What is known of memory where a region is to be unmapped, and after. `Index` is what the caller wants to remember.
+  abbrev pub Says : Type 1
+  Says = (index : Index) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+
+  -- `munmap` comes back as Apple's rules for a call say, and the memory that is gone is none of the caller's.
+  pub record LeftByUnmap (After : (readable : ℕ → Bool) (ram : ℕ → ℕ) → Type 0) (back : ℕ) (was last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ back
+    pub has_sp : last.registers.sp ≡ was.registers.sp
+    pub keeps_own : (r : ℕ) → 19 ≤ r → r ≤ 28 → last.registers.x r % 2 ^ 64 ≡ was.registers.x r % 2 ^ 64
+    pub keeps_way : (a : ℕ) → low ≤ a → a < low + 8 → last.bytes a ≡ was.bytes a
+    pub keeps_ours : (a : ℕ) → frame.Ours a → last.bytes a ≡ was.bytes a
+    pub stands : Stands thread last
+    pub answers : After stands.readable last.bytes
+
+  -- The premise about C: `munmap` is asked for the whole pages of 16 KiB in the region.
+  pub record CUnmaps (to : ℕ) (Before After : Says) : Type 0 where
+    pub comes_back : (back : ℕ) (now : Cpu Registers) (index : Index) (start size : ℕ)
+        → now.registers.pc ≡ to
+        → now.registers.sp ≡ frame.sp
+        → now.registers.x 30 % 2 ^ 64 ≡ back
+        → Lands thread.site.image back
+        → (stands : Stands thread now)
+        → (¬ (size ≡ 0)) × (start + size < 2 ^ 47)
+        → (now.registers.x 0 % 2 ^ 64 ≡ inner_start start) × (now.registers.x 1 % 2 ^ 64 ≡ inner_end start size - inner_start start)
+        → Before index stands.readable now.bytes start size
+        → way.Goes (LeftByUnmap (λ readable ram. After index readable ram start size) back now) now
+
+  -- `UnmapPages` comes back to our code when `munmap` comes back to it. For a size of 0 it asks nothing, and `for_none` says that what
+  -- holds before holds after.
+  pub unmaps_here : {base to : ℕ} {Before After : Says} {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+      → IsPlaced thread frame
+      → 8 ≤ frame.size
+      → HasUnmap thread.site.image base to
+      → Lands thread.site.image base
+      → Lands thread.site.image (base + 120)
+      → CUnmaps to Before After
+      → ((index : Index) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start : ℕ) → Before index readable ram start 0 → After index readable ram start 0)
+      → ((old new : Register → ℕ) → KeepsSix old new → frame.Kept old new)
+      → ((now : Cpu Registers) → Given now
+          → (stands : Stands thread now) × (index : Index)
+            × Before index stands.readable now.bytes (reg_of thread now Rdi) (reg_of thread now Rsi)
+            × ((reg_of thread now Rsi ≡ 0) ⊎ (reg_of thread now Rdi + reg_of thread now Rsi < 2 ^ 47))
+            × ((last : Cpu Registers) (after : Stands thread last)
+                → KeepsSix (reg_of thread now) (reg_of thread last)
+                → After index after.readable last.bytes (reg_of thread now Rdi) (reg_of thread now Rsi)
+                → Gives now last))
+      → ComesTo thread frame base Given Gives
+  unmaps_here {base = base} {to = to} {Before = Before} {After = After} {Given = Given} {Gives = Gives} placed room code may_enter lands does
+        for_none kept enters = record {
+    may_enter = may_enter;
+    comes_back = λ back now called given.
+        let x = now.registers.x in
+        let q = now.registers.q in
+        let ram = now.bytes in
+        let flags = flags_of now in
+        let start = reg_of thread now Rdi in
+        let size = reg_of thread now Rsi in
+        let (stands, index, before, extent, gives) = enters now given in
+        let low_end : base + 160 < 2 ^ 47 = code.is_low in
+        let Goal : Cpu Registers → Type 0 = λ last. IsBack thread frame back now last × Gives now last in
+        let here : now ≡ at flags (base + 4 * 0) frame.sp x q ram =
+          is_at now (called.is_there ∙ omega only tt) called.has_sp in
+        let reads_way : (last : Cpu Registers) (there : Stands thread last)
+              → Owns {readable = there.readable} {writable = there.writable} low 8 = λ _ there.
+          let owns = placed.gives there.owns in
+          record {
+            each = λ a above below. owns.each a above (omega only (below, room));
+            is_user = omega only (owns.is_user, room);
+          } in
+        -- From the 32nd word, with the seven where they were put.
+        let ends : (told : Flags) (y v new : ℕ → ℕ) (there : Stands thread (at told (base + 4 * 31) frame.sp y v new))
+              → HasSeven x y
+              → load 8 low new ≡ back
+              → ((a : ℕ) → frame.Ours a → new a ≡ ram a)
+              → After index there.readable new start size
+              → way.Goes Goal (at told (base + 4 * 31) frame.sp y v new) =
+          λ told y v new there seven is_back ours after.
+            way.then_own there.has
+              (goes_back quiet.has_room thread.may_move quiet _ base code.is_aligned (omega only low_end) code.words low
+                (reads_way _ there).is_user (reads_way _ there) told (omega only (seven.0, called.has_stack))
+                (subst⁻¹ (Lands thread.site.image) is_back called.may_land)
+                (arrives λ has_there.
+                  let done = at told (load 8 low new) frame.sp (when_back low y new) v new in
+                  let keeps : KeepsSix (reg_of thread now) (reg_of thread done) = record {
+                    keeps_rbx = omega only seven.1;
+                    keeps_rbp = omega only seven.2;
+                    keeps_r12 = omega only seven.3;
+                    keeps_r13 = omega only seven.4;
+                    keeps_r14 = omega only seven.5;
+                    keeps_r15 = omega only seven.6;
+                  } in
+                  way.is_done (
+                    record {
+                      is_there = is_back;
+                      has_sp = sym called.has_sp;
+                      has_stack = omega only (called.has_stack, (reads_way _ there).is_user);
+                      keeps_registers = kept (reg_of thread now) (reg_of thread done) keeps;
+                      keeps_ours = ours;
+                    },
+                    gives done (goes_on_standing thread there has_there) keeps after))) in
+        let from_c : (last : Cpu Registers) (y : ℕ → ℕ)
+              → HasSeven x y
+              → (was : Cpu Registers) → was.registers.x ≡ y → was.registers.sp ≡ frame.sp → was.bytes ≡ ram
+              → LeftByUnmap (λ readable new. After index readable new start size) (base + 120) was last
+              → way.Goes Goal last = λ last y seven was same_x same_sp same_ram left.
+          let regs = last.registers.x in
+          let told = flags_of last in
+          let there : last ≡ at told (base + 4 * 30) frame.sp regs last.registers.q last.bytes =
+            is_at last (left.is_there ∙ omega only tt) (left.has_sp ∙ same_sp) in
+          let own : (r : ℕ) → 19 ≤ r → r ≤ 28 → regs r % 2 ^ 64 ≡ y r % 2 ^ 64 =
+            λ r above below. left.keeps_own r above below ∙ ap (λ (x : ℕ → ℕ). x r % 2 ^ 64) same_x in
+          subst⁻¹ (way.Goes Goal) there (
+            way.then_own (subst (λ cpu. way.Has cpu left.stands.readable left.stands.writable) there left.stands.has)
+              (waits quiet.has_room thread.may_move quiet _ base code.is_aligned (omega only low_end) code.words told
+                (arrives λ has_there.
+                  ends told regs last.registers.q last.bytes (goes_on_standing thread left.stands has_there)
+                    (omega only (seven, own 19 omega omega), omega only (seven, own 20 omega omega), omega only (seven, own 23 omega omega),
+                      omega only (seven, own 24 omega omega), omega only (seven, own 25 omega omega), omega only (seven, own 26 omega omega),
+                      omega only (seven, own 27 omega omega))
+                    (load_cong 8 low low ram last.bytes
+                        (λ i few. ap (λ b. b % 256) (left.keeps_way (low + i) (omega only tt) (omega only few) ∙ ap (λ (m : ℕ → ℕ). m (low + i)) same_ram))
+                      ∙ called.has_address)
+                    (λ a is. left.keeps_ours a is ∙ ap (λ (m : ℕ → ℕ). m a) same_ram)
+                    left.answers))) in
+        subst⁻¹ (way.Goes Goal) here (
+          way.then_own (subst (λ cpu. way.Has cpu stands.readable stands.writable) here stands.has)
+            (elim (is_none_or_some size) [
+              | inl is_zero ↦
+                  asks_nothing quiet.has_room thread.may_move quiet _ base code.is_aligned (omega only low_end) code.words start size refl refl flags is_zero
+                    (arrives λ has_there.
+                      ends flags (when_kept x) q ram (goes_on_standing thread stands has_there)
+                        (omega only tt, omega only tt, omega only tt, omega only tt, omega only tt, omega only tt, omega only tt)
+                        called.has_address (λ _ _. refl)
+                        (subst⁻¹ (λ none. After index stands.readable ram start none) is_zero
+                          (for_none index stands.readable ram start (subst (λ none. Before index stands.readable ram start none) is_zero before))))
+              | inr is_some ↦
+                  let few : start + size < 2 ^ 47 = elim extent [ | inl is_zero ↦ absurd (is_some is_zero) | inr few ↦ few ] in
+                  asks_c quiet.has_room thread.may_move quiet _ base code.is_aligned (omega only low_end) code.words start size refl refl flags is_some few
+                    λ told y asks.
+                      let z = set 30 ((base + 120) % 2 ^ 64) y in
+                      calls quiet.has_room thread.may_move quiet base code.is_aligned (omega only low_end) 29 _ told frame.sp y q ram (omega only tt)
+                        code.calls_c
+                        (arrives λ has_c.
+                          let called_c = at told to frame.sp z q ram in
+                          let seven = asks.has_seven in
+                          way.then_on
+                            (λ last left.
+                              from_c last z
+                                (omega only seven.0, omega only seven.1, omega only seven.2, omega only seven.3, omega only seven.4,
+                                  omega only seven.5, omega only seven.6)
+                                called_c refl refl refl left)
+                            (does.comes_back (base + 120) called_c index start size refl refl (omega only low_end) lands
+                              (goes_on_standing thread stands has_c) (is_some, few)
+                              (omega only (asks.gives_first, few), omega only (asks.gives_size, few)) before))
+            ]));
+  }
+
+-- ## Where a thread frees its record
+
+mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) (known : Known) where
+  abbrev record_at : ℕ
+  record_at = known.record_at
+
+  abbrev HasRecord : (stage : Stage) (readable : ℕ → Bool) (ram : ℕ → ℕ) → Type 0
+  HasRecord stage readable ram = AllPass readable (range record_at 48) × known.Knows stage ram
+
+  -- A spare stack of ours, whose end says where C's is. The numbers are what the two have for a size, and where C's starts.
+  abbrev pub OursBefore : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OursBefore index readable ram start size =
+      HasRecord (sized index.0 index.1) readable ram
+      × ((spare : ℕ) × (load 8 (spare + index.0 - 56) ram ≡ index.1) × (start ≡ spare - 1048576) × (size ≡ index.0 + 1048576))
+
+  abbrev pub OursAfter : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OursAfter index readable ram _ _ = HasRecord (halved index.0 index.1) readable ram
+
+  abbrev pub OtherBefore : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OtherBefore index readable ram start size =
+      HasRecord (halved index.0 index.1) readable ram × (start ≡ index.1 - 1048576) × (size ≡ index.0 + 1048576)
+
+  abbrev pub OtherAfter : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  OtherAfter _ readable ram _ _ = HasRecord unpaired readable ram
+
+  -- The record itself, by the size that it has.
+  abbrev pub MayFree : (ram : ℕ → ℕ) → Type 0
+  MayFree ram = (known.Knows forgotten ram × (load 8 (record_at + 16) ram ≡ 0)) ⊎ known.Knows unpaired ram
+
+  abbrev pub RecordBefore : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  RecordBefore _ _ ram start size = MayFree ram × (start ≡ record_at) × (size ≡ load 8 (record_at + 24) ram)
+
+  abbrev pub RecordAfter : (index : ℕ × ℕ) (readable : ℕ → Bool) (ram : ℕ → ℕ) (start size : ℕ) → Type 0
+  RecordAfter _ _ ram _ _ = known.Knows freed ram
+
+  -- What `munmap` does with each of the three, and that they are where a program's memory is. A record on a stack has 0 as its size, so
+  -- nothing is asked for it.
+  pub record CFrees (to : ℕ) : Type 0 where
+    pub unmaps_ours : CUnmaps thread frame to OursBefore OursAfter
+    pub unmaps_other : CUnmaps thread frame to OtherBefore OtherAfter
+    pub unmaps_record : CUnmaps thread frame to RecordBefore RecordAfter
+    pub other_is_low : (long other : ℕ) (ram : ℕ → ℕ) → known.Knows (halved long other) ram → (1048576 ≤ other) × (other + long < 2 ^ 47)
+    pub record_is_low : (ram : ℕ → ℕ) → MayFree ram
+        → (load 8 (record_at + 24) ram ≡ 0) ⊎ (record_at + load 8 (record_at + 24) ram < 2 ^ 47)
+    pub is_on_a_stack : (ram : ℕ → ℕ) → MayFree ram → load 8 (record_at + 24) ram ≡ 0 → known.Knows freed ram
+
+  -- With that, only `_borrowed_size` is left of what `FreesDo` asks.
+  pub frees_with_c : {to : ℕ}
+      → IsPlaced thread frame
+      → 8 ≤ frame.size
+      → HasUnmap thread.site.image (thread.site.at.image.address (Symbol.Runtime UnmapPages)) to
+      → Lands thread.site.image (thread.site.at.image.address (Symbol.Runtime UnmapPages))
+      → Lands thread.site.image (thread.site.at.image.address (Symbol.Runtime UnmapPages) + 120)
+      → ((old new : Register → ℕ) → KeepsSix old new → frame.Kept old new)
+      → CFrees to
+      → Comes thread frame (routine (codes "_borrowed_size"))
+        (λ now. Keeps thread known forgotten now × (reg_of thread now Rbx ≡ field thread known 16 now)
+          × ¬ (field thread known 16 now ≡ 0))
+        (λ was last. (low : ℕ) × HasPair thread frame known (reg_of thread was Rbx) (reg_of thread last R13) low last
+          × (reg_of thread last Rbx ≡ reg_of thread was Rbx))
+      → FreesDo thread frame known
+  frees_with_c {to = to} placed room code may_enter lands kept does sizes = record {
+    sizes = sizes;
+    unmaps_ours = unmaps_here thread frame {Before = OursBefore} {After = OursAfter} placed room code may_enter lands does.unmaps_ours
+        (λ _ _ _ _ before. absurd (omega only before.1)) kept
+        λ now (other, spare, pair, has_other, unmaps).
+          (pair.keeps.stands, (reg_of thread now R13, reg_of thread now R14),
+            ((pair.keeps.reads_record, subst⁻¹ (λ it. known.Knows (sized (reg_of thread now R13) it) now.bytes) has_other pair.keeps.knows),
+              (spare, pair.names_it ∙ sym has_other, unmaps.0, unmaps.1)),
+            inr (omega only (unmaps, pair.fits)),
+            λ last stands keeps after.
+              (record { stands = stands; reads_record = after.0; knows = after.1 }, keeps.keeps_r13, keeps.keeps_r14));
+    unmaps_other = unmaps_here thread frame {Before = OtherBefore} {After = OtherAfter} placed room code may_enter lands does.unmaps_other
+        (λ _ _ _ _ before. absurd (omega only before.2)) kept
+        λ now (size, low, keeps, unmaps).
+          (keeps.stands, (size, low), ((keeps.reads_record, keeps.knows), unmaps.0, unmaps.1),
+            inr (omega only (unmaps, does.other_is_low size low now.bytes keeps.knows)),
+            λ last stands _ after. record { stands = stands; reads_record = after.0; knows = after.1 });
+    unmaps_record = unmaps_here thread frame {Before = RecordBefore} {After = RecordAfter} placed room code may_enter lands does.unmaps_record
+        (λ _ _ ram _ before. does.is_on_a_stack ram before.0 (sym before.2)) kept
+        λ now (which, is_record, has_size).
+          let may : MayFree now.bytes = elim which [
+            | inl (keeps, no_spare) ↦ inl (keeps.knows, no_spare)
+            | inr keeps ↦ inr keeps.knows
+          ] in
+          let stands : Stands thread now = elim which [ | inl (keeps, _) ↦ keeps.stands | inr keeps ↦ keeps.stands ] in
+          (stands, (0, 0), (may, is_record, has_size),
+            elim (does.record_is_low now.bytes may) [
+              | inl is_zero ↦ inl (has_size ∙ is_zero)
+              | inr below ↦ inr (omega only (is_record, has_size, below))
+            ],
+            λ last after_stands _ after. (after_stands, after));
+  }
