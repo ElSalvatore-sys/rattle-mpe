@@ -35,6 +35,12 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
   specified words. What is assumed of `_NSGetEnviron` is assumption 25 of
   `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
+- **What the link adds for such a program** (`with_hosted_macos_runtime`, codegen). Its contract says, on arm64 macOS:
+  the objects given are kept, in order, before the added ones, and the last added object defines `_hosted_main` with the
+  written words (`RunsMain`, `hosted/specs/Entry.antt`: a frame, the pthread key, the first thread's record, the call of
+  the crate's `main`, C's `exit`). **Not said:** what else the added objects define or import; that the runtime's start
+  calls `_hosted_main`; that no other definition has that name; the runtime's objects, its fills and its limits. No
+  theorem says what these words do when run, and nothing is said of `ld` or of C's code.
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
   new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
