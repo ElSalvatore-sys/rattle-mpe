@@ -362,6 +362,7 @@ only, `M7-arm-events`.
 | `ByWords` | The same where the graph has the words' own dependencies and no others, so nothing is asked of them (`words_in_turns`) |
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
 | `Mapped`, `Reused` | A page that one thread unmaps and another then gets, by the kernel's table of pages |
+| `LinuxPages` | The same table for a Linux kernel with pages of 4, 16 or 64 KiB: each page has its entry, and one call does something else on each of the three. No theorem about a program uses it yet |
 | `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's LDADDALB, and the other calls `munmap`, in two steps by a small kernel |
 
 **What is asked of a run** (`IsRun` and `HasEvents` in `OfRun`, `IsFormed` in `Graph`). `IsRun`: the steps are the model's,
