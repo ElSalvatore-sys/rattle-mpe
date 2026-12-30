@@ -427,7 +427,7 @@ def of_routine_words():
     if path not in files(): return
     spec = importlib.util.spec_from_file_location("routine_words", f"{ROOT}/{path}")
     it = importlib.util.module_from_spec(spec); spec.loader.exec_module(it)
-    known = it.BUILT | it.PROVED_BUILD | it.HAND_MADE
+    known = it.BUILT | it.PROVED_BUILD | it.HAND_MADE | it.IN_A_LIBRARY
     for key, _ in it.lists():
         count("lists of words")
         if key not in known:

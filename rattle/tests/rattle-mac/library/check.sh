@@ -67,6 +67,8 @@ echo "count example passed"
 clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$testdir/messages.c" "$lib" -o messages
 perl -e 'alarm 30; exec @ARGV or die $!' ./messages
 echo "messages passed"
+# The lemma's words are the ones in the program.
+python3 -I "$testdir/../routine_words.py" --library messages
 # The words find the library's state by ADRP and ADD, as the lemma about them says: `ld` turned the load through the
 # GOT, which the object asks for, into that.
 otool -tv -p _rattle_library_explain messages >words
