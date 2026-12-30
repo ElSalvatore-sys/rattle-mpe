@@ -156,7 +156,7 @@ rattle hello.rt -o hello.exe
 .\hello.exe
 ```
 
-What you build are ordinary `.exe` files. All 783 of our test programs that apply pass on Windows. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
+What you build are ordinary `.exe` files. 783 of our test programs pass on Windows and none fails; 171 aren't run there yet or don't apply. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
