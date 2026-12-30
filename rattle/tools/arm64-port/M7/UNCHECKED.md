@@ -284,6 +284,8 @@ word on, so no other thread reads or writes the range that it fills while the ca
 the trace are what the store writes. No order inside the kernel is claimed, and nothing is claimed of the reply of a call that
 is cut between the two words.
 
+- **A run that is cut between the two words of a `sendto` or a `nanosleep` has the reply on the trace already**: the request and
+  the reply are said together, at the word where the call is said.
 - **Where macOS leaves x1's 16 bytes unwritten** (a sleep that isn't interrupted), the model has them as a write of any 16
   bytes, among them the ones that were there. That is no weaker: the range is held for the whole call, so no other thread
   can tell.
@@ -358,8 +360,18 @@ nothing but the array is assumed (item 29 of `darwin/README.md`).
 
 **The calls with a path.** `openat` was the first whose path is read by the stand-in: 4097 words, one that takes the call
 and one for each byte up to the zero, or 4096. `mkdirat`, `unlinkat`, `fchmodat`, `fchownat` and `chdir` are done the same
-way, `chdir` with its path at X0. With them, 80 of the 95 names that a build covers are followed by the theorem about
-programs with threads, and 15 are not. No program that calls `chdir` was built with `--prove` for this.
+way, `chdir` with its path at X0. With them, 80 of the 95 names that a build covers were followed by the theorem about
+programs with threads. No program that calls `chdir` was built with `--prove` for this.
+
+**`fstatat`** is the 81st, and 14 names are not followed. It reads a path and fills 144 bytes, and a word has at most one
+access, so its stand-in has one word more than the others: after the words that count the path, one loads the whole path,
+and the request and the reply are said there; the call's own word only stores the 144 bytes. They are the bytes of the reply
+that is on the trace since the word before (`held_loads_whole`, `goes_halfway`, `last_byte`,
+`theorems/lemmas/InProcess.antt`). So **a run that is cut between these two words has the reply on the trace already**, with
+bytes that no word has stored yet. The path stays held until the call returns: a write by another thread to a byte of it in
+that time is a data race in the model (`sends_are_pinned`), so the theorem about a safe program's runs has none. A part
+word's buffer is now said at the word's own index (`run_call`, `said_of_two`, `said_of_loads`); of every other call a word
+that says anything is the first (`said_is_first`), so what they say of those is what they said.
 For the four after `openat`, one program whose thread calls each of them by its name in `std::os::macos` was built with
 `--prove` on 30 December: at `-O3` and `--baseline` the build said "covered by the theorem: yes", and it ran. The same
 with `std::fs::create_dir` and `remove_file` was covered "in part", up to the first call of `fstatat`. There is no kernel
@@ -408,16 +420,16 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-six functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-seven functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat` and `chdir`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
   address with a name that the proofs ask about. `getsockname`, `getpeername` and `accept` were asked on 30 December, on
   macOS 26 on the M3 and the M1, with every name that the proofs ask about: none shares its address. (`accept` has the
-  address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat` and `chdir` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
