@@ -1067,3 +1067,9 @@ Not shown. `SpawnInstance.holds_together` meets every premise of `spawns_a_threa
 which stay hypotheses: the words of `spawn`, of the stand-ins and of the way in, and what each `BL`, `ADRP` and `ADD` of them
 leads to. Each is at an address of its own, and `is_call_to` and `points_in` give such a word for any target in reach. A
 lemma that one memory holds them all would have to write the words out, about 250 of them.
+
+## What `IsDarwin` asks of X19 to X29 beyond a 64-bit processor (30 December)
+
+Argued, not proved. `IsDarwin` is asked with raw equality of X19 to X29. Every answer that keeps the low 64 bits has one that
+reads the same and that it allows (`darwin/lemmas/RealAnswers.antt`). That a run can't tell the two apart isn't proved over
+all instruction cases, nor that no run holds a value of 2^64 or more there.
