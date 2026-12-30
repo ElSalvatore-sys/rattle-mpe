@@ -53,6 +53,10 @@ test "$(./count 'one two  three')" = 3
 test "$(./count '')" = 0
 echo "count example passed"
 
+clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$testdir/messages.c" "$lib" -o messages
+perl -e 'alarm 30; exec @ARGV or die $!' ./messages
+echo "messages passed"
+
 # A separate archive shares one runtime between two dependent Rattle crates.
 export OUT_DIR="$work/multi output"
 "$mac/library.sh" --crates "$testdir/multi/library.crates" "$OUT_DIR"
