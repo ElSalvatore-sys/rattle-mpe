@@ -708,8 +708,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       a new thread that it gives back C's registers ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)).
       What the other new words do isn't proved, so this box stays open. Libraries have C from `tools/rattle-mac/library`
       (`start.c`, `panic.c`, and for some `pin.c`, `catch.c` and `catch.s`), none proved. `build.sh --o3` is outside the
-      claim: its runtime is C and its code is LLVM's. C that a program links in may have atomics, whose words its compiler
-      chooses. With foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in
+      claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
+      what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
+      may have atomics, whose words its compiler chooses. With foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in
       the image ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
     [Linked adapter proofs](../tools/arm64-port/M7-hosted/) cover nine
     integer arguments and mixed-width stack slots. [Import pruning](../tools/arm64-port/M7-crossings/)
