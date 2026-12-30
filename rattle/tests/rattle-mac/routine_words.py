@@ -37,6 +37,7 @@ Remapping remap_words
 Setting name_words entry_words compare_words found_words digit_words
 Sizing limit_words count_words choose_words cap_words
 Sleeping wake_words wait_words
+SpawnFails failing_words
 SpawnCode pieces
 Spawning spawn_words
 Stacking sum_words page_words ask_words guard_words above_words top_words last_words
