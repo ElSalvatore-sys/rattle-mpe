@@ -17,7 +17,7 @@
 brew install punnerud/rattle/rattle-macos
 ```
 
-**Linux** (x86-64), without `sudo`, also [in WSL on Windows](#on-windows) · [your first program](#on-linux)
+**Linux** (x86-64), without `sudo`, also [in WSL on Windows](#on-windows-in-wsl) · [your first program](#on-linux)
 
 ```sh
 curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
@@ -27,6 +27,13 @@ curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
 
 ```sh
 curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64 | sh
+```
+
+**Windows** (x86-64), in PowerShell: experimental, without proofs · [your first program](#on-windows-itself)
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy RemoteSigned -File install.ps1
 ```
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
@@ -43,12 +50,12 @@ including all 210 crates and the signed executable.
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
 | **Linux**, ARM64 | [Try it](#on-arm64-linux) | None |
-| **Windows**, in WSL | [Ready](#on-windows) | As Linux |
-| **Windows**, native | Not yet | None |
+| **Windows**, in WSL | [Ready](#on-windows-in-wsl) | As Linux |
+| **Windows**, native | [Try it](#on-windows-itself) | None |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
 You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental.
-ARM64 Linux has a first experimental build, also made for the Raspberry Pi 4 and 5, but no real Pi has run it yet. Programs that run on Windows itself are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
+ARM64 Linux and Windows itself have first experimental builds. The ARM64 one is also made for the Raspberry Pi 4 and 5, but no real Pi has run it yet. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
 
 **Three compilers in one.** Pick one for each build, from the same source:
 
@@ -120,7 +127,7 @@ echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 It passes its tests on an ARM64 server, and in an emulator as a Raspberry Pi 4 and 5. No real Pi has run it yet, so
 [tell us](https://github.com/punnerud/rattle-mpe/issues) if you try. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30)
 
-### On Windows
+### On Windows, in WSL
 
 Rattle runs in [WSL](https://learn.microsoft.com/windows/wsl/install), Microsoft’s Linux inside Windows, on an x86-64 processor with AVX2. In PowerShell:
 
@@ -130,6 +137,26 @@ wsl --install -d Ubuntu-24.04
 
 Then open Ubuntu and do as [on Linux](#on-linux). Installing, compiling and `--prove` were
 [tried on Windows with WSL 2](https://github.com/punnerud/rattle-mpe/actions/runs/52756851771). What you build are Linux programs, which run in WSL.
+
+### On Windows itself
+
+This build is **experimental, and nothing in it is proved**: it checks no contract and no proof in your program, and `--prove` isn't there yet.
+For proofs, use WSL, as above. It needs no administrator rights ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30/install.ps1)). In PowerShell:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy RemoteSigned -File install.ps1
+```
+
+Open a new terminal, then:
+
+```powershell
+Set-Content hello.rt 'fn main() -> u8 { println!("Hello from Rattle"); 0 }'
+rattle hello.rt -o hello.exe
+.\hello.exe
+```
+
+What you build are ordinary `.exe` files. All 299 tests of the standard library that apply pass on Windows. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
