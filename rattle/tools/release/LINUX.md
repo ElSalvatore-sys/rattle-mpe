@@ -53,6 +53,13 @@ rattle-linux hello.rt -o hello
 This checks no contract and no proof. **Without `--prove`, nobody checks what the language asks you to prove**, and even
 safe code can corrupt memory.
 
+With `--prove`, a `main` that prints needs `#[unconfined]` on the line above it, since `println!` may do any IO:
+
+```sh
+printf '%s\n' '#[unconfined]' 'fn main() -> u8 { println!("Hello, world!"); 0 }' > hello.rt
+rattle-linux hello.rt --prove -o hello
+```
+
 ## A proved program
 
 The package has an example with a contract: a library's function takes only numbers below 42, and the program calls it.

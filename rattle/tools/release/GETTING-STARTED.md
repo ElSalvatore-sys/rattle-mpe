@@ -190,6 +190,21 @@ into the program. If Homebrew's `cargo` does not start, `build.sh` finds rustup'
 
 ## 4. Proving a program
 
+`--prove` takes a `.crates` file, not a single `.rt` file, and the root file in its line has to be called `main.rt` or
+`lib.rt`. Since `println!` may do any IO, a `main` that prints has to say so. This is `main.rt`:
+
+```rust
+#[unconfined]
+fn main() -> u8 { println!("Hello from Rattle"); 0 }
+```
+
+With the line `hello main.rt std` in `app.crates` beside it, this proves and runs it:
+
+```sh
+rattle-mac app.crates --prove -o proved
+./proved
+```
+
 `--prove` runs the proof driver, `tools/prove/rattle-prove`, over the program's Rattle crates: for each crate
 it checks the contracts and proofs, and then a verdict over the whole program. The verdict compiles the MIR that it
 checked into the executable that `build.sh` gives you. A crate's folder holds `src/`, and `specs/`, `lemmas/` and `proofs/` beside it. The example is
