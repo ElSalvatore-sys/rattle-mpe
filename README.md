@@ -49,9 +49,9 @@ including all 210 crates and the signed executable.
 | **Mac**, ARM64 | [Ready](#on-your-mac) | [Most](#status) |
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
-| **Linux**, ARM64 | [Try it](#on-arm64-linux) | None yet |
+| **Linux**, ARM64 | [Try it](#on-arm64-linux) | None yet, but [844 tests pass](https://github.com/punnerud/rattle-mpe/actions/runs/52811071998) |
 | **Windows**, in WSL | [Ready](#on-windows-in-wsl) | As Linux |
-| **Windows**, native | [Try it](#on-windows-itself) | Your code, through WSL |
+| **Windows**, native | [Try it](#on-windows-itself) | Your code, through WSL. [874 tests pass](https://github.com/punnerud/rattle-mpe/actions/runs/52813205328) |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
 You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental.
@@ -124,7 +124,7 @@ echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 ./hello
 ```
 
-It passes its tests on an ARM64 server, and in an emulator as a Raspberry Pi 4 and 5. No real Pi has run it yet, so
+[844 of our tests pass](https://github.com/punnerud/rattle-mpe/actions/runs/52811071998) on an ARM64 server and none fails; 58 can't be built there yet. 261 of them were also run in an emulator as a Raspberry Pi 4 and 5. No real Pi has run it yet, so
 [tell us](https://github.com/punnerud/rattle-mpe/issues) if you try. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30-2)
 
 ### On Windows, in WSL
@@ -156,7 +156,7 @@ rattle hello.rt -o hello.exe
 .\hello.exe
 ```
 
-What you build are ordinary `.exe` files. 874 of our test programs pass on Windows and none fails; 80 aren't run there yet or don't apply. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
+What you build are ordinary `.exe` files. [874 of our test programs pass](https://github.com/punnerud/rattle-mpe/actions/runs/52813205328) on Windows and none fails; 80 aren't run there yet or don't apply. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
