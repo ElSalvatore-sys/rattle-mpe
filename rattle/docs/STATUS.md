@@ -771,7 +771,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
       happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
       programs. Libraries have C from `tools/rattle-mac/library`
-      (`start.c`, `panic.c`, and for some `pin.c`, `catch.c` and `catch.s`), none proved. `build.sh --o3` is outside the
+      (`start.c`, `panic.c`, and for some `catch.c` and `catch.s`), none proved. A dylib also links an object from
+      `rattle link --pin-object`, with one thread local, for which dyld never unloads it: tested, not proved. `build.sh --o3` is outside the
       claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
       what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
       may have atomics, whose words its compiler chooses. With foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in

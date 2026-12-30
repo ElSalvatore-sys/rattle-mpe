@@ -103,7 +103,7 @@ __attribute__((constructor)) static void wait_for_init(void) {
 }
 
 // dyld calls this for each image that is loaded, and later for each new one, before the image can be unloaded again.
-// A Rattle library stays loaded for good (pin.c), so the pointer stays valid.
+// A Rattle library stays loaded for good (it has a thread local: `rattle link --pin-object`), so the pointer stays valid.
 static void note(const struct mach_header *header, intptr_t slide) {
     unsigned long size = 0;
     const struct library *library =

@@ -1,0 +1,67 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! An object that holds one thread local of Apple's kind, which no code uses. dyld never unloads an image that has any
+//! (`MachOAnalyzer::neverUnload`), so a dylib linked with it stays in memory after `dlclose`. A library with the runtime
+//! needs that: its threads go on in its code.
+//!
+//! It is the same bytes every time. As for the rest of the crate, no theorem says what they hold: that dyld keeps such a
+//! dylib is tested, not proved.
+
+use super::format::*;
+
+/// `section_64`s of the types that only this object has.
+const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
+
+/// Where the sections' bytes, the relocations, the symbols and the names are in the file, after the header and its four
+/// commands.
+const VARIABLE_OFFSET: u32 = 392;
+const RELOCATIONS_OFFSET: u32 = 416;
+const SYMBOLS_OFFSET: u32 = 432;
+const NAMES_OFFSET: u32 = 480;
+
+/// The descriptor that dyld fills in: what gives the variable's address, a key, and where its first value is.
+const VARIABLE_BYTES: u64 = 24;
+const VALUE_BYTES: u64 = 8;
+
+/// An 8-byte `ARM64_RELOC_UNSIGNED` that names a symbol: `r_symbolnum`, then `r_length` 3 and `r_extern`.
+const POINTER: u32 = 3 << 25 | 1 << 27 | ARM64_RELOC_UNSIGNED << 28;
+
+/// The symbols' names, after an empty one.
+const NAMES: &[u8] = b"\0_rattle_pin$tlv$init\0_rattle_pin\0__tlv_bootstrap\0\0\0\0\0\0\0";
+const VALUE_NAME: u32 = 1;
+const VARIABLE_NAME: u32 = 22;
+const BOOTSTRAP_NAME: u32 = 34;
+
+pub fn write() -> Vec<u8> {
+    let mut file = Vec::new();
+    write_header(&mut file, VARIABLE_OFFSET - HEADER_BYTES as u32);
+
+    // The segment and its two sections: the variable's descriptor, and its value, which is zeros.
+    put_u32s(&mut file, &[LC_SEGMENT_64, (SEGMENT_BYTES + SECTION_BYTES * 2) as u32]);
+    put_name(&mut file, b"");
+    put_u64s(&mut file, &[0, VARIABLE_BYTES + VALUE_BYTES, VARIABLE_OFFSET as u64, VARIABLE_BYTES]);
+    put_u32s(&mut file, &[VM_PROT_ALL, VM_PROT_ALL, 2, 0]);
+    put_name(&mut file, b"__thread_vars");
+    put_name(&mut file, b"__DATA");
+    put_u64s(&mut file, &[0, VARIABLE_BYTES]);
+    put_u32s(&mut file, &[VARIABLE_OFFSET, 3, RELOCATIONS_OFFSET, 2, S_THREAD_LOCAL_VARIABLES, 0, 0, 0]);
+    put_name(&mut file, b"__thread_bss");
+    put_name(&mut file, b"__DATA");
+    put_u64s(&mut file, &[VARIABLE_BYTES, VALUE_BYTES]);
+    put_u32s(&mut file, &[0, 3, 0, 0, S_THREAD_LOCAL_ZEROFILL, 0, 0, 0]);
+
+    write_build_version(&mut file);
+    write_symtab(&mut file, SYMBOLS_OFFSET, 3, NAMES_OFFSET, NAMES.len() as u32);
+    write_dysymtab(&mut file, 2, 0, 1);
+
+    // The descriptor, then its relocations: the value at 16, and `__tlv_bootstrap` at 0.
+    put_u64s(&mut file, &[0, 0, 0]);
+    put_u32s(&mut file, &[16, POINTER, 0, POINTER | 2]);
+    write_symbol(&mut file, VALUE_NAME, N_SECT, 2, VARIABLE_BYTES);
+    write_symbol(&mut file, VARIABLE_NAME, N_SECT, 1, 0);
+    write_symbol(&mut file, BOOTSTRAP_NAME, N_UNDF | N_EXT, 0, 0);
+    file.extend_from_slice(NAMES);
+    file
+}

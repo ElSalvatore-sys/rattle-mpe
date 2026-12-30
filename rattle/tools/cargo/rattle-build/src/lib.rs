@@ -87,6 +87,7 @@ pub struct Config {
     out_dir: Option<PathBuf>,
     fixed_names: bool,
     panic_function: Option<String>,
+    pin_object: bool,
 }
 
 impl Default for Config {
@@ -97,7 +98,7 @@ impl Default for Config {
 
 impl Config {
     pub fn new() -> Config {
-        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None }
+        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None, pin_object: false }
     }
 
     /// A Rattle crate: its name and its root (`src/lib.rt`), relative to the package. It depends on
@@ -153,6 +154,14 @@ impl Config {
     #[doc(hidden)]
     pub fn fixed_names(mut self) -> Config {
         self.fixed_names = true;
+        self
+    }
+
+    /// Also has `rattle link` write `pin.o` into the output directory: linked into a dylib, it keeps dyld from ever
+    /// unloading it. A static library's users link what they like, so the archive doesn't have it.
+    #[doc(hidden)]
+    pub fn pin_object(mut self) -> Config {
+        self.pin_object = true;
         self
     }
 
@@ -495,6 +504,9 @@ impl Build {
         }
         if let Some(name) = &self.config.panic_function {
             link.args(["--panic-function", name]);
+        }
+        if self.config.pin_object {
+            link.arg("--pin-object").arg(self.out.join("pin.o"));
         }
         link.args(&objects);
         self.run("link", &mut link)?;
