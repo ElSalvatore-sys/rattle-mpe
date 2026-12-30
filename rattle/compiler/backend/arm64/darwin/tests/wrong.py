@@ -41,6 +41,7 @@ OS = "lemmas/OnOurStack.antt"
 RN = "lemmas/RunningThread.antt"
 SW = "lemmas/SwitchedToC.antt"
 UH, SH = "lemmas/UnmappedHere.antt", "lemmas/SizedHere.antt"
+EI, RI = "lemmas/EndedInstance.antt", "lemmas/RunningInstance.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -158,6 +159,9 @@ wrong = {
     "a way out into the loop": (LV, "out_label = 1", "out_label = 0", "is_compiled"),
     "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "its_target_has_slot"),
     "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
+    "the closure's words store the pair's address in the record's next word": (RI, "0xF9000891", "0xF9000C91", "leaves_spare"),
+    "the words that stand for C answer 1": (EI, "zero_words = [ 0xD2800000,", "zero_words = [ 0xD2800020,", "answers"),
+    "C's spare stack is said to be named a word before the end of ours": (EI, "pub names_other : load 8 (spare + long - 56)", "pub names_other : load 8 (spare + long - 64)", "has_spares"),
 }
 # Any program that asks the system for nothing: its start code, the check and the third program.
 wrong |= {
