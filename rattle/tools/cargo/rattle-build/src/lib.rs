@@ -88,6 +88,7 @@ pub struct Config {
     fixed_names: bool,
     panic_function: Option<String>,
     pin_object: bool,
+    panic_object: bool,
 }
 
 impl Default for Config {
@@ -98,7 +99,7 @@ impl Default for Config {
 
 impl Config {
     pub fn new() -> Config {
-        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None, pin_object: false }
+        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None, pin_object: false, panic_object: false }
     }
 
     /// A Rattle crate: its name and its root (`src/lib.rt`), relative to the package. It depends on
@@ -162,6 +163,14 @@ impl Config {
     #[doc(hidden)]
     pub fn pin_object(mut self) -> Config {
         self.pin_object = true;
+        self
+    }
+
+    /// Also has `rattle link` write `panic.o` into the output directory, for `library.sh`: a library's
+    /// `rattle_library_panic`, which says why a call can't work and traps, and the library's state.
+    #[doc(hidden)]
+    pub fn panic_object(mut self) -> Config {
+        self.panic_object = true;
         self
     }
 
@@ -507,6 +516,9 @@ impl Build {
         }
         if self.config.pin_object {
             link.arg("--pin-object").arg(self.out.join("pin.o"));
+        }
+        if self.config.panic_object {
+            link.arg("--panic-object").arg(self.out.join("panic.o"));
         }
         link.args(&objects);
         self.run("link", &mut link)?;

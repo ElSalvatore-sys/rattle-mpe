@@ -33,7 +33,7 @@ fn main() -> Result<(), String> {
     }
     let has = |word: &str| args.iter().skip(4).any(|a| a == word);
     let prove = has("prove");
-    let mut config = rattle_build::Config::new().fixed_names().panic_function("rattle_library_panic").out_dir(&args[3]).prove(prove);
+    let mut config = rattle_build::Config::new().fixed_names().panic_function("rattle_library_panic").panic_object().out_dir(&args[3]).prove(prove);
     // Only a dylib gets the object that keeps it loaded.
     if has("dynamic") {
         config = config.pin_object();

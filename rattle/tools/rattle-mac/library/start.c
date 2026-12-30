@@ -96,12 +96,6 @@ static int start_this(void) {
 
 __attribute__((used, section(SEGMENT "," SECTION))) static struct library this_library = {MAGIC, start_this};
 
-__attribute__((constructor)) static void wait_for_init(void) {
-    // Another image's constructor can have started this library already.
-    int unknown = UNKNOWN;
-    atomic_compare_exchange_strong(&rattle_library_state, &unknown, NOT_STARTED);
-}
-
 // dyld calls this for each image that is loaded, and later for each new one, before the image can be unloaded again.
 // A Rattle library stays loaded for good (it has a thread local: `rattle link --pin-object`), so the pointer stays valid.
 static void note(const struct mach_header *header, intptr_t slide) {

@@ -48,10 +48,8 @@ if grep -Ex '_rattle_(library_.*|build_park)' "$tmp/exports" >&2; then
   echo "library.sh: reserved runtime symbol exported by the crate" >&2
   exit 1
 fi
-for source in start panic; do
-  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
-done
-# A panic goes on in panic.c, which says so if the library hasn't started.
+clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/start.c" -o "$tmp/start.o"
+# A panic goes on in panic.o, which the compiler wrote: it says so if the library hasn't started, and traps.
 ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o" "$tmp/panic.o"
 if [[ $dynamic ]]; then
   name=$1

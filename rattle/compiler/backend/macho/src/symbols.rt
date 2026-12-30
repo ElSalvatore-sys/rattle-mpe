@@ -126,15 +126,23 @@ pub struct SymbolTable {
 }
 
 impl SymbolTable {
-    pub fn new(objects: &[Object], layout: &Layout<'_>, addresses: &Addresses) -> Result<Self, Error>
+    /// With `is_part`, the object is a part of a program: it needs no start, it has no `_main` and no header's symbol,
+    /// and its defined external symbols are private.
+    pub fn new(
+        objects: &[Object],
+        layout: &Layout<'_>,
+        addresses: &Addresses,
+        is_part: bool,
+    ) -> Result<Self, Error>
         requires is_whole { IsWhole layout.now }
         requires same_sizes { addresses.now.sizes ≡ layout.now.sizes }
         requires starts { AreSmall addresses.now.starts }
         ensures { IfOk result (IsCounted (length layout.now.items)) }
     {
-        let Some(start) = layout.find(Symbol::Runtime(Runtime::Start)) else {
+        let start = layout.find(Symbol::Runtime(Runtime::Start));
+        if !is_part && start.is_none() {
             return Err(Error::NoStart);
-        };
+        }
         let foreign_names = foreign_names(objects, layout);
         let items = layout.items();
         let exported = exported_names(layout);
@@ -172,9 +180,12 @@ impl SymbolTable {
             let address = addresses.of(Section::ThreadLocals, marker_address(layout, marker));
             table.add(marker_name(marker), N_SECT, number_of(Section::ThreadLocals), address)?;
         }
-        let start_address = addresses.of(Section::Text, start.site.address);
         // The defined externals, in the order of their names.
-        let mut defined = vec![(START_NAME.to_vec(), Section::Text, start_address)];
+        let mut defined = Vec::new();
+        if let (false, Some(start)) = (is_part, start) {
+            let start_address = addresses.of(Section::Text, start.site.address);
+            defined.push((START_NAME.to_vec(), Section::Text, start_address));
+        }
         for (name, index) in exported {
             let item = items[index];
             let section = Section::of(item.definition.contents());
@@ -182,13 +193,16 @@ impl SymbolTable {
         }
         defined.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         table.defined = defined.len() as u32;
+        let kind = if is_part { N_SECT | N_EXT | N_PEXT } else { N_SECT | N_EXT };
         for (name, section, address) in defined {
-            table.add(name.as_slice(), N_SECT | N_EXT, number_of(section), address)?;
+            table.add(name.as_slice(), kind, number_of(section), address)?;
         }
 
         // The undefined symbols, in the order of their names.
         let mut undefined = foreign_names;
-        undefined.push((LOAD_ADDRESS_NAME.to_vec(), None));
+        if !is_part {
+            undefined.push((LOAD_ADDRESS_NAME.to_vec(), None));
+        }
         undefined.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (name, key) in undefined {
             let symbol = table.locals + table.defined + table.undefined;

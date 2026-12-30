@@ -37,13 +37,15 @@ if "${RUSTC:-rustc}" --edition 2021 --emit=metadata "$testdir/unsafe.rs" 2>unsaf
 fi
 grep -F 'E0133' unsafe.log | grep -Fq 'kit_count'
 
+# The library's own panic.o, which has its state.
+ar x "$lib" panic.o
 for failure in early_return create_failure; do
     flags=(-arch arm64)
     if [ "$failure" = create_failure ]; then
         flags+=(-DNO_THREAD -Dpthread_create=fail_create)
     fi
     clang -Wall -Werror -I"$OUT_DIR" "${flags[@]}" \
-        "$mac/library/start.c" "$mac/library/panic.c" "$testdir/failure.c" -o "$failure"
+        "$mac/library/start.c" panic.o "$testdir/failure.c" -o "$failure"
     perl -e 'alarm 10; exec @ARGV or die $!' "./$failure"
     echo "$failure passed"
 done
