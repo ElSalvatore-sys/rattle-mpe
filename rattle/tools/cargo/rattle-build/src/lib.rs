@@ -200,6 +200,15 @@ struct Build {
     started: Instant,
 }
 
+/// What to add to a failure where the compiler didn't know one of our options: it is older than
+/// this crate.
+fn newer_rattle(stderr: &str) -> &'static str {
+    match stderr.lines().any(|line| line.starts_with("error: unknown option `--")) {
+        true => ": this rattle-build needs a newer Rattle than the compiler it was given",
+        false => "",
+    }
+}
+
 fn fail<T>(text: impl Into<String>) -> Result<T, String> {
     Err(format!("error: rattle-build: {}", text.into()))
 }
@@ -348,8 +357,9 @@ impl Build {
             let lines: Vec<&str> = err.lines().collect();
             let shown = lines[lines.len().saturating_sub(60)..].join("\n");
             return fail(format!(
-                "{name} failed ({}); the last lines of {}:\n{shown}\n{}",
+                "{name} failed ({}){}; the last lines of {}:\n{shown}\n{}",
                 output.status,
+                newer_rattle(&err),
                 self.work.join(format!("{name}.err")).display(),
                 stdout.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
             ));
@@ -627,5 +637,16 @@ impl Build {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod newer_rattle_tests {
+    use super::newer_rattle;
+
+    #[test]
+    fn only_an_unknown_option_asks_for_a_newer_compiler() {
+        assert!(newer_rattle("error: unknown option `--panic-function`\n").contains("newer Rattle"));
+        assert_eq!(newer_rattle("error: cannot read `a.rt`\n"), "");
     }
 }
