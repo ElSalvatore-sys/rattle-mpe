@@ -23,6 +23,12 @@ brew install punnerud/rattle/rattle-macos
 curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
 ```
 
+**Linux on ARM64**, also Raspberry Pi 4 and 5: experimental, without proofs · [your first program](#on-arm64-linux)
+
+```sh
+curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64 | sh
+```
+
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
 with Apple Silicon (M1 and newer) and on x86-64 Linux.
 A longer-term plan is [RMPE](rattle/docs/RMPE.md): programs that their users can change, with changes that can be shared and combined.
@@ -36,7 +42,7 @@ including all 210 crates and the signed executable.
 | **Mac**, ARM64 | [Ready](#on-your-mac) | [Most](#status) |
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
-| **Linux**, ARM64 | [Try it](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30) | None |
+| **Linux**, ARM64 | [Try it](#on-arm64-linux) | None |
 | **Windows**, in WSL | [Ready](#on-windows) | As Linux |
 | **Windows**, native | Not yet | None |
 
@@ -85,7 +91,7 @@ Since 30 December the prebuilt compiler writes its code with our proved ARM64 en
 
 ### On Linux
 
-You’ll need an x86-64 processor with AVX2 (most from 2015 on). ARM64 Linux has [its own experimental build](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30).
+You’ll need an x86-64 processor with AVX2 (most from 2015 on). ARM64 Linux has [its own build](#on-arm64-linux).
 This installs in `~/.local`, without `sudo` ([read the script first](https://punnerud.github.io/rattle-mpe/install.sh)):
 
 ```sh
@@ -98,6 +104,21 @@ echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 It brings the finished proofs of the standard library, about 3 GB on disk. `sh -s -- --without-proofs` leaves them out (0.3 GB).
 For Ubuntu and Debian there are also [`.deb` packages](https://github.com/punnerud/rattle-mpe/releases/tag/linux-2026-12-30)
 ([how to use them](rattle/tools/release/LINUX.md)). An `apt` repository comes later.
+
+### On ARM64 Linux
+
+This build is **experimental, and nothing in it is proved**: it checks no contract and no proof in your program, and `--prove` isn't there yet.
+It needs a 64-bit system, and installs in `~/.local`, without `sudo` ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64)):
+
+```sh
+curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30/install-linux-arm64 | sh
+echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
+~/.local/bin/rattle build hello.rt -o hello
+./hello
+```
+
+It passes its tests on an ARM64 server, and in an emulator as a Raspberry Pi 4 and 5. No real Pi has run it yet, so
+[tell us](https://github.com/punnerud/rattle-mpe/issues) if you try. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30)
 
 ### On Windows
 
