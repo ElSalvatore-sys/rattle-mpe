@@ -1486,6 +1486,10 @@ WRONG_CODE = [
 
 # What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
 WRONG_MACOS = [
+    ("a refused thread is unmapped with the wrong address and size", "darwin/lemmas/SpawnFails.antt", [("  0xA97E0660,  -- LDP", "  0xA97F0660,  -- LDP")], "SpawnFails"),
+    ("a refused thread goes on as if it were started", "darwin/lemmas/SpawnFails.antt", [("  0xB5000068,  -- CBNZ", "  0xB5000048,  -- CBNZ")], "SpawnFails"),
+    ("the caller of a refused thread gets another X5 back", "darwin/lemmas/SpawnFails.antt", [("move 4 19, move 3 20, move 5 23,", "move 4 19, move 3 20, move 5 24,")], "SpawnFails"),
+    ("`pthread_create`'s answer is kept over the mapping's size", "darwin/lemmas/SpawnFails.antt", [("  0xD100E269,  -- SUB X9, X19, #56\n  0xF9000128", "  0xD1006269,  -- SUB X9, X19, #56\n  0xF9000128")], "SpawnFails"),
     ("a failed report is told with another error than `EIO`", "theorems/lemmas/InProcess.antt", [("told_as_report (negsuc _) = negsuc 4", "told_as_report (negsuc _) = negsuc 5")], "Replying"),
     ("a report to another descriptor than 2 is a right call", "darwin/lemmas/Strict.antt", [("(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 2)\n", "(cond (same name report_symbol) (eqb (argument s 0 % 2 ^ 32) 1)\n")], "Strict"),
     ("Linux's row for `write` is asked of the Mac's host", "darwin/lemmas/Replying.antt", [('→ system_calls "write" ≡ some mac_write)', '→ system_calls "write" ≡ some (call_of write_row))')], "Replying"),

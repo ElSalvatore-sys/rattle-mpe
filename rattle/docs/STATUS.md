@@ -706,7 +706,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       come in, and `entry.c` is gone (its work is done by written words, `link --c-entry`). A program that calls C starts its
       threads by written words too. Of all these words the theorem says that they are the ones specified, and of C's way in to
       a new thread that it gives back C's registers ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)).
-      What the other new words do isn't proved, so this box stays open. Libraries have C from `tools/rattle-mac/library`
+      Where `pthread_create` refuses, it is proved that the new words give the mapping back by `munmap` and return 0 with the
+      caller's registers and SP, writing nothing else of the program's but their own word for the answer
+      ([`SpawnFails`](../compiler/backend/arm64/darwin/lemmas/SpawnFails.antt), with `munmap` and `pthread_attr_destroy` as
+      premises, of which no instance is shown). What the other new words do isn't proved (the way to that call, the new
+      thread around C's way in, and `--c-entry`'s), so this box stays open. Libraries have C from `tools/rattle-mac/library`
       (`start.c`, `panic.c`, and for some `pin.c`, `catch.c` and `catch.s`), none proved. `build.sh --o3` is outside the
       claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
       what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
