@@ -386,8 +386,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
     and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
-    that, and that the thread is gone isn't said; of the 95 names that a build covers, 74 are followed
-    (`tests/rattle-mac/followed_names.py`), `getsockname`, `getpeername`, `accept`, the nine `getsockopt` options and `poll` among them since 30 December; of what is written, it says each followed thread's own calls of `write` and `read`
+    that, and that the thread is gone isn't said; of the 95 names that a build covers, 79 are followed
+    (`tests/rattle-mac/followed_names.py`), `getsockname`, `getpeername`, `accept`, the nine `getsockopt` options and `poll` among them since 30 December, `openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` since later that day (two statements of the theorem about a safe program, `rest_is` and `finished_silent`, say nothing at a word of a path: `UNCHECKED.md`); of what is written, it says each followed thread's own calls of `write` and `read`
     (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access (from its start, for a thread that has made none), `goes_to` takes each thread
     that the process has on to a step that the reader names, its calls of `close` and the like on the trace, and `ends_there` says that where it
     stands at `_exit`, C's `exit` or `pthread_exit` the model's process can end with that status, or lose that thread. `return_ends` draws the
@@ -746,8 +746,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       from the word where libSystem starts it to its end ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
       it reads the closure's entry, its argument and the mapping from the three words, calls the way in with the end of the
       new region, its limit, the entry and the argument in X0 to X3, and when the way in is back gives the whole region back
-      with `munmap` and calls `pthread_exit` with 0. `_run_thread` is a premise (`thread_is_run` proves it from its instructions
-      on premises about what it calls, and isn't joined to this yet), and so are `pthread_self`,
+      with `munmap` and calls `pthread_exit` with 0. There `_run_thread` is a premise. `spawns_a_thread_that_joins`
+      ([`JoinedThread`](../compiler/backend/arm64/darwin/lemmas/JoinedThread.antt)) has `thread_is_run`, which proves it from its
+      instructions, in that premise's place, on premises about what it calls and about the new thread's memory
+      ([`JoinedInstance`](../compiler/backend/arm64/darwin/lemmas/JoinedInstance.antt) shows that they hold together). Premises
+      are also `pthread_self`,
       `pthread_detach`, `munmap` and `pthread_exit`. Each such premise asks only what a function that saves and restores
       registers and returns by `RET` gives: X19 to X29 as the processor reads them, and a return only to a place that isn't
       protected. That the return places of these words aren't protected in a linked image is a hypothesis, not shown. `spawns_a_thread_that_runs` says this and the above as one theorem:
@@ -869,9 +872,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         they call come back with SP and the frame as they were. For the drop of a thread's locals and for a new thread that is
         proved of `_end_thread_here` and `_run_thread` themselves, from their own instructions (`from_c_ends_a_thread`,
         `from_c_runs_a_thread`). The premises are about what they call, that `pthread_setspecific` answers 0, and about memory,
-        the key and the thread's record; a new thread's closure must also leave no call open. Nothing instantiates these lemmas
-        yet, and no lemma ties the place where `finds_it` finds `_end_thread_here` or `_run_thread` to the address that the
-        lemmas about its callers use. The start of the encoder that doesn't push, and its new thread, don't
+        the key and the thread's record; a new thread's closure must also leave no call open. Where what they call is C, by our
+        switch to C's stack, only C's own part is a premise (`comes_from_c`), and so it is where a thread frees its memory
+        (`frees`). Of these lemmas only `thread_is_run` is instantiated, with words that stand for what it calls
+        (`JoinedInstance`), and no lemma ties the place where `finds_it` finds `_end_thread_here`
+        or `_run_thread` to the address that the lemmas about its callers use. The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
         `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
   - [x] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
