@@ -93,6 +93,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/EndedInstance.antt` | `holds_together`: the premises of `from_c_ends_a_thread` hold together, with two words that answer 0 for what C does (`CDoes`, `CUnmaps`), and a pair of spare stacks in memory (`HasSpares`). No image with all the words is built | proved |
 | `lemmas/RunningInstance.antt` | `holds_together`: the same for `from_c_runs_a_thread`, with six words for a closure that leaves a pair of spare stacks in the record | proved |
 | `lemmas/TiedCalls.antt` | `ends_tied`, `runs_tied`: in a linked program that has the items, the call of `from_c` goes to the code that hosted proved `EndsThread` of, and the call in the new thread's words to that of `RunsThread`. So it is for our callers of C, `UnmapPages` and `_borrowed_size`, and each `BL` to C comes back to a place that isn't protected | proved, on the premise that the program has the items |
+| `lemmas/ThreadsHere.antt` | `runs_here`, `ends_here`: one linked program that has the routines for threads (`HasThreadCode`) runs a new thread by `from_c_runs_a_thread` and ends a thread of C's by `from_c_ends_a_thread`, each from C's call to C's return | proved, on premises about C, the closure, memory and the items |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -445,6 +446,9 @@ leaves by `exit`, so it never returns to C.
   lemmas and `ending_rests_on_c` and `running_frees` ask of the program's words, for one `Site`. **Two premises stay**: that the program's items are these
   (`HasRoutine`), as `runtime_beside_c` in `abi/ffi/hosted/src/routines.rt` writes them but doesn't say, and that the entry of each of hosted's
   routines isn't protected (`may_enter`).
+- **One program with both** (`ThreadsHere.antt`): `runs_here` and `ends_here` are about the same program, image and addresses. What C does is asked
+  where the linker sends our calls (`CAtRun`, `CAtEnd`). **Not shown**: that a program that the compiler writes meets `HasThreadCode`, or that one
+  image meets the premises of both lemmas together.
 - **The wrong variants of these**: 6, all refused. 2 change the code, in `variants.py`: the size is taken from another register, or rounded
   to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap` write the way back, or C's spare stack start without 1 MiB below it,
   and show only that these premises are used.

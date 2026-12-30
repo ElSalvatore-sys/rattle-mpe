@@ -873,7 +873,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         switch to C's stack, only C's own part is a premise (`comes_from_c`), and so it is where a thread frees its memory
         (`frees`). `EndedInstance.antt` and `RunningInstance.antt` show that the premises of each hold together, on words that stand for
         C and with the image's words as hypotheses. In a linked
-        program that has the routines, the calls go to the code that hosted's proofs are about (`TiedCalls.antt`). That the program has them is
+        program that has the routines, the calls go to the code that hosted's proofs are about (`TiedCalls.antt`),
+        and both lemmas hold of one such program (`ThreadsHere.antt`). That a program has them is
         still a premise. The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
         `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
