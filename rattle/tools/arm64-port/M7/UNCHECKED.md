@@ -40,7 +40,8 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   written words (`RunsMain`, `hosted/specs/Entry.antt`: a frame, the pthread key, the first thread's record, the call of
   the crate's `main`, C's `exit`). Before it in that object are the key's word and `_lend`, `_take_back`,
   `_adopt_thread`, `_borrowed_size` and `_end_thread_here`, each with its written words (`AreEnterDefinitions`; how much
-  room they reserve isn't said there). **Not said:** what else the added objects define or import, among them
+  room they reserve isn't said there). That object imports the drop of the thread locals, the crate's `main` and the
+  C functions that `called_in_c` names, and nothing else. **Not said:** what else the added objects define, and what the runtime's three import, among them
   `_run_thread`, `_enter`, `_call_c`, `_end_thread`, `_spawn` and the calls of libc; that the runtime's start calls
   `_hosted_main`; that no other definition has one of these names; the runtime's objects, its fills and its limits. No
   theorem says what these words do when run, and nothing is said of `ld` or of C's code.
