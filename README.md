@@ -109,8 +109,17 @@ echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 ```
 
 It brings the finished proofs of the standard library, about 3 GB on disk. `sh -s -- --without-proofs` leaves them out (0.3 GB).
-For Ubuntu and Debian there are also [`.deb` packages](https://github.com/punnerud/rattle-mpe/releases/tag/linux-2026-12-30)
-([how to use them](rattle/tools/release/LINUX.md)). An `apt` repository comes later.
+
+**Or with `apt` on Ubuntu and Debian,** for all users of the machine, with new versions by `apt upgrade`:
+
+```sh
+sudo install -d /etc/apt/keyrings
+curl -fsSL https://punnerud.github.io/rattle-apt/key.asc | sudo tee /etc/apt/keyrings/rattle-mpe.asc > /dev/null
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rattle-mpe.asc] https://punnerud.github.io/rattle-apt stable main" | sudo tee /etc/apt/sources.list.d/rattle-mpe.list
+sudo apt update && sudo apt install rattle-mpe
+```
+
+Then use `rattle-linux` as above, without `~/.local/bin/`. `--no-install-recommends` leaves the proofs out. [More about both](rattle/tools/release/LINUX.md).
 
 ### On ARM64 Linux
 
