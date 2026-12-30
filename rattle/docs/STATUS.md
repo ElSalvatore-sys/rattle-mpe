@@ -713,7 +713,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       and 1 where `pthread_create` was asked, with attributes that ask for C's stack, to begin at the new thread's words
       with the address of the three words that they read; the caller's registers and SP are as they were, and of the
       program's memory only the routine's own frame and the new mapping are written. What C's library does in each call is a
-      premise, of which no instance is shown; those of the attribute functions are assumption 26 of
+      premise; those of the attribute functions are assumption 26 of
       [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). Of the new thread it is proved what it does
       from the word where libSystem starts it to its end ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
       it reads the closure's entry, its argument and the mapping from the three words, calls the way in with the end of the
@@ -729,7 +729,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       size asked for. No lemma of these words needs our `DMB ISH` before `pthread_create` or the one at the new thread's
       start. That the new thread can use what the spawning thread could, may read the word before the closure's entry, and
       may move SP as its words do are premises of no numbered assumption
-      ([listed](../compiler/backend/arm64/darwin/README.md#what-is-assumed)). No instance of these premises is shown. Of
+      ([listed](../compiler/backend/arm64/darwin/README.md#what-is-assumed)). [`SpawnInstance`](../compiler/backend/arm64/darwin/lemmas/SpawnInstance.antt) proves all these
+      premises at once of a few words for each call, so they don't contradict each other; that macOS's functions meet them
+      is assumed, and no image with all the words is built. Of
       `_rattle_darwin_main`, the entry that `--c-entry` defines, it is proved what its words do up to the runtime's start
       ([`CEntry`](../compiler/backend/arm64/darwin/lemmas/CEntry.antt)): the start gets the count, the arguments' list, the
       fourth argument, LR and SP as `dyld` left them, and in X2 the list of the environment that `_NSGetEnviron` leads to;

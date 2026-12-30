@@ -78,7 +78,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
 | `lemmas/SpawnAsks.antt`, `SpawnFails.antt` | `spawns`: the words of `spawn` of a program that C may call, for the thread that calls it, from the routine's entry back to its caller | proved |
-| `lemmas/NewThread.antt` | `spawns_a_thread_that_runs`: that, and what the new thread does from where libSystem starts it to its end. No instance of its premises is shown | proved |
+| `lemmas/NewThread.antt` | `spawns_a_thread_that_runs`: that, and what the new thread does from where libSystem starts it to its end. `SpawnInstance.antt` shows that its premises hold together | proved |
+| `lemmas/SpawnInstance.antt` | `holds_together`: a few words for each call of C's library meet every premise of `spawns_a_thread_that_runs`, on the processor's own steps. No image with all the words is built | proved |
 | `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
@@ -650,7 +651,7 @@ following.
     thread, and is apart from all memory that the program has mapped or holds. The new thread starts with SP at its top (less
     what 21 says). This is of libSystem and the kernel. No theorem about `spawn_itself` takes it (`lemmas/NewThread.antt` does).
 
-**Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`; no instance of them is shown):
+**Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`):
 
 - **The new thread can read and write what the spawning thread could at the call** (`hands_over`): the threads of a process
   share one memory. The rights in these lemmas are a set for each thread, and nothing joins two of them. What would settle it
@@ -670,13 +671,15 @@ Of the linked images of programs it is proved that their own aligned words other
 (`OwnWordsLand`), but no theorem links these words into an image, so that they have `returns_at` there isn't shown.
 Of X21, X22, X28 and X29, which no word writes, `_spawn`'s theorem says that they come back modulo 2^64.
 
-**What an instance of those premises takes** (read off the statements; none is built). The model needs nothing new:
-`own_way` (`lemmas/CalledFromC.antt`) is a `Way` of the processor's own steps, so each call of libSystem can be a few words in the
-image that answer and return, and `_run_thread` a `RET`. It takes: an image with `pushed_spawn`'s words and those stubs, with
-every `ADRP`, `ADD` and `BL` filled in; rights to all of user space for both threads, which makes `hands_over` the identity; a
-`mmap` stub that answers one fixed address far above the new thread's stack; and a `stack_asked` that reads the size from the
-attributes and says `none` above a bound, since `pthread_create`'s premise is for any bytes and no stack of 2^60 bytes exists.
-It is a lemma file of its own.
+**The premises hold together** (`lemmas/SpawnInstance.antt`, `holds_together`). A few words in the image stand for each
+call of C's library, and `_run_thread` is a `RET`; every premise is proved of those words on the processor's own steps, for
+every register file and whatever places the image protects beside the return places. `pthread_attr_destroy`'s words save
+X19, use it and take it back. It asks more than the theorem does: the spawning thread's stack below 2^42 and above 4232,
+`spawn`'s entry below 2^47, and a processor that allows the new thread's moves of SP. It doesn't show that an image with
+all these words exists: where each word lies and where each `BL` leads stay hypotheses. And the words aren't C's library:
+they close no page and map nothing, so it shows that the premises don't contradict each other, not that macOS meets them.
+Writing it found three premises that could not be met, one for each of X30, the other registers a call keeps, and the
+SP with which `_run_thread` is entered; they ask less now.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
