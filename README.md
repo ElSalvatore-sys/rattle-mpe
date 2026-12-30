@@ -113,6 +113,7 @@ The latest check, of 2026-12-25, covers the baseline, Quick and O3 generators to
 ### Compared with the original
 
 **On proofs, the original is still ahead.** Anthropic's Rattle proves the way from source to a running program on x86-64 Linux.
+This port keeps that: GitHub checked [the original's proofs for x86-64 Linux on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) on 30 December.
 We have that on a Mac for programs that the baseline, Quick or O3 builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one. The first goal is to match the original.
 
 | What is proved | The original, on x86-64 Linux | Rattle MPE, on ARM64 macOS |

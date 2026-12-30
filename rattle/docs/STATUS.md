@@ -7,6 +7,13 @@ A box is ticked only when all of it is done.
 function that names it. No automatic proof covers that use (`a use of a thread local`), as in the original, whose own
 example proves it by hand ([tests/programs/local](../tests/programs/local/proofs/Visit.antt)).
 
+**x86-64 Linux, which the port must not break:** GitHub accepted the original's proofs on our sources on 30 December 2026, commit
+`ebb62944d` ([1325 steps in 30 jobs, 0 faults](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472)): the compiler's
+crates, the 96 crates of its tests, the standard library, the original's own `reference/check.sh` and AnTT's own tests. 1145 of its
+steps were taken from [the run before](https://github.com/punnerud/rattle-mpe/actions/runs/52638695756), so it is no check from
+nothing. The modules that the original's build files list as unproved are left out here too. Our small linker for the first stage
+refuses more than the original's does. Whether a real input meets that hasn't been checked.
+
 Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
