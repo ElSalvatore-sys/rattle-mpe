@@ -19,6 +19,7 @@ def table(text):
 BUILT = table("""
 AdapterWords getpid_words narrow_words eight_words
 BegunFromC handed_words rounding_words placing_words
+CEntry c_entry_words
 Entered entry_words goes_words again_words back_words
 Framed open_words close_words
 CallingBack back_words

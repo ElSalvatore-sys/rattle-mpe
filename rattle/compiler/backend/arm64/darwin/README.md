@@ -77,6 +77,9 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Framed.antt` | `frame_gives_back`: the frame of the ways in from C gives C its SP and registers back, if what runs in between leaves it alone and comes back with its address in X22 | proved, on those premises |
 | `lemmas/EndedFromC.antt` | `from_c_gives_back`: the same of `from_c`, by which a thread's locals are dropped, if `_end_thread_here` comes back with SP and the frame as they were. `end_keeps`: it does where it may not write the frame | proved, on those premises |
 | `lemmas/BegunFromC.antt` | `begin_gives_back`: the same of the second part of `pushed_spawn`, by which a new thread begins, if `_run_thread` comes back with SP and the frame as they were. `run_keeps`: it does where it may not write the frame and calls no C | proved, on those premises |
+| `lemmas/SpawnAsks.antt`, `SpawnFails.antt` | `spawns`: the words of `spawn` of a program that C may call, for the thread that calls it, from the routine's entry back to its caller | proved |
+| `lemmas/NewThread.antt` | `spawns_a_thread_that_runs`: that, and what the new thread does from where libSystem starts it to its end. No instance of its premises is shown | proved |
+| `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -631,7 +634,7 @@ following.
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
 
-**For a program that links foreign objects** (no theorem uses this yet)
+**For a program that links foreign objects** (only `lemmas/CEntry.antt` takes this)
 
 25. `_NSGetEnviron` of libSystem gives the address of the word that holds the current environment's list, comes back as a C
     function does, and changes nothing that the program can see. The words of `_rattle_darwin_main` (`c_entry` in
@@ -658,6 +661,14 @@ following.
 - **The moves of SP by the new thread's words are ones that the processor's model allows** (`may`, `may_move`), within the top
   224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
 - **`_run_thread` comes back as a function does** (`run_thread_runs`). A proof of its words would settle it.
+
+**What an instance of those premises takes** (read off the statements; none is built). The model needs nothing new:
+`own_way` (`lemmas/CalledFromC.antt`) is a `Way` of the processor's own steps, so each call of libSystem can be a few words in the
+image that answer and return, and `_run_thread` a `RET`. It takes: an image with `pushed_spawn`'s words and those stubs, with
+every `ADRP`, `ADD` and `BL` filled in; rights to all of user space for both threads, which makes `hands_over` the identity; a
+`mmap` stub that answers one fixed address far above the new thread's stack; and a `stack_asked` that reads the size from the
+attributes and says `none` above a bound, since `pthread_create`'s premise is for any bytes and no stack of 2^60 bytes exists.
+It is a lemma file of its own.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in

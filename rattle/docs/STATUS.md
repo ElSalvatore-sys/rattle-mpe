@@ -715,18 +715,25 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       program's memory only the routine's own frame and the new mapping are written. What C's library does in each call is a
       premise, of which no instance is shown; those of the attribute functions are assumption 26 of
       [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). Of the new thread it is proved what it does
-      from the word where libSystem starts it until C's way in is back ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
-      it reads the closure's entry, its argument and the mapping from the three words and calls the way in with the end of
-      the new region, its limit, the entry and the argument in X0 to X3; `_run_thread` is a premise, and so are
-      `pthread_self` and `pthread_detach`. `spawns_a_thread_that_runs` says this and the above as one theorem: where the
-      answer is 1 the thread that `pthread_create` was asked for finds `spawn`'s entry and argument and gets that far. That
-      such a thread begins at the address it was given, with the argument in X0 and SP at a multiple of 16, is assumption 21;
-      that it sees the three words is assumption 22 (`pthread_create`'s own ordering). No lemma of these words needs our
-      `DMB ISH` before `pthread_create` or the one at the new thread's start. That the thread may use the new region and
-      224 bytes below its SP, that libSystem's stack for it lies apart from the region, and that C's memory isn't in the
-      region are premises too, of no numbered assumption. No instance of these premises is shown. What the other new words
-      do isn't proved (the new thread's words after the way in, which unmap the region and end the thread, and
-      `--c-entry`'s), so this box stays open. Writing the words down for the proof found
+      from the word where libSystem starts it to its end ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
+      it reads the closure's entry, its argument and the mapping from the three words, calls the way in with the end of the
+      new region, its limit, the entry and the argument in X0 to X3, and when the way in is back gives the whole region back
+      with `munmap` and calls `pthread_exit` with 0. `_run_thread` is a premise, and so are `pthread_self`,
+      `pthread_detach`, `munmap` and `pthread_exit`. `spawns_a_thread_that_runs` says this and the above as one theorem:
+      where the answer is 1 the thread that `pthread_create` was asked for finds `spawn`'s entry and argument and, if its
+      calls come back as said, ends so. It rests on assumption 21 (it begins at the address it was given, with the argument in
+      X0 and SP at a multiple of 16), 22 (`pthread_create`'s own ordering: it sees the three words) and 27 (its stack, of at
+      least the size asked for, apart from the program's memory); that 224 bytes below its SP may be used follows from the
+      size asked for. No lemma of these words needs our `DMB ISH` before `pthread_create` or the one at the new thread's
+      start. That the new thread can use what the spawning thread could, may read the word before the closure's entry, and
+      may move SP as its words do are premises of no numbered assumption
+      ([listed](../compiler/backend/arm64/darwin/README.md#what-is-assumed)). No instance of these premises is shown. Of
+      `_rattle_darwin_main`, the entry that `--c-entry` defines, it is proved what its words do up to the runtime's start
+      ([`CEntry`](../compiler/backend/arm64/darwin/lemmas/CEntry.antt)): the start gets the count, the arguments' list, the
+      fourth argument, LR and SP as `dyld` left them, and in X2 the list of the environment that `_NSGetEnviron` leads to;
+      what `_NSGetEnviron` does is a premise. The theorems about the start don't take over from there: they take X2 to hold
+      the list that `dyld` passed. So of a program that links C nothing is proved from its entry to its end, and this box
+      stays open. Writing the words down for the proof found
       that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
       happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
       programs. Libraries have C from `tools/rattle-mac/library`
