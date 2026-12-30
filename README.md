@@ -140,8 +140,8 @@ Then open Ubuntu and do as [on Linux](#on-linux). Installing, compiling and `--p
 
 ### On Windows itself
 
-This build is **experimental, and nothing in it is proved**: it checks no contract and no proof in your program, and `--prove` isn't there yet.
-`rattle hello.rt --prove -o hello.exe` has the Linux version in [WSL](#on-windows-in-wsl) check your contracts and proofs, and builds the program only if they hold. Nothing is proved about the `.exe` itself. Installing needs no administrator rights ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1)). In PowerShell:
+This build is **experimental, and nothing in it is proved**. Without `--prove` it checks no contract and no proof in your program.
+`rattle app.rt --prove -o app.exe` has the Linux version in [WSL](#on-windows-in-wsl) check your contracts and proofs, and builds the program only if they hold. Nothing is proved about the `.exe` itself. Installing needs no administrator rights ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1)). In PowerShell:
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1 -OutFile install.ps1
