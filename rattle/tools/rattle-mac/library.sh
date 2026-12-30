@@ -40,7 +40,7 @@ rustc=${RUSTC:-rustc}
   "$here/../cargo/rattle-build/src/lib.rs" -o "$tmp/librattle_build.rlib"
 "$rustc" --edition 2021 "$here/library/driver.rs" \
   --extern "rattle_build=$tmp/librattle_build.rlib" -o "$tmp/driver"
-"$tmp/driver" "$1" "$2" "$tmp" $prove >"$tmp/build.log"
+"$tmp/driver" "$1" "$2" "$tmp" $prove ${dynamic:+dynamic} >"$tmp/build.log"
 # An archive can contain duplicate strong symbols. If the linker takes
 # the user's export instead of startup, the runtime is never initialized.
 nm -gUj "$tmp/librattle_build_objects.a" >"$tmp/exports"
@@ -48,10 +48,8 @@ if grep -Ex '_rattle_(library_.*|build_park)' "$tmp/exports" >&2; then
   echo "library.sh: reserved runtime symbol exported by the crate" >&2
   exit 1
 fi
-for source in start panic; do
-  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
-done
-# A panic goes on in panic.c, which says so if the library hasn't started.
+clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/start.c" -o "$tmp/start.o"
+# A panic goes on in panic.o, which the compiler wrote: it says so if the library hasn't started, and traps.
 ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o" "$tmp/panic.o"
 if [[ $dynamic ]]; then
   name=$1
@@ -59,7 +57,8 @@ if [[ $dynamic ]]; then
   if [[ $1 = --crates ]]; then name=$(awk '{ sub(/#.*/, "") } NF { n = $1 } END { print n }' "$2"); fi
   { nm -gUj "$tmp/librattle_build_objects.a" | awk '/:$/ { own = $0 ~ /rattle\.o\)?:$/; next } own && NF' |
       grep -v '^_rattle_build_'; echo _rattle_library_init; } >"$tmp/public"
-  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
+  # The compiler wrote pin.o: dyld never unloads a dylib that has a thread local, and the runtime's threads go on in
+  # its code.
   objects=("$tmp/librattle_build_objects.a" "$tmp/pin.o")
   if [[ $catch ]]; then
     # Only the dylib gets this. The archive beside it stays an ordinary one.
