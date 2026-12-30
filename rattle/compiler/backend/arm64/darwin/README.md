@@ -609,11 +609,13 @@ following.
 20. `pthread_create` with no attributes, `pthread_exit`, `mprotect`, `mmap`, `munmap`, `sched_yield`, `__ulock_wait2`, `__ulock_wake`
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
-21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16. The theorem about a
+21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16, whether it was
+    created with or without attributes. The theorem about a
     program's threads in turns (`Sourced.antt`) takes of the run's calls that each asks for what the thread of its number begins
     with (`asked_for` in `FromRun`), and of each start a stack with room (`StartsAreReady`). A thread whose gate isn't opened by
     such a call never runs.
-22. **What a thread did before a granted `pthread_create` is ordered before everything that the new thread does**, and before what
+22. **What a thread did before a granted `pthread_create`, with or without attributes, is ordered before everything that the new
+    thread does**, and before what
     the threads do that the new one starts, and so on. No thread started itself through others. Sources: POSIX.1-2017, XBD 4.12
     "Memory Synchronization", C11 7.26.5.1 of `thrd_create`, and 5.1.2.4, which makes happens-before transitive. Nothing is claimed of the caller's own
     accesses after the call, of a refused call, or of a thread's end: who waits for that learns of it from a word in memory, and
@@ -641,6 +643,21 @@ following.
 26. `pthread_attr_init`, `pthread_attr_setstacksize` and `pthread_attr_destroy` follow C's convention, write nothing of
     the program's but the 64 bytes of attributes that they're given, and answer 0 or an error number. What they make of
     the attributes is in `specs/Attributes.antt`.
+27. **The stack that `pthread_create` gives a new thread** is of at least the size asked for, may be read and written by that
+    thread, and is apart from all memory that the program has mapped or holds. The new thread starts with SP at its top (less
+    what 21 says). This is of libSystem and the kernel. No theorem about `spawn_itself` takes it (`lemmas/NewThread.antt` does).
+
+**Premises that no number covers** (`lemmas/NewThread.antt`, `spawns_a_thread_that_runs`; no instance of them is shown):
+
+- **The new thread can read and write what the spawning thread could at the call** (`hands_over`): the threads of a process
+  share one memory. The rights in these lemmas are a set for each thread, and nothing joins two of them. What would settle it
+  is a model of the pages that all threads share, as the one that the theorem about threads uses (`Threads.antt`), under the
+  lemmas about the routine's words.
+- **The word before the closure's entry may be read** by the new thread (`may_look`): it is in the program's image, which
+  every thread may read. The same model, with the image's pages in it, would settle it.
+- **The moves of SP by the new thread's words are ones that the processor's model allows** (`may`, `may_move`), within the top
+  224 bytes of its stack. An instance of `may_move` for the threads' stacks would settle it.
+- **`_run_thread` comes back as a function does** (`run_thread_runs`). A proof of its words would settle it.
 
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
