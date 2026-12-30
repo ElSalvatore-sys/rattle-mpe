@@ -21,6 +21,12 @@ was read; the harm is that a Mac accepts a tree that Linux refuses, or misses th
 [`preflight.py`](../tools/ci-proofs/preflight.py) refuses both in our own tree. AnTT's own tests run on a Mac with their temporary
 files on a case-sensitive volume.
 
+**AnTT judges some modules again:** with the soundness fix for axioms of modules passed on whole (C104), some modules around such a
+facade are judged again in a warm run, though nothing was edited. Their verdicts are compared with a run from nothing and are equal.
+AnTT's `incremental_oracle` test names those modules and, for them alone, accepts that they are judged again. Warm runs of
+`port/seplogic` and `rattle/reference` took the same time with and without the fix (0.05 s and 0.10 s). The time on the standard
+library's proofs hasn't been measured.
+
 Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
