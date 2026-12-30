@@ -1987,11 +1987,127 @@ class Rows(unittest.TestCase):
         taken, _, _ = self.taken()
         self.assertFalse(taken & {"a change in mid", "another in mid"})
 
+    def test_each_kind_of_file_runs_the_rows_that_it_must_and_no_others(self):
+        mid, other = {"a change in mid", "another in mid"}, {"a change in other", "another in other"}
+        every = mid | other
+        # Each change, and the rows that it has to run. Each of the others is taken, or runs as the check.
+        changes = {"a statement below mid": ("repo/rattle/low/specs/Said.antt", mid),
+                   "a lemma below mid": ("repo/rattle/low/lemmas/Proved.antt", mid),
+                   "the source of other": ("repo/rattle/other/src/lib.rt", other),
+                   "a file of logic": ("repo/rattle/logic/src/Logic.antt", every),
+                   "a file of no crate": ("repo/rattle/bazel/BUILD.bazel", every),
+                   "the store's script": ("repo/rattle/tools/rattle-store/rattle-store.py", every),
+                   "the code that judges": ("arm64/refused.py", every),
+                   "the runner of the steps": ("arm64/performs/prove.py", every),
+                   "a crate that no list names": ("repo/rattle/front/src/steps.rt", set()),
+                   "a program of a test below a crate": ("repo/rattle/low/tests/one/src/main.rt", set())}
+        for crate in ("front", "low/tests/one"): self.world.write(f"{self.world.repo}/rattle/{crate}/src/main.rt", "one\n")
+        self.world.write(f"{self.world.repo}/rattle/front/src/steps.rt", "one\n")
+        self.first, fault = self.world.go()
+        self.assertIsNone(fault)
+        self.kept = self.first["rows"]["kept"]
+        for name, (path, must) in changes.items():
+            at = f"{self.world.at}/{path}"
+            was = text_of(at) if os.path.exists(at) else None
+            self.world.write(at, (was or "") + "def more(): return 2\n")
+            taken, ran, its = self.taken()
+            self.assertEqual(every - taken - set(its["sample"]), must - set(its["sample"]), name)
+            self.assertFalse(taken & must, name)
+            if was is None: os.remove(at)
+            else: put(at, was)
+
+    def test_a_crate_that_no_list_names_is_away(self):
+        for path in ("front/src/lib.rt", "low/tests/one/src/main.rt"): self.world.write(f"{self.world.repo}/rattle/{path}", "one\n")
+        seen, command = [], self.world.command
+        def looking(words, cwd):
+            seen.extend(p for p in ("front/src/lib.rt", "low/tests/one/src/main.rt") if os.path.exists(f"{self.world.repo}/rattle/{p}"))
+            return command(words, cwd)
+        self.world.command = looking
+        self.first, fault = self.world.go()
+        self.assertEqual((fault, seen), (None, []))
+
+    def test_the_tables_of_variants_are_each_rows_own(self):
+        rows, at = ci_proofs.rows, self.world.arm64
+        def code(table="[1]", used="'a'", unused="'b'", script="import variants\nWRONG = variants.REFUSED\ndef judge(): return variants.LIMIT\n"):
+            put(at + "/variants.py", f"A = {unused}\nLIMIT = {used}\nREFUSED = [(A, {table})]\nREFUSED += [A]\n")
+            put(at + "/uses.py", script)
+            rows.code.cache_clear()
+            return rows.data_module(at + "/variants.py", ci_proofs.VARIANTS, (at + "/uses.py",))
+        same = code()
+        self.assertEqual(code(table="[2]"), same)
+        self.assertEqual(code(unused="'c'"), same)  # a name that only a table takes: its value is in the rows that have it
+        self.assertNotEqual(code(used="'c'"), same)  # one that the script takes itself
+        for script in ("import variants\nX = getattr(variants, 'A')\n", "from variants import LIMIT\n"):
+            self.assertEqual(code(script=script), rows.file_sum(at + "/variants.py"), script)
+        # The rows' key has what `data_module` says of the variants.py beside prove.py.
+        put(at + "/variants.py", "LIMIT = 1\nREFUSED = []\ndef made(): return LIMIT\n")
+        rows.code.cache_clear()
+        self.first, _ = self.world.go(); self.kept = self.first["rows"]["kept"]
+        put(at + "/variants.py", "LIMIT = 1\nREFUSED = [2]\ndef made(): return LIMIT\n")
+        self.assertEqual(len(self.taken()[0]), 3)
+        put(at + "/variants.py", "LIMIT = 2\nREFUSED = [2]\ndef made(): return LIMIT\n")
+        self.assertEqual(self.taken()[0], set())
+
+    def test_the_files_of_ci_proofs_and_of_other_lists(self):
+        left = ci_proofs.rows.LEFT_OUT.search
+        here = "rattle/tools/ci-proofs/"
+        for name in ("ci_proofs.py", "rows.py", "one_step.py", "pin.py", "tools.py", "pin.json"): self.assertFalse(left(here + name), name)
+        for name in ("own_checks.py", "lemmas.py", "original.py", "trusted.py", "original.tsv", "plan.sh", "preflight.py", "test_ci_proofs.py",
+                     "times.json", "hardware.py"): self.assertTrue(left(here + name), name)
+        for name in ("quick.py", "recheck.py", "targets.py", "targets.tsv", "check.sh", "definitions.tsv", "quick/definitions.tsv"):
+            self.assertTrue(left("rattle/compiler/backend/arm64/" + name), name)
+        for name in ("prove.py", "variants.py", "raw_code.py", "raw_code.tsv", "left_out.tsv", "quick/prove.py", "order/tests/check.py"):
+            self.assertFalse(left("rattle/compiler/backend/arm64/" + name), name)
+        for kind in ci_proofs.ROWS:
+            self.assertEqual(ci_proofs.foreign(kind), None if kind == "quick-wrong" else "rattle/compiler/backend/arm64/quick/", kind)
+        kept = (here + "own_checks.py", "rattle/mid/quick/prove.py", "rattle/mid/src/lib.rt")
+        for path in kept: self.world.write(f"{self.world.repo}/{path}", "x\n")
+        for more, gone in (({}, {kept[0]}), ({"also": here}, set()), ({"without": "rattle/mid/quick/"}, {kept[0], kept[1]})):
+            to = self.world.at + "/copy"
+            ci_proofs.rows.listing.cache_clear()
+            with contextlib.redirect_stdout(io.StringIO()): ci_proofs.rows.export(self.world.repo, to, **more)
+            self.assertEqual({p for p in kept if not os.path.exists(f"{to}/{p}")}, gone, more)
+            self.assertNotIn(kept[0], ci_proofs.rows.listing(to), more)  # a ground's copy has it, and no key does
+
+    def test_the_verdict_says_what_stopped_a_row(self):
+        self.world.write(f"{self.world.repo}/rattle/low/src/lib.rt", "changed\n")
+        self.world.write(f"{self.world.repo}/rattle/bazel/BUILD.bazel", "new\n")
+        for entry in self.kept.values(): entry["commit"] = "c" * 40
+        result, fault = self.world.go(json.loads(json.dumps(self.kept)), RATTLE_FUEL="3")
+        self.assertIsNone(fault)
+        stopped = result["rows"]["stopped"]
+        self.assertEqual(set(stopped), set(self.names))
+        self.assertEqual(stopped["a change in mid"]["parts"], ["runner", "other files", "rattle/low"])
+        self.assertEqual(stopped["a change in other"]["parts"], ["runner", "other files"])
+        with unittest.mock.patch.object(ci_proofs, "outside_crates", lambda: lambda p: p.startswith("rattle/bazel/")):
+            told = ci_proofs.stopped_by([result], lambda commit: ["rattle/low/src/lib.rt", "rattle/bazel/BUILD.bazel", "docs/a.md"])
+        self.assertEqual(told, ["- `o3-wrong`: 0 of 4 taken. Not taken, by cause:", "  - 4: other files (bazel/BUILD.bazel)", "  - 4: runner",
+                                "  - 2: low (low/src/lib.rt)"])
+        del self.kept["a change in mid"]
+        result, _ = self.world.go(json.loads(json.dumps(self.kept)))
+        told = ci_proofs.stopped_by([result], lambda commit: [])
+        self.assertIn("  - 1: there is no earlier result of it", told)
+
+    def test_a_rows_steps_are_asked_before_it_runs(self):
+        """prove.py's functions lose their bad rows from their lists, and a row that is gone has no steps to ask for."""
+        real = ci_proofs.script_rows
+        def rows_gone(of, *more):
+            real(of, *more)
+            def gone(name): raise KeyError(name)
+            of.steps = gone
+        with unittest.mock.patch.object(ci_proofs, "script_rows", rows_gone): result, fault = self.world.go()
+        self.assertEqual((fault, set(result["rows"]["kept"])), (None, set(self.names)))
+
     def test_a_command_reads_only_the_files_of_its_key(self):
         of = {"mid": {"mid", "low", "logic"}, "other": {"other", "logic"}}
         self.assertEqual({c for c, _ in self.world.seen}, set(of))
         for crate, could in self.world.seen: self.assertEqual(could, of[crate], crate)
         for crate in ("low", "mid", "other", "logic"): self.assertTrue(os.path.exists(f"{self.world.repo}/rattle/{crate}/src/lib.rt"))
+
+    def test_whole_folders_are_moved_where_nothing_else_is_in_them(self):
+        every = ["a/kept", "a/b/gone", "a/b/c/gone", "d/gone", "d/e/kept", "f/gone", "top"]
+        gone = ["a/b/gone", "a/b/c/gone", "d/gone", "f/gone", "top"]
+        self.assertEqual(ci_proofs.rows.tops(gone, every), ["a/b", "d/gone", "f", "top"])
 
     def test_only_a_copy_stores_a_row(self):
         os.remove(f"{self.world.repo}/{ci_proofs.rows.COPY}")
@@ -2325,6 +2441,7 @@ class RowsOfThisTree(unittest.TestCase):
         tops = [f.removesuffix("/src") for _, f in self.prove.libraries()[0] if not f.startswith("build/")]
         tops += [self.prove.CRATES[c][0] for c in [*self.prove.below(crate), crate]]
         inner = {self.prove.CRATES[c][0] for c in self.prove.CRATES}
+        inner |= {f.removeprefix("rattle/") for f in ci_proofs.rows.crate_folders(self.listing)}  # a crate whether it's listed or not
         found = {}
         for top in tops:
             for at, folders, names in os.walk(os.path.normpath(f"{rattle}/{top}"), followlinks=True):
@@ -2350,7 +2467,9 @@ class RowsOfThisTree(unittest.TestCase):
         for path in (model, semantics, x86, user):
             self.assertIn(path, self.listing)
             self.assertNotEqual(self.key("arm64_darwin", path), key, path)
-        self.assertNotEqual(self.key("codegen", target), self.key("codegen"), target)
+        # A crate of its own inside codegen's folder, which the script doesn't list: no command of a row names it.
+        self.assertEqual(self.key("codegen", target), self.key("codegen"), target)
+        self.assertIn(target, self.of.unneeded("codegen"), target)
 
     def test_another_crates_lemma_leaves_the_key(self):
         lemma = "rattle/compiler/backend/arm64/darwin/lemmas/Commands.antt"
@@ -2359,6 +2478,19 @@ class RowsOfThisTree(unittest.TestCase):
         self.assertEqual(self.key("assembler", lemma), self.key("assembler"))
         self.assertIn(lemma, self.of.unneeded("assembler"))
         self.assertNotIn(lemma, self.of.unneeded("arm64_darwin"))
+
+    def test_a_crate_that_no_list_names_and_another_lists_script_leave_the_key(self):
+        key = self.key("arm64_darwin")
+        for path in ("rattle/compiler/cli/src/steps.rt", "rattle/compiler/cli/rattle/src/declared.rt", "rattle/compiler/backend/arm64/quick/prove.py"):
+            self.assertIn(path, self.listing)
+            self.assertEqual(self.key("arm64_darwin", path), key, path)
+        of = ci_proofs.Rows("quick-wrong", self.prove)
+        self.assertIn("rattle/compiler/backend/arm64/quick/left_out.tsv", {p for p, _ in of.read([])})
+
+    def test_a_changed_statement_below_is_in_the_key(self):
+        for path in ("rattle/compiler/backend/arm64/order/specs/Graph.antt", "rattle/compiler/backend/arm64/order/lemmas/Calls.antt"):
+            self.assertIn(path, self.listing)
+            self.assertNotEqual(self.key("arm64_darwin", path), self.key("arm64_darwin"), path)
 
     def test_what_a_row_is_run_without_is_not_in_its_key(self):
         for crate in ("arm64_darwin", "assembler"):

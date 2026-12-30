@@ -211,7 +211,8 @@ def edits_of(prove, name, it):
             along = [(next((f for f in prove.FORMS if has(f, a)), prove.FORMS[1]), [(a, b)]) for a, b in prove.LIMITS_ALONG.get(it[0], [])]
             return [(f, [(old, new)]) for f in prove.FORMS if f != prove.FORMS[1] or has(f, old)] + along, None
         case ("WRONG_ENCODER" | "WRONG_WRITER"), (_, old, new, _): return [(prove.ENCODER if name == "WRONG_ENCODER" else prove.WRITER, [(old, new)])], None
-        case "WRONG_ORDER", _: return [], None  # order/'s own script holds its texts, and makes all the changes in memory
+        case "WRONG_ORDER", (_, file, old, new, _):  # order/'s own script makes these in memory, in Graph or in a lemma's file
+            return [(f"order/{'specs' if file == 'Graph' else 'lemmas'}/{file}.antt", [(old, new)])], None
     return None
 
 
@@ -222,7 +223,7 @@ def of_prove(prove):
             try: found = edits_of(prove, name, it)
             except (TypeError, ValueError): found = None
             if found is None: fault(f"{line_of(PROVE, name + ' = ')}: preflight.py doesn't know the shape of {name}. Teach it in edits_of"); break
-            for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name not in ("WRONG_PROGRAMS", "WRONG_LIMITS"))
+            for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name not in ("WRONG_PROGRAMS", "WRONG_LIMITS", "WRONG_ORDER"))
             if found[1] and found[1] not in modules(): fault(f"{row(PROVE, it[0])}: no module is named {found[1]}")
     # These rows are tried together and judged by the function, so a second row for one leaves neither judged.
     goals = [goal for _, goal, *_ in getattr(prove, "WRONG_STEPS", ())]

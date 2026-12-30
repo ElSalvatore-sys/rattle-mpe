@@ -21,7 +21,17 @@ script or to its lists comes along. $COMMIT and $RUN say what is checked, and in
 takes those that a run from nothing ran, by the checker that pin.json names."""
 import contextlib, functools, glob, hashlib, importlib.util, io, itertools, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
-import one_step, own_checks, pin, rows
+import one_step, pin, rows
+
+
+class Later:
+    """A module that is imported when something of it is first asked for. A job of wrong variants has no file of own_checks.py
+    (rows.LEFT_OUT) and asks it for nothing, so no row can rest on it."""
+    def __init__(self, name): self.name = name
+    def __getattr__(self, it): return getattr(importlib.import_module(self.name), it)
+
+
+own_checks = Later("own_checks")  # the original's own checks, and those that the ground job and `hardware` run after their steps
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
@@ -1159,6 +1169,8 @@ def one_by_one(prove, what, call, lists, done, bad, back):
 ROWS = {"arm64-wrong": "arm64-ground", "darwin-wrong": "arm64-ground", "o3-wrong": "o3-ground", "quick-wrong": "quick-ground"}
 # The rows' tables in the scripts, which aren't a part of the code that a row's key has. A row's own value is.
 TABLES = r"WRONG(_[A-Z]+)*|wrong|controls|premises"
+# The same in variants.py, from which prove.py makes rows of WRONG_THEOREMS, each of which has its value in its key.
+VARIANTS = r"REFUSED|CONTROLS|ORDER_ONLY|END_REFUSED|END_CONTROLS"
 # Where the rows of a list are run. These functions and all that they reach here are in each row's key.
 # Where the reach that a row's key has of this file starts: what runs and judges a row, what makes the copy that it runs in
 # (`run_in_copy`) and what puts in place what its job starts from (`unpack`).
@@ -1167,7 +1179,14 @@ RUNNERS = ("run_rows", "arm64_rows", "script_rows", "darwin_run_rows", "run_in_c
 # runs no row again.
 CUT = (r"GROUPS|SECONDS|LAST_STEP|LONG|TIMES_AT|CUT|group|split|jobs|times|timed|guess|size_of|weight_of|darwin_weight|script_weight"
        r"|script_wrong|earlier|earlier_rows|earlier_library|result_names|CRATE_JOBS")
+KEY_DIFFERS = "the row, a file that it rests on, the checker or the code that judges it has changed"
 COMMENT = "word only a comment"  # wrong_words' own control, which it runs before any of its rows
+
+
+def foreign(kind):
+    """The start of the paths that only the scripts of another list load, or None: quick/'s script and its tables. A job of this
+    list runs without them, and its rows' keys don't have them."""
+    return None if kind == "quick-wrong" else os.path.relpath(f"{ARM64}/quick", REPO) + "/"
 
 
 class Rows:
@@ -1177,6 +1196,7 @@ class Rows:
         self.tree = prove.OUT + "/tree" if prove else None
         self.of = {v[0]: v for v in its.WRONG} if its else {}
         self.owned = self.written = None
+        self.moved, self.coded = {}, None
 
     def names(self):
         if self.kind == "darwin-wrong": return darwin_names()
@@ -1231,30 +1251,36 @@ class Rows:
         return its + [DARWIN] * (self.part == "darwin")
 
     def code(self):
-        """The code that runs a row of this list and judges it."""
+        """The code that runs a row of this list and judges it. A job's scripts don't change while it runs, so it's read once."""
+        if self.coded: return self.coded
         arm64 = [f"{ARM64}/{n}" for n in ("refused.py", "parts.py", "layers.py")]
         scripts = self.scripts()
-        return [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
-                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py")]
+        variants = f"{ARM64}/variants.py"
+        self.coded = [rows.code(os.path.abspath(__file__), None, RUNNERS, CUT), *(rows.file_sum(f) for f in arm64),
+                *(rows.code(f, TABLES) for f in scripts), rows.file_sum(rows.__file__), STEP, rows.file_sum(REPO + "/rattle/tools/rattle-store/rattle-store.py"),
+                *(rows.data_module(it, VARIANTS, tuple(scripts)) for it in [variants] if os.path.isfile(it))]
+        return self.coded
 
     def owners(self):
-        """Each keyed file of the repository with the crate folder that it belongs to, or None."""
+        """Each keyed file of the repository with the crate folder that it belongs to, or None. A crate is one that the scripts
+        list, or any folder that holds a crate's root."""
         if self.owned is None:
-            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()}
-            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
             over = f"rattle/{self.prove.A}over/"
-            self.owned = {p: rows.owner(p, crates, (), shared) for p in rows.listing(REPO)}
-            for path in self.owned:  # a file of over/ belongs to the crate that it takes the place of
-                if path.startswith(over): self.owned[path] = rows.owner("rattle/" + path.removeprefix(over), crates, (), shared)
+            # a file of over/ belongs to the crate that it takes the place of
+            placed = {p: "rattle/" + p.removeprefix(over) if p.startswith(over) else p for p in rows.listing(REPO)}
+            crates = {"rattle/" + v[0] for v in self.prove.CRATES.values()} | rows.crate_folders(placed.values())
+            shared = ["rattle/" + f.removesuffix("/src") for _, f in self.prove.libraries()[0]]
+            self.owned = {p: rows.owner(at, crates, (), shared) for p, at in placed.items()}
         return self.owned
 
     def read(self, folders):
         """The files of the repository that are in the key of a row whose commands name these folders: all but those of other
-        crates, and the scripts whose text is in `code`, without the rows' tables."""
-        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts())}
+        crates, those of other lists' scripts, and the scripts whose text is in `code`, without the rows' tables."""
+        covered = {os.path.relpath(f, REPO) for f in (os.path.abspath(__file__), *self.scripts(), f"{ARM64}/variants.py")}
         covered.add(os.path.relpath(pin.HERE + "/pin.json", REPO))  # which earlier results count, and no command reads it
-        named, owners = {path for _, path in folders}, self.owners()
-        return [(p, what) for p, what in sorted(rows.listing(REPO).items()) if p not in covered and (owners[p] is None or owners[p] in named)]
+        named, owners, other = {path for _, path in folders}, self.owners(), foreign(self.kind)
+        return [(p, what) for p, what in sorted(rows.listing(REPO).items())
+                if p not in covered and not (other and p.startswith(other)) and (owners[p] is None or owners[p] in named)]
 
     def made(self):
         """The files of the tree that lay_out writes, instead of linking them: what they are made from may belong to a crate that
@@ -1265,16 +1291,45 @@ class Rows:
             self.written = sorted((os.path.relpath(p, self.tree), rows.file_sum(p)) for p in found if not os.path.islink(p))
         return self.written
 
-    def key(self, row, folders):
-        code = self.code()
-        read = hashlib.sha256("".join(f"{path}\0{what}\n" for path, what in self.read(folders)).encode())
+    def inputs(self, row, folders):
+        """What a key is made of: the checker, the code, the row's value, the written files, and the files of the repository."""
         tools = [rows.file_sum(os.environ[t]) for t in ("RATTLE", "ANTT", "ANTT_CORE") if os.path.isfile(os.environ.get(t, ""))]
-        return rows.key([self.kind, row, tools, code, self.value(row), self.made(), read.hexdigest()])
+        return tools, self.code(), self.value(row), self.made(), self.read(folders)
+
+    @staticmethod
+    def listed(files): return rows.text_sum("".join(f"{path}\0{what}\n" for path, what in files))
+
+    def key(self, row, folders):
+        tools, code, value, made, files = self.inputs(row, folders)
+        return rows.key([self.kind, row, tools, code, value, made, self.listed(files)])
+
+    def parts(self, row, folders):
+        """A short sum of each part of the key, and of the files of each folder, so that a later run can say which of them
+        stopped the row. Nothing is taken or refused by these."""
+        tools, code, value, made, files = self.inputs(row, folders)
+        owners, by = self.owners(), {}
+        for it in files: by.setdefault(owners[it[0]], []).append(it)
+        return {"checker": rows.part(tools), "code": rows.part(code), "row": rows.part([row, value]), "made": rows.part(made),
+                "runner": rows.part([rows.VERSION, rows.image(), rows.environment()]), "other files": rows.part(self.listed(by.get(None, []))),
+                "folders": [rows.part(self.listed(by.get(path, []))) for _, path in folders]}
+
+    def stopped(self, row, entry):
+        """The parts of the key that differ from the stored entry's: names of parts, and folders."""
+        try:
+            now, then = self.parts(row, entry["folders"]), entry["parts"]
+            found = [n for n in now if n != "folders" and now[n] != then[n]]
+            return found + [path for (_, path), a, b in zip(entry["folders"], now["folders"], then["folders"]) if a != b]
+        except Exception: return []
 
     def unneeded(self, crate):
         """The files that a command about this crate is run without, or about none."""
         needed = {path for _, path in self.closure(crate)} if crate in self.prove.CRATES else set()
         return [p for p, of in self.owners().items() if of is not None and of not in needed]
+
+    def away(self, crate):
+        """What is moved aside for such a command: `unneeded`, as whole folders where nothing else is in them."""
+        if crate not in self.moved: self.moved[crate] = rows.tops(self.unneeded(crate), self.owners())
+        return self.moved[crate]
 
     def refuses(self, row, entry):
         """Why an earlier result of the row isn't taken, or None."""
@@ -1283,7 +1338,7 @@ class Rows:
         try:
             if not rows.usable(entry) or set(entry["steps"]) != set(self.steps(row)): return "the earlier result is too old, not whole, or of another version"
             if TOGETHER and not counts(entry): return "the earlier result doesn't count as proved from nothing"
-            if entry["key"] != self.key(row, entry["folders"]): return "the row, a file that it rests on, the checker or the code that judges it has changed"
+            if entry["key"] != self.key(row, entry["folders"]): return KEY_DIFFERS
         except Exception as e: return f"the earlier result can't be read: {type(e).__name__}: {e}"
         return None
 
@@ -1307,7 +1362,7 @@ class Recorder:
             try: crate = words[words.index("--crate-name") + 1]; self.command(words[1], crate)
             except Exception as e: self.edited["?"] = False; print(f"  not noted, so the row isn't stored: {e}", flush=True)
             if not self.aside or crate is None: return run(words, cwd)
-            with self.lock, rows.hidden(REPO, self.its.unneeded(crate)): return run(words, cwd)
+            with self.lock, rows.hidden(REPO, self.its.away(crate)): return run(words, cwd)
         return recorded
 
     def command(self, step, crate):
@@ -1388,12 +1443,15 @@ def shared_out(of, job, out):
 def run_rows(of, job, result):
     """Takes each of the job's rows whose earlier result still stands, runs the others, and notes what a later run may take."""
     mine, entries, sample = shared_out(of, job, of.prove.OUT)
-    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": []}
+    said = result.has["rows"] = {"kind": of.kind, "taken": {}, "ran": {}, "kept": {}, "checked": {}, "seconds": {}, "sample": sample, "stale": [], "stopped": {}}
     todo = []
     for name in mine:
         entry = entries.get(name)
         why = of.refuses(name, entry) or name in sample and "it could be taken, and runs as the check on that"
-        if why: said["ran"][name] = why; todo.append(name); continue
+        if why:
+            said["ran"][name] = why; todo.append(name)
+            if why == KEY_DIFFERS: said["stopped"][name] = {"commit": entry.get("commit"), "parts": of.stopped(name, entry)}
+            continue
         said["taken"][name] = {"run": entry["run"], "date": entry["date"]}
         said["kept"][name] = entry
         print(f"  {name}: from run {entry['run']}", flush=True)
@@ -1432,7 +1490,7 @@ def run_rows(of, job, result):
         if not new or not clean or not recorder.aside or not all(v.startswith("accepted") for v in got.values()): continue
         if it["unread"]: print(f"  {name}: no command read the crate of {', '.join(os.path.relpath(p, of.tree) for p in it['unread'])}, so the row isn't stored", flush=True); continue
         if not it["folders"] and not of.declared(name): print(f"  {name}: nothing says what it reads, so the row isn't stored", flush=True); continue
-        try: said["kept"][name] = new | {"key": of.key(name, folders)}
+        try: said["kept"][name] = new | {"key": of.key(name, folders), "parts": of.parts(name, folders)}
         except Exception as e: print(f"::warning::{name} isn't stored for later runs: {e}", flush=True)
     result.write()
     if said["stale"]: raise of.prove.Surprise(f"an earlier run's stored result no longer holds, though its key is the same: {'; '.join(said['stale'])}" + (f"\n{fault}" if fault else ""))
@@ -1634,6 +1692,59 @@ def pooled(want, by_job):
                 if step in steps and got != "accepted": found.append(f"{step} ({job}): {got}")
         found += [f"{step} ({kind}): missing" for step in steps if step not in seen]
     return found
+
+
+def changed_since(commit):
+    """The files that changed from an earlier run's commit to this one's, as far as git can say."""
+    try:
+        pin.have(commit)
+        return pin.names(commit, os.environ.get("COMMIT") or "HEAD")
+    except (OSError, TypeError, subprocess.SubprocessError): return []
+
+
+def stopped_by(results, changed=changed_since):
+    """Of each list, the rows that had an earlier result and weren't taken, or had none: how many each cause stopped, the one
+    that stopped most first. A row with several causes counts under each."""
+    said = [r["rows"] for r in results if "rows" in r]
+    if not said: return []
+    changed, found = functools.cache(changed), []
+    ownerless = None
+    for kind in dict.fromkeys(r["kind"] for r in said):
+        its = [r for r in said if r["kind"] == kind]
+        taken = {n for r in its for n in r["taken"]}
+        ran = {n: why for r in its for n, why in r["ran"].items() if n not in taken}
+        stopped = {n: it for r in its for n, it in r.get("stopped", {}).items()}
+        causes = {}
+        for name, why in ran.items():
+            if why != KEY_DIFFERS: causes.setdefault((why, None), set()).add(name); continue
+            it = stopped.get(name, {})
+            for part in it.get("parts") or ["a part that the earlier result doesn't name"]: causes.setdefault((part, it.get("commit")), set()).add(name)
+        found.append(f"- `{kind}`: {len(taken)} of {len(taken | set(ran))} taken" + (". Not taken, by cause:" if ran else "."))
+        merged = {}
+        for (part, commit), names in causes.items():
+            files = []
+            if commit and ("/" in part or part == "other files"):
+                every = changed(commit)
+                if part == "other files":
+                    if ownerless is None: ownerless = outside_crates()
+                    files = [p for p in every if ownerless(p)]
+                else:
+                    over = "rattle/compiler/backend/arm64/over/"
+                    files = [p for p in every if (("rattle/" + p.removeprefix(over)) if p.startswith(over) else p).startswith(part + "/")]
+            names_, files_ = merged.setdefault(part, (set(), set()))
+            names_ |= names; files_ |= set(files)
+        for part, (names, files) in sorted(merged.items(), key=lambda it: (-len(it[1][0]), it[0]))[:8]:
+            short = sorted(p.removeprefix("rattle/") for p in files)
+            found.append(f"  - {len(names)}: {part.removeprefix('rattle/')}" + (f" ({', '.join(short[:3])}{f' and {len(short) - 3} more' if len(short) > 3 else ''})" if short else ""))
+        if len(merged) > 8: found.append(f"  - and {len(merged) - 8} causes that stopped fewer")
+    return found
+
+
+def outside_crates():
+    """Whether a path is a file that the key of every row has, leaving the scripts aside: keyed, and in no crate's folder."""
+    keyed = set(rows.keyed(REPO))
+    crates = rows.crate_folders(keyed)
+    return lambda p: p in keyed and rows.owner(p, crates) is None
 
 
 def rows_told(results, now=None):
@@ -2136,6 +2247,7 @@ def verdict(parts, folder, needs):
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
     of_rows, more = rows_told(results)
     found += more
+    if of_rows and (causes := stopped_by(results)): of_rows += "\n\n" + "\n".join(causes)
     taken = len({(r["rows"]["kind"], n) for r in results if "rows" in r for n in r["rows"]["taken"]})
     whole = [r["whole"]["run"] for r in results if r.get("whole", {}).get("taken")]
     old = ([f"{taken} WRONG VARIANTS TAKEN from earlier runs"] if taken else []) + [f"THE LIBRARY'S PROOFS TAKEN WHOLE from run {run}" for run in whole]
@@ -2219,7 +2331,8 @@ def run_in_copy(job, out):
     `rows.keyed` names and no others, so that no result can rest on a file that isn't in its row's key."""
     out = os.path.abspath(out)
     copy = out + "-keyed"
-    rows.export(REPO, copy)
+    if job in ROWS.values(): rows.export(REPO, copy, also=os.path.relpath(HERE, REPO) + "/")
+    else: rows.export(REPO, copy, without=foreign(job.rsplit("-", 1)[0]))
     words = [sys.executable, "-B", f"{copy}/rattle/tools/ci-proofs/ci_proofs.py", "run", job, out]
     return subprocess.run(words, cwd=copy, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).returncode
 

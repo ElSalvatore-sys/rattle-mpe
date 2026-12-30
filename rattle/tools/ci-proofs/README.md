@@ -233,12 +233,19 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
   what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again. What judges a row,
   makes its copy and unpacks its ground stays in,
 - the row: its edits, what is expected, and its kind,
-- every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
-  project, the other tools, `statements.tsv`, `times.json`), and the files of crates that none of the row's commands names, not even as one below. The
-  scripts count by their code, as above. Nothing lists what a row reads, so a file that nobody thought of is in the key.
+- every tracked file of the repository, unchanged, except three kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
+  project, the other tools, the scripts that no job of rows loads, `statements.tsv`, `definitions.tsv`, `times.json`), the files of crates
+  that none of the row's commands names, not even as one below, and for a list other than `quick-wrong` the folder `arm64/quick/`. A crate
+  is one that the scripts list, or any folder with a `src/lib.rt` or `src/main.rt`. The scripts, and the tables of `variants.py`, count by
+  their code, as above. Nothing lists what a row reads, so a file outside every crate that nobody thought of is in the key.
+
+A crate below a row's counts with all its files, its proofs too. A command reads the outputs of the crates below, which the ground job
+makes from their sources. A sum of their statements alone would need a reader of those outputs that knows which bodies another module
+may unfold (AnTT's `abbrev` and `unfoldable`), and there is none here.
 
 What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
-start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder), and
+start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder; a
+ground job, which stores no row, gets the scripts of `ci-proofs` too, and a job of rows loses `arm64/quick/` unless it is Quick's), and
 during each command of a row the files of the other crates are moved aside. A command that needs one of them fails. Only the commands are
 held to this: what the scripts themselves read of another crate, to choose a command's words, isn't checked.
 
@@ -249,6 +256,10 @@ that left the tree changed. A missing or unreadable entry means that the row run
 **The check on this.** About 1 in 20 of the rows that could be taken, and at least one of each list, run all the same, chosen from the
 run's number. If verdict, claim or place differ from what was stored, the job fails and names the row, and later runs don't take it. The
 verdict says how many rows were taken, how old the oldest is and from which run, and a run with one is no full check.
+
+**What stopped the others.** Each stored row has a short sum of each part of its key and of the files of each folder. The verdict says
+for each list how many rows were taken and what stopped the rest, the most frequent first: the changed folders with the first files of
+each, the files that every key has, the checker, the code, the row itself, or that there was no earlier result.
 
 **The jobs' shares.** The ground job reads the earlier results, and gives each job its rows by what each took last time, a row that will
 be taken counting as next to nothing. A job checks each key itself, so the shares decide only who does what. The verdict asks that each
