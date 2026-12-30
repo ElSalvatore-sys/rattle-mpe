@@ -33,7 +33,9 @@ static pthread_mutex_t list_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct found *others;
 static int look_error;
 
-__attribute__((used, section(SEGMENT "," SECTION))) static struct library this_library = {MAGIC, rattle_library_start_this};
+// panic.o has a pointer to this, so that `ld` takes this file out of an archive along with it.
+HIDDEN __attribute__((used, section(SEGMENT "," SECTION))) struct library rattle_library_record = {
+    MAGIC, rattle_library_start_this};
 
 // dyld calls this for each image that is loaded, and later for each new one, before the image can be unloaded again.
 // A Rattle library stays loaded for good (it has a thread local: `rattle link --pin-object`), so the pointer stays valid.
@@ -41,8 +43,8 @@ static void note(const struct mach_header *header, intptr_t slide) {
     unsigned long size = 0;
     const struct library *library =
         (const void *)getsectiondata((const struct mach_header_64 *)header, SEGMENT, SECTION, &size);
-    if (!library || library == &this_library || size < sizeof *library) return;
-    if (memcmp(library->magic, this_library.magic, sizeof library->magic)) return;
+    if (!library || library == &rattle_library_record || size < sizeof *library) return;
+    if (memcmp(library->magic, rattle_library_record.magic, sizeof library->magic)) return;
     struct found *found = malloc(sizeof *found);
     pthread_mutex_lock(&list_lock);
     if (found) {
