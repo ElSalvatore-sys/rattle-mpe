@@ -38,8 +38,11 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
 - **What the link adds for such a program** (`with_hosted_macos_runtime`, codegen). Its contract says, on arm64 macOS:
   the objects given are kept, in order, before the added ones, and the last added object defines `_hosted_main` with the
   written words (`RunsMain`, `hosted/specs/Entry.antt`: a frame, the pthread key, the first thread's record, the call of
-  the crate's `main`, C's `exit`). **Not said:** what else the added objects define or import; that the runtime's start
-  calls `_hosted_main`; that no other definition has that name; the runtime's objects, its fills and its limits. No
+  the crate's `main`, C's `exit`). Before it in that object are the key's word and `_lend`, `_take_back`,
+  `_adopt_thread`, `_borrowed_size` and `_end_thread_here`, each with its written words (`AreEnterDefinitions`; how much
+  room they reserve isn't said there). **Not said:** what else the added objects define or import, among them
+  `_run_thread`, `_enter`, `_call_c`, `_end_thread`, `_spawn` and the calls of libc; that the runtime's start calls
+  `_hosted_main`; that no other definition has one of these names; the runtime's objects, its fills and its limits. No
   theorem says what these words do when run, and nothing is said of `ld` or of C's code.
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
