@@ -3,6 +3,7 @@
 """Tests of ci-cache.py on a small made-up cache."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -88,4 +89,29 @@ with tempfile.TemporaryDirectory() as folder:
     shutil.copytree(store, copy)
     (copy / "store/crates/core/new/more").symlink_to("/etc/hosts")
     assert run("unpack", copy, top / "linked")[0] != 0 and not (top / "linked").exists()
+# ci-compare-build.sh, with a stand-in for `gh`. STAND_IN names the store that a push to main kept, if one did.
+with tempfile.TemporaryDirectory() as folder:
+    top = Path(folder)
+    for name, objects in (("kept", "code"), ("fresh", "code"), ("wrong", "wrong")):
+        assert run("pack", *build(top / name, objects), top / f"{name}-store")[0] == 0
+    write(top / "bin/gh", '#!/bin/sh\n[ "$2" = list ] && { echo 5; exit 0; }\n[ -n "$STAND_IN" ] || exit 1\n'
+          'while [ "$1" != -D ]; do shift; done\ncp -R "$STAND_IN" "$2"\n')
+    (top / "bin/gh").chmod(0o755)
+
+    def compare(store, fresh, kept=""):
+        env = {**os.environ, "PATH": f"{top / 'bin'}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r",
+               "GITHUB_STEP_SUMMARY": str(top / "summary"), "STAND_IN": str(kept)}
+        write(top / "summary", "")
+        done = subprocess.run(["bash", tool.with_name("ci-compare-build.sh"), "w.yml", "a", store, fresh], env=env,
+                              capture_output=True, text=True)
+        return done.returncode, (top / "summary").read_text(), done.stdout
+
+    status, said, _ = compare(top / "none", top / "fresh-store")
+    assert status == 0 and "nothing to compare with" in said, said
+    status, said, out = compare(top / "a", top / "fresh-store", top / "kept-store")
+    assert status == 0 and "run 5" in said and "0 differ" in out, said + out
+    status, said, out = compare(top / "b", top / "wrong-store", top / "kept-store")
+    assert status == 1 and "2 differ" in out, said + out
+    status, said, out = compare(top / "kept-store", top / "fresh-store")
+    assert status == 0 and "the restored cache" in said, said + out
 print("ci-cache: all tests passed")

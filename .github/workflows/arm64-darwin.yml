@@ -7,6 +7,10 @@ on:
         description: Build without the cache, and compare the cache with that build
         type: boolean
         default: false
+      both_compilers:
+        description: Prove the library with the baseline compiler too, as the run at night does
+        type: boolean
+        default: false
   schedule:
     - cron: "7 3 * * *"
   push:
@@ -14,7 +18,10 @@ on:
     paths:
       - '.github/workflows/arm64-darwin.yml'
       - 'rattle/tools/release/ci-cache.py'
+      - 'rattle/tools/release/ci-proof-store.py'
+      - 'rattle/tools/ci-proofs/tools.py'
       - 'rattle/tools/release/ci-macs.sh'
+      - 'rattle/tools/release/ci-compare-build.sh'
       - 'rattle/library/**'
       - 'rattle/tests/rattle-mac/darwin/**'
       - 'rattle/tests/rattle-mac/call-kinds.sh'
@@ -48,7 +55,7 @@ jobs:
   # skipped if its last pass was of the same commit.
   macs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -63,6 +70,8 @@ jobs:
         run: python3 -B rattle/tools/ci-proofs/preflight.py
       - name: Test the script that says how each test ended
         run: python3 -B rattle/tools/release/test-ci-steps.py
+      - name: Test the keys of the kept library proofs
+        run: python3 -B rattle/tools/release/test-ci-proof-store.py
       - id: macs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,6 +86,12 @@ jobs:
         os: ${{ fromJSON(needs.macs.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
+    env:
+      FROM_NOTHING: ${{ inputs.from_nothing && 'true' || 'false' }}
+      BOTH: ${{ (github.event_name == 'schedule' || inputs.both_compilers) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,13 +147,23 @@ jobs:
         run: |
           python3 -B rattle/tools/release/ci-cache.py pack "$RUNNER_TEMP/build-cache" "$RUNNER_TEMP/native" \
             "$RUNNER_TEMP/build-store"
-      # Right after the build, so that a test that fails later doesn't lose it. Only main writes it.
+      # Right after the build, so that a test that fails later doesn't lose it. Only main writes it: on a push, and by
+      # hand, which is the only way that macos-26's is renewed.
       - name: Save the build cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/build-store
           key: ${{ steps.build-cache.outputs.prefix }}baseline-${{ github.sha }}
+      # The same, for the runs at night, which can't see main's caches.
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: ${{ steps.build-cache.outputs.prefix }}baseline
+          path: ${{ runner.temp }}/build-store
+          include-hidden-files: true
+          retention-days: 14
       # A build from nothing also checks the cache that other runs use.
       - name: Set the new build aside
         if: github.event_name == 'schedule' || inputs.from_nothing
@@ -152,9 +177,12 @@ jobs:
           key: ${{ steps.build-cache.outputs.prefix }}baseline-${{ github.sha }}
           restore-keys: ${{ steps.build-cache.outputs.prefix }}baseline-
       - name: Compare the cache with the build from nothing
-        if: steps.compared.outputs.cache-matched-key != ''
+        if: github.event_name == 'schedule' || inputs.from_nothing
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -B rattle/tools/release/ci-cache.py compare "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
+          bash rattle/tools/release/ci-compare-build.sh arm64-darwin.yml "${{ steps.build-cache.outputs.prefix }}baseline" \
+            "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
       # The tests below run also after a fault in another, if what they need is there. The last step says how each ended.
       - name: Build the compiler that releases have, with the proved Quick
         id: proved-quick
@@ -188,23 +216,128 @@ jobs:
           cd rattle
           source bootstrap/mac-env.sh
           bash bootstrap/mounts/generate.sh
+      # A push proves the library once, with the release compiler: parity and -O3 build with it and share that proof with the
+      # declared C functions' step. At night, and with both_compilers, they build with the baseline compiler, as before,
+      # and the library is proved with both. Either way parity compares selfbuild's baseline objects of a program with the
+      # verdict's baseline objects of it.
+      # Not a test, so not written as one (test-ci-steps.py).
+      - name: Say which compiler proves what
+        if: ${{ success() || failure() }}
+        run: |
+          if [ "$BOTH" = true ]; then
+            who=baseline bin=$RATTLE_BIN cache=$RUNNER_TEMP/proofs used=$RUNNER_TEMP/used-native
+            said="Parity and -O3 build with the **baseline** compiler, the declared C functions with the **release** one. The library is proved with both."
+          else
+            who=release bin=$RUNNER_TEMP/release/dist/rattle-aarch64-macos cache=$RUNNER_TEMP/proofs-release used=$RUNNER_TEMP/used-release
+            said="Parity, -O3 and the declared C functions build with the **release** compiler and share one proof of the library. **The library isn't proved with the baseline compiler in this run**: the run at night and one with both_compilers do that."
+          fi
+          { echo "PROOF_BIN=$bin"; echo "PROOF_CACHE=$cache"; echo "PROOF_USED=$used"; } >> "$GITHUB_ENV"
+          echo "$said" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The library's proofs that an earlier run of the same compiler made (ci-proof-store.py). A push that changes
+      # nothing the compiler is built from, or a second try of a run, then proves only what changed.
+      - name: Take the library's proofs of an earlier run (release compiler)
+        id: take-release
+        # Not a test, so not written as one (test-ci-steps.py).
+        if: ${{ (success() || failure()) && steps.proved-quick.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B rattle/tools/release/ci-proof-store.py take "$RUNNER_TEMP/release/dist/rattle-aarch64-macos" "$RUNNER_TEMP/proofs-release" "$RUNNER_TEMP/release.name"
+          echo "name=$(cat "$RUNNER_TEMP/release.name")" >> "$GITHUB_OUTPUT"
+      # The library's proofs that an earlier run of the same compiler made (ci-proof-store.py). A push that changes
+      # nothing the compiler is built from, or a second try of a run, then proves only what changed.
+      - name: Take the library's proofs of an earlier run (baseline compiler)
+        id: take-native
+        # Not a test, so not written as one (test-ci-steps.py).
+        if: ${{ (success() || failure()) && env.BOTH == 'true' && steps.mounts.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B rattle/tools/release/ci-proof-store.py take "$RATTLE_BIN" "$RUNNER_TEMP/proofs" "$RUNNER_TEMP/native.name"
+          echo "name=$(cat "$RUNNER_TEMP/native.name")" >> "$GITHUB_OUTPUT"
       - name: Compare direct and proved file, process, thread and socket behavior
         id: parity
-        if: ${{ !cancelled() && steps.mounts.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.mounts.outcome == 'success' && (env.BOTH == 'true' || steps.proved-quick.outcome == 'success') }}
+        env:
+          RATTLE_BIN: ${{ env.PROOF_BIN }}
+          RATTLE_PROVE_CACHE: ${{ env.PROOF_CACHE }}
+          RATTLE_PROVE_USED: ${{ env.PROOF_USED }}
         run: /opt/homebrew/bin/bash rattle/tests/rattle-mac/darwin/check.sh
+      # Also after a failed test or a cancel: what was proved is proved.
+      - name: Keep the library's proofs (baseline compiler)
+        id: keep-native
+        if: ${{ always() && steps.take-native.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          python3 -B rattle/tools/release/ci-proof-store.py keep "$RATTLE_BIN" "$RUNNER_TEMP/proofs" \
+            "$RUNNER_TEMP/used-native" "$RUNNER_TEMP/native.tar.zst"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$FROM_NOTHING" = true ]; then echo "compare=yes" >> "$GITHUB_OUTPUT"; fi
+      # Before the upload: a run from nothing also checks the proofs that other runs take.
+      - name: Compare the kept proofs with this run's from nothing (baseline compiler)
+        id: compare-native
+        if: ${{ always() && steps.keep-native.outputs.compare == 'yes' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B rattle/tools/release/ci-proof-store.py compare "$RATTLE_BIN" "$RUNNER_TEMP/proofs" "$RUNNER_TEMP/used-native"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.keep-native.outputs.new == 'yes' && steps.compare-native.outcome != 'failure' }}
+        continue-on-error: true
+        with:
+          name: ${{ steps.take-native.outputs.name }}
+          path: ${{ runner.temp }}/native.tar.zst
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
       # A proved -O3 build, and in it a try that fails. The parity check before it has proved the library with this compiler.
       - name: Check a proved -O3 build, and one whose first tries fail
         id: proved-o3
-        if: ${{ !cancelled() && steps.mounts.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.mounts.outcome == 'success' && (env.BOTH == 'true' || steps.proved-quick.outcome == 'success') }}
+        env:
+          RATTLE_BIN: ${{ env.PROOF_BIN }}
+          RATTLE_PROVE_CACHE: ${{ env.PROOF_CACHE }}
+          RATTLE_PROVE_USED: ${{ env.PROOF_USED }}
         run: /opt/homebrew/bin/bash rattle/tests/rattle-mac/prove.sh "$RUNNER_TEMP/prove-o3" o3
       # The programs that declare C functions: those that a proved build refuses, those that it covers, and the
-      # adapters' words. rattle-prove proves the library again here, with the release compiler.
+      # adapters' words, with the release compiler. On a push its library proof is parity's; at night it is proved here, in a
+      # cache of its own.
       - name: Check what a proved build refuses of declared C functions, and what it covers
         id: declared
         if: ${{ !cancelled() && steps.proved-quick.outcome == 'success' && steps.mounts.outcome == 'success' }}
+        env:
+          RATTLE_PROVE_CACHE: ${{ runner.temp }}/proofs-release
+          RATTLE_PROVE_USED: ${{ runner.temp }}/used-release
         run: |
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/declared-refused.sh "$RUNNER_TEMP/declared" \
             --rattle "$RUNNER_TEMP/release/dist/rattle-aarch64-macos" --threads 3
+      # Also after a failed test or a cancel: what was proved is proved.
+      - name: Keep the library's proofs (release compiler)
+        id: keep-release
+        if: ${{ always() && steps.take-release.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          python3 -B rattle/tools/release/ci-proof-store.py keep "$RUNNER_TEMP/release/dist/rattle-aarch64-macos" "$RUNNER_TEMP/proofs-release" \
+            "$RUNNER_TEMP/used-release" "$RUNNER_TEMP/release.tar.zst"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$FROM_NOTHING" = true ]; then echo "compare=yes" >> "$GITHUB_OUTPUT"; fi
+      # Before the upload: a run from nothing also checks the proofs that other runs take.
+      - name: Compare the kept proofs with this run's from nothing (release compiler)
+        id: compare-release
+        if: ${{ always() && steps.keep-release.outputs.compare == 'yes' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B rattle/tools/release/ci-proof-store.py compare "$RUNNER_TEMP/release/dist/rattle-aarch64-macos" "$RUNNER_TEMP/proofs-release" "$RUNNER_TEMP/used-release"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.keep-release.outputs.new == 'yes' && steps.compare-release.outcome != 'failure' }}
+        continue-on-error: true
+        with:
+          name: ${{ steps.take-release.outputs.name }}
+          path: ${{ runner.temp }}/release.tar.zst
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
       - name: Say how each test ended
         if: ${{ !cancelled() }}
         env:
