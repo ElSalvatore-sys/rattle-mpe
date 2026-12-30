@@ -636,6 +636,12 @@ following.
     `../../runtime/specs/Darwin.antt`) call it after the constructors of the foreign objects and give what it holds to the
     start in X2.
 
+**For `_spawn` of a program that C may call** (`lemmas/SpawnFails.antt`)
+
+26. `pthread_attr_init`, `pthread_attr_setstacksize` and `pthread_attr_destroy` follow C's convention, write nothing of
+    the program's but the 64 bytes of attributes that they're given, and answer 0 or an error number. What they make of
+    the attributes is in `specs/Attributes.antt`.
+
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
 `service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no

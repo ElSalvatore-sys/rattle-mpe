@@ -706,7 +706,19 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       come in, and `entry.c` is gone (its work is done by written words, `link --c-entry`). A program that calls C starts its
       threads by written words too. Of all these words the theorem says that they are the ones specified, and of C's way in to
       a new thread that it gives back C's registers ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)).
-      What the other new words do isn't proved, so this box stays open. Libraries have C from `tools/rattle-mac/library`
+      Of `_spawn` of such a program it is proved what its words do from the routine's entry until the thread that spawns is
+      back at its caller ([`SpawnAsks`](../compiler/backend/arm64/darwin/lemmas/SpawnAsks.antt),
+      [`SpawnFails`](../compiler/backend/arm64/darwin/lemmas/SpawnFails.antt)): the answer is 0 with nothing mapped where
+      `mmap` refuses, 0 with the mapping given back where the guard page, the attributes or `pthread_create` are refused,
+      and 1 where `pthread_create` was asked, with attributes that ask for C's stack, to begin at the new thread's words
+      with the address of the three words that they read; the caller's registers and SP are as they were, and of the
+      program's memory only the routine's own frame and the new mapping are written. What C's library does in each call is a
+      premise, of which no instance is shown; those of the attribute functions are assumption 26 of
+      [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). What the other new words do isn't proved (the
+      new thread around C's way in, and `--c-entry`'s), so this box stays open. Writing the words down for the proof found
+      that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
+      happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
+      programs. Libraries have C from `tools/rattle-mac/library`
       (`start.c`, `panic.c`, and for some `pin.c`, `catch.c` and `catch.s`), none proved. `build.sh --o3` is outside the
       claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
       what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
