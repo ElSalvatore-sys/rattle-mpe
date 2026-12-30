@@ -356,9 +356,11 @@ The stored bytes of the second word are known to the proof only through `IsAt`, 
 covered (the row's test asks for one, as the row lends no array of none; `std` polls one entry), and that macOS touches
 nothing but the array is assumed (item 29 of `darwin/README.md`).
 
-**`openat`.** It is the first call whose path is read by the stand-in: 4097 words, one that takes the call and one for each
-byte up to the zero, or 4096. With it, 75 of the 95 names that a build covers are followed by the theorem about programs
-with threads, and 20 are not. That macOS reads no byte of the path after its first zero, and writes nothing of the
+**The calls with a path.** `openat` was the first whose path is read by the stand-in: 4097 words, one that takes the call
+and one for each byte up to the zero, or 4096. `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` are done the same way.
+With them, 79 of the 95 names that a build covers are followed by the theorem about programs with threads, and 16 are not.
+For the four after `openat` there is no built program with `--prove` yet and no kernel like the one below, and
+`guarded_alone.py` has asked the M3 alone about their names. That macOS reads no byte of the path after its first zero, and writes nothing of the
 program's, is assumed (item 30 of `darwin/README.md`); it was read in Apple's published kernel and not run. A write by
 another thread to a byte of the path up to the zero during the call is a data race in the model, so the theorem about a
 safe program's runs has none; this is how a path that changes between the scan and the call is ruled out. One program
@@ -374,7 +376,7 @@ and may give a descriptor or `ENOENT` (`openat_reads_the_path`, `openat_opens`, 
 
 **What the theorem about a safe program no longer says at a word of a path.** Two of its statements about a step at a
 word of a call with more than one, `rest_is` and `finished_silent` (`InSource`, `darwin/lemmas/Sourced.antt`), ask that
-the word isn't one of a path (`scans_path (part_call word) ≡ false`). Of a step at one of `openat`'s words it is then not
+the word isn't one of a path (`scans_path (part_call word) ≡ false`). Of a step at one of these calls' words it is then not
 said that the bytes of a later buffer are what the next step loads, nor, where the step asks for nothing, that its call
 sends nothing. `openat` is neither `write` nor `read`, so what the theorem says is on the trace is as before. Whoever
 applies the statements supplies the premise; it holds at every step of a program that opens no file.
@@ -403,16 +405,16 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-one functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-five functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept` and `__openat`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
   address with a name that the proofs ask about. `getsockname`, `getpeername` and `accept` were asked on 30 December, on
   macOS 26 on the M3 and the M1, with every name that the proofs ask about: none shares its address. (`accept` has the
-  address of `__accept`, which isn't asked about. `__openat` was asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of

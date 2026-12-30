@@ -669,7 +669,8 @@ following.
     row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
     `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
 
-30. **`openat` reads no byte of the path after its first zero.** It is assumed that of the program's memory macOS reads
+30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` read no byte of the path after its first zero.** It is
+    assumed of each that of the program's memory macOS reads
     nothing but the path at X1, from its first byte up to and including the first zero, and writes nothing. Where Apple's
     published kernel does this: `bsd/vfs/vfs_lookup.c` (`namei` copies the path in with `copyinstr`), `osfmk/arm64/copyio.c`
     (`copyinstr`) and `osfmk/arm64/machine_routines_asm.s` (`_bcopyinstr` loads a byte, stores it in the kernel's buffer and

@@ -12,7 +12,7 @@
 -- had for a kernel that answers a wrong call with something no sound thread gets (`strict_is_sound`).
 
 from Arm64.Decode use Instr
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use IsBounded, IsLowPath, WithLow, called_of, path_from, reports_of, scan_only, with_path
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use IsBounded, IsLowPath, WithLow, called_of, path_from, reports_of, scan_cases, with_path
 from RattleThreads.Kernel use in_ranges
 from RattleLanguage.Bytes use in_range
 from RattleThreads.Runs use is_pinned
@@ -22,7 +22,7 @@ from Rattle.arm64_order.specs.Lemmas.Calls use scans_path
 from Rattle.arm64_darwin.specs.Behaves use Behaves, find_of_row, may_ask_row, symbol_of_row
 from Rattle.arm64_darwin.specs.Lemmas.CalledByRow use asked_at, asked_by, asked_same, function_of, has_room, known_of_room, plain_is, plain_row, same_asked, found_as, only_if_some
 from Rattle.arm64_darwin.specs.Lemmas.NamedCovered use covered_called
-from Rattle.arm64_order.specs.Lemmas.ByShape use NamedCall, c_fcntl, c_openat, name_of
+from Rattle.arm64_order.specs.Lemmas.ByShape use NamedCall, c_fcntl, c_openat, c_mkdirat, c_unlinkat, c_fchmodat, c_fchownat, name_of
 from Rattle.arm64_order.specs.Lemmas.Calls use first_word_of
 from RattleThreads.Kernel use Transfer, IsFound, sent_from, transfers
 from RattleThreads.Proofs.Protocol use same_sent
@@ -83,7 +83,7 @@ from RattleMacos.SystemCalls use meaning
 from RattleThreads.Buffers use seen_by, through
 from RattleThreads.Machine use ProcessStep, advancing, by_user, entered, enters, in_kernel, with_task
 from RattleThreads.Proofs.Endless.Timeline use assigned_same
-from std.List use []
+from std.List use [], ◌∷◌
 from RattleThreads.Runs use IsSound, ProcessSteps
 from std.List use List
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
@@ -390,13 +390,29 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
   low_too true low it = (it, low refl)
 
   -- The path that a call's words read is among what the call sends.
-  path_is_sent : (w : Registers) (length : ℕ) (i : ℕ) → i < length → length ≤ 4096
-      → w.x 116 ≡ length → in_ranges (asked_by c_openat w).sent (w.x 1 % 2 ^ 64 + i) ≡ true
-  path_is_sent w length i there small is =
+  path_is_sent : (c : NamedCall) → scans_path c ≡ true → (w : Registers) (length : ℕ) (i : ℕ) → i < length → length ≤ 4096
+      → w.x 116 ≡ length → in_ranges (asked_by c w).sent (w.x 1 % 2 ^ 64 + i) ≡ true
+  path_is_sent c scans w length i there small is =
       let size : w.x 116 % 2 ^ 64 ≡ length = ap (◌% 2 ^ 64) is ∙ omega only (small) in
       let inside : in_range (range (w.x 1 % 2 ^ 64) (w.x 116 % 2 ^ 64)) (w.x 1 % 2 ^ 64 + i) ≡ true =
         rw (size) (grind_qf only (there)) in
-      grind_qf only (inside)
+      let sends : (asked_by c w).sent ≡ [ range (w.x 1 % 2 ^ 64) (w.x 116 % 2 ^ 64) ] =
+        scan_cases (λ (c : NamedCall). (asked_by c w).sent ≡ [ range (w.x 1 % 2 ^ 64) (w.x 116 % 2 ^ 64) ])
+          refl refl refl refl refl c scans in
+      rw (sends) (grind_qf only (inside))
+
+  -- The same of what a call asks at a memory, whose path the first words count.
+  path_is_held : (c : NamedCall) → scans_path c ≡ true → (bytes : ℕ → ℕ) (w : Registers) (i : ℕ)
+      → i < path_length (path_from bytes w) → path_length (path_from bytes w) ≤ 4096
+      → in_ranges (asked_at c bytes w).sent (w.x 1 % 2 ^ 64 + i) ≡ true
+  path_is_held c scans bytes w i there small =
+      scan_cases (λ (c : NamedCall). in_ranges (asked_at c bytes w).sent (w.x 1 % 2 ^ 64 + i) ≡ true)
+        (path_is_sent c_openat refl (with_path c_openat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_mkdirat refl (with_path c_mkdirat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_unlinkat refl (with_path c_unlinkat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_fchmodat refl (with_path c_fchmodat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_fchownat refl (with_path c_fchownat bytes w) (path_length (path_from bytes w)) i there small refl)
+        c scans
 
   pub reaches_call : Behaves covered_called abi host.kernel address_of may_call → (c : NamedCall)
       → (now : Now) (t : ThreadId) (s : Registers)
@@ -464,8 +480,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         λ scans.
           let last : ℕ = asker.x 1 % 2 ^ 64 + (length - 1) in
           let here : in_ranges it.sent last ≡ true =
-            subst⁻¹ (λ (c : NamedCall). in_ranges (asked_at c seen asker).sent last ≡ true) (scan_only c scans)
-              (path_is_sent (with_path c_openat seen asker) length (length - 1) (omega only (some_)) short refl) in
+            path_is_held c scans seen asker (length - 1) (omega only (some_)) short in
           let pinned : is_pinned (next.tasks t) last ≡ true =
             let as_it : got ≡ it = ap (λ (o : Option Transfer). get_or o empty) (sym met ∙ found_seen) in
             let reads : is_pinned {processor = processor_of (wider (silent_steps quiet)) abi} (in_kernel asker (transfers it) entered) last
@@ -486,8 +501,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
             let low : asker.x 1 % 2 ^ 64 + length ≤ 2 ^ 47 = ends_low scans in
             let small : at < 2 ^ 64 = omega only (low, there_) in
             let here : in_ranges it.sent at ≡ true =
-              subst⁻¹ (λ (c : NamedCall). in_ranges (asked_at c seen asker).sent at ≡ true) (scan_only c scans)
-                (path_is_sent (with_path c_openat seen asker) length i there_ short refl) in
+              path_is_held c scans seen asker i there_ short in
             sym (alike at here)
       in
       let same_words : (bytes : ℕ → ℕ) → ((a : ℕ) → in_ranges it.sent a ≡ true → bytes a ≡ seen a)
