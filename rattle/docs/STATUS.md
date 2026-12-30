@@ -871,7 +871,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         `from_c_runs_a_thread`). The premises are about what they call, that `pthread_setspecific` answers 0, and about memory,
         the key and the thread's record; a new thread's closure must also leave no call open. Where what they call is C, by our
         switch to C's stack, only C's own part is a premise (`comes_from_c`), and so it is where a thread frees its memory
-        (`frees`). Nothing instantiates these lemmas yet, and no lemma ties the place where `finds_it` finds `_end_thread_here`
+        (`frees`). `EndedInstance.antt` and `RunningInstance.antt` show that the premises of each hold together, on words that stand for
+        C and with the image's words as hypotheses. No lemma ties the place where `finds_it` finds `_end_thread_here`
         or `_run_thread` to the address that the lemmas about its callers use. The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
         `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
