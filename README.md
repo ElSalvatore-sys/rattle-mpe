@@ -3,11 +3,6 @@
 </p>
 
 <p align="center">
-  <b>AnTT 82.1%</b> · <b>Rust 8.5%</b> · <b>Rattle 6.9%</b> · Python 1.1% · Lean 0.7% · Shell 0.2% · Starlark 0.2% · C 0.1% · Assembly 0.1% · Agda 0.05% · JavaScript 0.02%<br>
-  <sub>Also a little HTML, Perl, Awk, SMT and Java. Bytes of code in this repository, with the parts from upstream and third parties, on 26 December 2026. GitHub's own bar leaves out AnTT and Rattle.</sub>
-</p>
-
-<p align="center">
   <a href="https://punnerud.github.io/rattle-mpe/"><b>Try Rattle programs in your browser</b></a><br>
   <sub>(WebAssembly: experimental, not verified)</sub>
 </p>
@@ -15,12 +10,22 @@
 # Rattle MPE
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
-with Apple Silicon (M1 and newer). macOS and Linux from the same compiler are planned next, and Windows later.
+with Apple Silicon (M1 and newer) and on x86-64 Linux. One compiler that builds for both is planned next, and Windows later.
 A longer-term plan is [RMPE](rattle/docs/RMPE.md): programs that their users can change, with changes that can be shared and combined.
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
 On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
 including all 210 crates and the signed executable.
+
+**Three compilers in one.** Pick one for each build, from the same source:
+
+| Compiler | Best for | On a Mac | On Linux |
+|---|---|---|---|
+| **Baseline** | Proved builds on a Mac (`--prove`) | the default | `--baseline` |
+| **Quick** | Fast builds while you develop | `--quick` | the default |
+| **O3** | [Fast programs](rattle/docs/BENCHMARKS.md) | `--native-o3` | `-O3` |
+
+<sub>On a Mac: `rattle-mac app.crates --native-o3 -o app`. Quick and O3 are experimental there, and don't take `--prove` yet. On Linux they are options of `rattle build`.</sub>
 
 **[Watch the introduction](https://youtu.be/7-bFxudJDDI)** (17 minutes): the language, changing programs while they run, and what isn't proved yet.
 
