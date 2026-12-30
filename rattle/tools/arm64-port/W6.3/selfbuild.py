@@ -69,8 +69,10 @@ def sha256_file(path, h=None):
 
 def folder_hash(folder):
     """A hash of every file below folder: its path relative to folder and its contents. A symbolic link
-    counts as the file it points to (the compiler reads through it: hundreds of the crates' sources
-    are links into third_party/), and its target path is hashed too; a broken link as broken."""
+    counts as the file it points to: what it leads to is hashed (the compiler reads through it: hundreds
+    of the crates' sources are links into third_party/); a broken link as broken. A relative link's
+    target path is hashed too. An absolute one's isn't: it says where this tree lies (lay_std.py lays
+    a Mac's std as such links), and the hash, and so the library bundle's keys, mustn't depend on that."""
     h = hashlib.sha256()
     entries = []
     for dirpath, dirnames, filenames in os.walk(folder):
@@ -81,6 +83,8 @@ def folder_hash(folder):
         p = os.path.join(folder, rel)
         if os.path.islink(p):
             target = os.readlink(p)
+            if os.path.isabs(target):
+                target = ""
             body = sha256_file(p) if os.path.isfile(p) else "broken"
             h.update(rel.encode() + b"\0-> " + target.encode() + b"\0" + body.encode() + b"\n")
         elif os.path.isfile(p):
