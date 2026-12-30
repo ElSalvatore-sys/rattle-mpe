@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The words that read a path, against the path that the kernel gathered** (`Holding`). `path` has the bytes from the path's pointer on, and
+-- `length` is what is sent: up to and with the first zero, or `path_limit` bytes where there is none among them. If each word's byte is the
+-- gathered one, every byte that a word loads is among those sent, and after the last word X218 is the length.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌%◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.ByShape use path_byte, path_count, path_ended, path_limit
+from Rattle.arm64_order.specs.Lemmas.Calls use part_after
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What is sent of a path: exactly what may be read.
+pub record IsPath (path : ℕ → ℕ) (length : ℕ) : Type 0 where
+  pub some_ : 0 < length
+  pub within : length ≤ path_limit
+  pub before : (i : ℕ) → suc i < length → eqb (path i) 0 ≡ false
+  pub ends : (eqb (path (length - 1)) 0 ≡ true) ⊎ (length ≡ path_limit)
+
+pub at_most : ℕ → ℕ → ℕ
+at_most length k = cond (leb length k) length k
+
+pub is_found : (path : ℕ → ℕ) (length k : ℕ) → ℕ
+is_found path length k = cond (leb length k && eqb (path (length - 1)) 0) 1 0
+
+-- The registers after the words of the first `k` bytes.
+pub record Scanned (path : ℕ → ℕ) (length k : ℕ) (s : Registers) : Type 0 where
+  pub count : path_count s ≡ at_most length k
+  pub found : s.x 219 ≡ is_found path length k
+
+pub starts_scanned : (path : ℕ → ℕ) (length : ℕ) → IsPath path length → (s : Registers) (bytes : ℕ → ℕ)
+    → Scanned path length 0 (part_after true zero s bytes)
+unfolding at_most is_found
+starts_scanned path length it s bytes =
+    let not_yet : leb length 0 ≡ false = grind_qf only (it.some_) in
+    record {
+      count = sym (ap (λ (b : Bool). cond b length 0) not_yet);
+      found = sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) not_yet);
+    }
+
+-- **A word's byte is among those sent.**
+pub loads_inside : (path : ℕ → ℕ) (length k : ℕ) → IsPath path length → k < path_limit → (s : Registers) → Scanned path length k s
+    → path_ended s ≡ false → k < length
+unfolding at_most is_found
+loads_inside path length k it low s scanned goes = by (leb length k) refl
+  where
+    by : (past : Bool) → leb length k ≡ past → k < length
+    by false is = grind_qf only (is)
+    by true is =
+        let under : length ≤ k = grind_qf only (is) in
+        elim it.ends [
+          | inl at_zero ↦
+              let both : leb length k && eqb (path (length - 1)) 0 ≡ true = grind_qf only (is, at_zero) in
+              let one : s.x 219 ≡ 1 = scanned.found ∙ ap (λ (b : Bool). cond b 1 0) both in
+              let ended : path_ended s ≡ true = ap (λ (v : ℕ). not (eqb v 0)) one in
+              absurd (false≢true (sym goes ∙ ended))
+          | inr full ↦ absurd (omega only (full, under, low))
+        ]
+
+-- **From one byte's word to the next**, where the byte that the word loads is the gathered one.
+pub scans_on : (path : ℕ → ℕ) (length k : ℕ) → IsPath path length → k < path_limit → (s : Registers) (bytes : ℕ → ℕ)
+    → Scanned path length k s → (k < length → bytes ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64) ≡ path k)
+    → Scanned path length (suc k) (part_after true (suc k) s bytes)
+unfolding at_most is_found
+scans_on path length k it low s bytes scanned same = by (path_ended s) refl
+  where
+    by : (ended : Bool) → path_ended s ≡ ended → Scanned path length (suc k) (part_after true (suc k) s bytes)
+    -- The zero was found: nothing is counted.
+    by true is = stays (leb length k) refl
+      where
+        stays : (past : Bool) → leb length k ≡ past → Scanned path length (suc k) (part_after true (suc k) s bytes)
+        stays false not_past =
+            let none_ : s.x 219 ≡ 0 =
+              scanned.found ∙ ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) not_past in
+            let goes : path_ended s ≡ false = ap (λ (v : ℕ). not (eqb v 0)) none_ in
+            absurd (false≢true (sym goes ∙ is))
+        stays true past =
+            let further : leb length (suc k) ≡ true = grind_qf only (past) in
+            record {
+              count = rw (is) (scanned.count ∙ ap (λ (b : Bool). cond b length k) past ∙ sym (ap (λ (b : Bool). cond b length (suc k)) further));
+              found = rw (is) (scanned.found ∙ ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) past
+                  ∙ sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) further));
+            }
+    by false is =
+        let inside : k < length = loads_inside path length k it low s scanned is in
+        let loaded : bytes ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64) ≡ path k = same inside in
+        record {
+          count = rw (is) (counted (leb length (suc k)) refl inside);
+          found = rw (is) (ap (λ (v : ℕ). cond (eqb v 0) 1 0) loaded ∙ marked (leb length (suc k)) refl inside);
+        }
+      where
+        counted : (last : Bool) → leb length (suc k) ≡ last → k < length → k + 1 ≡ at_most length (suc k)
+        counted true it_is inside =
+            let same_ : k + 1 ≡ length = grind_qf only (it_is, inside) in
+            same_ ∙ sym (ap (λ (b : Bool). cond b length (suc k)) it_is)
+        counted false it_is _ =
+            let same_ : k + 1 ≡ suc k = omega in
+            same_ ∙ sym (ap (λ (b : Bool). cond b length (suc k)) it_is)
+
+        marked : (last : Bool) → leb length (suc k) ≡ last → k < length → cond (eqb (path k) 0) 1 0 ≡ is_found path length (suc k)
+        marked true it_is inside =
+            let here : length - 1 ≡ k = grind_qf only (it_is, inside) in
+            sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) it_is ∙ ap (λ (i : ℕ). cond (eqb (path i) 0) 1 0) here)
+        marked false it_is _ =
+            let more : suc k < length = grind_qf only (it_is) in
+            ap (λ (b : Bool). cond b 1 0) (it.before k more)
+            ∙ sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) it_is)
+
+-- **After the last word X218 is the length that is sent.**
+pub counted_all : (path : ℕ → ℕ) (length : ℕ) → IsPath path length → (s : Registers) → Scanned path length path_limit s
+    → path_count s ≡ length
+unfolding at_most is_found
+counted_all path length it s scanned =
+    let all : leb length path_limit ≡ true = grind_qf only (it.within) in
+    scanned.count ∙ ap (λ (b : Bool). cond b length path_limit) all
+
+-- And the word loads it where it is: `k` bytes from the pointer.
+pub loads_there : (k : ℕ) (s : Registers) → path_ended s ≡ false → path_byte k s ≡ some (s.x 1 % 2 ^ 64 + k, 1)
+loads_there k s goes = ap (λ (b : Bool). cond b none (some (s.x 1 % 2 ^ 64 + k, 1))) goes
