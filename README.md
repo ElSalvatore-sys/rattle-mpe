@@ -46,6 +46,8 @@ The prebuilt compiler of December 23 still has our older encoder, which isn’t 
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23c) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
+**Linux:** packages for x86-64 Ubuntu and Debian come with the next release ([what they will hold](rattle/tools/release/LINUX.md)).
+
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
 The finished theorems about ARM64 can be [checked again on a Mac](rattle/compiler/backend/arm64/README.md#checking-it) by AnTT's kernel that is itself proved.

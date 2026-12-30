@@ -81,6 +81,7 @@ toolchain_crates() {
 copy_crate() {
   local manifest license files
   echo "$1 = { version = \"=$2\", default-features = false }" | depend_on
+  install -m 644 Cargo.lock "$work/fetch" # So that Cargo takes a version that was yanked after we locked it.
   manifest=$(cargo metadata --quiet --format-version 1 --filter-platform $target --manifest-path "$scratch" |
     grep -o "[^\"]*/$1-$2/Cargo.toml")
 
