@@ -24,6 +24,7 @@ LEAVES = "leaving/src/lib.rt"
 OBJECT = ["object contracts", "object theorem"]
 FITS = "../object/src/fits.rt"
 ENTRY, ROUTINES = "../abi/ffi/hosted/specs/Entry.antt", "../abi/ffi/hosted/src/routines.rt"
+RUNNING = "darwin/lemmas/RunningThread.antt"
 
 CALLS = "order/lemmas/Calls.antt"
 TO_MOVES = ["arm64_order contracts", "arm64_theorems contracts"]
@@ -37,7 +38,7 @@ REFUSED = [
     ("a schedule's graph in which a load reads from itself", "has_source", ["arm64_order contracts"], [
         ("order/lemmas/ByTurns.antt", "source = λ x. (conf (turn_of x)).last (location_of x (role x));", "source = λ x. x;")]),
     # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
-    ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
+    ("a call of `write` that loads one byte too few", "moves_touches", TO_MOVES, [
         (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
          "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))"),
         # The run that shows the order theorem's premises follows, or its own computation is refused first.
@@ -935,6 +936,24 @@ pub arrives_at : {image"""),
     ("a frame that saves R15 over the way back", "opens", TO_ENDED, [
         (ENTRY, "(R15, pos 48) ] index", "(R15, pos 56) ] index"),
         (ROUTINES, "    (R15, 48),", "    (R15, 56),")]),
+    # What a new thread runs (`darwin/lemmas/RunningThread.antt`), the same way. Its steps spell the instructions, so they change too.
+    ("a new thread's record without its mark", "enter-push_record-returns-clause-appends", HOSTED, [
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Lea(Rsi, at(Rsp, PUSHED)));", "    asm.emit(Lea(Rsi, at(Rsp, 0)));")]),
+    ("a new thread that goes back 8 bytes short of the way back", "closes", TO_ENDED, [
+        (ENTRY, "Is (Alu Add Rsp (Imm (pos 24)))", "Is (Alu Add Rsp (Imm (pos 16)))"),
+        (ROUTINES, "    asm.bind(done);\n    asm.emit(Alu(Add, Rsp, Imm(24)));", "    asm.bind(done);\n    asm.emit(Alu(Add, Rsp, Imm(16)));"),
+        (RUNNING, "Is (Alu Add Rsp (Imm (pos 24)))", "Is (Alu Add Rsp (Imm (pos 16)))")]),
+    ("a new thread that saves the closure's entry over the way back", "saves_it", TO_ENDED, [
+        (ENTRY, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n"),
+        (ROUTINES, "at(Rsp, 8), R10", "at(Rsp, 24), R10"),
+        (RUNNING, "▹ Stores (at Rsp (pos 8)) R10\n", "▹ Stores (at Rsp (pos 24)) R10\n")]),
+    # The size of a spare pair of stacks (`darwin/lemmas/SizedHere.antt`), the same way.
+    ("a pair's size that is the locals' size", "enter-borrowed_size-returns", HOSTED, [
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Mov(R13, Reg(Rsi)));\n    if adapters", "    asm.emit(Mov(R13, Reg(Rcx)));\n    if adapters")]),
+    ("a pair's size in pages of 8 KiB", "sizes_here", TO_ENDED, [
+        (ENTRY, "Is (Alu And R13 (Imm (negsuc 16383)))", "Is (Alu And R13 (Imm (negsuc 8191)))"),
+        ("../abi/ffi/hosted/src/enter.rt", "    asm.emit(Alu(Add, R13, Imm(16383)));\n        asm.emit(Alu(And, R13, Imm(-16384)));\n    }\n}",
+         "    asm.emit(Alu(Add, R13, Imm(16383)));\n        asm.emit(Alu(And, R13, Imm(-8192)));\n    }\n}")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.

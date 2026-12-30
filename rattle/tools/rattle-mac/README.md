@@ -76,7 +76,7 @@ tools/rattle-mac/build.sh app.crates -o app --jobs 4           # more processes 
 tools/rattle-mac/build.sh app.crates -o app --check-with-rustc # also build the program with rustc, run both, compare
 tools/rattle-mac/build.sh app.crates -o app --self-link        # P5.1's own Mach-O writer instead of cc (see below)
 tools/rattle-mac/build.sh app.crates -o app --prove            # prove, and build what was proved (see below)
-tools/rattle-mac/build.sh app.crates -o app --o3              # prove, then optimize the verdict MIR with LLVM O3
+tools/rattle-mac/build.sh app.crates -o app --o3              # experimental: prove the MIR, then compile it with LLVM O3
 tools/rattle-mac/build.sh app.crates -o app --unproved-o3    # LLVM O3 with C crates, and no proof (see below)
 tests/rattle-mac/run.sh /tmp/rattle-mac-tests                  # the examples, with expected outputs
 ```
@@ -98,7 +98,8 @@ block, rustc and cargo for the Rust crates, one staticlib (`librattle_foreign.a`
 `rattle link --unproved`, and `cc -arch arm64` with the runtime's C half (`shim.o`, `threads.o`) and the
 staticlib. The result passes `codesign -v`.
 
-**`--o3` (`-O3`)** enables the experimental LLVM ARM64 backend and implies `--prove`. The proof driver
+**`--o3` (`-O3`)** is experimental, and **the program that it writes is not proved**: the verdict covers the MIR, and
+no theorem covers what comes after it (`build.sh` says so when it is done). It enables the LLVM ARM64 backend and implies `--prove`. The proof driver
 runs its normal interface, contracts, theorem, typing and verdict steps, passing `--mir` to the last step.
 The resulting whole-program MIR is passed directly to `tools/variant-b-llvm/mir2ll.py --verdict` and
 compiled by clang at `-O3`, allowing LLVM to specialize, inline, allocate registers and optimize loops

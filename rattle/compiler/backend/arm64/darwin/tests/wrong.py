@@ -37,6 +37,10 @@ AP = "lemmas/AskingProgram.antt"
 EN, CC = "lemmas/Entered.antt", "lemmas/CalledFromC.antt"
 FD, FC, FB = "lemmas/Framed.antt", "lemmas/EndedFromC.antt", "lemmas/BegunFromC.antt"
 ET = "lemmas/EndingThread.antt"
+OS = "lemmas/OnOurStack.antt"
+RN = "lemmas/RunningThread.antt"
+SW = "lemmas/SwitchedToC.antt"
+UH, SH = "lemmas/UnmappedHere.antt", "lemmas/SizedHere.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -266,15 +270,37 @@ wrong |= {
     "`_end_thread_here` may write the frame": (FC, "keeps_frame : Same top 224 before", "keeps_frame : Same top 96 before", "after"),
     # `_end_thread_here` itself. The variants that change its instructions are in `../../variants.py`.
     "what `_end_thread_here` calls may write the way back": (ET,
-        ("keeps_frame : Same (top - 8) 232 was.bytes last.bytes", "back.keeps_frame a above below"),
-        ("keeps_frame : Same top 224 was.bytes last.bytes", "back.keeps_frame a (omega only (above, placed.is_top)) (omega only (below, placed.is_top))"), "calls_out"),
+        ("Ours = λ a. (top - 8 ≤ a) × (a < top + 224);", "off_own a placed is.0", "same a is.0", "same_home λ a above below. is.keeps_ours a (above, omega only (below, placed.is_top))"),
+        ("Ours = λ a. (top ≤ a) × (a < top + 224);", "off_own a placed (omega only is.0)", "same a (omega only is.0)", "same_home λ a above below. is.keeps_ours a (omega only above, omega only (below, placed.is_top))"), "closes"),
     "what `_end_thread_here` calls may change R12": (ET,
-        ("has_record : reg last R12 ≡ reg was R12", "back.has_record ∙ has_record"),
-        ("has_record : reg last R12 ≡ reg last R12", "omega only (back.has_record, has_record)"), "calls_out"),
-    "a thread that ends before the key is made": (ET, "has_key : 1 ≤ load 8", "has_key : 0 ≤ load 8", "sets_record"),
+        ("Kept = λ old new. new R12 ≡ old R12;", "(same ∙ has.0, refl)"),
+        ("Kept = λ old new. new R12 ≡ new R12;", "(omega only (same, has.0), refl)"), "holding"),
+    "a thread that ends before the key is made": (OS, "has_key : 1 ≤ load 8", "has_key : 0 ≤ load 8", "sets_record"),
     "`pthread_setspecific` may fail": (ET,
         ("Keeps marked last × (reg last Rax % 2 ^ 32 ≡ 0)", "(still, has_key, gives_record)) (λ _ _ gave. gave)"),
         ("Keeps marked last × (reg last Rax % 2 ^ 32 ≤ 1)", "(still, has_key, gives_record)) (λ _ _ gave. (gave.0, omega only gave.1))"), "ends_it"),
+    # What a new thread runs.
+    "the closure of a new thread may write the way back": (RN,
+        ("frame_at (region - 136) 8 (region - 8) λ _ _.", "back.keeps_ours a it ∙ same a"),
+        ("frame_at (region - 136) 8 region λ _ _.", "back.keeps_ours a (higher (omega only low) it) ∙ same a"), "runs_closure"),
+    "the closure of a new thread may leave a call open": (RN,
+        ("(λ _ last. Keeps dropped last × (field 40 last ≡ 0))", "gave.0 gave.1\n"),
+        ("(λ _ last. Keeps dropped last × (field 40 last ≤ 1))", "gave.0 (omega only gave.1)\n"), "runs_closure"),
+    "a new thread's stack that begins in the frame": (RN, "(top + 224 ≤ region - 360)", "(top + 216 ≤ region - 360)", "above_off"),
+    "a stack of C's that is longer than its end is high": (RN, "(c_size ≤ c_high) ×", "(c_size ≤ c_high + 8) ×", "makes_record"),
+    # The switch by which our code calls C.
+    "the switch gives C our second argument as its first": (SW, "0xAA0703E0", "0xAA0603E0", "opens"),
+    "the switch saves two registers where the last two are": (SW, "0xA936348C", "0xA937348C", "opens"),
+    "the switch keeps our stack in X17, which C may change": (SW, "0xAA0403F3", "0xAA0403F1", "opens"),
+    "the switch takes R14 and R15 from the place of R12 and R13": (SW, "0xA9773C8E", "0xA9763C8E", "closes"),
+    "the switch goes back without taking the way back off our stack": (SW, "0xF8408490", "0xF9400090", "closes"),
+    "C may change X19": (SW, "keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ was", "keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ last", "comes_from_c"),
+    "C may write what the switch saved first": (SW, "keeps_saved : (a : ℕ) → low - 224 ≤ a", "keeps_saved : (a : ℕ) → low - 208 ≤ a", "comes_from_c"),
+    "C may write the way back to our code": (SW, "low - 224 ≤ a → a < low + 8 → last.bytes a ≡ was", "low - 224 ≤ a → a < low → last.bytes a ≡ was", "comes_from_c"),
+    "`munmap` may write the way back to our code": (UH, "low ≤ a → a < low + 8 → last.bytes a", "low ≤ a → a < low → last.bytes a", "unmaps_here"),
+    "a spare stack of C's without 1 MiB below it": (UH, "(1048576 ≤ other) × (other + long", "(1 ≤ other) × (other + long", "frees_with_c"),
+    "a pair of stacks without the 64 KiB more": (SH, "+ 65536 + 16383) / 16384 * 16384", "+ 16383) / 16384 * 16384", "sizes_here"),
+    "a pair of stacks in pages of 4 KiB": (SH, "+ 65536 + 16383) / 16384 * 16384", "+ 65536 + 4095) / 4096 * 4096", "sizes_here"),
     # The start of a new thread.
     "a new thread's start keeps SP in X21": (FB, "0x910003F6", "0x910003F5", "after"),
     "a new thread's start asks to come back a word later": (FB, "0x10000070", "0x10000090", "goes_in"),
@@ -666,7 +692,12 @@ premises = {*solved, "a first thread's room that nothing promises",
             "what runs in the frame may write C's vectors", "`_end_thread_here` may write the frame",
             "what `_end_thread_here` calls may write the way back", "what `_end_thread_here` calls may change R12",
             "a thread that ends before the key is made", "`pthread_setspecific` may fail",
-            "`_run_thread` may write the frame", "a new thread's stack where C's frame is"}
+            "`_run_thread` may write the frame", "a new thread's stack where C's frame is",
+            "the closure of a new thread may write the way back", "the closure of a new thread may leave a call open",
+            "a new thread's stack that begins in the frame", "a stack of C's that is longer than its end is high",
+            "C may change X19", "C may write what the switch saved first", "C may write the way back to our code",
+            "`munmap` may write the way back to our code",
+            "a spare stack of C's without 1 MiB below it"}
 
 # The bridge to `prepared`.
 ML, BR = "lemmas/MacLayouts.antt", "lemmas/Bridged.antt"

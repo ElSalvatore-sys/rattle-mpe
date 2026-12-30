@@ -3,32 +3,20 @@ use rattle_build::macho;
 use std::{fs, path::Path};
 
 /// What the Rattle object imports, and what catch.c has in its place for `library.sh --catch-panics`. No code changes.
-const HOOKS: [(&str, &str); 8] = [
+const HOOKS: [(&str, &str); 6] = [
     ("_rattle_library_panic", "_rattle_catch_panic"),
     ("_write", "_rattle_catch_write"),
     ("_pthread_getspecific", "_rattle_catch_getspecific"),
     ("_pthread_key_create", "_rattle_catch_key_create"),
-    ("_rattle_darwin_report", "_rattle_catch_report"),
     ("_write$NOCANCEL", "_rattle_catch_write_nocancel"),
-    ("_rattle_darwin_wait", "_rattle_catch_wait"),
     ("___ulock_wait2", "_rattle_catch_ulock_wait2"),
 ];
 /// The program has this only if its crates need it.
 const OPTIONAL: [&str; 1] = ["_write"];
-/// A wait calls one of these. With the proved encoder it is the second.
-const WAITS: [&str; 2] = ["_rattle_darwin_wait", "___ulock_wait2"];
-/// A panic's report calls one of these. With the proved encoder it is the second, which nothing else in a program calls.
-const REPORTS: [&str; 2] = ["_rattle_darwin_report", "_write$NOCANCEL"];
-
 fn hook(object: &[u8]) -> Result<Vec<u8>, String> {
     let symbols = macho::symbols(object)?;
     let imports = |name: &str| symbols.iter().any(|s| s.name == name && s.external && !s.defined);
-    for either in [WAITS, REPORTS] {
-        if !either.into_iter().any(imports) {
-            return Err(format!("the object imports neither {}", either.join(" nor ")));
-        }
-    }
-    let needed = |name: &str| !OPTIONAL.contains(&name) && !WAITS.contains(&name) && !REPORTS.contains(&name);
+    let needed = |name: &str| !OPTIONAL.contains(&name);
     let hooks: Vec<_> = HOOKS.into_iter().filter(|(old, _)| imports(old) || needed(old)).collect();
     if let Some((old, _)) = hooks.iter().find(|(old, _)| !imports(old)) {
         return Err(format!("the object doesn't import {old}"));

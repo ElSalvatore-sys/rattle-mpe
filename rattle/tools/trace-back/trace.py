@@ -47,7 +47,7 @@ def trace(mark, read_code, builder, sources, homes={}):
         for index, address in enumerate(stack):
             name = image.function_at(address - 4)
             if name is None:
-                # The C half of the runtime, if both have the same code there.
+                # Code with no name, if both have the same code there.
                 all_same &= image.has(address) and read_code(address - 4, 8) == image.code(address - 4, address + 4)
                 continue
             if name.split("::")[0] not in own:

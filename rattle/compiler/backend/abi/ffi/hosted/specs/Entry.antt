@@ -8,14 +8,14 @@ from Rattle.assembler.specs.Assembler use
     Binds, ForEach, Fragment, Is, Label, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
 from Rattle.assembler.specs.Targets use size_scale
 from Rattle.assembler.types use
-    AboveOrEqual, Add, Alu, And, Below, Bits32, Bits64, Call, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, LoadAddress, Locked, Mem, Mov, NotEqual, R12, R13, R14, R15,
+    AboveOrEqual, Add, Alu, And, Below, Bits32, Bits64, Call, CallIndirect, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, LoadAddress, Locked, Mem, Mov, NotEqual, R10, R12, R13, R14, R15,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg, Ret, Rsi, Rsp, Store, Sub, Swap, ZeroExtend, instruction-Address as Address,
     instruction-Condition as Condition, instruction-Register as Register
 from Rattle.base.specs.Item use child_id, item_id
 from Rattle.base.specs.Text use Text
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.object.types use MapPages, Overflow, Panic, Runtime, UnmapPages, symbol-Symbol as Symbol
-from Rattle.runtime.specs.Routines use MapsStack
+from Rattle.runtime.specs.Routines use FindsRegionSize, LoadsStackSize, MapsStack
 from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
 from RattleLemmas.Text use codes
 from native.Bool use eqb
@@ -60,6 +60,20 @@ LoadsCRegion = FindsPair ▹ Is (Mov R14 (Mem (at R15 (pos 8))))
 
 abbrev pub LoadsBorrowedSize : Fragment
 LoadsBorrowedSize = RefersToSymbol Call (routine (codes "_borrowed_size"))
+
+-- macOS unmaps only pages of 16 KiB. The size is in R13.
+abbrev pub RoundsToMacosPages : Fragment
+RoundsToMacosPages = When pushes (Is (Alu Add R13 (Imm (pos 16383))) ▹ Is (Alu And R13 (Imm (negsuc 16383))))
+
+-- `_borrowed_size`: a region with the default stack, and 64 KiB more if C has one beside it.
+abbrev pub SaysBorrowedSize : (reserve : ℤ) → Fragment
+SaysBorrowedSize reserve =
+    LoadsStackSize Rsi
+    ▹ FindsRegionSize reserve
+    ▹ Is (Mov R13 (Reg Rsi))
+    ▹ When pushes (Is (Alu Add R13 (Imm (pos 65536))))
+    ▹ RoundsToMacosPages
+    ▹ Is Ret
 
 -- A region in RBX has a guard of 1 MiB below it, and its size without that is in R13.
 abbrev pub LoadsMappingSize : Register → Fragment
@@ -307,3 +321,70 @@ EndsThread =
       ▹ Binds kept
       ▹ ClosesFrame
       ▹ Is Ret
+
+-- ## `_run_thread`
+
+-- What `beside` asks of a thread's own stacks: the limit of ours, and both ends of C's.
+abbrev pub PushesOwnStacks : Fragment
+PushesOwnStacks =
+    Is (Alu Sub Rsp (Imm (pos 32)))
+    ▹ Stores (at Rsp (pos 0)) R15
+    ▹ CallsLibc (codes "pthread_self")
+    ▹ Is (Mov Rdi (Reg Rax))
+    ▹ CallsLibc (codes "pthread_get_stackaddr_np")
+    ▹ Stores (at Rsp (pos 16)) Rax
+    ▹ CallsLibc (codes "pthread_self")
+    ▹ Is (Mov Rdi (Reg Rax))
+    ▹ CallsLibc (codes "pthread_get_stacksize_np")
+    ▹ Is (Mov Rcx (Mem (at Rsp (pos 16))))
+    ▹ Is (Alu Sub Rcx (Reg Rax))
+    ▹ Stores (at Rsp (pos 8)) Rcx
+
+abbrev pub MakesRoom : Fragment
+MakesRoom =
+    cond pushes (PushesOwnStacks ▹ Is (Mov Rax (Reg Rsp)) ▹ Is (Alu Sub Rsp (Imm (pos 64))))
+      (Is (Lea Rax (at Rsp (negsuc 7))) ▹ Is (Alu Sub Rsp (Imm (pos 64))) ▹ Stores (at Rax (pos 0)) R15)
+
+abbrev pub PushesRecord : Fragment
+PushesRecord =
+    MakesRoom
+    ▹ Stores (at Rsp (pos 0)) R14
+    ▹ Stores (at Rsp (pos 8)) Rax
+    ▹ Stores (at Rsp (pos 32)) Rax
+    ▹ Clears (at Rsp (pos 16))
+    ▹ Clears (at Rsp (pos 24))
+    ▹ Clears (at Rsp (pos 40))
+    ▹ Is (Lea Rsi (at Rsp (pos 1)))
+    ▹ SetsRecord
+
+-- It leaves the number of open calls in R12.
+abbrev pub PopsRecord : Fragment
+PopsRecord = WithLabel λ kept.
+    Is (Mov R12 (Reg Rsp))
+    ▹ ForgetsRecord
+    ▹ JumpsIfOpen kept
+    ▹ FreesRecord
+    ▹ Binds kept
+    ▹ Is (Mov R12 (Mem (at R12 (pos 40))))
+    ▹ Is (Alu Add Rsp (Imm (pos 64)))
+    ▹ When pushes (Is (Alu Add Rsp (Imm (pos 32))))
+
+abbrev pub RunsThread : Fragment
+RunsThread = WithLabel λ done.
+    Is (Alu Sub Rsp (Imm (pos 24)))
+    ▹ Stores (at Rsp (pos 0)) Rdi
+    ▹ Stores (at Rsp (pos 8)) R10
+    ▹ Is (Mov Rbx (Reg Rsp))
+    ▹ PushesRecord
+    ▹ Is (Mov Rdi (Mem (at Rbx (pos 0))))
+    ▹ Is (Mov R10 (Mem (at Rbx (pos 8))))
+    ▹ Is (Mov Rax (Mem (at R10 (negsuc 7))))
+    ▹ Is (CallIndirect Rax)
+    ▹ PopsRecord
+    ▹ Is (Alu Cmp R12 (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) done
+    ▹ Is (Mov Rdi (Imm (pos 0)))
+    ▹ CallsLibc (codes "pthread_exit")
+    ▹ Binds done
+    ▹ Is (Alu Add Rsp (Imm (pos 24)))
+    ▹ Is Ret

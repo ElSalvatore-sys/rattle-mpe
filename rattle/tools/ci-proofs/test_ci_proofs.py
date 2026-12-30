@@ -107,7 +107,10 @@ def stand_in(prove, seen, out):
                                if all(a in text_of(f"{prove.HERE}/{file}") for a, _ in edits) and text == edited(file, edits)), None)
                 if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
         for _, file, edits, module in getattr(prove, "WRONG_MACOS", ()):
-            if module and (crate, step) == ("arm64_darwin", "contracts") and differs(tree, file) == edited(file, edits): return f"--> x/arm64/darwin/lemmas/{module}.antt"
+            # A lemma of the theorems is refused by its own crate, and one of darwin by darwin.
+            theirs = module and os.path.isfile(f"{prove.HERE}/theorems/lemmas/{module}.antt")
+            own = ("arm64_theorems", "theorems") if theirs else ("arm64_darwin", "darwin")
+            if module and (crate, step) == (own[0], "contracts") and differs(tree, file) == edited(file, edits): return f"--> x/arm64/{own[1]}/lemmas/{module}.antt"
         if (crate, step) == ("arm64_darwin", "contracts"):
             for _, file, edits, module in prove.EVERY_ROUTINE:
                 at = os.path.normpath(f"darwin/lemmas/{file}.antt")

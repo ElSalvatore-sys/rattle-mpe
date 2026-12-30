@@ -74,6 +74,72 @@ jobs:
           path: ${{ runner.temp }}/built
           if-no-files-found: error
 
+  # The -O3-built compiler, on two Macs of its own: each builds it with build-native's compiler and then with itself
+  # (build-fast.sh stops if the two differ), and `compare-fast` holds the two Macs' files against each other.
+  fast:
+    runs-on: macos-26
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [a, b]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build tools
+        run: |
+          test "$(uname -m)" = arm64
+          brew install bash coreutils findutils gawk gnu-sed grep
+          cd antt
+          command -v rustc cargo
+          cargo fetch --locked
+          rustc -V
+      - name: Verify the stage 1b bootstrap compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download stage1b-arm64-macos-2026-12-19 \
+            --repo punnerud/rattle-mpe --pattern stage1b-bootstrap-arm64-macos
+          echo "ed04ae30034c7e63659258f3a38b125de4ca09eb57d2631717e1c19b5360d891  stage1b-bootstrap-arm64-macos" | shasum -a 256 -c -
+          chmod +x stage1b-bootstrap-arm64-macos
+      - name: Build the compiler, and then the -O3-built one
+        run: |
+          /opt/homebrew/bin/bash rattle/tools/release/build-native.sh \
+            --work "$RUNNER_TEMP/native" --compiler "$RUNNER_TEMP/stage1b-bootstrap-arm64-macos" \
+            --cache "$RUNNER_TEMP/cache" --proved-quick --no-bundle --jobs 3
+          /usr/bin/time -l /opt/homebrew/bin/bash rattle/tools/release/build-fast.sh \
+            --native "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache" --jobs 3
+          cp "$RUNNER_TEMP/native/dist/BUILDINFO" "$RUNNER_TEMP/report"
+          { xcodebuild -version; ld -v 2>&1 | head -1; echo "sdk $(xcrun --show-sdk-version)"; } >> "$RUNNER_TEMP/report"
+          (cd "$RUNNER_TEMP/native/dist" && shasum -a 256 rattle-aarch64-macos rattle-aarch64-macos-fast) >> "$RUNNER_TEMP/report"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fast-${{ matrix.worker }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built-fast-${{ matrix.worker }}
+          path: |
+            ${{ runner.temp }}/native/dist/rattle-aarch64-macos-fast
+            ${{ runner.temp }}/native/dist/BUILDINFO
+            ${{ runner.temp }}/native/dist/SHA256SUMS
+          if-no-files-found: error
+
+  compare-fast:
+    needs: fast
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fast-*
+      - name: Compare the two -O3-built compilers and what they were built from
+        run: |
+          cat fast-a/report
+          diff -u fast-a/report fast-b/report
+
   compare:
     needs: rebuild
     runs-on: ubuntu-latest

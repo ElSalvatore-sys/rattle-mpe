@@ -79,7 +79,7 @@ if [[ $dynamic ]]; then
     for source in "$here/library/catch.s" "$tmp/catch/stubs.s"; do
       clang -arch arm64 -c "$source" -o "$tmp/catch/$(basename "$source" .s)-asm.o"
     done
-    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 \
       -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
     objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
   fi

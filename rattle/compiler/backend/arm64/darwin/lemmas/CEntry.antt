@@ -1,0 +1,215 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `_rattle_darwin_main` does, the entry of a program that links foreign objects (`c_entry` in
+-- `runtime/specs/Darwin.antt`): from its first word until it is at the runtime's start.
+--
+-- It keeps X0, X1, X3 and LR below SP, calls `_NSGetEnviron`, puts in X2 what the address that the answer gives holds, gets
+-- the four back, puts SP back and branches to the start. So the start begins as `dyld` would have begun it, with the current
+-- list of the environment in place of the one that `dyld` passed. What `_NSGetEnviron` does is a premise.
+--
+-- It calls nothing of the program's and never comes back: `main` is called, and the process ends, by the start. The
+-- theorems about the start don't take over from here: they take X2 to hold the list that `dyld` passed, which follows the
+-- arguments' list (`IsLoaded.has_arguments` in `specs/Dyld.antt`). Constructors that change the environment move it.
+
+from Arm64.Decode use branch, decode, decode_more
+from Arm64.Execute use signed
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, flags_of, is_at, same_word
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
+from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
+from Rattle.arm64_darwin.specs.Lemmas.Refusing use IsJump
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use IsBack
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use
+    Flags, Owns, at, gets, goes_to, laid, laid_has, laid_writes, may_read, may_write, moves_sp, saves_one, set
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use AllPass, Runs, arrives, Lands
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load
+from Rattle.runtime.specs.Darwin use c_entry
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The routine's words. 0 stands for the call and for the branch, whose distances the linker fills in.
+abbrev pub c_entry_words : List ℕ
+c_entry_words = [
+  0xD10083FF, 0xF90003E0, 0xF90007E1, 0xF9000BE3, 0xF9000FFE, 0, 0xF9400002, 0xF94003E0, 0xF94007E1, 0xF9400BE3,
+  0xF9400FFE, 0x910083FF, 0,
+]
+
+-- These are `c_entry`'s own words.
+pub is_c_entry : c_entry.words
+    ≡ [
+      0xD10083FF, 0xF90003E0, 0xF90007E1, 0xF9000BE3, 0xF9000FFE, get_or c_entry.words 5 0, 0xF9400002, 0xF94003E0,
+      0xF94007E1, 0xF9400BE3, 0xF9400FFE, 0x910083FF, get_or c_entry.words 12 0,
+    ]
+unfolding native.List.replicate
+is_c_entry = refl
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) (theirs : (address : ℕ) → Bool)
+    (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 64 < 2 ^ 47)
+    -- SP as `dyld` leaves it, with 32 bytes below it.
+    (sp : ℕ) (is_whole : sp % 16 ≡ 0) (is_high : 32 ≤ sp) (is_user : sp < 2 ^ 47) where
+  -- The state at the start's first word: `x` and `ram` are what the routine began with, and `Answered` is what the call
+  -- said of the address that it answered with.
+  pub record IsAtStart (start : ℕ) (Answered : (cell : ℕ) (bytes : ℕ → ℕ) → Type 0) (x ram : ℕ → ℕ)
+      (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ start
+    pub has_sp : last.registers.sp ≡ sp
+    pub keeps_count : last.registers.x 0 ≡ x 0 % 2 ^ 64
+    pub keeps_list : last.registers.x 1 ≡ x 1 % 2 ^ 64
+    pub keeps_apple : last.registers.x 3 ≡ x 3 % 2 ^ 64
+    pub returns : last.registers.x 30 ≡ x 30 % 2 ^ 64
+    pub cell : ℕ
+    pub is_answer : Answered cell last.bytes
+    pub passes : last.registers.x 2 ≡ load 8 cell last.bytes
+    pub kept : (n : ℕ) → 19 ≤ n → n ≤ 29 → last.registers.x n % 2 ^ 64 ≡ x n % 2 ^ 64
+    pub writes : (a : ℕ) → theirs a ≡ false → (a < sp - 32) ⊎ (sp ≤ a) → last.bytes a ≡ ram a
+
+  mod _ (code : HasRoutine image base c_entry_words)
+      (environ start : ℕ) (calls_environ : IsCall image (base + 4 * 5) environ) (jumps : IsJump image (base + 4 * 12) start)
+      (returns_environ : Lands image (base + 4 * 6))
+      {readable writable : (address : ℕ) → Bool}
+      (owns : Owns {readable = readable} {writable = writable} (sp - 32) 32)
+      (may : (may_move sp (sp - 32) ≡ true) × (may_move (sp - 32) sp ≡ true))
+      -- C's memory isn't the four saved words.
+      (is_ours : (a : ℕ) → sp - 32 ≤ a → a < sp → theirs a ≡ false)
+      (Answered : (cell : ℕ) (bytes : ℕ → ℕ) → Type 0)
+      (environ_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+        → Lands image (x 30 % 2 ^ 64)
+        → way.Has (at flags environ (sp - 32) x q ram) readable writable
+        → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              (sp - 32) x ram 0 0 last
+            × AllPass readable (range (last.registers.x 0 % 2 ^ 64) 8)
+            × Answered (last.registers.x 0 % 2 ^ 64) last.bytes)
+          (at flags environ (sp - 32) x q ram)) where
+
+    word : (j : ℕ) → j < 13 → eqb (get_or c_entry_words j 0) 0 ≡ false
+        → HasWord image (base + 4 * j) (get_or c_entry_words j 0)
+    word j inside is = code j (omega only (inside)) is
+
+    -- A register that isn't the one that is set.
+    other : (d w : ℕ) (f : ℕ → ℕ) (n : ℕ) → (n ≡ d → ⊥) → set d w f n ≡ f n
+    other d w f n apart =
+        let differs : (same : Bool) → eqb n d ≡ same → eqb n d ≡ false = λ same. elim same as (λ b. eqb n d ≡ b → eqb n d ≡ false) [
+          | true ↦ λ is. absurd (apart ((eqb-eq-true_iff n d).0 is))
+          | false ↦ λ is. is
+        ] in
+        ap (λ same. std.Bool.cond same w (f n)) (differs (eqb n d) refl)
+
+    pub hands_start : (flags : Flags) (x q ram : ℕ → ℕ)
+        → way.Has (at flags (base + 4 * 0) sp x q ram) readable writable
+        → way.Goes (IsAtStart start Answered x ram) (at flags (base + 4 * 0) sp x q ram)
+    unfolding decode decode_more decode_richer
+    hands_start flags x q ram has =
+        let low : base < 2 ^ 47 = omega only (is_low) in
+        let bottom : ℕ = sp - 32 in
+        let is_bottom : bottom % 16 ≡ 0 = omega only (is_whole, is_high) in
+        let is_back : bottom + 32 ≡ sp = omega only (is_high) in
+        let taken : ℕ → ℕ = set 31 bottom x in
+        let saved : List ℕ = x 0 % 2 ^ 64 ∷ x 1 % 2 ^ 64 ∷ x 3 % 2 ^ 64 ∷ x 30 % 2 ^ 64 ∷ [] in
+        let kept_ram : ℕ → ℕ = laid 8 saved bottom ram in
+        let asked : ℕ → ℕ = set 30 ((base + 4 * 5 + 4) % 2 ^ 64) taken in
+        let Final : Cpu Registers → Type 0 = IsAtStart start Answered x ram in
+        let Next : Cpu Registers → Type 0 = λ last. way.Has last readable writable → way.Goes Final last in
+        way.then_own has
+          (moves_sp has_room may_move quiet Next flags base is_aligned low 0 (word 0 omega refl) omega refl refl tt tt refl
+            (omega only (is_high, is_user)) refl may.0 tt
+          (saves_one has_room may_move quiet Next flags base is_aligned low 1 0 bottom [] (word 1 omega refl) omega refl
+            is_bottom omega (may_write owns (bottom + 0) 8 refl (omega only []) (omega only []))
+          (saves_one has_room may_move quiet Next flags base is_aligned low 2 8 bottom (x 0 % 2 ^ 64 ∷ [])
+            (word 2 omega refl) omega refl is_bottom omega
+            (may_write owns (bottom + 8) 8 refl (omega only []) (omega only []))
+          (saves_one has_room may_move quiet Next flags base is_aligned low 3 16 bottom
+            (x 0 % 2 ^ 64 ∷ x 1 % 2 ^ 64 ∷ []) (word 3 omega refl) omega refl is_bottom omega
+            (may_write owns (bottom + 16) 8 refl (omega only []) (omega only []))
+          (saves_one has_room may_move quiet Next flags base is_aligned low 4 24 bottom
+            (x 0 % 2 ^ 64 ∷ x 1 % 2 ^ 64 ∷ x 3 % 2 ^ 64 ∷ []) (word 4 omega refl) omega refl is_bottom omega
+            (may_write owns (bottom + 24) 8 refl (omega only []) (omega only []))
+          (calls has_room may_move quiet base is_aligned low 5 Next flags bottom taken q kept_ram refl calls_environ
+            (arrives λ still. way.then_on
+              (λ last (back : IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                      bottom asked kept_ram 0 0 last
+                    × AllPass readable (range (last.registers.x 0 % 2 ^ 64) 8)
+                    × Answered (last.registers.x 0 % 2 ^ 64) last.bytes).
+                let own = last.registers in
+                let cell : ℕ = own.x 0 % 2 ^ 64 in
+                let value : ℕ = load 8 cell last.bytes in
+                let is_there : own.pc ≡ base + 4 * 6 = back.0.is_there ∙ omega only (is_low) in
+                let same : Same bottom 32 kept_ram last.bytes = λ a above below.
+                  back.0.writes a (is_ours a above (omega only (below, is_back))) (inr (omega only [])) in
+                let slot : (i : ℕ) → i < 4 → load 8 (bottom + 8 * i) last.bytes ≡ get_or saved i 0 % 256 ^ 8 =
+                  λ i inside. same_word 8 (bottom + 8 * i) same (omega only []) (omega only (inside))
+                    ∙ laid_has 8 saved bottom ram i inside in
+                let count : load 8 (bottom + 0) last.bytes ≡ x 0 % 2 ^ 64 = slot 0 omega ∙ omega only [] in
+                let list : load 8 (bottom + 8) last.bytes ≡ x 1 % 2 ^ 64 = slot 1 omega ∙ omega only [] in
+                let apple : load 8 (bottom + 16) last.bytes ≡ x 3 % 2 ^ 64 = slot 2 omega ∙ omega only [] in
+                let link : load 8 (bottom + 24) last.bytes ≡ x 30 % 2 ^ 64 = slot 3 omega ∙ omega only [] in
+                let one : ℕ → ℕ = set 2 value own.x in
+                let two : ℕ → ℕ = set 0 (load 8 (bottom + 0) last.bytes) one in
+                let three : ℕ → ℕ = set 1 (load 8 (bottom + 8) last.bytes) two in
+                let four : ℕ → ℕ = set 3 (load 8 (bottom + 16) last.bytes) three in
+                let five : ℕ → ℕ = set 30 (load 8 (bottom + 24) last.bytes) four in
+                let ended : ℕ → ℕ = set 31 sp five in
+                way.then_own back.0.has
+                  (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) Next)
+                    (is_at last is_there back.0.has_sp)
+                    (gets has_room may_move quiet Next (flags_of last) base is_aligned low {n = 0} {offset = 0} 6 2 cell
+                      (word 6 omega refl) omega refl refl (omega only []) back.1
+                    (gets has_room may_move quiet Next (flags_of last) base is_aligned low {n = 31} {offset = 0} 7 0
+                      (bottom + 0) (word 7 omega refl) omega refl (Rattle.arm64_darwin.specs.Lemmas.Stepping.is_whole _ is_bottom)
+                      (omega only (is_user)) (may_read owns (bottom + 0) 8 refl (omega only []) (omega only []))
+                    (gets has_room may_move quiet Next (flags_of last) base is_aligned low {n = 31} {offset = 8} 8 1
+                      (bottom + 8) (word 8 omega refl) omega refl (Rattle.arm64_darwin.specs.Lemmas.Stepping.is_whole _ is_bottom)
+                      (omega only (is_user)) (may_read owns (bottom + 8) 8 refl (omega only []) (omega only []))
+                    (gets has_room may_move quiet Next (flags_of last) base is_aligned low {n = 31} {offset = 16} 9 3
+                      (bottom + 16) (word 9 omega refl) omega refl (Rattle.arm64_darwin.specs.Lemmas.Stepping.is_whole _ is_bottom)
+                      (omega only (is_user)) (may_read owns (bottom + 16) 8 refl (omega only []) (omega only []))
+                    (gets has_room may_move quiet Next (flags_of last) base is_aligned low {n = 31} {offset = 24} 10 30
+                      (bottom + 24) (word 10 omega refl) omega refl (Rattle.arm64_darwin.specs.Lemmas.Stepping.is_whole _ is_bottom)
+                      (omega only (is_user)) (may_read owns (bottom + 24) 8 refl (omega only []) (omega only []))
+                    (moves_sp has_room may_move quiet Next (flags_of last) base is_aligned low 11 (word 11 omega refl) omega refl
+                      refl tt tt refl (omega only (is_back, is_user)) refl may.1 tt
+                    (goes_to has_room may_move quiet Next (flags_of last) base is_aligned low {to = start} 12 jumps.has_word
+                      jumps.means refl refl tt tt tt
+                      (ap (λ pc. at (flags_of last) pc sp ended own.q last.bytes)
+                        (ap (λ pc. (pc + signed 28 (4 * jumps.imm26)) % 2 ^ 64) (omega only []) ∙ jumps.lands))
+                      (arrives λ stopped. way.is_done (record {
+                        is_there = refl;
+                        has_sp = refl;
+                        keeps_count = count;
+                        keeps_list = list;
+                        keeps_apple = apple;
+                        returns = link;
+                        cell = cell;
+                        is_answer = back.2;
+                        passes = refl;
+                        kept = λ n from_19 to_29.
+                          ap (λ (v : ℕ). v % 2 ^ 64) (other 31 sp five n (λ is. omega only (is, from_19, to_29))
+                              ∙ other 30 _ four n (λ is. omega only (is, from_19, to_29))
+                              ∙ other 3 _ three n (λ is. omega only (is, from_19, to_29))
+                              ∙ other 1 _ two n (λ is. omega only (is, from_19, to_29))
+                              ∙ other 0 _ one n (λ is. omega only (is, from_19, to_29))
+                              ∙ other 2 value own.x n (λ is. omega only (is, from_19, to_29)))
+                          ∙ back.0.kept n from_19 to_29
+                          ∙ ap (λ (v : ℕ). v % 2 ^ 64) (other 30 _ taken n (λ is. omega only (is, from_19, to_29))
+                              ∙ other 31 bottom x n (λ is. omega only (is, from_19, to_29)));
+                        writes = λ a mine apart.
+                          back.0.writes a mine (inr (omega only []))
+                          ∙ (laid_writes 8 saved bottom ram).keeps a (elim apart [
+                            | inl under ↦ inl under
+                            | inr over ↦ inr (omega only (over, is_back))
+                          ]);
+                      })))))))))))
+              (environ_runs flags asked q kept_ram (subst⁻¹ (Lands image) {x = (base + 4 * 5 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) returns_environ) still))))))))

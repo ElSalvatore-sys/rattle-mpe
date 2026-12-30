@@ -12,13 +12,20 @@
 -- had for a kernel that answers a wrong call with something no sound thread gets (`strict_is_sound`).
 
 from Arm64.Decode use Instr
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use called_of, reports_of
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use IsBounded, IsLowPath, WithLow, called_of, path_from, reports_of, scan_cases, with_path
+from RattleThreads.Kernel use in_ranges
+from RattleLanguage.Bytes use in_range
+from RattleThreads.Runs use is_pinned
+from RattleThreads.Machine use Task
+from Rattle.arm64_theorems.specs.Lemmas.Scanning use length_is_path, path_length, same_length
+from Rattle.arm64_order.specs.Lemmas.Calls use scans_path
 from Rattle.arm64_darwin.specs.Behaves use Behaves, find_of_row, may_ask_row, symbol_of_row
-from Rattle.arm64_darwin.specs.Lemmas.CalledByRow use asked_by, function_of, has_room, known_of_room, plain_is, plain_row, same_asked, served
+from Rattle.arm64_darwin.specs.Lemmas.CalledByRow use asked_at, asked_by, asked_same, function_of, has_room, known_of_room, plain_is, plain_row, same_asked, found_as, only_if_some
 from Rattle.arm64_darwin.specs.Lemmas.NamedCovered use covered_called
-from Rattle.arm64_order.specs.Lemmas.ByShape use NamedCall, c_fcntl, name_of
+from Rattle.arm64_order.specs.Lemmas.ByShape use NamedCall, c_fcntl, c_openat, c_mkdirat, c_unlinkat, c_fchmodat, c_fchownat, name_of
 from Rattle.arm64_order.specs.Lemmas.Calls use first_word_of
-from RattleThreads.Kernel use Transfer
+from RattleThreads.Kernel use Transfer, IsFound, sent_from, transfers
+from RattleThreads.Proofs.Protocol use same_sent
 from std.Option use Option
 from Rattle.arm64_darwin.specs.Reporting use IsReporting, report_service, report_symbol
 from Arm64.State use Registers
@@ -32,7 +39,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Silent use
     silent_gave, silent_steps
 from Rattle.arm64_darwin.specs.Chip use Silent, adds_zero, asks_error, closes_map, detaches_itself, opens_map, place_of, tells_id, tells_self, tells_task
 from Rattle.arm64_darwin.specs.Lemmas.Starting use AtMap, AtStart
-from Rattle.arm64_darwin.specs.Lemmas.Strict use IsAsked, IsAskedClose, IsAskedCreate, IsAskedMap, IsAskedMapping, IsAskedUnmap, IsAskedWait, IsAskedWake, asked_of,
+from Rattle.arm64_darwin.specs.Lemmas.Strict use IsAsked, IsAskedClose, IsAskedCreate, IsAskedMap, IsAskedMapping, IsAskedUnmap, IsAskedWait, IsAskedWake, asked_of, stricter, goes_there,
     never_wrongly, stricter
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.Lemmas.Moving use not_run_unmoved
@@ -70,6 +77,13 @@ from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Permits, loads
 from RattleThreads.Kernel use Service, closes, finds_transfer, maps, starts_thread, unmaps, waits, wakes, yields
 from RattleThreads.Machine use Host, Label, Process, ready
+use Rattle.arm64_darwin.specs.Lemmas.Strict
+from Rattle.arm64_theorems.specs.Lemmas.Landed use one_step
+from RattleMacos.SystemCalls use meaning
+from RattleThreads.Buffers use seen_by, through
+from RattleThreads.Machine use ProcessStep, advancing, by_user, entered, enters, in_kernel, with_task
+from RattleThreads.Proofs.Endless.Timeline use assigned_same
+from std.List use [], ◌∷◌
 from RattleThreads.Runs use IsSound, ProcessSteps
 from std.List use List
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
@@ -370,16 +384,57 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       }
 
   -- A call by name: its arguments are in X0 to X3, and `Behaves` serves its row.
+  -- What is asked where a call reads a path, and only there.
+  low_too : (scans : Bool) {Low Rest : Type 0} → (scans ≡ true → Low) → Rest → WithLow scans Low Rest
+  low_too false _ it = it
+  low_too true low it = (it, low refl)
+
+  -- The path that a call's words read is among what the call sends.
+  path_is_sent : (c : NamedCall) → scans_path c ≡ true → (w : Registers) (length : ℕ) (i : ℕ) → i < length → length ≤ 4096
+      → w.x 116 ≡ length → in_ranges (asked_by c w).sent (w.x 1 % 2 ^ 64 + i) ≡ true
+  path_is_sent c scans w length i there small is =
+      let size : w.x 116 % 2 ^ 64 ≡ length = ap (◌% 2 ^ 64) is ∙ omega only (small) in
+      let inside : in_range (range (w.x 1 % 2 ^ 64) (w.x 116 % 2 ^ 64)) (w.x 1 % 2 ^ 64 + i) ≡ true =
+        rw (size) (grind_qf only (there)) in
+      let sends : (asked_by c w).sent ≡ [ range (w.x 1 % 2 ^ 64) (w.x 116 % 2 ^ 64) ] =
+        scan_cases (λ (c : NamedCall). (asked_by c w).sent ≡ [ range (w.x 1 % 2 ^ 64) (w.x 116 % 2 ^ 64) ])
+          refl refl refl refl refl c scans in
+      rw (sends) (grind_qf only (inside))
+
+  -- The same of what a call asks at a memory, whose path the first words count.
+  path_is_held : (c : NamedCall) → scans_path c ≡ true → (bytes : ℕ → ℕ) (w : Registers) (i : ℕ)
+      → i < path_length (path_from bytes w) → path_length (path_from bytes w) ≤ 4096
+      → in_ranges (asked_at c bytes w).sent (w.x 1 % 2 ^ 64 + i) ≡ true
+  path_is_held c scans bytes w i there small =
+      scan_cases (λ (c : NamedCall). in_ranges (asked_at c bytes w).sent (w.x 1 % 2 ^ 64 + i) ≡ true)
+        (path_is_sent c_openat refl (with_path c_openat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_mkdirat refl (with_path c_mkdirat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_unlinkat refl (with_path c_unlinkat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_fchmodat refl (with_path c_fchmodat bytes w) (path_length (path_from bytes w)) i there small refl)
+        (path_is_sent c_fchownat refl (with_path c_fchownat bytes w) (path_length (path_from bytes w)) i there small refl)
+        c scans
+
   pub reaches_call : Behaves covered_called abi host.kernel address_of may_call → (c : NamedCall)
       → (now : Now) (t : ThreadId) (s : Registers)
       (there : AtFunction (silent_steps quiet) abi host origin unasked now t s (address_of (function_of c)))
+      -- The source's safety, at the stricter kernel: the call isn't wrong, and every state reached from `first` is sound.
+      → (landed : IsLanded host now) (first : Now)
+      → (to_there : Goes (stricter address_of may_call (silent_steps quiet) abi host) first there.next)
+      → Strict.is_wrong address_of may_call there.asker ≡ false
+      → (strict_is_sound : (next : Now) → Goes (stricter address_of may_call (silent_steps quiet) abi host) first next → next.ended ≡ none
+          → (id : ThreadId) → IsSound (stricter address_of may_call (silent_steps quiet) abi host) next id)
       → (may_call (function_of c) there.asker.sp ≡ true)
         × ((may_ask_row (plain_row c there.asker) (argument there.asker) ≡ true) × (has_room c (argument there.asker) ≡ true))
-      → ReachesTransfer (silent_steps quiet) abi host (AtMap address_of may_call host.image quiet) now t s (called_of c s)
-  reaches_call behaves c now t s there right =
+      -- What is loaded or mapped there is below 2^47: a path that the program may read ends below it.
+      → ((a : ℕ) → host.is_loaded a || there.next.mapped a ≡ true → a < 2 ^ 47)
+      → WithLow (scans_path c) (IsLowPath (seen_by now.memory t) s)
+          (ReachesTransfer (silent_steps quiet) abi host (AtMap address_of may_call host.image quiet) now t s
+            (called_of c (with_path c (seen_by now.memory t) s)))
+  reaches_call behaves c now t s there landed first to_there fine strict_is_sound right below =
       let asker = there.asker in
-      let same : asked_by c asker ≡ asked_by c s =
-        same_asked c asker s
+      let seen = seen_by there.next.memory t in
+      let same_at : asked_at c seen asker ≡ asked_at c seen s =
+        same_asked c seen asker s
           (there.as_before.others 0 (λ is. absurd (omega only is)) (λ is. absurd (omega only is)))
           (there.as_before.others 1 (λ is. absurd (omega only is)) (λ is. absurd (omega only is)))
           (there.as_before.others 2 (λ is. absurd (omega only is)) (λ is. absurd (omega only is)))
@@ -387,20 +442,106 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           (there.as_before.others 4 (λ is. absurd (omega only is)) (λ is. absurd (omega only is)))
           (there.as_before.others 5 (λ is. absurd (omega only is)) (λ is. absurd (omega only is))) in
       let row = plain_is c asker (known_of_room c asker right.1.1) in
-      let call = served c asker right.1.1 in
+      let call = found_as c asker right.1.1 in
       let find : (ℕ → ℕ) → Option Transfer = find_of_row (plain_row c asker) (argument asker) in
       let at : asker.pc ≡ address_of (symbol_of_row (plain_row c asker)) = there.is_there ∙ sym (ap address_of row.function) in
       let serves : host.kernel.service_at asker ≡ some (finds_transfer find) =
         behaves.serves (name_of c asker) (plain_row c asker) call.called row.named asker call.covered at
           (subst⁻¹ (λ (n : Name). may_call n asker.sp ≡ true) row.function right.0) (finds_transfer find)
           (ap (λ (b : Bool). only_if b (finds_transfer find)) right.1.0) in
-      record {
-        find = find;
-        is_found = λ bytes _. call.finds bytes ∙ ap some same;
-        reached = reaches_at (silent_steps quiet) abi host origin unasked (AtMap address_of may_call host.image quiet) now t s
-          (finds_transfer find) there serves (inr (inr (c, there.is_there, right.1.1, refl)));
-        passes = passes_on (silent_steps quiet) abi host origin unasked there.as_before;
-      }
+      let strict = stricter address_of may_call (silent_steps quiet) abi host in
+      -- **The row finds its transfer in what the thread sees.** The thread may enter the kernel whatever memory holds, and
+      -- a sound thread that is in it has found its transfer.
+      let it = asked_at c seen asker in
+      let empty : Transfer = record { name = ""; arguments = []; sent = []; unshown = 0; filled = []; lent = none } in
+      let got : Transfer = get_or (find seen) empty in
+      let next : Now = with_task there.next t (in_kernel asker (transfers got) entered) in
+      let asks : strict.kernel.service_at asker ≡ some (finds_transfer find) =
+        ap (λ (w : Bool). cond w (some (Strict.wrong_answer address_of may_call)) (host.kernel.service_at asker)) fine ∙ serves in
+      let step : ProcessStep strict there.next t (advancing t) next = by_user there.moved.here (enters asks) in
+      let is_in : next.tasks t ≡ in_kernel asker (transfers got) entered =
+        assigned_same there.next.tasks t (in_kernel asker (transfers got) entered) in
+      let sound =
+        strict_is_sound next (goes_twice strict to_there (one_step strict t there.moved.is_landed.goes_on step))
+          there.moved.is_landed.goes_on t in
+      let met : find seen ≡ some got = sound.is_found asker got find is_in asks seen (λ _ _. refl) in
+      let good = (meaning (plain_row c asker)).accepts (sent_from seen it) in
+      let found_seen : find seen ≡ some it =
+        call.finds seen ∙ only_if_some good it got (sym (call.finds seen) ∙ met) in
+      let seen_same : seen ≡ seen_by now.memory t =
+        ap (λ buffer. through buffer there.next.memory.ram) (there.moved.is_landed.nothing_waits t)
+        ∙ fun_ext there.moved.ram
+        ∙ sym (ap (λ buffer. through buffer now.memory.ram) (landed.nothing_waits t)) in
+      -- **The path ends below 2^47.** Its last byte is sent, so a sound thread that is in the kernel may read it.
+      let length : ℕ = path_length (path_from seen asker) in
+      let some_ : 0 < length = (length_is_path (path_from seen asker)).some_ in
+      let short : length ≤ 4096 = (length_is_path (path_from seen asker)).within in
+      let ends_low : scans_path c ≡ true → asker.x 1 % 2 ^ 64 + length ≤ 2 ^ 47 =
+        λ scans.
+          let last : ℕ = asker.x 1 % 2 ^ 64 + (length - 1) in
+          let here : in_ranges it.sent last ≡ true =
+            path_is_held c scans seen asker (length - 1) (omega only (some_)) short in
+          let pinned : is_pinned (next.tasks t) last ≡ true =
+            let as_it : got ≡ it = ap (λ (o : Option Transfer). get_or o empty) (sym met ∙ found_seen) in
+            let reads : is_pinned {processor = processor_of (wider (silent_steps quiet)) abi} (in_kernel asker (transfers it) entered) last
+                  ≡ true = grind_qf only (here) in
+            ap (λ (task : Task (processor_of (wider (silent_steps quiet)) abi)). is_pinned task last) is_in
+            ∙ ap (λ (asks : Transfer).
+                  is_pinned {processor = processor_of (wider (silent_steps quiet)) abi} (in_kernel asker (transfers asks) entered) last)
+                as_it
+            ∙ reads in
+          let low : last < 2 ^ 47 = below last (sound.pins last pinned).is_mapped in
+          omega only (low, some_)
+      in
+      let alike_length : (bytes : ℕ → ℕ) → ((a : ℕ) → in_ranges it.sent a ≡ true → bytes a ≡ seen a)
+            → scans_path c ≡ true → path_length (path_from bytes asker) ≡ length =
+        λ bytes alike scans.
+          same_length (path_from seen asker) (path_from bytes asker) λ i there_.
+            let at : ℕ = asker.x 1 % 2 ^ 64 + i in
+            let low : asker.x 1 % 2 ^ 64 + length ≤ 2 ^ 47 = ends_low scans in
+            let small : at < 2 ^ 64 = omega only (low, there_) in
+            let here : in_ranges it.sent at ≡ true =
+              path_is_held c scans seen asker i there_ short in
+            sym (alike at here)
+      in
+      let same_words : (bytes : ℕ → ℕ) → ((a : ℕ) → in_ranges it.sent a ≡ true → bytes a ≡ seen a)
+            → asked_at c bytes asker ≡ it =
+        λ bytes alike. by_test (scans_path c)
+          (λ scans.
+            ap (λ (size : ℕ). asked_by c (cond (scans_path c)
+                    (record asker { x = λ n. cond (eqb n 116) size (asker.x n) }) asker))
+              (alike_length bytes alike scans))
+          (λ unscans. asked_same c unscans bytes asker ∙ sym (asked_same c unscans seen asker))
+      in
+      let is_found_there : IsFound find (seen_by now.memory t) it =
+        λ bytes agrees.
+          let as_seen : (a : ℕ) → in_ranges it.sent a ≡ true → bytes a ≡ seen a =
+            λ a here. agrees a here ∙ sym (ap (λ memory. memory a) seen_same) in
+          let alike : sent_from bytes it ≡ sent_from seen it = same_sent bytes seen it.sent as_seen in
+          let words : asked_at c bytes asker ≡ it = same_words bytes as_seen in
+          call.finds bytes
+          ∙ ap (λ (asks : Transfer). only_if ((meaning (plain_row c asker)).accepts (sent_from bytes asks)) asks) words
+          ∙ ap (λ sent. only_if ((meaning (plain_row c asker)).accepts sent) it) alike
+          ∙ sym (call.finds seen) ∙ found_seen in
+      let same : it ≡ called_of c (with_path c (seen_by now.memory t) s) =
+        same_at ∙ ap (λ (memory : ℕ → ℕ). asked_at c memory s) seen_same in
+      low_too (scans_path c)
+        (λ scans.
+          let low : asker.x 1 % 2 ^ 64 + length ≤ 2 ^ 47 = ends_low scans in
+          let registers : asker.x 1 ≡ s.x 1 =
+            there.as_before.others 1 (λ is. absurd (omega only is)) (λ is. absurd (omega only is)) in
+          let there_ : length ≡ path_length (path_from (seen_by now.memory t) s) =
+            ap (λ (memory : ℕ → ℕ). path_length (path_from memory asker)) seen_same
+            ∙ ap (λ (pointer : ℕ). path_length (λ (i : ℕ). seen_by now.memory t (pointer % 2 ^ 64 + i))) registers in
+          subst (λ (size : ℕ). s.x 1 % 2 ^ 64 + size ≤ 2 ^ 47) there_
+            (subst (λ (pointer : ℕ). pointer % 2 ^ 64 + length ≤ 2 ^ 47) registers low))
+        record {
+          find = find;
+          is_found = subst (λ (it : Transfer). IsFound find (seen_by now.memory t) it) same is_found_there;
+          reached = reaches_at (silent_steps quiet) abi host origin unasked (AtMap address_of may_call host.image quiet) now t s
+            (finds_transfer find) there serves (inr (inr (c, there.is_there, right.1.1, refl)));
+          passes = passes_on (silent_steps quiet) abi host origin unasked there.as_before;
+        }
 
   pub reaches_read : (now : Now) (t : ThreadId) (s : Registers)
       (there : AtFunction (silent_steps quiet) abi host origin unasked now t s (address_of (symbol_of reads_file)))
@@ -609,10 +750,12 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         (first : Now) (before : List Label) (path : ProcessSteps host first before origin)
         (strict_is_sound : (now : Now) → Goes (stricter address_of may_call (silent_steps quiet) abi host) first now → now.ended ≡ none
             → (id : ThreadId) → IsSound (stricter address_of may_call (silent_steps quiet) abi host) now id)
+        -- What is loaded or mapped is below 2^47, wherever the process has come.
+        (low : IsBounded host origin)
         → CallsReach (silent_steps quiet) abi host word_at Here (AtMap address_of may_call host.image quiet) origin
     calls_reach word_at mapping_from maps_from closes_from unmaps_from creates_from writes_from reads_from reporting reports_from behaves
         quiets_from quiet_facts calls_from others_from first
-        before path strict_is_sound now from_origin landed bytes kept t s is_at =
+        before path strict_is_sound low now from_origin landed bytes kept t s is_at =
         let asked : (destination : ℕ) (there : AtFunction (silent_steps quiet) abi host origin unasked now t s destination)
             → IsAsked address_of may_call there.asker =
           λ _ there. asked_of address_of may_call there.asker
@@ -672,4 +815,11 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           λ c is.
             let found = calls_from c s.pc is in
             let there = goes (address_of (function_of c)) found in
-            reaches_call behaves c now t s there ((asked _ there).at_named c there.is_there))
+            reaches_call behaves c now t s there landed first
+              (goes_there address_of may_call (silent_steps quiet) abi host first strict_is_sound
+                (goes_twice host (before, path) (goes_twice host from_origin there.moved.goes)))
+              (never_wrongly address_of may_call (silent_steps quiet) abi host first strict_is_sound there.next
+                (goes_twice host (before, path) (goes_twice host from_origin there.moved.goes)) there.moved.is_landed.goes_on t
+                there.asker there.moved.here)
+              strict_is_sound ((asked _ there).at_named c there.is_there)
+              (low there.next (goes_twice host from_origin there.moved.goes)))

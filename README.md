@@ -17,10 +17,23 @@
 brew install punnerud/rattle/rattle-macos
 ```
 
-**Linux** (x86-64), without `sudo` · [your first program](#on-linux)
+**Linux** (x86-64), without `sudo`, also [in WSL on Windows](#on-windows-in-wsl) · [your first program](#on-linux)
 
 ```sh
 curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh
+```
+
+**Linux on ARM64**, also Raspberry Pi 4 and 5: experimental, without proofs · [your first program](#on-arm64-linux)
+
+```sh
+curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30-2/install-linux-arm64 | sh
+```
+
+**Windows** (x86-64), in PowerShell: experimental; proofs through WSL · [your first program](#on-windows-itself)
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy RemoteSigned -File install.ps1
 ```
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
@@ -36,12 +49,13 @@ including all 210 crates and the signed executable.
 | **Mac**, ARM64 | [Ready](#on-your-mac) | [Most](#status) |
 | **Linux**, x86-64 | [Ready](#on-linux) | [Yes](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
 | **WebAssembly** | [Try it](https://punnerud.github.io/rattle-mpe/#try) | None |
-| **Linux**, ARM64 | Not yet | None |
-| **Windows**, x86-64 | Not yet | None |
+| **Linux**, ARM64 | [Try it](#on-arm64-linux) | None yet, but [844 tests pass](https://github.com/punnerud/rattle-mpe/actions/runs/52811071998) |
+| **Windows**, in WSL | [Ready](#on-windows-in-wsl) | As Linux |
+| **Windows**, native | [Try it](#on-windows-itself) | Your code, through WSL. [874 tests pass](https://github.com/punnerud/rattle-mpe/actions/runs/52813205328) |
 
 The proofs are the original's: on Linux accepted on our sources, and on the Mac extended to ARM64 and macOS, which isn't finished.
-You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental,
-and ARM64 Linux and Windows are being tried. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
+You need macOS 13 on an M1 or newer, or an x86-64 processor with AVX2. [WebAssembly](rattle/tools/rattle-wasm/README.md) is experimental.
+ARM64 Linux and Windows itself have first experimental builds. The ARM64 one is also made for the Raspberry Pi 4 and 5, but no real Pi has run it yet. Each compiler builds for its own system; one that builds for both Mac and Linux is planned next.
 
 **Three compilers in one.** Pick one for each build, from the same source:
 
@@ -84,7 +98,7 @@ Since 30 December the prebuilt compiler writes its code with our proved ARM64 en
 
 ### On Linux
 
-You’ll need an x86-64 processor with AVX2 (most from 2015 on). There is no build for ARM Linux.
+You’ll need an x86-64 processor with AVX2 (most from 2015 on). ARM64 Linux has [its own build](#on-arm64-linux).
 This installs in `~/.local`, without `sudo` ([read the script first](https://punnerud.github.io/rattle-mpe/install.sh)):
 
 ```sh
@@ -95,8 +109,70 @@ echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 ```
 
 It brings the finished proofs of the standard library, about 3 GB on disk. `sh -s -- --without-proofs` leaves them out (0.3 GB).
-For Ubuntu and Debian there are also [`.deb` packages](https://github.com/punnerud/rattle-mpe/releases/tag/linux-2026-12-30)
-([how to use them](rattle/tools/release/LINUX.md)). An `apt` repository comes later.
+
+**Or with `apt` on Ubuntu and Debian,** for all users of the machine, with new versions by `apt upgrade`:
+
+```sh
+sudo install -d /etc/apt/keyrings
+curl -fsSL https://punnerud.github.io/rattle-apt/key.asc | sudo tee /etc/apt/keyrings/rattle-mpe.asc > /dev/null
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rattle-mpe.asc] https://punnerud.github.io/rattle-apt stable main" | sudo tee /etc/apt/sources.list.d/rattle-mpe.list
+sudo apt update && sudo apt install rattle-mpe
+```
+
+Then use `rattle-linux` as above, without `~/.local/bin/`. `--no-install-recommends` leaves the proofs out. [More about both](rattle/tools/release/LINUX.md).
+
+### On ARM64 Linux
+
+This build is **experimental, and nothing in it is proved**: it checks no contract and no proof in your program, and `--prove` isn't there yet.
+It needs a 64-bit system, and installs in `~/.local`, without `sudo` ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30-2/install-linux-arm64)):
+
+```sh
+curl -fsSL https://github.com/punnerud/rattle-mpe/releases/download/linux-arm64-2026-12-30-2/install-linux-arm64 | sh
+echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
+~/.local/bin/rattle build hello.rt -o hello
+./hello
+```
+
+[844 of our tests pass](https://github.com/punnerud/rattle-mpe/actions/runs/52811071998) on an ARM64 server and none fails; 58 can't be built there yet. 261 of them were also run in an emulator as a Raspberry Pi 4 and 5. No real Pi has run it yet, so
+[tell us](https://github.com/punnerud/rattle-mpe/issues) if you try. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/linux-arm64-2026-12-30-2)
+
+### On Windows, in WSL
+
+Rattle runs in [WSL](https://learn.microsoft.com/windows/wsl/install), Microsoft’s Linux inside Windows, on an x86-64 processor with AVX2. In PowerShell:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Then open Ubuntu and do as [on Linux](#on-linux). Installing, compiling and `--prove` were
+[tried on Windows with WSL 2](https://github.com/punnerud/rattle-mpe/actions/runs/52756851771). What you build are Linux programs, which run in WSL.
+
+### On Windows itself
+
+This build is **experimental, and nothing in it is proved**. Without `--prove` it checks no contract and no proof in your program.
+`rattle app.rt --prove -o app.exe` has the Linux version in [WSL](#on-windows-in-wsl) check your contracts and proofs, and builds the program only if they hold. Nothing is proved about the `.exe` itself. Installing needs no administrator rights ([read the script first](https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1)). In PowerShell:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/punnerud/rattle-mpe/releases/download/windows-x64-2026-12-30-2/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy RemoteSigned -File install.ps1
+```
+
+Open a new terminal, then:
+
+```powershell
+Set-Content hello.rt 'fn main() -> u8 { println!("Hello from Rattle"); 0 }'
+rattle hello.rt -o hello.exe
+.\hello.exe
+```
+
+Or with [Scoop](https://scoop.sh) ([tried on Windows](https://github.com/punnerud/scoop-rattle/actions)):
+
+```powershell
+scoop bucket add rattle-mpe https://github.com/punnerud/scoop-rattle
+scoop install rattle-mpe/rattle-mpe
+```
+
+What you build are ordinary `.exe` files. [874 of our test programs pass](https://github.com/punnerud/rattle-mpe/actions/runs/52813205328) on Windows and none fails; 80 aren't run there yet or don't apply. The programs aren't signed, so Windows may warn before it runs them. [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/windows-x64-2026-12-30-2)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
@@ -109,7 +185,7 @@ The finished theorems about ARM64 can be [checked again on a Mac](rattle/compile
 - **[Trace back to code](rattle/tools/trace-back/README.md).** Mark something on a running program's page, get the code behind it,
   change it and swap it in. For programs written with the `traceable` crate. The Homebrew package has this and hot swap as
   [`rattle-trace` and `rattle-live`](rattle/tools/trace-back/README.md#write-your-own-program).
-- **[Python](rattle/tools/python/README.md).** Call a Rattle file from Python with typed arguments. A panic becomes a Python exception.
+- **[Python](rattle/tools/python/README.md).** Call a Rattle file from Python with typed arguments. A panic becomes a Python exception. On the Mac: `pip install rattle-native` ([PyPI](https://pypi.org/project/rattle-native/)).
   Risky calls can run in a separate process, or twice with the answers compared. `rattle-native` proves nothing unless you ask for it.
 - **[WebAssembly](rattle/tools/rattle-wasm/README.md).** Build a program that runs under Node or [in your browser](https://punnerud.github.io/rattle-mpe/).
   Not verified, and without threads and sockets. The generator comes from [RattleForge](https://github.com/raysaeed/RattleForge).
@@ -122,6 +198,18 @@ The finished theorems about ARM64 can be [checked again on a Mac](rattle/compile
 [Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md#apple-silicon-comparison) · Side-by-side table of installation, code generation, libraries and proof coverage.
 
 **Contributions are welcome**, as an [issue](https://github.com/punnerud/rattle-mpe/issues) or a pull request. Best of all is finished code with a test.
+
+### In GitHub Actions
+
+```yaml
+- uses: actions/checkout@v4
+- uses: punnerud/rattle-mpe/rattle/tools/setup-rattle@main
+- run: rattle-ci app.crates app
+  shell: bash
+```
+
+It works on GitHub's Mac, Linux (x86-64 and ARM64) and Windows runners, and keeps what it can between runs. With `prove: 'true'` and
+`rattle-ci --prove`, x86-64 Linux and the Mac check your proofs too. [Inputs, times and limits](rattle/tools/setup-rattle/README.md).
 
 ## Status
 
@@ -179,6 +267,13 @@ We have that on a Mac for programs that the baseline, Quick or O3 builds, within
 order of memory, programs that call C, and more than one system from the same compiler. Neither project proves
 the kernel or the processor: both are trusted, on Linux and on macOS alike. What we have to trust is
 [listed](rattle/compiler/backend/arm64/README.md#what-is-assumed), and a box is ticked only when nothing in it is missing.
+
+**Checked with others' tools and data.** The kernel that accepts our proofs is Anthropic's, [unchanged](antt/kernels/judge), and it runs on GitHub's
+machines, where [the logs are public](https://github.com/punnerud/rattle-mpe/actions). Our model of the ARM64 processor also agrees with
+all [1,024 function calls](rattle/tools/arm64-model-cases/README.md) that an independent project,
+[a64-crosscheck](https://github.com/ethaenall/a64-crosscheck), recorded on an Apple processor.
+What no tool can check is whether our theorems say the right thing. Nobody outside this project has reviewed all of
+them yet. If you'd like to, please [open an issue](https://github.com/punnerud/rattle-mpe/issues).
 
 ## Read more
 

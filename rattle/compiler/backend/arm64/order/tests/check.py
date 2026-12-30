@@ -385,6 +385,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a BR may stand at a protected place", "NeverRun", "    ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n))))\n", "    ⊎ (((n : ℕ) × (decode (word_at a) ≡ some (richer (Richer.call n)))) ⊎ ((n : ℕ) × (decode (word_at a) ≡ some (br n))))\n", "br_open"),
     ("a buffer that a call fills is only read by its thread", CALLS, "filled_access (some buffer) = some (writes (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "filled_access (some buffer) = some (reads (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64))", "loads_keep"),
     ("a filled buffer is one byte longer than its register says", BYSHAPE, "(some (s.x 0, s.x 1))", "(some (s.x 0, s.x 1 + 1))", "same_access"),
+    ('the address of a socket is stored one byte past its room', BYSHAPE, 'address_room (suc zero) s = cond (eqb (long_at s 1) 0) none (some (s.x 1, 128))', 'address_room (suc zero) s = cond (eqb (long_at s 1) 0) none (some (s.x 1, 129))', "same_access"),
+    ("the size of a socket's address is loaded after the address is stored", BYSHAPE, 'address_size zero s = some (s.x 2, 4)\naddress_size _ _ = none\n\nabbrev pub address_room : (part : ℕ) → Registers → Option (ℕ × ℕ)\naddress_room (suc zero) s = cond (eqb (long_at s 1) 0) none (some (s.x 1, 128))', 'address_size (suc zero) s = some (s.x 2, 4)\naddress_size _ _ = none\n\nabbrev pub address_room : (part : ℕ) → Registers → Option (ℕ × ℕ)\naddress_room zero s = cond (eqb (long_at s 1) 0) none (some (s.x 1, 128))', "same_access"),
 ]
 
 
