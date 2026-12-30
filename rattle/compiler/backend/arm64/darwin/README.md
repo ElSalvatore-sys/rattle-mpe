@@ -421,6 +421,9 @@ leaves by `exit`, so it never returns to C.
 - **Both routines of a thread have their calls of C from that** (`AskingC.antt`): `CEnds` and `CRuns` say of `pthread_self`,
   `pthread_get_stackaddr_np`, `pthread_get_stacksize_np`, `pthread_setspecific` and `drop_locals` what was said of our routines. For
   that, the stack that a thread's end and a new thread may use is 224 bytes longer than their own words need.
+  So `thread_is_run` and `from_c_runs_a_thread` ask for 360 bytes of our stack (136 without the switch), and
+  `from_c_ends_a_thread` for 520 bytes from 296 below the top. A build has more than that below a stack's limit: its
+  words are built with at least 4112 bytes there (`is_built` in `JoinedThread.antt`).
   No whole program has been put through it.
 - **The wrong variants of the switch**: 8, all refused. 5 change a word: C gets our second argument first, two pairs of registers are
   saved in one place, X17 has our stack, R14 and R15 come back from another place, or the way back stays on our stack. The other 3
