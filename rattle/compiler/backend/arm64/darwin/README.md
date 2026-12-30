@@ -674,9 +674,21 @@ Of X21, X22, X28 and X29, which no word writes, `_spawn`'s theorem says that the
 **The premises hold together** (`lemmas/SpawnInstance.antt`, `holds_together`). A few words in the image stand for each
 call of C's library, and `_run_thread` is a `RET`; every premise is proved of those words on the processor's own steps, for
 every register file and whatever places the image protects beside the return places. `pthread_attr_destroy`'s words save
-X19, use it and take it back. It asks more than the theorem does: the spawning thread's stack below 2^42 and above 4232,
-`spawn`'s entry below 2^47, and a processor that allows the new thread's moves of SP. It doesn't show that an image with
-all these words exists: where each word lies and where each `BL` leads stay hypotheses. And the words aren't C's library:
+X19, use it and take it back. It asks three things that are worth naming:
+
+- **4232 ≤ X19 ≤ 2^42 − 8** at `spawn`'s entry. This is an address, where `spawn` keeps its words, and no size of a stack: what
+  std asks for a thread's stack doesn't enter. The theorem asks 128 ≤ X19 and X19 + 16 < 2^47. The two other bounds are of
+  the stand-ins: theirs have 8 bytes of their own at 4096, and their `mmap` answers 2^42.
+- **`spawn`'s entry is below 2^47** (the theorem asks only that it is 8 or more). It is the address of the closure's code in
+  the loaded program, and macOS on ARM64 has no user address as high as 2^47.
+- **The processor allows SP to move** (`may_move`). The stand-ins' instance allows every move. The theorem asks for three, down
+  224 bytes from the new thread's SP, there and back, which `_run_thread`'s way in makes: they are a part of the premise about
+  `pthread_create` (`may` of `IsGivenThread`), which no numbered assumption says, and nothing of them is asked of the
+  program's own code.
+
+It doesn't show that an image with all these words exists: where each word lies and where each `BL`, `ADRP` and `ADD` leads stay
+hypotheses. No two of them are about one address, and `is_call_to` and `points_in` give such a word for any target in reach;
+that one memory holds them all at once is not shown. And the words aren't C's library:
 they close no page and map nothing, so it shows that the premises don't contradict each other, not that macOS meets them.
 Writing it found three premises that could not be met, one for each of X30, the other registers a call keeps, and the
 SP with which `_run_thread` is entered; they ask less now.

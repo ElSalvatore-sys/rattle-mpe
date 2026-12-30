@@ -1060,3 +1060,10 @@ Read from the statements by comparing the two versions (9fdfb014c and f730f1685)
   That is more to prove, not something assumed.
 - **`endless_theorem` by itself** still takes three premises about our code (`HasEvents`, `to_call`, `to_link`). The theorem
   about threads meets them; whoever uses `endless_theorem` alone has to.
+
+## `spawn` beside C: that one image holds all the words (30 December)
+
+Not shown. `SpawnInstance.holds_together` meets every premise of `spawns_a_thread_that_runs` but the ones about the image,
+which stay hypotheses: the words of `spawn`, of the stand-ins and of the way in, and what each `BL`, `ADRP` and `ADD` of them
+leads to. Each is at an address of its own, and `is_call_to` and `points_in` give such a word for any target in reach. A
+lemma that one memory holds them all would have to write the words out, about 250 of them.
