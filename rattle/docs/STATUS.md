@@ -149,7 +149,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   **A known fault in the release of 23 December,** which has the older encoder: it writes no barrier after a compare-exchange that fails. By Arm's
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
   sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
-  older encoder writes the barrier after every compare-exchange now, as the proved ones do, but no release has that yet.
+  older encoder writes the barrier after every compare-exchange now, as the proved ones do. The release of 30 December has that.
   **What a reader can skip:** every crate's `lemmas/`, as in the original. The original's test of that (`compiler/lemmas_test.sh`) passes on our port, for ARM64
   and x86-64. Before this version it failed here. The statement about whole programs was written anew for this. The new one gives the old one, which is
   proved. That the old one gives the new one [isn't shown](../compiler/backend/arm64/README.md#definitions-to-read-under-lemmas-none).
@@ -185,7 +185,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         the wrong ones that it has to refuse.
       - **Tests.** The original's series gives the recorded result in all 949 baseline rows: 902 pass, 28 are skipped and 19 fail.
       - **Size and speed.** Finished programs are 1.6 to 1.9 times as large as with the older encoder of the release of 23 December,
-        and took 15 to 52 % more cycles in seven programs. The next release waits until that is better.
+        and took 15 to 52 % more cycles in seven programs. The release of 30 December has it as it is: it was more important to get the repairs out.
 
       This box is about words with a meaning. Not in it: what the runtime's routines do with their words (M7.6), the order that other
       threads see (M7.4), that a linker's stub leads to its function (M7.7), and the runtime's C code. The model of the processor is
@@ -193,7 +193,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       The theorems about Quick's and O3's crates have premises about hidden fields of library types, which M7.8's verdicts meet (below).
     - [x] **Quick.** Each ARM64 word that it writes comes from its own proved encoder, in a compiler built with `--proved-quick`. A
       function with a form that has no proved words gets the baseline's code.
-      **The released compiler of 23 December has the older Quick, which isn't proved.** The next release is built with `--proved-quick`.
+      **The released compiler of 23 December has the older Quick, which isn't proved.** The one of 30 December is built with `--proved-quick`.
       - **Checked from nothing in one piece**, on an Apple M1, 24 December, commit `f82b3df69`, with an empty store: contracts for 96
         crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
         changed were accepted too, with a store of earlier results.
@@ -633,7 +633,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     ARM64, for the compiler's shared crates, and for the theorems of the library's crates. The compiler's code and the proofs here are that commit's.
     It is put together: 1959 steps are taken from [a run from nothing on commit 0f23a77e3](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802), which had proved them with the same input. All wrong
     variants and the second checks ran again. That earlier run isn't green, for two jobs: one wrong variant of O3's was itself written wrongly, and our list for the second checker had an old
-    statement of one definition. Both are corrected. A full run from nothing that is green on one commit comes before the next release.
+    statement of one definition. Both are corrected. The release of 30 December came without a full run from nothing: its commit's
+    proofs were accepted by a daily round, with stored results. A full run from nothing on one commit comes before the next release.
 
     | Wrong variants | Refused | Accepted |
     | --- | --- | --- |
@@ -653,7 +654,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     That check says nothing of the order between threads (M7.4).
     The original's `lemmas_test` fails on the port. No proof is wrong because of it, but some definitions under `lemmas/`, which that test lets a reader of the specs skip, are part of what our theorems say.
     **A known fault in `rattle-prove`, also in the release of 23 December:** after the proof it compiles the source files again. If one was changed while the proof ran, the
-    program isn't the one that was proved. Don't edit the files while it runs. The repair is written, and comes with a later check.
+    program isn't the one that was proved. Don't edit the files while it runs. In the release of 30 December the verdict writes the program itself.
     AnTT's record of its Miri run is out of date: the unsafe code of the proved kernel got macOS's `mmap` numbers after it was made. Miri has to run again, and it stands in for `mmap`, so it won't check those numbers for Linux or for macOS.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
