@@ -70,7 +70,7 @@ echo "messages passed"
 # The words find the library's state by ADRP and ADD, as the lemma about them says: `ld` turned the load through the
 # GOT, which the object asks for, into that.
 otool -tv -p _rattle_library_explain messages >words
-sed -n '4p' words | grep -Eq 'add[[:space:]]+x8, x8,'
+sed -n '5p' words | grep -Eq 'add[[:space:]]+x8, x8,'
 
 # A separate archive shares one runtime between two dependent Rattle crates.
 export OUT_DIR="$work/multi output"
