@@ -648,9 +648,9 @@ following.
     assumption under "A success is below 2^31 for an `int` function and below 2^63 for a `long` one" above, with its
     doubt about `lseek` on a device that can't seek.
 
-28. **A call that fills two buffers writes only those two.** For `getsockname`, `getpeername` and `accept` it is assumed
-    that macOS writes nothing of the program's but the 128 bytes at X1, where X1 isn't null, and the 4 of the size at X2,
-    and reads nothing of it but the size. The 128 is the row's `Extent.fixed 128` (lines 212 to 214 of `Calls.antt`), and
+28. **A call that fills two buffers writes only those two.** For `getsockname`, `getpeername`, `accept` and `getsockopt` it is assumed
+    that macOS writes nothing of the program's but the 128 bytes of the address or the value, where its pointer isn't
+    null, and the 4 of the size, and reads nothing of it but the size (at X1 and X2; for `getsockopt` at X3 and X4). The 128 is the row's `Extent.fixed 128` (lines 212 to 214 of `Calls.antt`, and `gets` for `getsockopt`), and
     the row accepts a call only where the size says 128. No source of Apple's says this.
 
     **The order of those accesses isn't assumed**, although the stand-in's words come in one: the size is loaded, the
