@@ -690,6 +690,27 @@ following.
     assumption under "A success is below 2^31 for an `int` function and below 2^63 for a `long` one" above, with its
     doubt about `lseek` on a device that can't seek.
 
+28. **A call that fills two buffers writes only those two.** For `getsockname`, `getpeername`, `accept` and `getsockopt` it is assumed
+    that macOS writes nothing of the program's but the 128 bytes of the address or the value, where its pointer isn't
+    null, and the 4 of the size, and reads nothing of it but the size (at X1 and X2; for `getsockopt` at X3 and X4). The 128 is the row's `Extent.fixed 128` (lines 212 to 214 of `Calls.antt`, and `gets` for `getsockopt`), and
+    the row accepts a call only where the size says 128. No source of Apple's says this.
+
+    **The order of those accesses isn't assumed**, although the stand-in's words come in one: the size is loaded, the
+    address stored, the size stored. A macOS that does them in another order reaches the same outcomes. Every byte stored is
+    any byte, so after both stores each byte of the two buffers may hold anything, whichever came last, also where the
+    two overlap, which the row allows. The loaded size decides nothing: the room is 128 on every accepted call. And another
+    thread that touches either buffer during the call races with it in either order, since no barrier and no dependency
+    stands between the three words, so no program that the theorem speaks of sees the middle.
+
+29. **`poll` touches only its array.** It is assumed that macOS reads and writes nothing of the program's but the
+    `8 × nfds` bytes at X0 (the row's `Extent.items 1 8`, line 190 of `Calls.antt`). The stand-in loads them all in one
+    word and stores them all in the call's own, with any bytes, so which of them macOS writes (the given events) and in
+    what order isn't assumed, as in 28. No source of Apple's says this.
+
+    A `poll` of no entries isn't covered: the table's row lends no array of none, whatever the pointer is, so the
+    row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
+    `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
+
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
 `service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no
