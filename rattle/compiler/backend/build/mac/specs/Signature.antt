@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a program says of the signature of a function at the border**: the static that `foreign`'s `Crossing` is, at
+-- the function's child `extern-crossing`, has after eight bytes of the function's id the bytes of
+-- `foreign`'s `Signature.antt`. `is_signed` compares them with a signature, by computation. It is `false` if the static
+-- isn't there, is too short, or has other bytes, so also for another version and for a parameter of a kind that isn't
+-- covered (0).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.base.specs.Item use child_id
+from Rattle.mac_objects.types use declared-CFunction as CFunction
+from Rattle.mir.types use ty-IntTy as IntTy, ty-Ty as MirTy
+use RattleLanguage.Syntax as Mir
+from RattleLemmas.Text use codes
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as None, some as Some
+from std.Path use ◌≡◌
+
+-- ## Signatures
+
+pub data Shape : Type 0 where
+  one : (code : ℕ) → Shape  -- a scalar
+  slice : (is_mut : ℕ) (element : ℕ) → Shape
+  fixed : (is_mut : ℕ) (element : ℕ) (count : List ℕ) → Shape  -- the count's eight bytes
+
+abbrev pub shape_bytes : Shape → List ℕ
+shape_bytes (one code) = [ 1, code ]
+shape_bytes (slice is_mut element) = [ 2, is_mut, element ]
+shape_bytes (fixed is_mut element count) = 3 ∷ is_mut ∷ element ∷ count
+
+abbrev pub shapes_bytes : List Shape → List ℕ
+shapes_bytes [] = []
+shapes_bytes (first ∷ rest) = shape_bytes first ++ shapes_bytes rest
+
+abbrev pub signature_bytes : List Shape → (result : ℕ) → List ℕ
+signature_bytes shapes result = 1 ∷ length shapes ∷ shapes_bytes shapes ++ [ result ]
+
+-- ## The static
+
+abbrev pub find_static : List Mir.Static → (id : ℕ) → Option Mir.Static
+find_static [] _ = None
+find_static (first ∷ rest) id = cond (eqb first.id id) (Some first) (find_static rest id)
+
+abbrev pub fields_of : Mir.Constant → Mir.Constants
+fields_of (Mir.aggregate_constant _ _ fields) = fields
+fields_of _ = Mir.no_constants
+
+-- What is left after `count` of them.
+abbrev pub after : (count : ℕ) → Mir.Constants → Mir.Constants
+after zero constants = constants
+after (suc count) (Mir.next_constant _ rest) = after count rest
+after (suc _) Mir.no_constants = Mir.no_constants
+
+abbrev pub is_value : Mir.Constant → ℕ → Bool
+is_value (Mir.scalar_constant _ value) wanted = eqb value wanted
+is_value _ _ = false
+
+-- Whether the constants start with these numbers.
+abbrev pub starts : List ℕ → Mir.Constants → Bool
+starts [] _ = true
+starts (first ∷ rest) (Mir.next_constant constant others) = is_value constant first && starts rest others
+starts (_ ∷ _) Mir.no_constants = false
+
+abbrev pub has_bytes : Option Mir.Static → List ℕ → Bool
+has_bytes None _ = false
+has_bytes (Some found) bytes = starts bytes (after 8 (fields_of found.initial))
+
+abbrev pub crossing_id : (function : ℕ) → ℕ
+crossing_id function = child_id function (codes "extern-crossing")
+
+-- Fewer than 255 parameters: the byte says 255 of that many or more.
+abbrev pub is_signed : List Mir.Static → (function : ℕ) → List Shape → (result : ℕ) → Bool
+is_signed statics function shapes result =
+    ltb (length shapes) 255 && has_bytes (find_static statics (crossing_id function)) (signature_bytes shapes result)
+
+-- ## What the builder's check says of the functions that it was given
+
+abbrev pub code_of_ty : MirTy → ℕ
+code_of_ty MirTy.Bool = 1
+code_of_ty (MirTy.Int IntTy.U8) = 2
+code_of_ty (MirTy.Int IntTy.I8) = 3
+code_of_ty (MirTy.Int IntTy.U16) = 4
+code_of_ty (MirTy.Int IntTy.I16) = 5
+code_of_ty (MirTy.Int IntTy.U32) = 6
+code_of_ty (MirTy.Int IntTy.I32) = 7
+code_of_ty (MirTy.Int IntTy.U64) = 8
+code_of_ty (MirTy.Int IntTy.I64) = 9
+code_of_ty MirTy.Usize = 8
+code_of_ty MirTy.Isize = 9
+code_of_ty MirTy.Unit = 10
+code_of_ty _ = 0
+
+-- The codes of the words that C gets, which the builder has as types: an address and a length are of 8 bytes.
+abbrev pub words_of : Shape → List ℕ
+words_of (one code) = [ code ]
+words_of (slice _ _) = [ 8, 8 ]
+words_of (fixed _ _ _) = [ 8 ]
+
+abbrev pub all_words : List Shape → List ℕ
+all_words [] = []
+all_words (first ∷ rest) = words_of first ++ all_words rest
+
+-- The program has a signature for the function, of its words and result, and no code of the result is 0.
+pub record IsSignedFunction (statics : List Mir.Static) (function : CFunction) : Type 0 where
+  pub shapes : List Shape
+  pub is_known : eqb (code_of_ty function.result) 0 ≡ false
+  pub signed : is_signed statics function.id shapes (code_of_ty function.result) ≡ true
+  pub words : map code_of_ty function.parameters.now ≡ all_words shapes
+
+abbrev pub AreSignedFunctions : List Mir.Static → List CFunction → Type 0
+AreSignedFunctions _ [] = Unit
+AreSignedFunctions statics (first ∷ rest) = IsSignedFunction statics first × AreSignedFunctions statics rest
+
+-- ## What a reading of constants says
+
+-- From `old` the numbers `bytes` were read, and `new` is left.
+abbrev pub Reads : List ℕ → (old new : Mir.Constants) → Type 0
+Reads [] old new = old ≡ new
+Reads (first ∷ rest) old new =
+    (constant : Mir.Constant) × (others : Mir.Constants)
+      × (old ≡ Mir.next_constant constant others) × (is_value constant first ≡ true) × Reads rest others new

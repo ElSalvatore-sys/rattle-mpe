@@ -1070,14 +1070,22 @@ result or none. It calls them directly, and is built with their contracts as `--
   of a declared function is accepted by AnTT yet, so both steps are read from the logic, not proved.
 - `&mut bool`, `&mut [bool]`, `&mut [bool; N]` and `&[bool]` are refused, and so is every reference to a `char`: C could
   write a value that is neither. (`&[bool]` only reads; it is left out because it wasn't asked for.)
-- **Nothing compares the theorem's `declared` list with the program's references.** Whoever uses the theorem writes the
-  list, and for `&T` and `&[T; N]` (and their `&mut`) no premise ties its `T`, `N` or `mut` to the declaration in the
-  source: MIR keeps only `NonNull` for such a parameter, the adapter is the same for every `T` and `N`, and no contract
-  says that the builder's word count (`Crossing::reference_words` in `foreign`) is right. One may write, for a
-  `&mut [u64; 4]`, a list in which C reads and writes nothing. The theorem isn't false then, but what it assumes of C
-  (`IsTrueOf`) is of the list, not of the signature in the source. The words' number and widths are fixed by
-  `AreBuilt`; a wrong scalar or slice type makes the call's tree fault, which counts only if the call is reached. (Read
-  from the code, not tried in AnTT.)
+- **The theorem's `declared` list has the program's signatures** (30 December). MIR keeps only `NonNull` for a
+  reference and the adapter is the same for every element and count, so the signature is read from the constant that
+  `foreign` writes for each such function (`Crossing`: after the function's id a version, the number of parameters, each
+  parameter with `mut`, element and slice or count, and the result; `foreign/specs/Signature.antt`). The premise
+  `are_signed (all_code (map code_of crates)).statics declared ≡ true` compares it with the whole list by computation
+  (`Declared.are_signed`), and the builder's "covered" says yes only if each function has such a constant, of a covered
+  kind, whose words are its adapter's (`mac_objects`' `signatures.rt`, with a contract). `Crossing::new` has a contract
+  that the bytes, and the words of `reference_words`, are those of the source's types. Still trusted:
+  - the front end puts that constant, of this function's source types, in the program's MIR (no contract of the lowering
+    says which bytes it declares), and `crates` in the theorem are the front end's. The prover keeps the constant in the
+    theorem's MIR (`select.rt`), where no contract names it, and refuses a program whose constant doesn't start with the
+    function's id and the signature of its own `Crossing::new` (`verdict/assuming.rt`); no contract says either;
+  - that the codes of the two sides mean the same types: `foreign/specs/Signature.antt` (from the source's types) and
+    `Declared.shape_of` (from the list) are read side by side. `Signed.antt` computes the premise for statics written
+    there by hand. That a built program meets the builder's check is tested (`declared-refused.sh`), and no lemma says
+    that the builder's "yes" gives the theorem's premise for a list.
 - Of the memory below SP, which is C's own stack while it runs, the model says that it is as it was when C comes back,
   also in the step of a function that writes. Real C leaves bytes of its frames there. No step of the theorem's reads
   them, but the sentence about the chip is stronger than what hardware does.
@@ -1107,6 +1115,9 @@ result or none. It calls them directly, and is built with their contracts as `--
 
 Read from the statements by comparing the two versions (9fdfb014c and f730f1685); not a proof of anything.
 
+- **Declared C functions, signatures (30 December):** `mac_declared_program_follows` and its fair form have a new
+  premise, `signed : are_signed (all_code (map code_of crates)).statics declared ≡ true`. Before it, whoever used the
+  theorem could give a reference of a fixed number of elements another element, number or `mut` than the program's.
 - **Declared C functions, references (29 December):** `mac_declared_program_follows`' premise about slices was
   `slices_laid : any_takes_slice declared ≡ true → SliceIsLaid declarations` and is
   `slices_laid : any_takes_pointer declared ≡ true → SliceIsLaid declarations`. It now asks for the layouts also of a
