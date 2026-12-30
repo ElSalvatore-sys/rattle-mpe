@@ -32,9 +32,9 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
 - **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
 - **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
   `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
-  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
-  specified words. What is assumed of `_NSGetEnviron` is assumption 25 of
-  `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
+  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). What is proved of them ends at the runtime's start,
+  at the chip's level only (`hands_start` in `darwin/lemmas/CEntry.antt`, which takes assumption 25 of
+  `compiler/backend/arm64/darwin/README.md`, about `_NSGetEnviron`); **no end theorem speaks of such a program.**
 - **What the link adds for such a program** (`with_hosted_macos_runtime`, codegen). Its contract says, on arm64 macOS:
   the objects given are kept, in order, before the added ones, and the last added object defines `_hosted_main` with the
   written words (`RunsMain`, `hosted/specs/Entry.antt`: a frame, the pthread key, the first thread's record, the call of
@@ -50,14 +50,14 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   nothing is said of `ld` or of C's code. That no other definition has one of these names is no part of this contract:
   the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
   Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
-  call's target.
+  call's target. With `link --panic-function`, `hosted::panic_in_c` replaces the runtime's panic routine after that
+  function has returned: the contract doesn't speak of the objects so changed.
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
-  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
-  new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
-  the answer and the failure paths), and what the new thread does around the way in (`pthread_detach`, the four arguments,
-  the `munmap`, `pthread_exit`). `spawn_from_run` and the theorem about threads are about `spawn_itself` of a Rattle-only
-  program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
-  theorem uses it yet.
+  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`); what the thread that spawns does until it is back at its
+  caller (`SpawnAsks.antt`, `SpawnFails.antt`), and what the new thread does to its end (`NewThread.antt`,
+  `JoinedThread.antt`), each on premises about the calls of C (`darwin/README.md`). **Not proved:** that macOS meets
+  them, and no theorem about a whole program uses these: `spawn_from_run` and the theorem about threads are about
+  `spawn_itself` of a Rattle-only program.
 - **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
   `tools/rattle-mac/library/start.c`; a dylib also has an object from `rattle link --pin-object` (tested, not proved); with `--catch-panics` also `catch.c`,
   `catch.s` and a generated `stubs.s`. None is proved. The panic routine and what it says before the start are written
