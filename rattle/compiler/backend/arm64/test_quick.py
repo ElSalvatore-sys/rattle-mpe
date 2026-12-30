@@ -2,8 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests quick.py with a stand-in for the compiler, whose outputs tell all that it read. After each edit, what quick.py
 says and makes has to be what prove.py's steps give from nothing."""
-import contextlib, glob, io, os, random, shutil, subprocess, sys, tempfile
+import contextlib, glob, io, os, random, resource, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
+# It holds more files open than the 256 that macOS gives a process by default.
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+want = 4096 if hard == resource.RLIM_INFINITY else min(4096, hard)
+if soft != resource.RLIM_INFINITY and soft < want:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
 work = os.path.realpath(tempfile.mkdtemp())
 FAKE = '''#!/usr/bin/env python3
 import hashlib, os, sys

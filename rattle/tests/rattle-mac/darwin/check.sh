@@ -8,7 +8,7 @@ wrappers=
 for mode in direct proved; do
   args=()
   if [ "$mode" = proved ]; then args+=(--prove); fi
-  /opt/homebrew/bin/bash ../../../tools/rattle-mac/build.sh app.crates -o "$work/$mode" "${args[@]}"
+  "${BUILD_BASH:-$BASH}" ../../../tools/rattle-mac/build.sh app.crates -o "$work/$mode" "${args[@]}"
   mkdir "$work/$mode.run"
   (cd "$work/$mode.run"
    status=0

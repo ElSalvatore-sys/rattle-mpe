@@ -44,7 +44,7 @@ def main():
             store = cache / f"store-{identity(binary)}"
             if stage in ("clean", "upgrade") and store.exists():
                 raise RuntimeError(f"{stage}: expected a new store")
-            output = run("/opt/homebrew/bin/bash", ROOT / "tools/rattle-mac/build.sh",
+            output = run(os.environ.get("BUILD_BASH") or os.environ.get("BASH") or "bash", ROOT / "tools/rattle-mac/build.sh",
                          "app.crates", "-o", "program", "--jobs", "1")
             if not store.is_dir() or str(store).encode() not in output:
                 raise RuntimeError(f"{stage}: wrong compiler store: {output[-1000:]}")
