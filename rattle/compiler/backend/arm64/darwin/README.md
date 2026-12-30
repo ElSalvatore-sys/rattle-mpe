@@ -92,6 +92,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/SizedHere.antt` | `sizes_here`: `_borrowed_size`, from hosted's own instructions, answers the length of a spare pair. `frees`: all that a thread asks of both routines to free its memory (`FreesDo`) | proved, on premises about `munmap` and memory |
 | `lemmas/EndedInstance.antt` | `holds_together`: the premises of `from_c_ends_a_thread` hold together, with two words that answer 0 for what C does (`CDoes`, `CUnmaps`), and a pair of spare stacks in memory (`HasSpares`). No image with all the words is built | proved |
 | `lemmas/RunningInstance.antt` | `holds_together`: the same for `from_c_runs_a_thread`, with six words for a closure that leaves a pair of spare stacks in the record | proved |
+| `lemmas/TiedCalls.antt` | `ends_tied`, `runs_tied`: in a linked program that has the items, the call of `from_c` goes to the code that hosted proved `EndsThread` of, and the call in the new thread's words to that of `RunsThread`. So it is for our callers of C, `UnmapPages` and `_borrowed_size`, and each `BL` to C comes back to a place that isn't protected | proved, on the premise that the program has the items |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -354,8 +355,8 @@ leaves by `exit`, so it never returns to C.
   (`abi/ffi/hosted/specs/Entry.antt`), and `thread_is_ended` follows that whichever way it goes: C ended a thread of
   ours, a call is still open before the destructors or after them, or the record is freed, with a pair of spare stacks or without.
   Its own words write only the 64 bytes below the way back. `from_c_ends_a_thread` puts it in `from_c_gives_back`, and `finds_it`
-  takes `EndsThread` from `hosted`'s contract for a linked program. It gives it wherever that code is loaded, and no lemma ties
-  that place to the address of `_end_thread_here` that `from_c_ends_a_thread` uses. `EndedInstance.antt` gives
+  takes `EndsThread` from `hosted`'s contract for a linked program. It gives it wherever that code is loaded, and `ends_tied`
+  (`TiedCalls.antt`) says that this is the address of `_end_thread_here` that `from_c_ends_a_thread` uses. `EndedInstance.antt` gives
   an example in which all its premises hold.
 - **Its premises are about the routines that it calls**, each where it's called (`CallsDo`): `_c_pthread_setspecific`, twice, and
   `_call_drop_locals`, which call C on C's stack, `_borrowed_size`, and `UnmapPages`, up to three times. Each comes back to the word after its call, with SP and
@@ -443,6 +444,10 @@ leaves by `exit`, so it never returns to C.
   spare stacks, so the size is asked for and each of the pair is unmapped. In `_run_thread` the closure's six words store the pair's address in the
   record, and memory still has it there at the end. The settings, the pair and the record are apart from the thread's stack (`some_places` has numbers for
   that). **Not shown**: that one image holds all these words, or that C's library does what the two words do.
+- **Where the calls go** (`TiedCalls.antt`): the linker puts an item where its symbol is, so `ends_tied` and `runs_tied` give all that the two
+  lemmas and `ending_rests_on_c` and `running_frees` ask of the program's words, for one `Site`. **Two premises stay**: that the program's items are these
+  (`HasRoutine`), as `runtime_beside_c` in `abi/ffi/hosted/src/routines.rt` writes them but doesn't say, and that the entry of each of hosted's
+  routines isn't protected (`may_enter`).
 - **The wrong variants of these**: 6, all refused. 2 change the code, in `variants.py`: the size is taken from another register, or rounded
   to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap` write the way back, or C's spare stack start without 1 MiB below it,
   and show only that these premises are used.
