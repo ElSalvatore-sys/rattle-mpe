@@ -2108,7 +2108,7 @@ def verdict(parts, folder, needs):
     daily, differ = pin.pin()["daily"] if DAILY else {}, []
     if DAILY:
         found += [f"{name} has the sum {sum or 'of nothing'}, and pin.json's daily checker has {daily[name]}" for name, sum in tools.items() if sum != daily[name]]
-        try: pin.have(daily["commit"]); differ = pin.changed(daily["commit"], commit)
+        try: pin.have(daily["commit"]); differ = pin.daily_changed(daily["commit"], commit)
         except (OSError, subprocess.SubprocessError) as e: found.append(f"the files that differ from the pinned compiler's can't be listed: {e}")
         if found: head = "FAILED"
         else: head = (f"ACCEPTED BY THE PINNED COMPILER (daily): rattle {daily['rattle'][:16]}, " + (

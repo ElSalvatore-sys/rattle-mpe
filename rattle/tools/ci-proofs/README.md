@@ -331,6 +331,8 @@ verdict names each file that a check's answer may rest on and that differs from 
 - `plan` stops the run if AnTT, `x86-model`, the bootstrap, `bazel/`, `compiler/antt-facade` or a `.antt` file of the logic's libraries in
   `compiler_logic` and `stated_logic` has changed since the daily checker's commit. A compiler holds those libraries to the hashes that it was
   built with, so it would refuse them. The other libraries, such as `logic/darwin` and `logic/macos`, are inputs in the steps' keys.
+  Two things below `bootstrap/` stop nothing, as neither is a part of the checker: `notices.sh`, and the small linker's proofs in
+  `proof/`, which no daily step checks and which the verdict names if they differ.
 - If the daily checker can't read the new sources, a step is refused. Then start an ordinary run.
 - **The daily checker** comes from a run that checked with its own compiler (ordinary or from nothing, never daily or put together) with
   all four grounds green, and no other job red but those with wrong variants and second checks, each named in `red` as below. `guard` asks

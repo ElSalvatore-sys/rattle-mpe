@@ -1011,6 +1011,24 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             if path != out and path.endswith((".sh", ".bzl", ".bazel")) and path.startswith(("rattle/bootstrap/", "rattle/bazel/", "rattle/tools/ci-proofs/")):
                 self.assertNotIn("notices.sh", text_of(os.path.join(ci_proofs.REPO, path)), path)
 
+    def test_the_bootstrap_proofs_stop_no_daily_run_and_are_named(self):
+        """bootstrap/proof/ is judged by AnTT and is no part of the checker. Every other file below rattle/bootstrap/ still stops,
+        but for notices.sh, and a daily verdict names the proofs that differ."""
+        pin = ci_proofs.pin
+        every = [p for p in tools.tracked() if p.startswith("rattle/bootstrap/")]
+        proofs = [p for p in every if p.startswith("rattle/bootstrap/proof/")]
+        others = [p for p in every if p not in proofs and p != "rattle/bootstrap/notices.sh"]
+        self.assertIn("rattle/bootstrap/proof/src/Theorem.antt", proofs)
+        self.assertIn("rattle/bootstrap/Compiled.antt", others)
+        near = ["rattle/bootstrap/proof.sh", "rattle/bootstrap/proofs/A.antt"]
+        with unittest.mock.patch.object(pin, "names", lambda *_: every + near): self.assertEqual(pin.stops("a", "b"), others + near)
+        for part in tools.PARTS:
+            for path in proofs: self.assertFalse(tools.is_read(path, part), path)
+        with unittest.mock.patch.object(pin, "names", lambda *_: proofs + ["README.md"]), unittest.mock.patch.object(pin, "crates", lambda: (set(), set())), \
+                unittest.mock.patch.object(pin, "behind_links", lambda *_: set()):
+            self.assertEqual(pin.daily_changed("a", "b"), sorted(proofs))
+            self.assertEqual(pin.changed("a", "b"), [])  # a run that is put together is as before
+
     def test_a_link_of_what_stops_a_daily_run(self):
         """Many of the logic's sources are links to third_party, and git's list of changes has only the file there."""
         behind = "rattle/third_party/nola/logic/ownership/src/Stored/World.antt"
@@ -1027,7 +1045,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 put(at + "/needs", json.dumps({n: {"result": "success"} for n in ("plan", "tool-tests")}))
                 env = {"COMMIT": "d" * 40, "RUN": "9", "REUSE": "yes", "NEW_SUM": "12" * 32} | {f"{k.upper()}_SUM": v for k, v in (sums | more).items()}
                 with (unittest.mock.patch.multiple(ci_proofs, DAILY=True, expected=lambda _: {}), unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"daily": its}),
-                      unittest.mock.patch.multiple(ci_proofs.pin, have=lambda _: None, changed=lambda *_: ["rattle/compiler/cli/src/steps.rt"]),
+                      unittest.mock.patch.multiple(ci_proofs.pin, have=lambda _: None, daily_changed=lambda *_: ["rattle/compiler/cli/src/steps.rt"]),
                       unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as heard, self.assertRaises(SystemExit) as end):
                     ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
                 return end.exception.code, heard.getvalue()

@@ -32,6 +32,11 @@ ONLY_BUILDS = tuple("compiler/cli/" + p for p in ("rattle/src/build.rt", "rattle
 STOPS = ("antt/", "x86-model/", "rattle/bootstrap/", "rattle/bazel/", "rattle/compiler/antt-facade/")
 # Below STOPS, and no part of the checker: it only copies license texts beside what is shipped, and no build or check runs it.
 NO_STOP = ("rattle/bootstrap/notices.sh",)
+# Below STOPS too: the proofs of the bootstrap's small linker. They can't make the daily checker wrong. It is built from a seed by
+# build.sh, not by AnTT and reference/stage0, which is what checks Theorem.antt before it builds; no tool's key and no step of a daily
+# round reads them; and AnTT, which judges them where they are checked (reference/check.sh, the job `x86-original`), stops a run by
+# itself if it changes. A daily round accepts nothing about them, so its verdict names each that differs (daily_changed).
+PROOF = "rattle/bootstrap/proof/"
 # A daily checker's run has these green, so that it is a compiler that the whole round accepted.
 GROUNDS = {"arm64-ground", "o3-ground", "quick-ground", "x86-ground"}
 PINNING = "Put the pinned checker in the place of what was built"  # the step of the job `build` that only a run with a pinned checker takes
@@ -60,7 +65,7 @@ def built_in_logic():
 
 def stops(old, new):
     logic = built_in_logic()
-    def is_its(n): return n not in NO_STOP and (n.startswith(STOPS) or n.startswith(logic) and n.endswith(".antt"))
+    def is_its(n): return n not in NO_STOP and not n.startswith(PROOF) and (n.startswith(STOPS) or n.startswith(logic) and n.endswith(".antt"))
     # Many of the logic's sources are links to third_party, where git's list of changes has only the file itself.
     behind = {os.path.relpath(os.path.realpath(f"{REPO}/{p}"), REPO) for p in tools.tracked() if is_its(p) and os.path.islink(f"{REPO}/{p}")}
     return [n for n in names(old, new) if is_its(n) or any(n == t or n.startswith(t + "/") for t in behind)]
@@ -110,6 +115,11 @@ def changed(old, new):
     return [n for n in names(old, new) if (is_guarded(n, folders, used) or any(n == t or n.startswith(t + "/") for t in behind))]
 
 
+def daily_changed(old, new):
+    """What a daily verdict names: the files that a check's answer may rest on and that differ, and the proofs that no daily step checks."""
+    return sorted({*changed(old, new), *(n for n in names(old, new) if n.startswith(PROOF))})
+
+
 def have(commit):
     if subprocess.run(["git", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
         subprocess.run(["git", "-C", REPO, "fetch", "--quiet", "--depth", "1", "origin", commit], check=True)
@@ -148,7 +158,7 @@ def guard():
             print("\n".join(found))
             raise SystemExit(f"::error::{len(found)} files of AnTT, the bootstrap or the logic that the compiler holds to its own hashes have changed since the daily checker "
                              f"was built from {old}, so it would check them wrongly or refuse them. Start an ordinary run, and then move pin.json's daily entry to it")
-        found = changed(old, "HEAD")
+        found = daily_changed(old, "HEAD")
         print(f"the daily checker is from {old}. {len(found)} files that a check's answer may rest on differ since, and the verdict names them")
         return
     if found := changed(old, "HEAD"):
