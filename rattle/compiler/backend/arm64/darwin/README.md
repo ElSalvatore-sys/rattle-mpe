@@ -669,6 +669,25 @@ following.
     row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
     `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
 
+30. **`openat` reads no byte of the path after its first zero.** It is assumed that of the program's memory macOS reads
+    nothing but the path at X1, from its first byte up to and including the first zero, and writes nothing. Where Apple's
+    published kernel does this: `bsd/vfs/vfs_lookup.c` (`namei` copies the path in with `copyinstr`), `osfmk/arm64/copyio.c`
+    (`copyinstr`) and `osfmk/arm64/machine_routines_asm.s` (`_bcopyinstr` loads a byte, stores it in the kernel's buffer and
+    stops after the zero). It also copies no more than 1024 bytes (`MAXPATHLEN`) unless the process has asked for long
+    paths; the proof doesn't use that. No order of the accesses is assumed.
+
+    **The model's kernel is given more than macOS looks at.** The stand-in reads the path up to its zero, or 4096 bytes where
+    there is none within them (the row's bound), one word for each byte, and keeps the bytes unwritten from its first word to
+    the call's own (`theorems/lemmas/Holding.antt`, `holds_still`). The call's answer then depends on no more than the model
+    lets it, and the row allows every error below 4095, `ENAMETOOLONG` (63) among them; a scan stores nothing; and that the
+    bytes after the 1024th aren't written by another thread during the call asks more of a program, never less (`std`
+    borrows the path for the call).
+
+    **Where the path is.** A path that runs to 2^47 or beyond is ruled out in two places: a path outside what the program
+    owns by the call's own condition (the source of a safe program can't name one), and a path inside what is loaded or
+    mapped by `IsLowPath`, which is proved from `loaded_low` and `room_low`. What macOS does with a pointer above 2^47
+    (`EFAULT`) isn't modelled: the row doesn't cover it.
+
 **A read with no room** is a `pread$NOCANCEL` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
 `service_for`), so for such a call this assumes that `pread$NOCANCEL` does what an empty `read` may do. It fails where a file has no
