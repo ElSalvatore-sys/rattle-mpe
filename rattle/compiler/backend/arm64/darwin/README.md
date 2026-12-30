@@ -631,7 +631,7 @@ following.
 
 **For a program that links foreign objects** (no theorem uses this yet)
 
-24. `_NSGetEnviron` of libSystem gives the address of the word that holds the current environment's list, comes back as a C
+25. `_NSGetEnviron` of libSystem gives the address of the word that holds the current environment's list, comes back as a C
     function does, and changes nothing that the program can see. The words of `_rattle_darwin_main` (`c_entry` in
     `../../runtime/specs/Darwin.antt`) call it after the constructors of the foreign objects and give what it holds to the
     start in X2.

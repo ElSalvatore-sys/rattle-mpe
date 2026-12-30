@@ -33,7 +33,7 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
 - **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
   `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
   adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
-  specified words. What is assumed of `_NSGetEnviron` is assumption 24 of
+  specified words. What is assumed of `_NSGetEnviron` is assumption 25 of
   `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
   the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the

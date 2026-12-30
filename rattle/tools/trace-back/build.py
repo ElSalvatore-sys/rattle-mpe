@@ -171,7 +171,7 @@ class Builder:
         self.seconds = {"compile": 0, "prove": 0}  # of the last build; nothing if it was built before
 
     def prepare(self):
-        """The library's interfaces and objects, and the C half of the runtime."""
+        """The library's interfaces and objects, and trace-back's own C."""
         if (self.library / "done").exists():
             return
         self.library.mkdir(parents=True, exist_ok=True)
@@ -190,8 +190,7 @@ class Builder:
             for name in LIBRARY:
                 for kind, suffix in (("interface", "rti"), ("codegen-interface", "rtc"), ("object", "rto")):
                     shutil.copyfile(store / "crates" / name / keys[name] / f"{name}.{kind}", self.library / f"{name}.{suffix}")
-        runtime = TREE / "compiler/backend/runtime/darwin"
-        for path in (*(runtime / f"{n}.c" for n in ("shim", "threads")), HERE / "traceable/frames.c", HERE / "traceable/probe.c"):
+        for path in (HERE / "traceable/frames.c", HERE / "traceable/probe.c"):
             status, text = run(["cc", "-arch", "arm64", "-O2", "-c", path, "-o", self.library / f"{path.stem}.o"], self.library)
             if status:
                 raise Refused(text)
@@ -247,7 +246,7 @@ class Builder:
                             "--c-entry", "--output", out / "program.o", *objects], source)
         if status:
             raise Refused(text.strip()[:6000])
-        native = ["shim.o", "threads.o"] + ["frames.o"] * is_dev + ["probe.o"] * has_probe
+        native = ["frames.o"] * is_dev + ["probe.o"] * has_probe
         status, text = run(["cc", "-arch", "arm64", "program.o", *(self.library / n for n in native),
                             "-Wl,-e,_rattle_darwin_main", "-o", "program"], out)
         if status:
