@@ -431,7 +431,8 @@ leaves by `exit`, so it never returns to C.
   `SaysBorrowedSize` (`abi/ffi/hosted/specs/Entry.antt`), which `hosted` proves of its code. `ending_rests_on_c` and `running_frees` (`AskingC.antt`) put this into both routines of a thread.
 - **Premises about memory there** (`HasSpares`, `CFrees`): the settings still have the default size of a stack that a spare pair was made
   with, each of the pair is `borrowed_size` long, it has 1 MiB below it and lies below 2^47, and the end of ours says where C's starts. A
-  record on a stack has 0 as its size. That `adapters` makes a pair so isn't proved here.
+  record on a stack has 0 as its size. The settings and the pair may be read by the thread as it is once the key has 0 (`Keeps`). Its
+  rights to its own stack wouldn't do: with those alone it may read neither. That `adapters` makes a pair so isn't proved here.
 - **The wrong variants of these**: 6, all refused. 2 change the code, in `variants.py`: the size is taken from another register, or rounded
   to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap` write the way back, or C's spare stack start without 1 MiB below it,
   and show only that these premises are used.
