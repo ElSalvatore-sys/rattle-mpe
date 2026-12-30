@@ -183,6 +183,18 @@ The finished theorems about ARM64 can be [checked again on a Mac](rattle/compile
 
 **Contributions are welcome**, as an [issue](https://github.com/punnerud/rattle-mpe/issues) or a pull request. Best of all is finished code with a test.
 
+### In GitHub Actions
+
+```yaml
+- uses: actions/checkout@v4
+- uses: punnerud/rattle-mpe/rattle/tools/setup-rattle@main
+- run: rattle-ci app.crates app
+  shell: bash
+```
+
+It works on GitHub's Mac, Linux (x86-64 and ARM64) and Windows runners, and keeps what it can between runs. With `prove: 'true'` and
+`rattle-ci --prove`, x86-64 Linux and the Mac check your proofs too. [Inputs, times and limits](rattle/tools/setup-rattle/README.md).
+
 ## Status
 
 The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
