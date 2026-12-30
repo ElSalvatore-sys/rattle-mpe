@@ -9,6 +9,15 @@
 
 # Rattle MPE
 
+**Install it ready-built, and compile your first program right away.** The compiler and the standard library are already built, so there is no long build first.
+
+```sh
+brew install punnerud/rattle/rattle-mpe                                  # Mac (Apple silicon)
+curl -fsSL https://punnerud.github.io/rattle-mpe/install.sh | sh         # Linux (x86-64), without sudo
+```
+
+[Your first program on a Mac](#on-your-mac) · [on Linux](#on-linux), where the standard library's finished proofs come along too
+
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
 with Apple Silicon (M1 and newer) and on x86-64 Linux.
 A longer-term plan is [RMPE](rattle/docs/RMPE.md): programs that their users can change, with changes that can be shared and combined.
@@ -17,11 +26,11 @@ Rattle is a Rust-like language that lets you state what a function should do and
 On a Mac and on Linux you can build a program, check its proofs and run it natively. On a Mac the [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
 including all 210 crates and the signed executable.
 
-| System | Processor | State | Proofs |
+| System | Processor | Installation | Proofs |
 |---|---|---|---|
-| **macOS** 13 or later | ARM64 (Apple M1 and newer) | [Released](#on-your-mac) | The original's, extended to ARM64 and macOS: [most of the way](#status), not finished |
-| **Linux** | x86-64 with AVX2 | [Released](#on-linux) 30 December 2026 | The original's, [accepted on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
-| **Linux** | ARM64 | Not supported | None for Linux |
+| **macOS** 13 or later | ARM64 (Apple M1 and newer) | [Ready to install](#on-your-mac) | The original's, extended to ARM64 and macOS: [most of the way](#status), not finished |
+| **Linux** | x86-64 with AVX2 | [Ready to install](#on-linux) | The original's, [accepted on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) |
+| **Linux** | ARM64 | Being tried, nothing to install | None |
 | **Windows** | x86-64 | Being tried, nothing to install | None |
 
 The Mac's compiler builds for the Mac, and Linux's for Linux. One that builds for both is planned next.
