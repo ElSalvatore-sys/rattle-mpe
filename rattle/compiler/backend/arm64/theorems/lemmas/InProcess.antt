@@ -29,7 +29,7 @@ from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, all_below, both_true, not_both, code, does_load, does_order, each_true, finds, first_rises, fits_all, fits_alone, quiet,
+    Does, Parts, all_below, both_true, not_both, code, does_load, does_order, each_true, finds, first_rises, fits_all, fits_alone, found_value, quiet,
     fits_step, found, in_all, in_the_step as in_whole_step, is_put, knows_it, own, loads as loads_does, puts, remakes, same_state, state, state_next,
     stores as stores_does, touches, updates as updates_does, written
 from Rattle.arm64_order.specs.Lemmas.Threads use
@@ -37,6 +37,11 @@ from Rattle.arm64_order.specs.Lemmas.Threads use
     slot_here, slot_there, step, then, writes_here
 from Rattle.arm64_order.specs.Lemmas.Touched use
     SameLoaded, Spares, Stores, Updates, goes_on_by_loads, leaves_bytes, leaves_the_rest, stores_the_same, updates_the_same
+from Rattle.arm64_theorems.specs.Lemmas.Holding use answers_held, holds_still, starts_holding
+from Rattle.arm64_theorems.specs.Lemmas.Scanning use
+    IsPath, Scanned, counted_all, goes_on_while, length_is_path, loads_inside, path_length, scans_on, starts_scanned
+from Rattle.arm64_order.specs.Lemmas.Calls use part_after, scan_registers, scans_path
+from Rattle.arm64_order.specs.Lemmas.ByShape use path_byte, path_count, path_ended, path_limit
 from Rattle.arm64_theorems.specs.Lemmas.Acting use AreAll, IsPiece, last_retires, piece_acts, same_instr, stores_to
 from Rattle.arm64_processor.specs.Chip use Allows, HasWord, IsFollowed, IsNext, MayAccess, Orders, arm64_chip, wanted
 from Rattle.arm64_theorems.specs.Lemmas.AtOnce use IsLow, in_one, in_one_retires, allows, is_low, may_access, one_holds, one_leaves, one_of
@@ -73,7 +78,7 @@ from Rattle.arm64_theorems.specs.Lemmas.Moves use copies_piece, ends_move, start
 from RattleThreads.Buffers use
     Action, Buffered, CanAct, Holds, IsPlain, Log, Permits, Store, after_action, lets_read, lets_write, loads, patched, read_by, replayed, seen_by, stores, through, written_by
 from RattleThreads.Machine use
-    Host, Label, MayRetire, Process, ProcessStep, Task, advancing, answered, by_user, copying, executing, in_kernel, ready, retires, with_action, with_task, working
+    holding, Host, Label, MayRetire, Process, ProcessStep, Task, advancing, answered, by_user, copying, executing, in_kernel, ready, retires, with_action, with_task, working
 from RattleThreads.Kernel use Service, closes, maps, starts_thread, unmaps, whole_pages
 from RattleThreads.Races use HasNoRace, NeverRaces, place_of
 use RattleThreads.Runs
@@ -725,10 +730,41 @@ reports_of s = record {
   name = "report"; arguments = [ s.x 2 % 2 ^ 64 ]; sent = [ buffer_of s ]; unshown = 0; filled = []; lent = none;
 }
 
+-- ### A call with a path
+--
+-- The path lies at X1. Its words count its bytes in X116 (`part_after` in `order`), so at the call's own word X116 is the length
+-- that is sent of it: up to and with the first zero, or `path_limit` bytes.
+abbrev pub path_sent : NamedCall → Registers → List Range
+path_sent c s = cond (scans_path c) [ range (s.x 1 % 2 ^ 64) (s.x 116 % 2 ^ 64) ] []
+
+-- The path as memory has it, from the registers' pointer on.
+abbrev pub path_from : (memory : ℕ → ℕ) → Registers → (i : ℕ) → ℕ
+path_from memory s i = memory ((s.x 1 % 2 ^ 64 + i) % 2 ^ 64)
+
+-- The registers of the call, with the length of the path that memory has where its words will have counted it.
+abbrev pub with_path : NamedCall → (memory : ℕ → ℕ) → Registers → Registers
+with_path c memory s =
+    cond (scans_path c) (record s { x = λ n. cond (eqb n 116) (path_length (path_from memory s)) (s.x n) }) s
+
+-- The path that the system reads ends in the program's half of the addresses, as every path does that macOS can read.
+abbrev pub IsLowPath : (memory : ℕ → ℕ) → Registers → Type 0
+IsLowPath memory s = s.x 1 % 2 ^ 64 + path_length (path_from memory s) ≤ 2 ^ 47
+
+-- That is asked of a call that reads a path, and of no other: what's asked of the others is as it was.
+abbrev pub WithLow : Bool → Type 0 → Type 0 → Type 0
+WithLow false _ A = A
+WithLow true B A = A × B
+
+-- The word at which the system's answer is taken: the call's first, where the kernel has all it needs from then on, but a call
+-- with a path at its own word, when the path has been read.
+abbrev pub replies_word : NamedCall → ℕ
+replies_word c = cond (scans_path c) (to_call c) (first_word_of c)
+
 -- What such a call asks: its arguments, the buffer that is only read, whose bytes are sent, and the buffer that is filled.
 abbrev pub called_of : NamedCall → Registers → Transfer
 called_of c s = record {
-  name = name_of c s; arguments = arguments_of_call c s; sent = call_filled (part_of c 0 s) ++ call_filled (sends_of c s); unshown = 0;
+  name = name_of c s; arguments = arguments_of_call c s;
+  sent = path_sent c s ++ (call_filled (part_of c 0 s) ++ call_filled (sends_of c s)); unshown = 0;
   filled = call_filled (part_stored c 1 s) ++ call_filled (fills_of c s);
   lent = none;
 }
@@ -942,7 +978,9 @@ CallsReach more abi host word_at Asks AsksMapping origin =
       × (word_at s.pc ≡ to_read → ReachesTransfer more abi host Asks now t s (reads_of s))
       × (word_at s.pc ≡ to_report → ReachesTransfer more abi host AsksMapping now t s (reports_of s))
       × (is_silent (word_at s.pc) ≡ true → ReachesQuiet more abi host now t s (word_at s.pc - silent_base))
-      × ((c : NamedCall) → word_at s.pc ≡ first_word_of c → ReachesTransfer more abi host AsksMapping now t s (called_of c s))
+      × ((c : NamedCall) → word_at s.pc ≡ first_word_of c
+        → WithLow (scans_path c) (IsLowPath (seen_by now.memory t) s)
+          (ReachesTransfer more abi host AsksMapping now t s (called_of c (with_path c (seen_by now.memory t) s))))
 
 -- `AsksMapping` is what's asked of the mapping call and of the report, and `Asks` of the others: the function that the mapping call is made in has answers of
 -- its own (`HasThreads.is_mapped` in `arm64/darwin`), which no other call's asker may stand in for.
@@ -974,7 +1012,7 @@ FitsAt more abi host word_at Asks AsksMapping child_of s =
     × (word_at s.pc ≡ to_report → (asker : Registers) (find : (ℕ → ℕ) → Option Transfer) → host.kernel.service_at asker ≡ some (finds_transfer find)
       → AsksMapping (finds_transfer find) asker → (seen : ℕ → ℕ) × IsFound find seen (reports_of s) → KeepsCallers s asker → PassesArguments s asker
       → MayReply more abi host asker s (reports_of s) (told_as_report (result_of_transfer s)) (moved_back s))
-    × ((c : NamedCall) → word_at s.pc ≡ first_word_of c → (asker : Registers) (find : (ℕ → ℕ) → Option Transfer)
+    × ((c : NamedCall) → word_at s.pc ≡ replies_word c → (asker : Registers) (find : (ℕ → ℕ) → Option Transfer)
       → host.kernel.service_at asker ≡ some (finds_transfer find) → AsksMapping (finds_transfer find) asker
       → (seen : ℕ → ℕ) × IsFound find seen (called_of c s) → KeepsCallers s asker
       → PassesArguments s asker → MayReply more abi host asker s (called_of c s) (result_for_call c s) (back_from c s))
@@ -1226,9 +1264,56 @@ asks_then_hears label kind s memory =
           result = result_for kind s;
         }) ]
 
+-- Whether nothing is asked at a word of this kind. A call with a path asks at its own word, and the words before it say nothing.
+abbrev pub is_unheard : MoveKind → Bool
+is_unheard (by_call c) = is_late (by_call c) && not (scans_path c)
+is_unheard (by_part c k kept) = is_late (by_part c k kept) || scans_path c
+is_unheard kind = is_late kind
+
+-- The kinds of which the process's kernel may hold a call between words that store: an earlier word of a call with a path has none
+-- (`IsScanning`).
+abbrev pub Unscanned : MoveKind → Type 0
+Unscanned (by_part c _ _) = scans_path c ≡ false
+Unscanned _ = Unit
+
+pub not_scanned : (c : NamedCall) → scans_path c ≡ false → replies_word c ≡ first_word_of c
+not_scanned c unscans = ap (λ (b : Bool). cond b (to_call c) (first_word_of c)) unscans
+
+pub unheard_of : (kind : MoveKind) → Unscanned kind → is_late kind ≡ false → is_unheard kind ≡ false
+unheard_of (by_call c) _ early = ap (λ (b : Bool). b && not (scans_path c)) early
+unheard_of (by_part c k _) unscans early = ap (λ (b : Bool). b || scans_path c) early ∙ unscans
+unheard_of by_write _ early = early
+unheard_of by_read _ early = early
+unheard_of by_report _ early = early
+
+pub scan_heard : (c : NamedCall) → scans_path c ≡ true → is_unheard (by_call c) ≡ false
+scan_heard c scans =
+    ap (λ (b : Bool). is_late (by_call c) && not b) scans ∙ and_false_right (is_late (by_call c))
+  where
+    and_false_right : (b : Bool) → b && false ≡ false
+    and_false_right true = refl
+    and_false_right false = refl
+
+pub scan_silent : (c : NamedCall) (k : ℕ) (kept : ¬ (¬ (k < parts_of c))) → scans_path c ≡ true → is_unheard (by_part c k kept) ≡ true
+scan_silent c k kept scans =
+    ap (λ (b : Bool). is_late (by_part c k kept) || b) scans ∙ or_true_right (is_late (by_part c k kept))
+  where
+    or_true_right : (b : Bool) → b || true ≡ true
+    or_true_right true = refl
+    or_true_right false = refl
+
+pub after_unscanned : (c : NamedCall) (k : ℕ) (d : Dec (suc k < parts_of c)) → scans_path c ≡ false → Unscanned (after_part_of c k d)
+after_unscanned _ _ (yes _) unscans = unscans
+after_unscanned _ _ (no _) _ = tt
+
+pub after_unheard : (c : NamedCall) (k : ℕ) (d : Dec (suc k < parts_of c)) → scans_path c ≡ false → is_late (after_part_of c k d) ≡ true
+    → is_unheard (after_part_of c k d) ≡ true
+after_unheard c k (yes _) _ late = ap (λ (b : Bool). b || scans_path c) late
+after_unheard c _ (no _) unscans late = ap (λ (b : Bool). b && not (scans_path c)) late ∙ ap (λ (b : Bool). not b) unscans
+
 abbrev pub heard_for : (label : ℕ) → Option MoveKind → Registers → (ℕ → ℕ) → List Event
 heard_for _ none _ _ = []
-heard_for label (some kind) s memory = cond (is_late kind) [] (asks_then_hears label kind s memory)
+heard_for label (some kind) s memory = cond (is_unheard kind) [] (asks_then_hears label kind s memory)
 
 pub heard_at : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers) (memory : ℕ → ℕ) → List Event
 heard_at word_at label s memory = heard_for label (move_of (word_at s.pc)) s memory
@@ -1444,14 +1529,14 @@ move_of_word (by_call c) = answered_move c
 move_of_word (by_part c k kept) = part_answered c k kept
 
 pub says_move : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers) (memory : ℕ → ℕ) (kind : MoveKind) → word_at s.pc ≡ move_word kind
-    → is_late kind ≡ false → asks_then_hears label kind s memory ≡ heard_at word_at label s memory
+    → is_unheard kind ≡ false → asks_then_hears label kind s memory ≡ heard_at word_at label s memory
 unfolding heard_at
 says_move _ label s memory kind is early =
     sym (ap (λ o. heard_for label o s memory) (ap move_of is ∙ move_of_word kind)
       ∙ ap (λ late. cond late [] (asks_then_hears label kind s memory)) early)
 
 pub says_late : (word_at : (address : ℕ) → ℕ) (label : ℕ) (s : Registers) (memory : ℕ → ℕ) (kind : MoveKind) → word_at s.pc ≡ move_word kind
-    → is_late kind ≡ true → heard_at word_at label s memory ≡ []
+    → is_unheard kind ≡ true → heard_at word_at label s memory ≡ []
 unfolding heard_at
 says_late _ label s memory kind is late =
     ap (λ o. heard_for label o s memory) (ap move_of is ∙ move_of_word kind)
@@ -1655,8 +1740,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   IsClose s = word_at s.pc ≡ to_close
 
   -- At a call that moves bytes: one word, with the access to the buffer.
+  -- At an earlier word of a call with a path, of which the kernel reads the path.
+  abbrev IsScan : Registers → Type 0
+  IsScan s = (c : NamedCall) × (k : ℕ) × (k < parts_of c) × (scans_path c ≡ true) × (word_at s.pc ≡ to_part c k)
+
   abbrev IsMoveAt : Registers → Type 0
-  IsMoveAt s = (kind : MoveKind) × (word_at s.pc ≡ move_word kind)
+  IsMoveAt s = ((kind : MoveKind) × (word_at s.pc ≡ move_word kind) × Unscanned kind) ⊎ IsScan s
 
   -- Where a thread is after the first step of `pthread_create`: at the second word, with the registers as they were.
   abbrev creating : Registers → Registers
@@ -1711,6 +1800,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let same : word_at s.pc ≡ to_stop = grind_qf only is in
           absurd (false≢true (sym (ap (λ (w : ℕ). is_known (op_of w)) same ∙ ap is_known stop_has_no_op) ∙ known))
 
+  by_path : {A : Type 0} → (scans : Bool) {of : Bool} → of ≡ scans → (of ≡ false → A) → (of ≡ true → A) → A
+  by_path false is unscans _ = unscans is
+  by_path true is _ scanning = scanning is
+
   -- The word that comes next is one that the model has, or stands for a call or for the second step of one.
   has_instr : (s : Registers) → (arm64 word_at).knows s ≡ true
       → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ (IsClose s ⊎ (IsMapAsk s ⊎ (IsSecond (word_at s.pc) ⊎ IsMoveAt s)))))))
@@ -1751,14 +1844,18 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           → (report : Bool) → eqb (word_at s.pc) to_report ≡ report → (answered : Bool) → is_answered (word_at s.pc) ≡ answered
           → (part : Bool) → is_part (word_at s.pc) ≡ part → (arm64 word_at).knows s ≡ true
           → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ (IsClose s ⊎ (IsMapAsk s ⊎ (IsSecond (word_at s.pc) ⊎ IsMoveAt s)))))))
-      moves true is _ _ _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (by_write, grind_qf only is))))))))
-      moves false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (by_read, grind_qf only is))))))))
-      moves false _ false _ true is _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (by_report, grind_qf only is))))))))
+      moves true is _ _ _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (inl (by_write, grind_qf only is, tt)))))))))
+      moves false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (inl (by_read, grind_qf only is, tt)))))))))
+      moves false _ false _ true is _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (inl (by_report, grind_qf only is, tt)))))))))
       moves false _ false _ false _ true is _ _ _ =
-        inr (inr (inr (inr (inr (inr (inr (inr (by_call (call_numbered (word_at s.pc - call_base)), answered_is (word_at s.pc) is))))))))
+        inr (inr (inr (inr (inr (inr (inr (inr (inl (by_call (call_numbered (word_at s.pc - call_base)), answered_is (word_at s.pc) is, tt)))))))))
       moves false _ false _ false _ false _ true is _ =
         let parts = part_is (word_at s.pc) is in
-        inr (inr (inr (inr (inr (inr (inr (inr (by_part (part_call (word_at s.pc)) (part_index (word_at s.pc)) (λ isnt. isnt parts.1), parts.0))))))))
+        let call = part_call (word_at s.pc) in
+        let index = part_index (word_at s.pc) in
+        inr (inr (inr (inr (inr (inr (inr (inr (by_path (scans_path call) refl
+          (λ unscans. inl (by_part call index (λ isnt. isnt parts.1), parts.0, unscans))
+          (λ scans. inr (call, index, parts.1, scans, parts.0))))))))))
       moves false no_write false no_read false no_report false no_answered false no_part known =
         go no_write no_read no_report no_answered no_part (is_for_pages (word_at s.pc)) refl (is_returning (word_at s.pc)) refl (eqb (word_at s.pc) to_create) refl
           (eqb (word_at s.pc) to_tell) refl (eqb (word_at s.pc) to_close) refl (eqb (word_at s.pc) to_map) refl
@@ -2057,12 +2154,444 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   -- **In a call that moves bytes.** The process's kernel has the call from before the first piece, and the thread stays in it until the last.
   pub record IsMoving (task : Task (processor_of (wider more) abi)) (s : Registers) : Type 0 where
     pub kind : MoveKind
+    pub unscanned : Unscanned kind
     pub is_call : word_at s.pc ≡ move_word kind
     pub asker : Registers
     pub wanted : ℕ → ℕ
     pub is_at : task ≡ in_kernel asker (transfers (move_transfer kind s)) (copying wanted (result_for kind s))
     pub wants : (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true → wanted a ≡ final_byte kind s a
     pub resumes_there : host.kernel.Resumes asker (result_for kind s) (final_back kind s)
+
+  -- ### A call with a path that the process's kernel has
+  --
+  -- From the call's first word on the kernel holds what is sent, and the path's words read the path, one byte each, while other
+  -- threads take turns. `entry` is what memory had when the kernel took the call: what it gathered, and what every word finds.
+
+  -- The call whose words read a path. Every fact of such a call below is from this one: a second such call needs its own.
+  scan_only : (c : NamedCall) → scans_path c ≡ true → c ≡ c_openat
+  scan_only c_openat _ = refl
+  scan_only c_close never = absurd (false≢true never)
+  scan_only c_lseek never = absurd (false≢true never)
+  scan_only c_fsync never = absurd (false≢true never)
+  scan_only c_ftruncate never = absurd (false≢true never)
+  scan_only c_flock never = absurd (false≢true never)
+  scan_only c_dup2 never = absurd (false≢true never)
+  scan_only c_fchmod never = absurd (false≢true never)
+  scan_only c_fchown never = absurd (false≢true never)
+  scan_only c_fchdir never = absurd (false≢true never)
+  scan_only c_fcntl never = absurd (false≢true never)
+  scan_only c_socket never = absurd (false≢true never)
+  scan_only c_listen never = absurd (false≢true never)
+  scan_only c_shutdown never = absurd (false≢true never)
+  scan_only c_kqueue never = absurd (false≢true never)
+  scan_only c_getpid never = absurd (false≢true never)
+  scan_only c_getuid never = absurd (false≢true never)
+  scan_only c_getentropy never = absurd (false≢true never)
+  scan_only c_clock_gettime never = absurd (false≢true never)
+  scan_only c_pread never = absurd (false≢true never)
+  scan_only c_pwrite never = absurd (false≢true never)
+  scan_only c_sendto never = absurd (false≢true never)
+  scan_only c_nanosleep never = absurd (false≢true never)
+  scan_only c_setsockopt never = absurd (false≢true never)
+  scan_only c_futimens never = absurd (false≢true never)
+  scan_only c_sigprocmask never = absurd (false≢true never)
+  scan_only c_ioctl never = absurd (false≢true never)
+  scan_only c_bind never = absurd (false≢true never)
+  scan_only c_connect never = absurd (false≢true never)
+  scan_only c_fstat never = absurd (false≢true never)
+  scan_only c_pipe never = absurd (false≢true never)
+  scan_only c_socketpair never = absurd (false≢true never)
+  scan_only c_proc_pidpath never = absurd (false≢true never)
+  scan_only c_fcopyfile never = absurd (false≢true never)
+  scan_only c_getattrlistbulk never = absurd (false≢true never)
+  scan_only c_kevent never = absurd (false≢true never)
+  scan_only c_getsockname never = absurd (false≢true never)
+  scan_only c_getpeername never = absurd (false≢true never)
+  scan_only c_accept never = absurd (false≢true never)
+  scan_only c_getsockopt never = absurd (false≢true never)
+  scan_only c_poll never = absurd (false≢true never)
+
+  scan_parts : (c : NamedCall) → scans_path c ≡ true → parts_of c ≡ suc path_limit
+  scan_parts c scans = subst⁻¹ (λ (c : NamedCall). parts_of c ≡ suc path_limit) (scan_only c scans) refl
+
+  scan_part : (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (s : Registers) → part_of c (suc k) s ≡ path_byte k s
+  scan_part c scans k s = subst⁻¹ (λ (c : NamedCall). part_of c (suc k) s ≡ path_byte k s) (scan_only c scans) refl
+
+  scan_begins : (c : NamedCall) → scans_path c ≡ true → (s : Registers) → part_of c 0 s ≡ none
+  scan_begins c scans s = subst⁻¹ (λ (c : NamedCall). part_of c 0 s ≡ none) (scan_only c scans) refl
+
+  scan_stores : (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (s : Registers) → part_stored c k s ≡ none
+  scan_stores c scans k s = subst⁻¹ (λ (c : NamedCall). part_stored c k s ≡ none) (scan_only c scans) refl
+
+  scan_fills : (c : NamedCall) → scans_path c ≡ true → (s : Registers) → (called_of c s).filled ≡ []
+  scan_fills c scans s = subst⁻¹ (λ (c : NamedCall). (called_of c s).filled ≡ []) (scan_only c scans) refl
+
+  -- The words that read the path leave what the call asks: they write X116 and X117, of which it reads neither.
+  scan_asks : (c : NamedCall) → scans_path c ≡ true → (s : Registers) (ended pc : ℕ)
+      → called_of c (record s { x = λ n. cond (eqb n 117) ended (s.x n); pc = pc }) ≡ called_of c s
+  scan_asks c scans s ended pc =
+      subst⁻¹ (λ (c : NamedCall). called_of c (record s { x = λ n. cond (eqb n 117) ended (s.x n); pc = pc }) ≡ called_of c s)
+        (scan_only c scans) refl
+
+  with_none : (c : NamedCall) → scans_path c ≡ false → (memory : ℕ → ℕ) (s : Registers) → with_path c memory s ≡ s
+  with_none c unscans memory s =
+      ap (λ (b : Bool). cond b (record s { x = λ n. cond (eqb n 116) (path_length (path_from memory s)) (s.x n) }) s) unscans
+
+  without_low : {A B : Type 0} (scans : Bool) → scans ≡ false → WithLow scans B A → A
+  without_low false _ it = it
+  without_low true wrong _ = absurd (false≢true (sym wrong))
+
+  with_low : {A B : Type 0} (scans : Bool) → scans ≡ true → WithLow scans B A → A × B
+  with_low false wrong _ = absurd (false≢true wrong)
+  with_low true _ it = it
+
+  -- A call that has no earlier word reads no path.
+  one_word_unscanned : (c : NamedCall) → ltb 0 (parts_of c) ≡ false → scans_path c ≡ false
+  one_word_unscanned c one_word = by (scans_path c) refl
+    where
+      by : (scans : Bool) → scans_path c ≡ scans → scans_path c ≡ false
+      by false is = is
+      by true is =
+          absurd (false≢true (sym one_word ∙ ap (λ (n : ℕ). ltb 0 n) (scan_parts c is)))
+
+  abbrev pub held_at : NamedCall → (index : ℕ) → ℕ
+  held_at c index = cond (ltb index (parts_of c)) (to_part c index) (to_call c)
+
+  abbrev pub held_asks : NamedCall → (entry : ℕ → ℕ) → Registers → Transfer
+  held_asks c entry s = called_of c (with_path c entry s)
+
+  -- Before the word at `index`, of the call's words.
+  pub record IsHeld (task : Task (processor_of (wider more) abi)) (s : Registers) : Type 0 where
+    pub call : NamedCall
+    pub scans : scans_path call ≡ true
+    pub index : ℕ
+    pub within : index ≤ parts_of call
+    pub is_word : word_at s.pc ≡ held_at call index
+    pub asker : Registers
+    pub keeps : KeepsCallers s asker
+    pub passes : PassesArguments s asker
+    pub entry : ℕ → ℕ
+    pub scanned : (k : ℕ) → index ≡ suc k → Scanned (path_from entry s) (path_length (path_from entry s)) k s
+    pub find : (ℕ → ℕ) → Option Transfer
+    pub asks_it : host.kernel.service_at asker ≡ some (finds_transfer find)
+    pub is_there : AsksMapping (finds_transfer find) asker
+    pub path_low : IsLowPath entry s
+    pub is_found : IsFound find entry (held_asks call entry s)
+    pub is_at : task ≡ in_kernel asker (transfers (held_asks call entry s)) (holding (sent_from entry (held_asks call entry s)))
+
+  held_part_word : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) → it.index < parts_of it.call
+      → word_at s.pc ≡ to_part it.call it.index
+  held_part_word it early =
+      it.is_word ∙ ap (λ (b : Bool). cond b (to_part it.call it.index) (to_call it.call))
+        (the (ltb it.index (parts_of it.call) ≡ true) (grind only early))
+
+  held_call_word : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) → it.index ≡ parts_of it.call
+      → word_at s.pc ≡ to_call it.call
+  held_call_word it last =
+      it.is_word ∙ ap (λ (b : Bool). cond b (to_part it.call it.index) (to_call it.call))
+        (the (ltb it.index (parts_of it.call) ≡ false) (grind only last))
+
+  held_unpinned : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) (a : ℕ)
+      → is_being_filled task a ≡ false
+  held_unpinned {s = s} it a =
+      let asks = held_asks it.call it.entry s in
+      ap (λ task. is_being_filled task a) it.is_at
+      ∙ the (in_ranges asks.filled a ≡ false)
+          (ap (λ (parts : List Range). in_ranges parts a) (scan_fills it.call it.scans (with_path it.call it.entry s)))
+
+  -- A kind that fills a byte is none of these words.
+  filled_unscanned : (kind : MoveKind) (s : Registers) (a : ℕ) → in_ranges (move_transfer kind s).filled a ≡ true → Unscanned kind
+  filled_unscanned (by_part c _ _) s a filled = by (scans_path c) refl
+    where
+      by : (scans : Bool) → scans_path c ≡ scans → scans_path c ≡ false
+      by false is = is
+      by true is =
+          absurd (false≢true (subst (λ (parts : List Range). in_ranges parts a ≡ true) (scan_fills c is s) filled))
+  filled_unscanned (by_call _) _ _ _ = tt
+  filled_unscanned by_write _ _ _ = tt
+  filled_unscanned by_read _ _ _ = tt
+  filled_unscanned by_report _ _ _ = tt
+
+  held_stores_nothing : (c : NamedCall) → scans_path c ≡ true → (s : Registers) (a : ℕ) → held_in c s a ≡ true → ⊥
+  held_stores_nothing c scans s a held =
+      let stored_here : in_ranges (call_filled (part_stored c 1 s)) a ≡ true = grind_qf only (held) in
+      false≢true (subst (λ (o : Option (ℕ × ℕ)). in_ranges (call_filled o) a ≡ true) (scan_stores c scans 1 s) stored_here)
+
+  -- What an earlier word of such a call does: it loads what it sends, if anything.
+  scan_does : (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (s : Registers) → k < parts_of c
+      → does (op_of (to_part c k)) s ≡ in_kind (reads_part c k) (sent_access (part_of c k s))
+  scan_does c scans k s there =
+      ap (λ op. does op s) (first_part_op c k there)
+      ∙ ap (λ (o : Option (ℕ × ℕ)). in_kind (reads_part c k) (call_access o (part_of c k s))) (scan_stores c scans k s)
+
+  -- **The word of byte `k` loads it**, where no zero has been found before.
+  scan_loads : (limit : ℕ) (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (s : Registers) → suc k < parts_of c → path_ended s ≡ false
+      → (s.x 1 % 2 ^ 64 + k) % 2 ^ 64 < limit
+      → in_all limit (does (op_of (to_part c (suc k))) s) ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64) ≡ true
+  scan_loads limit c scans k s there goes low =
+      let address = (s.x 1 % 2 ^ 64 + k) % 2 ^ 64 in
+      subst⁻¹ (λ (d : Does). in_all limit d address ≡ true) (scan_does c scans (suc k) s there
+          ∙ ap (λ (o : Option (ℕ × ℕ)). in_kind (reads_part c (suc k)) (sent_access o))
+              (scan_part c scans k s ∙ ap (λ (b : Bool). cond b none (some (s.x 1 % 2 ^ 64 + k, 1))) goes))
+        (the (in_all limit (loads_does false address 1) address ≡ true) (grind_qf only (low)))
+
+  scan_loading : (limit : ℕ) (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (s : Registers) → suc k < parts_of c → path_ended s ≡ false
+      → (s.x 1 % 2 ^ 64 + k) % 2 ^ 64 < limit
+      → does_load (does (op_of (to_part c (suc k))) s) && in_all limit (does (op_of (to_part c (suc k))) s) ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64)
+        ≡ true
+  scan_loading limit c scans k s there goes low =
+      let address = (s.x 1 % 2 ^ 64 + k) % 2 ^ 64 in
+      subst⁻¹ (λ (d : Does). does_load d && in_all limit d address ≡ true) (scan_does c scans (suc k) s there
+          ∙ ap (λ (o : Option (ℕ × ℕ)). in_kind (reads_part c (suc k)) (sent_access o))
+              (scan_part c scans k s ∙ ap (λ (b : Bool). cond b none (some (s.x 1 % 2 ^ 64 + k, 1))) goes))
+        (the (does_load (loads_does false address 1) && in_all limit (loads_does false address 1) address ≡ true) (grind_qf only (low)))
+
+  -- A word of the path leaves the registers as they were, but X116, X117 and the place it is at.
+  part_shape : (k : ℕ) (s : Registers) (bytes : ℕ → ℕ)
+      → (count : ℕ) × (ended : ℕ) × (part_after true k s bytes ≡ scan_registers s.x count ended s)
+  part_shape zero s bytes = (0, 0, refl)
+  part_shape (suc k) s bytes = by (path_ended s) refl
+    where
+      same : (n : ℕ) (one : Bool) → eqb n 116 ≡ one → (other : Bool) → eqb n 117 ≡ other
+          → cond (eqb n 116) (s.x 116) (cond (eqb n 117) (s.x 117) (s.x n)) ≡ s.x n
+      same n true is _ _ =
+          let n_is : n ≡ 116 = grind only is in
+          ap (λ (b : Bool). cond b (s.x 116) (cond (eqb n 117) (s.x 117) (s.x n))) is ∙ sym (ap s.x n_is)
+      same n false isnt true is =
+          let n_is : n ≡ 117 = grind only is in
+          ap (λ (b : Bool). cond b (s.x 116) (cond (eqb n 117) (s.x 117) (s.x n))) isnt
+          ∙ ap (λ (b : Bool). cond b (s.x 117) (s.x n)) is ∙ sym (ap s.x n_is)
+      same n false isnt false nor =
+          ap (λ (b : Bool). cond b (s.x 116) (cond (eqb n 117) (s.x 117) (s.x n))) isnt
+          ∙ ap (λ (b : Bool). cond b (s.x 117) (s.x n)) nor
+
+      by : (ended : Bool) → path_ended s ≡ ended
+          → (count : ℕ) × (ended_then : ℕ) × (part_after true (suc k) s bytes ≡ scan_registers s.x count ended_then s)
+      by true is =
+          (s.x 116, s.x 117,
+            ap (λ (b : Bool). cond b (record s { pc = s.pc + 2 ^ 64 })
+                  (scan_registers s.x (k + 1) (cond (eqb (bytes ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64)) 0) 1 0) s)) is
+            ∙ ap (λ x. record s { x = x; pc = s.pc + 2 ^ 64 })
+                (sym (fun_ext (λ n. same n (eqb n 116) refl (eqb n 117) refl))))
+      by false isnt =
+          (k + 1, cond (eqb (bytes ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64)) 0) 1 0,
+            ap (λ (b : Bool). cond b (record s { pc = s.pc + 2 ^ 64 })
+                  (scan_registers s.x (k + 1) (cond (eqb (bytes ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64)) 0) 1 0) s)) isnt)
+
+  scan_other : (s : Registers) (count ended n : ℕ) → eqb n 116 ≡ false → eqb n 117 ≡ false
+      → (scan_registers s.x count ended s).x n ≡ s.x n
+  scan_other s count ended n one other =
+      ap (λ (b : Bool). cond b count (cond (eqb n 117) ended (s.x n))) one ∙ ap (λ (b : Bool). cond b ended (s.x n)) other
+
+  with_scans : (c : NamedCall) → scans_path c ≡ true → (entry : ℕ → ℕ) (s : Registers)
+      → with_path c entry s ≡ record s { x = λ n. cond (eqb n 116) (path_length (path_from entry s)) (s.x n) }
+  with_scans c scans entry s =
+      ap (λ (b : Bool). cond b (record s { x = λ n. cond (eqb n 116) (path_length (path_from entry s)) (s.x n) }) s) scans
+
+  -- So the call asks the same before and after.
+  asks_same : (c : NamedCall) → scans_path c ≡ true → (entry : ℕ → ℕ) (s : Registers) (count ended : ℕ)
+      → held_asks c entry (scan_registers s.x count ended s) ≡ held_asks c entry s
+  asks_same c scans entry s count ended =
+      let after_it = scan_registers s.x count ended s in
+      let length = path_length (path_from entry s) in
+      let filled_in = record s { x = λ n. cond (eqb n 116) length (s.x n) } in
+      let swapped : record after_it { x = λ n. cond (eqb n 116) length (after_it.x n) }
+          ≡ record filled_in { x = λ n. cond (eqb n 117) ended (filled_in.x n); pc = s.pc + 2 ^ 64 } =
+        ap (λ x. record s { x = x; pc = s.pc + 2 ^ 64 }) (fun_ext (λ n. swap length n (eqb n 116) refl (eqb n 117) refl)) in
+      ap (called_of c) (with_scans c scans entry after_it ∙ swapped)
+      ∙ scan_asks c scans filled_in ended (s.pc + 2 ^ 64)
+      ∙ sym (ap (called_of c) (with_scans c scans entry s))
+    where
+      swap : (length n : ℕ) (one : Bool) → eqb n 116 ≡ one → (other : Bool) → eqb n 117 ≡ other
+          → cond (eqb n 116) length (cond (eqb n 116) count (cond (eqb n 117) ended (s.x n)))
+            ≡ cond (eqb n 117) ended (cond (eqb n 116) length (s.x n))
+      swap length n true is _ _ =
+          let n_is : n ≡ 116 = grind only is in
+          let not_other : eqb n 117 ≡ false = grind_qf only (n_is) in
+          ap (λ (b : Bool). cond b length (cond (eqb n 116) count (cond (eqb n 117) ended (s.x n)))) is
+          ∙ sym (ap (λ (b : Bool). cond b ended (cond (eqb n 116) length (s.x n))) not_other
+              ∙ ap (λ (b : Bool). cond b length (s.x n)) is)
+      swap length n false isnt true is =
+          ap (λ (b : Bool). cond b length (cond (eqb n 116) count (cond (eqb n 117) ended (s.x n)))) isnt
+          ∙ ap (λ (b : Bool). cond b count (cond (eqb n 117) ended (s.x n))) isnt
+          ∙ ap (λ (b : Bool). cond b ended (s.x n)) is
+          ∙ sym (ap (λ (b : Bool). cond b ended (cond (eqb n 116) length (s.x n))) is)
+      swap length n false isnt false nor =
+          ap (λ (b : Bool). cond b length (cond (eqb n 116) count (cond (eqb n 117) ended (s.x n)))) isnt
+          ∙ ap (λ (b : Bool). cond b count (cond (eqb n 117) ended (s.x n))) isnt
+          ∙ ap (λ (b : Bool). cond b ended (s.x n)) nor
+          ∙ sym (ap (λ (b : Bool). cond b ended (cond (eqb n 116) length (s.x n))) nor
+              ∙ ap (λ (b : Bool). cond b length (s.x n)) isnt)
+
+  -- The word after an earlier word: the next earlier one, or the call's own.
+  word_after : (c : NamedCall) (k : ℕ) (d : Dec (suc k < parts_of c)) → move_word (after_part_of c k d) ≡ held_at c (suc k)
+  word_after c k (yes there) =
+      sym (ap (λ (b : Bool). cond b (to_part c (suc k)) (to_call c)) (the (ltb (suc k) (parts_of c) ≡ true) (grind only there)))
+  word_after c k (no last) =
+      sym (ap (λ (b : Bool). cond b (to_part c (suc k)) (to_call c)) (the (ltb (suc k) (parts_of c) ≡ false) (grind only last)))
+
+  held_moves : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) (count ended : ℕ)
+      → (early : it.index < parts_of it.call)
+      → Scanned (path_from it.entry s) (path_length (path_from it.entry s)) it.index (scan_registers s.x count ended s)
+      → IsHeld task (scan_registers s.x count ended s)
+  held_moves {task} {s} it count ended early scanned =
+      let same : held_asks it.call it.entry (scan_registers s.x count ended s) ≡ held_asks it.call it.entry s =
+        asks_same it.call it.scans it.entry s count ended in
+      let other = scan_other s count ended in
+      record {
+        call = it.call; scans = it.scans; index = suc it.index; within = omega only (early);
+        is_word = calls.in_parts s.pc it.call it.index early (held_part_word it early)
+          ∙ word_after it.call it.index (dec_lt (suc it.index) (parts_of it.call));
+        asker = it.asker;
+        keeps = record {
+          link = it.keeps.link;
+          stack = it.keeps.stack;
+          kept = λ number low high. it.keeps.kept number low high
+            ∙ sym (other number (the (eqb number 116 ≡ false) (grind_qf only (high)))
+                (the (eqb number 117 ≡ false) (grind_qf only (high))));
+          doubles = it.keeps.doubles;
+          to_come = λ place. it.keeps.to_come place
+            ∙ sym (other (128 + place) (the (eqb (128 + place) 116 ≡ false) (grind_qf only))
+                (the (eqb (128 + place) 117 ≡ false) (grind_qf only)));
+        };
+        passes = record {
+          passes = λ number low. it.passes.passes number low
+            ∙ sym (other number (the (eqb number 116 ≡ false) (grind_qf only (low)))
+                (the (eqb number 117 ≡ false) (grind_qf only (low))));
+        };
+        entry = it.entry;
+        scanned = λ k is.
+            subst (λ (k : ℕ). Scanned (path_from it.entry s) (path_length (path_from it.entry s)) k (scan_registers s.x count ended s))
+              (the (it.index ≡ k) (omega only (is))) scanned;
+        find = it.find; asks_it = it.asks_it; is_there = it.is_there; path_low = it.path_low;
+        is_found = subst (λ (asks : Transfer). IsFound it.find it.entry asks) (sym same) it.is_found;
+        is_at = it.is_at
+          ∙ ap (λ (asks : Transfer). in_kernel it.asker (transfers asks) (holding (sent_from it.entry asks))) (sym same);
+      }
+
+  -- **A word of the path, where the byte that it loads is the gathered one.**
+  held_on : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) → it.index < parts_of it.call
+      → (bytes : ℕ → ℕ)
+      → ((k : ℕ) → it.index ≡ suc k → k < path_length (path_from it.entry s)
+          → bytes ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64) ≡ path_from it.entry s k)
+      → IsHeld task (part_after true it.index s bytes)
+  held_on {task} {s} it early bytes same =
+      let (count, ended, shape) = part_shape it.index s bytes in
+      let scanned : Scanned path length it.index (part_after true it.index s bytes) = of it.index refl in
+      subst⁻¹ (λ (after_it : Registers). IsHeld task after_it) shape
+        (held_moves it count ended early
+          (subst (λ (after_it : Registers). Scanned path length it.index after_it) shape scanned))
+    where
+      path : ℕ → ℕ
+      path = path_from it.entry s
+
+      length : ℕ
+      length = path_length path
+
+      of : (index : ℕ) → it.index ≡ index → Scanned path length index (part_after true index s bytes)
+      of zero _ = starts_scanned path length (length_is_path path) s bytes
+      of (suc k) is =
+          let parts : parts_of it.call ≡ suc path_limit = scan_parts it.call it.scans in
+          scans_on path length k (length_is_path path) (omega only (is, early, parts)) s bytes (it.scanned k is) (same k is)
+
+  -- At the call's own word the registers have the length that was sent.
+  held_done : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) → it.index ≡ parts_of it.call
+      → held_asks it.call it.entry s ≡ called_of it.call s
+  held_done {s = s} it last =
+      let path = path_from it.entry s in
+      let length = path_length path in
+      let counted : path_count s ≡ length =
+        counted_all path length (length_is_path path) s
+          (it.scanned path_limit (last ∙ scan_parts it.call it.scans)) in
+      ap (called_of it.call)
+        (with_scans it.call it.scans it.entry s
+          ∙ ap (λ x. record s { x = x }) (fun_ext (λ n. filled_in length counted n (eqb n 116) refl)))
+    where
+      filled_in : (length : ℕ) → s.x 116 ≡ length → (n : ℕ) (one : Bool) → eqb n 116 ≡ one → cond (eqb n 116) length (s.x n) ≡ s.x n
+      filled_in length counted n true is =
+          let n_is : n ≡ 116 = grind only is in
+          ap (λ (b : Bool). cond b length (s.x n)) is ∙ sym counted ∙ sym (ap s.x n_is)
+      filled_in length _ n false isnt = ap (λ (b : Bool). cond b length (s.x n)) isnt
+
+  -- A word of such a call loads a byte only where it is one of those sent.
+  held_loads : (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (entry : ℕ → ℕ) (s : Registers) → k < parts_of c
+      → ((i : ℕ) → k ≡ suc i → Scanned (path_from entry s) (path_length (path_from entry s)) i s)
+      → (limit offset size a : ℕ) → touches limit (does (op_of (to_part c k)) s) offset size a ≡ true
+      → (i : ℕ) × (k ≡ suc i) × (i < path_length (path_from entry s)) × (a ≡ (s.x 1 % 2 ^ 64 + i) % 2 ^ 64)
+  held_loads c scans k entry s there scanned limit offset size a touched =
+      of k refl (subst (λ (d : Does). touches limit d offset size a ≡ true) (scan_does c scans k s there) touched)
+    where
+      path : ℕ → ℕ
+      path = path_from entry s
+
+      Found : Type 0
+      Found = (i : ℕ) × (k ≡ suc i) × (i < path_length path) × (a ≡ (s.x 1 % 2 ^ 64 + i) % 2 ^ 64)
+
+      none_ : (o : Option (ℕ × ℕ)) → o ≡ none → (part : ℕ)
+          → touches limit (in_kind (reads_part c part) (sent_access o)) offset size a ≡ true → Found
+      none_ o is part it =
+          absurd (false≢true (subst (λ (o : Option (ℕ × ℕ)). touches limit (in_kind (reads_part c part) (sent_access o)) offset size a ≡ true) is it))
+
+      of : (index : ℕ) → k ≡ index → touches limit (in_kind (reads_part c k) (sent_access (part_of c k s))) offset size a ≡ true → Found
+      of zero is it = none_ (part_of c k s) (ap (λ (i : ℕ). part_of c i s) is ∙ scan_begins c scans s) k it
+      of (suc i) is it = by (path_ended s) refl
+        where
+          part_is_ : part_of c k s ≡ path_byte i s
+          part_is_ = ap (λ (j : ℕ). part_of c j s) is ∙ scan_part c scans i s
+
+          by : (ended : Bool) → path_ended s ≡ ended → Found
+          by true ended = none_ (part_of c k s) (part_is_ ∙ ap (λ (b : Bool). cond b none (some (s.x 1 % 2 ^ 64 + i, 1))) ended) k it
+          by false goes =
+              let address = (s.x 1 % 2 ^ 64 + i) % 2 ^ 64 in
+              let part : part_of c k s ≡ some (s.x 1 % 2 ^ 64 + i, 1) =
+                part_is_ ∙ ap (λ (b : Bool). cond b none (some (s.x 1 % 2 ^ 64 + i, 1))) goes in
+              let loaded : touches limit (loads_does false address 1) offset size a ≡ true =
+                subst (λ (o : Option (ℕ × ℕ)). touches limit (in_kind (reads_part c k) (sent_access o)) offset size a ≡ true) part it in
+              let parts : parts_of c ≡ suc path_limit = scan_parts c scans in
+              let under : i < path_length path =
+                loads_inside path (path_length path) i (length_is_path path) (omega only (is, there, parts)) s (scanned i is) goes in
+              (i, is, under, grind_qf only (loaded))
+
+  held_sent : (c : NamedCall) → scans_path c ≡ true → (entry : ℕ → ℕ) (s : Registers)
+      → (rest : List Range) × ((held_asks c entry s).sent
+          ≡ range (s.x 1 % 2 ^ 64) (path_length (path_from entry s) % 2 ^ 64) ∷ rest)
+  held_sent c scans entry s =
+      let after_it = with_path c entry s in
+      let length = path_length (path_from entry s) in
+      let is = with_scans c scans entry s in
+      (call_filled (part_of c 0 after_it) ++ call_filled (sends_of c after_it),
+        ap (λ (b : Bool). cond b [ range (after_it.x 1 % 2 ^ 64) (after_it.x 116 % 2 ^ 64) ] []
+              ++ (call_filled (part_of c 0 after_it) ++ call_filled (sends_of c after_it))) scans
+        ∙ ap (λ (r : Registers). range (r.x 1 % 2 ^ 64) (r.x 116 % 2 ^ 64)
+              ∷ (call_filled (part_of c 0 after_it) ++ call_filled (sends_of c after_it))) is)
+
+  -- And it is a load.
+  held_loading : (c : NamedCall) → scans_path c ≡ true → (k : ℕ) (entry : ℕ → ℕ) (s : Registers) → k < parts_of c
+      → ((i : ℕ) → k ≡ suc i → Scanned (path_from entry s) (path_length (path_from entry s)) i s)
+      → (limit offset size a : ℕ) → touches limit (does (op_of (to_part c k)) s) offset size a ≡ true
+      → does_load (does (op_of (to_part c k)) s) ≡ true
+  held_loading c scans k entry s there _ limit offset size a touched =
+      let is = scan_does c scans k s there in
+      ap does_load is ∙ of (part_of c k s) (subst (λ (d : Does). touches limit d offset size a ≡ true) is touched)
+    where
+      of : (o : Option (ℕ × ℕ)) → touches limit (in_kind (reads_part c k) (sent_access o)) offset size a ≡ true
+          → does_load (in_kind (reads_part c k) (sent_access o)) ≡ true
+      of none wrong = absurd (false≢true wrong)
+      of (some _) _ = refl
+
+  -- The byte `k` of a gathered path is one that the kernel has.
+  held_sends : (c : NamedCall) → scans_path c ≡ true → (entry : ℕ → ℕ) (s : Registers) (k : ℕ)
+      → k < path_length (path_from entry s)
+      → in_ranges (held_asks c entry s).sent (s.x 1 % 2 ^ 64 + k) ≡ true
+  held_sends c scans entry s k under =
+      let (rest, is) = held_sent c scans entry s in
+      let size : ℕ = path_length (path_from entry s) in
+      let start : ℕ = s.x 1 % 2 ^ 64 in
+      let small : size ≤ path_limit = (length_is_path (path_from entry s)).within in
+      let short : size % 2 ^ 64 ≡ size = omega only (small) in
+      let inside : in_range (range start (size % 2 ^ 64)) (start + k) ≡ true = grind_qf only (short, under) in
+      let either : in_range (range start (size % 2 ^ 64)) (start + k) || in_ranges rest (start + k) ≡ true = grind_qf only (inside) in
+      subst⁻¹ (λ (parts : List Range). in_ranges parts (start + k) ≡ true) is either
 
   pub data Place (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) : Type 0 where
     ready_here : task ≡ ready s → owed ≡ nothing_owed → Place task s owed
@@ -2071,7 +2600,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     telling : IsTelling task s owed → Place task s owed
     -- Between two words of a call by name with more than one buffer: the process's kernel has the call, and every buffer of it,
     -- the one that it fills at the last word too (`nanosleep`'s time left). No thread of the program writes a byte of one.
-    halfway : (it : IsMoving task s) → is_late it.kind ≡ true → owed ≡ nothing_owed → Place task s owed
+    halfway : (it : IsMoving task s) → is_unheard it.kind ≡ true → owed ≡ nothing_owed → Place task s owed
+    -- Between two words of a call with a path: the process's kernel has the call and holds the path.
+    holds_path : IsHeld task s → owed ≡ nothing_owed → Place task s owed
 
   -- The word of the step that writes is the one that `told` says.
   told_at : {s caller : Registers} (told : IsTold word_at s caller) → word_at s.pc ≡ told_word told
@@ -2604,21 +3135,21 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   held_word (by_part c k there) = part_true c k (part_below there)
 
   -- What a part has is sent.
-  parts_sent : (c : NamedCall) (k : ℕ) → k < parts_of c → (s : Registers) (a : ℕ) → in_range (call_buffer (part_of c k s)) a ≡ true
-      → in_ranges (called_of c s).sent a ≡ true
-  parts_sent c_sendto _ _ s a here =
+  parts_sent : (c : NamedCall) → scans_path c ≡ false → (k : ℕ) → k < parts_of c → (s : Registers) (a : ℕ)
+      → in_range (call_buffer (part_of c k s)) a ≡ true → in_ranges (called_of c s).sent a ≡ true
+  parts_sent c_sendto _ _ _ s a here =
       let as_said : in_range (range (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_sendto s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_nanosleep _ _ s a here =
+  parts_sent c_nanosleep _ _ _ s a here =
       let as_said : in_range (range (s.x 0 % 2 ^ 64) (16 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_nanosleep s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_poll _ _ s a here =
+  parts_sent c_poll _ _ _ s a here =
       let as_said : in_range (range (s.x 0 % 2 ^ 64) (int_at s 1 * 8 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_poll s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_getattrlistbulk _ _ s a here = by_null (eqb (s.x 1 % 2 ^ 64) 0) refl
+  parts_sent c_getattrlistbulk _ _ _ s a here = by_null (eqb (s.x 1 % 2 ^ 64) 0) refl
     where
       by_null : (null : Bool) → eqb (s.x 1 % 2 ^ 64) 0 ≡ null → in_ranges (called_of c_getattrlistbulk s).sent a ≡ true
       by_null true is =
@@ -2633,7 +3164,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let inside : in_range (range (s.x 1 % 2 ^ 64) (24 % 2 ^ 64)) a ≡ true =
             subst (λ (o : Option (ℕ × ℕ)). in_range (call_buffer o) a ≡ true) some_ here in
           rw (some_, inside) refl
-  parts_sent c_kevent _ _ s a here = any_part (part_of c_kevent 0 s) refl
+  parts_sent c_kevent _ _ _ s a here = any_part (part_of c_kevent 0 s) refl
     where
       any_part : (part : Option (ℕ × ℕ)) → part_of c_kevent 0 s ≡ part → in_ranges (called_of c_kevent s).sent a ≡ true
       any_part none is =
@@ -2646,73 +3177,74 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let inside : in_range (range (buffer.0 % 2 ^ 64) (buffer.1 % 2 ^ 64)) a ≡ true =
             subst (λ (o : Option (ℕ × ℕ)). in_range (call_buffer o) a ≡ true) is here in
           rw (is, inside) refl
-  parts_sent c_getsockname zero _ s a here =
+  parts_sent c_getsockname _ zero _ s a here =
       let as_said : in_range (range (s.x 2 % 2 ^ 64) (4 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_getsockname s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_getsockname (suc _) _ s a here =
+  parts_sent c_getsockname _ (suc _) _ s a here =
       let empty : in_range (call_buffer none) a ≡ true = here in
       let from : 0 ≤ a = grind_qf only (empty) in
       let to : a < 0 = grind_qf only (empty) in
       absurd (omega only (to))
-  parts_sent c_getsockopt zero _ s a here =
+  parts_sent c_getsockopt _ zero _ s a here =
       let as_said : in_range (range (s.x 4 % 2 ^ 64) (4 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_getsockopt s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_getsockopt (suc _) _ s a here =
+  parts_sent c_getsockopt _ (suc _) _ s a here =
       let empty : in_range (call_buffer none) a ≡ true = here in
       let from : 0 ≤ a = grind_qf only (empty) in
       let to : a < 0 = grind_qf only (empty) in
       absurd (omega only (to))
-  parts_sent c_getpeername zero _ s a here =
+  parts_sent c_getpeername _ zero _ s a here =
       let as_said : in_range (range (s.x 2 % 2 ^ 64) (4 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_getpeername s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_getpeername (suc _) _ s a here =
+  parts_sent c_getpeername _ (suc _) _ s a here =
       let empty : in_range (call_buffer none) a ≡ true = here in
       let from : 0 ≤ a = grind_qf only (empty) in
       let to : a < 0 = grind_qf only (empty) in
       absurd (omega only (to))
-  parts_sent c_accept zero _ s a here =
+  parts_sent c_accept _ zero _ s a here =
       let as_said : in_range (range (s.x 2 % 2 ^ 64) (4 % 2 ^ 64)) a
           || in_ranges (call_filled (sends_of c_accept s)) a ≡ true = grind_qf only (here) in
       as_said
-  parts_sent c_accept (suc _) _ s a here =
+  parts_sent c_accept _ (suc _) _ s a here =
       let empty : in_range (call_buffer none) a ≡ true = here in
       let from : 0 ≤ a = grind_qf only (empty) in
       let to : a < 0 = grind_qf only (empty) in
       absurd (omega only (to))
-  parts_sent c_close _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_lseek _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fsync _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_ftruncate _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_flock _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_dup2 _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fchmod _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fchown _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fcopyfile _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fchdir _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fcntl _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_socket _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_listen _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_fstat _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_pipe _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_socketpair _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_proc_pidpath _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_setsockopt _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_futimens _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_sigprocmask _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_ioctl _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_bind _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_connect _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_shutdown _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_kqueue _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_getpid _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_getuid _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_getentropy _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_clock_gettime _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_pread _ there _ _ _ = absurd (omega only (there))
-  parts_sent c_pwrite _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_close _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_lseek _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fsync _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_ftruncate _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_flock _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_dup2 _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fchmod _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fchown _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fcopyfile _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fchdir _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fcntl _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_socket _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_listen _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_fstat _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_pipe _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_socketpair _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_proc_pidpath _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_setsockopt _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_futimens _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_sigprocmask _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_ioctl _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_bind _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_connect _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_shutdown _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_kqueue _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_getpid _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_getuid _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_getentropy _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_clock_gettime _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_pread _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_pwrite _ _ there _ _ _ = absurd (omega only (there))
+  parts_sent c_openat never _ _ _ _ _ = absurd (false≢true (sym never))
 
   sent_too : (before after : List Range) (a : ℕ) → in_ranges after a ≡ true → in_ranges (before ++ after) a ≡ true
   sent_too [] _ _ here = here
@@ -2720,6 +3252,20 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let tail : in_ranges (before ++ after) a ≡ true = sent_too before after a here in
       let as_said : in_range one a || in_ranges (before ++ after) a ≡ true = grind_qf only (tail) in
       as_said
+
+  -- What a call's words send, sent_too, is what the call sends after its path.
+  call_sent : (c : NamedCall) (s : Registers) (a : ℕ) (filled : Bool)
+      → (in_ranges (call_filled (part_of c 0 s) ++ call_filled (sends_of c s)) a || filled) ≡ true
+      → (in_ranges (called_of c s).sent a || filled) ≡ true
+  call_sent c s a filled here =
+      elim (either_true (in_ranges (call_filled (part_of c 0 s) ++ call_filled (sends_of c s)) a) filled here) [
+        | inl sent ↦
+            ap (λ (b : Bool). b || filled)
+              (sent_too (path_sent c s) (call_filled (part_of c 0 s) ++ call_filled (sends_of c s)) a sent)
+        | inr is_filled ↦
+            let either : filled ≡ true = is_filled in
+            grind_qf only (either)
+      ]
 
   first_or : (one : Range) (a : ℕ) (before after : List Range) → (in_ranges before a ≡ true → in_ranges (before ++ after) a ≡ true)
       → in_range one a || in_ranges before a ≡ true → in_range one a || in_ranges (before ++ after) a ≡ true
@@ -3063,8 +3609,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let resumes : host.kernel.Resumes it.asker (result_for_call c s) (back_from c s) =
         subst (λ (kind : MoveKind). host.kernel.Resumes it.asker (result_for kind s) (final_back kind s)) is it.resumes_there in
       let facts = onward c k there (dec_lt (suc k) (parts_of c)) s in
+      let unscans : scans_path c ≡ false = subst (λ (kind : MoveKind). Unscanned kind) is it.unscanned in
       halfway (record {
           kind = after_part c k;
+          unscanned = after_unscanned c k (dec_lt (suc k) (parts_of c)) unscans;
           is_call = calls.in_parts s.pc c k there is_call;
           asker = it.asker;
           wanted = it.wanted;
@@ -3078,7 +3626,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 ∙ byte_same c k (dec_lt (suc k) (parts_of c)) s a;
           resumes_there = subst⁻¹ (λ (r : ℤ). host.kernel.Resumes it.asker r (final_back (after_part c k) (creating s))) facts.2
               (subst⁻¹ (λ (back : Registers). host.kernel.Resumes it.asker (result_for_call c s) back) facts.3 resumes);
-        }) facts.0 refl
+        }) (after_unheard c k (dec_lt (suc k) (parts_of c)) unscans facts.0) refl
 
   -- Either the kind's word is the call's last, and the thread goes on as the kernel leaves it, or it is a part's.
   ends_or_goes : (kind : MoveKind) → (((s : Registers) → back_for kind s ≡ final_back kind s) × (is_held kind ≡ false))
@@ -3349,12 +3897,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         absurd (false≢true (subst (λ (o : Option (ℕ × ℕ)). in_ranges (call_filled o) a ≡ true) nothing_ here))
   ]
 
-  moves_on : (kind : MoveKind) (s : Registers) (bytes : ℕ → ℕ) → (after (op_of (move_word kind)) s bytes).registers ≡ back_for kind s
-  moves_on by_write _ _ = refl
-  moves_on by_read _ _ = refl
-  moves_on by_report _ _ = refl
-  moves_on (by_call c) s bytes = ap (λ op. (after op s bytes).registers) (call_op c)
-  moves_on (by_part c k there) s bytes = ap (λ op. (after op s bytes).registers) (first_part_op c k (part_below there))
+  moves_on : (kind : MoveKind) → Unscanned kind → (s : Registers) (bytes : ℕ → ℕ)
+      → (after (op_of (move_word kind)) s bytes).registers ≡ back_for kind s
+  moves_on by_write _ _ _ = refl
+  moves_on by_read _ _ _ = refl
+  moves_on by_report _ _ _ = refl
+  moves_on (by_call c) _ s bytes = ap (λ op. (after op s bytes).registers) (call_op c)
+  moves_on (by_part c k there) unscans s bytes =
+      ap (λ op. (after op s bytes).registers) (first_part_op c k (part_below there))
+      ∙ ap (λ (scans : Bool). part_after scans k s bytes) unscans
 
   named_touches : (limit offset part a : ℕ) (c : NamedCall) (s : Registers)
       → touches limit (does (op_of (to_call c)) s) offset part a ≡ true
@@ -4086,14 +4637,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       ap (λ task. is_pinned task a) is ∙ ap (λ b. b || (in_lent it.lent a || in_ranges it.filled a)) here
 
   moves_in : (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256) → (t : ThreadId) (s : Registers) (kind : MoveKind)
-      → word_at s.pc ≡ move_word kind → is_late kind ≡ false → now.tasks t ≡ ready s → Fits s → AskedMove now t kind s
-  moves_in now from_origin landed bytes t s kind is_call not_late is_at answers_fit = by_kind kind is_call not_late
+      → word_at s.pc ≡ move_word kind → is_late kind ≡ false → Unscanned kind → now.tasks t ≡ ready s → Fits s → AskedMove now t kind s
+  moves_in now from_origin landed bytes t s kind is_call not_late unscans is_at answers_fit = by_kind kind is_call not_late unscans
     where
-      asks_in : (kind : MoveKind) {Which : Service → Registers → Type 0} → word_at s.pc ≡ move_word kind
+      asks_in : (kind : MoveKind) → Unscanned kind → {Which : Service → Registers → Type 0} → word_at s.pc ≡ move_word kind
           → (there : ReachesTransfer more abi host Which now t s (move_transfer kind s))
           → MayReply more abi host there.reached.asker s (move_transfer kind s) (result_for kind s) (final_back kind s)
           → AskedMove now t kind s
-      asks_in kind {Which} is_call there reply =
+      asks_in kind unscans {Which} is_call there reply =
           let it = move_transfer kind s in
           let reached = there.reached in
           let seen_same : seen_by reached.next.memory t ≡ seen_by now.memory t =
@@ -4123,7 +4674,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     replied t (record { request = request_for it sent; received = received_of it s; result = result_for kind s }) ])
                   (sent_is memory low same);
             moving = record {
-              kind = kind; is_call = is_call; asker = reached.asker;
+              kind = kind; unscanned = unscans; is_call = is_call; asker = reached.asker;
               wanted = filled_with it.filled (received_of it s) (seen_by reached.next.memory t);
               is_at = all.here; wants = wanted_of kind s (seen_by reached.next.memory t); resumes_there = reply.resumes;
             };
@@ -4132,37 +4683,138 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             same_back = refl;
           }
 
-      by_kind : (kind : MoveKind) → word_at s.pc ≡ move_word kind → is_late kind ≡ false → AskedMove now t kind s
-      by_kind by_write is_call _ =
+      by_kind : (kind : MoveKind) → word_at s.pc ≡ move_word kind → is_late kind ≡ false → Unscanned kind → AskedMove now t kind s
+      by_kind by_write is_call _ unscans =
           let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).6 is_call in
-          asks_in by_write is_call there (answers_fit.6 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
+          asks_in by_write unscans is_call there (answers_fit.6 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
               there.reached.keeps_callers there.passes)
-      by_kind by_read is_call _ =
+      by_kind by_read is_call _ unscans =
           let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).7 is_call in
-          asks_in by_read is_call there (answers_fit.7 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
+          asks_in by_read unscans is_call there (answers_fit.7 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
               there.reached.keeps_callers there.passes)
-      by_kind by_report is_call _ =
+      by_kind by_report is_call _ unscans =
           let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).8 is_call in
-          asks_in by_report is_call there (answers_fit.8 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
+          asks_in by_report unscans is_call there (answers_fit.8 is_call there.reached.asker there.find there.reached.asks_it there.reached.is_there
               (seen_by now.memory t, there.is_found) there.reached.keeps_callers there.passes)
-      by_kind (by_call c) is_call one_word =
+      by_kind (by_call c) is_call one_word unscans =
           let first : word_at s.pc ≡ first_word_of c =
             is_call ∙ sym (ap (λ (parts : Bool). cond parts (to_part c 0) (to_call c)) one_word) in
-          let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).10 c first in
-          asks_in (by_call c) is_call there (answers_fit.9 c first there.reached.asker there.find there.reached.asks_it there.reached.is_there
+          let replies : word_at s.pc ≡ replies_word c = first ∙ sym (not_scanned c (one_word_unscanned c one_word)) in
+          let there = subst (λ (r : Registers). ReachesTransfer more abi host AsksMapping now t s (called_of c r))
+              (with_none c (one_word_unscanned c one_word) (seen_by now.memory t) s)
+              (without_low (scans_path c) (one_word_unscanned c one_word) ((to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).10 c first)) in
+          asks_in (by_call c) unscans is_call there (answers_fit.9 c replies there.reached.asker there.find there.reached.asks_it there.reached.is_there
               (seen_by now.memory t, there.is_found) there.reached.keeps_callers there.passes)
-      by_kind (by_part c zero there_is) is_call _ =
+      by_kind (by_part c zero there_is) is_call _ unscans =
           let under : 0 < parts_of c = part_below there_is in
           let has : ltb 0 (parts_of c) ≡ true = grind only under in
           let first : word_at s.pc ≡ first_word_of c =
             is_call ∙ sym (ap (λ (parts : Bool). cond parts (to_part c 0) (to_call c)) has) in
-          let there = (to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).10 c first in
-          asks_in (by_part c zero there_is) is_call there (answers_fit.9 c first there.reached.asker there.find there.reached.asks_it
+          let there = subst (λ (r : Registers). ReachesTransfer more abi host AsksMapping now t s (called_of c r))
+              (with_none c unscans (seen_by now.memory t) s)
+              (without_low (scans_path c) unscans ((to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).10 c first)) in
+          asks_in (by_part c zero there_is) unscans is_call there (answers_fit.9 c (first ∙ sym (not_scanned c unscans)) there.reached.asker there.find there.reached.asks_it
               there.reached.is_there (seen_by now.memory t, there.is_found) there.reached.keeps_callers there.passes)
-      by_kind (by_part _ (suc k) _) _ early =
+      by_kind (by_part _ (suc k) _) _ early _ =
           let low : 0 < suc k = omega in
           let late : ltb 0 (suc k) ≡ true = grind only low in
           absurd (false≢true (sym early ∙ late))
+
+  -- At the call's own word nothing of an earlier word is held: no earlier word of a call with a path stores.
+  held_word_unheld : (c other : NamedCall) → scans_path c ≡ true → (s : Registers) (a : ℕ) → to_call c ≡ to_call other
+      → held_in other s a ≡ true → ⊥
+  held_word_unheld c other scans s a words held_ =
+      let same : by_call c ≡ by_call other =
+        some_injective (sym (answered_move c) ∙ ap move_of words ∙ answered_move other) in
+      let is : c ≡ other = ap (λ (kind : MoveKind). call_of kind) same in
+      held_stores_nothing other (subst (λ (x : NamedCall). scans_path x ≡ true) is scans) s a held_
+    where
+      call_of : MoveKind → NamedCall
+      call_of (by_call x) = x
+      call_of _ = c
+
+  -- **The call's first word**: at it the thread of the process comes to the system's function, and the kernel takes the call.
+  begins_held : (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256) → (t : ThreadId) (s : Registers)
+      → (c : NamedCall) → scans_path c ≡ true → word_at s.pc ≡ to_part c 0 → now.tasks t ≡ ready s
+      → (next : The) × (Moved now t (next.tasks t) next × ((it : IsHeld (next.tasks t) s) × (it.index < parts_of it.call)))
+  begins_held now from_origin landed bytes t s c scans is_word is_at =
+      let has : ltb 0 (parts_of c) ≡ true = ap (λ (n : ℕ). ltb 0 n) (scan_parts c scans) in
+      let first : word_at s.pc ≡ first_word_of c =
+        is_word ∙ sym (ap (λ (parts : Bool). cond parts (to_part c 0) (to_call c)) has) in
+      let (there, low) =
+        with_low (scans_path c) scans ((to_system now from_origin landed bytes (fixed_since now from_origin) t s is_at).10 c first) in
+      let reached = there.reached in
+      let entry = seen_by reached.next.memory t in
+      let asks = held_asks c entry s in
+      let seen_same : entry ≡ seen_by now.memory t =
+        ap (λ buffer. through buffer reached.next.memory.ram) (reached.moved.is_landed.nothing_waits t)
+        ∙ fun_ext reached.moved.ram
+        ∙ sym (ap (λ buffer. through buffer now.memory.ram) (landed.nothing_waits t)) in
+      let found_there : IsFound there.find entry asks =
+        subst (λ (memory : ℕ → ℕ). IsFound there.find memory (held_asks c memory s)) (sym seen_same) there.is_found in
+      let (next, asked) =
+        starts_holding host t reached.next reached.moved.is_landed reached.asker asks there.find reached.moved.here reached.asks_it
+          found_there in
+      let all = moved_twice (by_moved reached.moved) (by_moved asked) in
+      (next,
+        (record {
+            goes = all.goes; heard = all.heard; is_landed = all.is_landed; here = refl; there = all.there; ram = all.ram; gone = all.gone;
+            out = all.out;
+          },
+          (record {
+            call = c; scans = scans; index = 0; within = omega only tt;
+            is_word = is_word ∙ sym (ap (λ (parts : Bool). cond parts (to_part c 0) (to_call c)) has);
+            asker = reached.asker; keeps = reached.keeps_callers; passes = there.passes; entry = entry;
+            scanned = λ k wrong. absurd (omega only (wrong));
+            find = there.find; asks_it = reached.asks_it; is_there = reached.is_there; is_found = found_there; is_at = all.here; path_low = subst⁻¹ (λ (memory : ℕ → ℕ). IsLowPath memory s) seen_same low;
+          }, grind only (has))))
+
+  -- **The call's own word**: the request, with the path that was gathered, and the reply come on the trace.
+  held_replies : (now : The) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers) (it : IsHeld (now.tasks t) s)
+      → it.index ≡ parts_of it.call → Fits s → AskedMove now t (by_call it.call) s
+  held_replies now from_origin landed t s it last answers_fit =
+      let c = it.call in
+      let asks = called_of c s in
+      let done : held_asks c it.entry s ≡ asks = held_done it last in
+      let sent = sent_from it.entry asks in
+      let is_at : now.tasks t ≡ in_kernel it.asker (transfers asks) (holding sent) =
+        it.is_at ∙ ap (λ (tr : Transfer). in_kernel it.asker (transfers tr) (holding (sent_from it.entry tr))) done in
+      let replies : word_at s.pc ≡ replies_word c =
+        held_call_word it last ∙ sym (ap (λ (b : Bool). cond b (to_call c) (first_word_of c)) it.scans) in
+      let found : IsFound it.find it.entry asks = subst (λ (tr : Transfer). IsFound it.find it.entry tr) done it.is_found in
+      let reply =
+        answers_fit.9 c replies it.asker it.find it.asks_it it.is_there (it.entry, found) it.keeps it.passes in
+      let answered =
+        answers_held host t now landed it.asker asks sent is_at reply.row reply.has_row (received_of asks s) (result_for_call c s) reply.fits
+          (received_fits (by_call c) s) (λ trace. reply.allows trace it.entry) in
+      let all = by_moved answered.moved in
+      let holds : sent_from (seen_by now.memory t) asks ≡ sent =
+        holds_still host now t (sound now from_origin landed.goes_on t) it.asker asks sent is_at in
+      let sent_is : (memory : ℕ → ℕ) → IsBounded host origin → Agrees memory now → sent ≡ sent_from memory asks =
+        λ memory low same.
+          sym holds
+          ∙ ap (λ seen. sent_from seen asks) (ap (λ buffer. through buffer now.memory.ram) (landed.nothing_waits t))
+          ∙ sent_alike now from_origin t s (by_call c) answered.next all.goes all.out all.is_landed.goes_on
+              (sends_are_pinned t (answered.next.tasks t) it.asker asks (filled_with asks.filled (received_of asks s) (seen_by now.memory t))
+                (result_for_call c s) all.here)
+              memory same (λ a. low answered.next (goes_twice host from_origin all.goes) a) in
+      record {
+        next = answered.next;
+        adds = _;
+        moved = here_too all;
+        agrees = λ memory low same.
+            ap (λ sent. [ requested t (request_for asks sent),
+                replied t (record { request = request_for asks sent; received = received_of asks s; result = result_for_call c s }) ])
+              (sent_is memory low same);
+        moving = record {
+          kind = by_call c; unscanned = tt; is_call = held_call_word it last; asker = it.asker;
+          wanted = filled_with asks.filled (received_of asks s) (seen_by now.memory t);
+          is_at = all.here; wants = wanted_of (by_call c) s (seen_by now.memory t); resumes_there = reply.resumes;
+        };
+        same_kind = refl;
+        same_as = refl;
+        same_back = refl;
+      }
 
   -- The table has given the pages, or has refused. The process hears nothing of it yet.
   took : {memory memory_then : ℕ → ℕ} {owed : ThreadId → Owed} (now : The) → IsLanded host now → IsTabled host memory owed now
@@ -4429,7 +5081,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               let goes_on : (at t (suc n) h) ≡ final_back moving.kind s =
                 state_next (arm64 word_at) start parts t n h
                 ∙ sym (ap (λ (r : Registers). (arm64 word_at).next r (found_by t n h)) same)
-                ∙ goes_by s (found_by t n h) (move_word moving.kind) moving.is_call ∙ moves_on moving.kind s (found_by t n h) ∙ ends s in
+                ∙ goes_by s (found_by t n h) (move_word moving.kind) moving.is_call ∙ moves_on moving.kind moving.unscanned s (found_by t n h) ∙ ends s in
               let went = moved_twice walked (subst (λ task. Moved mid t (ready task) last) (sym goes_on) (by_moved back)) in
               subst (λ (adds : List Event).
                     (came : Came memory owed now t (at t (suc n) h) adds) × Clean (at t (suc n) h) (came.next.tasks t))
@@ -4440,7 +5092,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               let goes_on : (at t (suc n) h) ≡ creating s =
                 state_next (arm64 word_at) start parts t n h
                 ∙ sym (ap (λ (r : Registers). (arm64 word_at).next r (found_by t n h)) same)
-                ∙ goes_by s (found_by t n h) (move_word moving.kind) moving.is_call ∙ moves_on moving.kind s (found_by t n h)
+                ∙ goes_by s (found_by t n h) (move_word moving.kind) moving.is_call ∙ moves_on moving.kind moving.unscanned s (found_by t n h)
                 ∙ ap (λ (kind : MoveKind). back_for kind s) is in
               let came : Came memory owed now t (at t (suc n) h) said =
                   record {
@@ -4507,6 +5159,81 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         → (said : Said memory owed now t s hear) → Clean s (said.came.next.tasks t)
         → (said : Said memory owed now t s hear) × Clean s (said.came.next.tasks t)
     with_clean said clean = (said, clean)
+
+    -- **The word of a call that moves bytes and asks at it**, with no piece: the call ends, or the thread stands before its next word.
+    ends_word : {memory : ℕ → ℕ} {owed : ThreadId → Owed} (n : ℕ) (now : The) → IsLanded host now → IsTabled host memory owed now
+        → Knows n → parts.first t (suc n) ≡ parts.first t n → (kind : MoveKind) → word_at (at t n h).pc ≡ move_word kind
+        → is_unheard kind ≡ false → AskedMove now t kind (at t n h)
+        → (said : Said memory owed now t (at t (suc n) h) (heard_at word_at t (at t n h) memory))
+          × Clean (at t (suc n) h) (said.came.next.tasks t)
+    ends_word {memory} n now landed tabled knows still kind is_call heard asked =
+        let s = at t n h in
+        let ended = leaves_call n asked.next asked.moved.is_landed (at t n h) refl kind is_call asked.moving
+            tabled asked.moved
+            (λ lets_go a filled. absurd (never_filled n knows still kind is_call
+                (subst (λ (other : MoveKind). is_held other ≡ false) asked.same_as lets_go) a
+                (subst (λ (tr : Transfer). in_ranges tr.filled a ≡ true) asked.same_kind filled)))
+            (λ a here. never_stored n knows still kind is_call a
+                (subst (λ (other : MoveKind). in_ranges (word_fills other (at t n h)) a ≡ true) asked.same_as here)) in
+        (record {
+          adds = asked.adds;
+          came = ended.0;
+          agrees = λ low same. asked.agrees memory low same ∙ says_move word_at t s memory kind is_call heard;
+        }, ended.1)
+
+    -- **A word of a path, with no piece.** It loads nothing: a word that loads a byte that is sent has a piece. The process's kernel
+    -- has the call, and the thread stands before the next word.
+    scan_word : {memory : ℕ → ℕ} {owed : ThreadId → Owed} (n : ℕ) (now mid : The) → IsTabled host memory owed now
+        → Moved now t (mid.tasks t) mid → (it : IsHeld (mid.tasks t) (at t n h)) → it.index < parts_of it.call
+        → Knows n → parts.first t (suc n) ≡ parts.first t n
+        → (said : Said memory owed now t (at t (suc n) h) (heard_at word_at t (at t n h) memory))
+          × Clean (at t (suc n) h) (said.came.next.tasks t)
+    unfolding said_nothing
+    scan_word {memory} {owed} n now mid tabled moved it early knows still =
+        let s = at t n h in
+        let found = found_by t n h in
+        let is_word : word_at s.pc ≡ to_part it.call it.index = held_part_word it early in
+        let next_held = held_on it early found (λ k is under. absurd (unread k is under)) in
+        let after_it : at t (suc n) h ≡ part_after true it.index s found =
+          state_next (arm64 word_at) start parts t n h ∙ goes_by s found (to_part it.call it.index) is_word
+          ∙ ap (λ op. (after op s found).registers) (first_part_op it.call it.index early)
+          ∙ ap (λ (scans : Bool). part_after scans it.index s found) it.scans in
+        let none_freed : (a : ℕ) → freeing (mid.tasks t) a ≡ true → ⊥ =
+          λ a wrong. absurd (false≢true (sym (ap (λ task. freeing task a) it.is_at) ∙ wrong)) in
+        let came : Came memory owed now t (at t (suc n) h) [] =
+          record {
+            next = mid;
+            owed_then = put owed t nothing_owed;
+            moved = walked_here (walked_of moved);
+            place = subst⁻¹ (λ (r : Registers). Place (mid.tasks t) r (put owed t nothing_owed t)) after_it
+              (holds_path next_held (put_same owed t nothing_owed));
+            owed_there = put_other owed t nothing_owed;
+            is_tabled = still_tabled host tabled (quiet_move (walked_of moved) none_freed);
+          } in
+        let kept : ¬ (¬ (it.index < parts_of it.call)) = λ isnt. isnt early in
+        with_clean
+          (said_nothing came
+            (says_late word_at t s memory (by_part it.call it.index kept) is_word (scan_silent it.call it.index kept it.scans)))
+          (unfilled_clean (at t (suc n) h) (mid.tasks t) (λ a. held_unpinned it a))
+      where
+        unread : (k : ℕ) → it.index ≡ suc k → k < path_length (path_from it.entry (at t n h)) → ⊥
+        unread k is under =
+            let s = at t n h in
+            let c = it.call in
+            let address = (s.x 1 % 2 ^ 64 + k) % 2 ^ 64 in
+            let goes : path_ended s ≡ false =
+              goes_on_while (path_from it.entry s) (path_length (path_from it.entry s)) k under s (it.scanned k is) in
+            let word : word_at s.pc ≡ to_part c (suc k) = held_part_word it early ∙ ap (to_part c) is in
+            let there : suc k < parts_of c = subst (λ (i : ℕ). i < parts_of c) is early in
+            let fits : fits_step parts t n (does (op_of (to_part c (suc k))) s) ≡ true =
+              subst (λ w. fits_step parts t n (does (op_of w) s) ≡ true) word (knows_fits n knows) in
+            let low : address < parts.limit =
+              let under_wide : address < 2 ^ 64 = omega in
+              omega only (under_wide, is_wide) in
+            let (_, from, to, _) =
+              fits_all parts t n (does (op_of (to_part c (suc k))) s) fits address low
+                (scan_loads parts.limit c it.scans k s there goes low) in
+            absurd (omega only (from, to, still))
 
     -- A step that has no access, by a thread that is in no call.
     by_ready : {memory : ℕ → ℕ} {owed : ThreadId → Owed} (n : ℕ) (now : The) → Goes host origin now → IsLanded host now
@@ -4576,29 +5303,33 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           with_clean (said_nothing (takes_none by_map is_call).0 (says_nothing word_at t (at t n h) memory (first_word by_map) is_call refl)) (takes_none by_map is_call).1
       | inr (inr (inr (inr (inr (inr (inr (inl second))))))) ↦ absurd (never_second now from_origin landed t (at t n h) is_at second)
       -- A call that moves no byte, and has no piece.
-      | inr (inr (inr (inr (inr (inr (inr (inr (kind, is_call)))))))) ↦ asks_it kind is_call (is_late kind) refl
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl (kind, is_call, unscans))))))))) ↦ asks_it kind unscans is_call (is_late kind) refl
+      -- A call with a path is taken at its first word; a ready thread stands at no later one.
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (c, k, early, scans, is_call))))))))) ↦ scans_it c k early scans is_call
     ]
       where
-        asks_it : (kind : MoveKind) → word_at (at t n h).pc ≡ move_word kind → (late : Bool) → is_late kind ≡ late
+        asks_it : (kind : MoveKind) → Unscanned kind → word_at (at t n h).pc ≡ move_word kind → (late : Bool) → is_late kind ≡ late
             → (said : Said memory owed now t (at t (suc n) h) (heard_at word_at t (at t n h) memory))
               × Clean (at t (suc n) h) (said.came.next.tasks t)
-        asks_it kind is_call true late = absurd (never_second now from_origin landed t (at t n h) is_at
+        asks_it kind _ is_call true late = absurd (never_second now from_origin landed t (at t n h) is_at
             (inr (inr (inr (inr (inr (kind, late, is_call)))))))
-        asks_it kind is_call false early =
-          let s = at t n h in
-          let asked = moves_in now from_origin landed bytes t s kind is_call early is_at answers_fit in
-          let ended = leaves_call n asked.next asked.moved.is_landed (at t n h) refl kind is_call asked.moving
-              tabled asked.moved
-              (λ lets_go a filled. absurd (never_filled n knows still kind is_call
-                  (subst (λ (other : MoveKind). is_held other ≡ false) asked.same_as lets_go) a
-                  (subst (λ (tr : Transfer). in_ranges tr.filled a ≡ true) asked.same_kind filled)))
-              (λ a here. never_stored n knows still kind is_call a
-                  (subst (λ (other : MoveKind). in_ranges (word_fills other (at t n h)) a ≡ true) asked.same_as here)) in
-          (record {
-            adds = asked.adds;
-            came = ended.0;
-            agrees = λ low same. asked.agrees memory low same ∙ says_move word_at t s memory kind is_call early;
-          }, ended.1)
+        asks_it kind unscans is_call false early =
+          ends_word n now landed tabled knows still kind is_call (unheard_of kind unscans early)
+            (moves_in now from_origin landed bytes t (at t n h) kind is_call early unscans is_at answers_fit)
+
+        scans_it : (c : NamedCall) (k : ℕ) → k < parts_of c → scans_path c ≡ true → word_at (at t n h).pc ≡ to_part c k
+            → (said : Said memory owed now t (at t (suc n) h) (heard_at word_at t (at t n h) memory))
+              × Clean (at t (suc n) h) (said.came.next.tasks t)
+        scans_it c zero early scans is_call =
+          let (next, rest) = begins_held now from_origin landed bytes t (at t n h) c scans is_call is_at in
+          let (moved, both) = rest in
+          let (taken, early_) = both in
+          scan_word n now next tabled moved taken early_ knows still
+        scans_it c (suc k) early _ is_call =
+          let low : 0 < suc k = omega in
+          let late : ltb 0 (suc k) ≡ true = grind only low in
+          absurd (never_second now from_origin landed t (at t n h) is_at
+            (inr (inr (inr (inr (inr (by_part c (suc k) (λ isnt. isnt early), late, is_call)))))))
 
         -- The kernel looks at the table in one access, so a mapping without one has been refused.
         takes_none : (kind : MapKind) → word_at (at t n h).pc ≡ first_word kind
@@ -4640,6 +5371,17 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     unfolding came_ready said_nothing goes_back
     no_access n now from_origin landed bytes tabled knows answers_fit still (ready_here is_at owes_nothing) =
         by_ready n now from_origin landed bytes tabled knows answers_fit still is_at owes_nothing
+    no_access {memory} {owed} n now from_origin landed bytes tabled knows answers_fit still (holds_path it _) =
+        by (dec_lt it.index (parts_of it.call))
+      where
+        by : Dec (it.index < parts_of it.call)
+            → (said : Said memory owed now t (at t (suc n) h) (heard_at word_at t (at t n h) memory))
+              × Clean (at t (suc n) h) (said.came.next.tasks t)
+        by (yes early) = scan_word n now now tabled (stays_there landed refl) it early knows still
+        by (no late) =
+          let last : it.index ≡ parts_of it.call = omega only (late, it.within) in
+          ends_word n now landed tabled knows still (by_call it.call) (held_call_word it last) (scan_heard it.call it.scans)
+            (held_replies now from_origin landed t (at t n h) it last answers_fit)
     no_access {memory} {owed} n now from_origin landed bytes tabled knows answers_fit still (halfway it late _) =
         let left = leaves_call n now landed (at t n h) refl it.kind it.is_call it tabled (stays_there landed refl)
             (λ lets_go a filled. absurd (never_filled n knows still it.kind it.is_call lets_go a filled))
@@ -4779,6 +5521,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             (ap (parts.first t) same ∙ still)
             place).0
 
+  held_is_call : {task : Task (processor_of (wider more) abi)} {s : Registers} (it : IsHeld task s) → is_for_call (word_at s.pc) ≡ true
+  held_is_call {s = s} it = by (dec_lt it.index (parts_of it.call))
+    where
+      by : Dec (it.index < parts_of it.call) → is_for_call (word_at s.pc) ≡ true
+      by (yes early) =
+          ap is_for_call (held_part_word it early) ∙ move_is_for (by_part it.call it.index (λ isnt. isnt early))
+      by (no late) =
+          ap is_for_call (held_call_word it (omega only (late, it.within))) ∙ move_is_for (by_call it.call)
+
   -- A thread that stands where the word isn't one of the model's calls has its registers and is ready.
   pub place_ready : {task : Task (processor_of (wider more) abi)} {s : Registers} {owed : Owed} → Place task s owed
       → is_for_call (word_at s.pc) ≡ false → task ≡ ready s
@@ -4791,6 +5542,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       clear_is_call : (kind : MapKind) → is_for_call (clear_word kind) ≡ true
       clear_is_call by_mmap = refl
       clear_is_call by_map = refl
+  place_ready (holds_path it _) ordinary = absurd (false≢true (sym ordinary ∙ held_is_call it))
   place_ready {s = s} (halfway it _ _) ordinary =
       absurd (false≢true (sym ordinary ∙ ap is_for_call it.is_call ∙ move_is_for it.kind))
   place_ready (telling it) ordinary =
@@ -4844,6 +5596,19 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub writes : WritesID more abi host caller writer
     pub is_at : task ≡ executing writer (id_log caller t (parts.first t n) (j - parts.first t n))
 
+  -- In a step of a word that reads a path, with the step's earlier pieces done: each gave the byte that the kernel gathered.
+  abbrev pub ScansAt : (task : Task (processor_of (wider more) abi)) (t j n : ℕ) (h : History) (s : Registers) → Type 0
+  ScansAt task t j n h s =
+      (it : IsHeld task s) × (it.index < parts_of it.call)
+      × ((k a : ℕ) → parts.first t n ≤ k → k < j
+          → touches parts.limit (does (op_of (word_at s.pc)) s) (parts.offset t k) (parts.size t k) a ≡ true → h k a ≡ it.entry a)
+
+  pub record IsScanning (task : Task (processor_of (wider more) abi)) (t j : ℕ) (h : History) : Type 0 where
+    pub n : ℕ
+    pub from : parts.first t n ≤ j
+    pub to : j < parts.first t (suc n)
+    pub scans_at : ScansAt task t j n h (at t n h)
+
   pub record IsResting (task : Task (processor_of (wider more) abi)) (t j : ℕ) (h : History) (owed : Owed) : Type 0 where
     pub n : ℕ
     pub from : parts.first t n ≤ j
@@ -4863,6 +5628,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     inside : IsInside task t j h → owed ≡ nothing_owed → IsWithin task t j h owed
     calling : IsCalling task t j h → owed ≡ nothing_owed → IsWithin task t j h owed
     resting : IsResting task t j h owed → IsWithin task t j h owed
+    scanning : IsScanning task t j h → owed ≡ nothing_owed → IsWithin task t j h owed
     writing : IsWriting task t j h → owed ≡ nothing_owed → IsWithin task t j h owed
 
   -- In a step whose access is in the program's memory: a word's, or the ID's write.
@@ -5059,6 +5825,41 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     (clear_all parts.limit a (view it.kind (at t last h)) low mine)) in
               (k, omega only (from, first_is), to, touched)) }))
               (says_nothing word_at t (at t last h) memory (clear_word it.kind) (clears_word it) (clearing_moves_nothing it.kind))
+          by_place (holds_path it owes_nothing) = by (dec_lt it.index (parts_of it.call))
+            where
+              by : Dec (it.index < parts_of it.call) → CameIn memory walked.owed_then mid t j h hear
+              -- The word reads the path: its pieces are the turns to come.
+              by (yes early) =
+                  let kept : ¬ (¬ (it.index < parts_of it.call)) = λ isnt. isnt early in
+                  stays (scanning (record {
+                        n = last; from = omega only first_is; to = j_in;
+                        scans_at = (it, early, λ k a low under _. absurd (omega only (low, under, first_is)));
+                      }) owes_nothing)
+                    (says_late word_at t (at t last h) memory (by_part it.call it.index kept) (held_part_word it early)
+                      (scan_silent it.call it.index kept it.scans))
+              -- The call's own word, which has no piece: the request and the reply.
+              by (no late) =
+                  let over : it.index ≡ parts_of it.call = omega only (late, it.within) in
+                  let asked =
+                    held_replies mid to_mid walked.moved.is_landed t (at t last h) it over (answers_fit last omega) in
+                  record {
+                    next = asked.next;
+                    owed_then = put walked.owed_then t nothing_owed;
+                    adds = asked.adds;
+                    agrees = λ low same_bytes. asked.agrees memory low same_bytes
+                        ∙ says_move word_at t (at t last h) memory (by_call it.call) (held_call_word it over) (scan_heard it.call it.scans);
+                    moved = walked_of asked.moved;
+                    is_within = resting (record {
+                      n = last; from = omega only first_is; to = j_in;
+                      rests = moving asked.moving (put_same walked.owed_then t nothing_owed);
+                    });
+                    owed_there = put_other walked.owed_then t nothing_owed;
+                    is_tabled = still_tabled host walked.is_tabled (quiet_move (walked_of asked.moved) (λ a wrong.
+                        absurd (false≢true (sym (ap (λ task. freeing task a) asked.moving.is_at) ∙ wrong))));
+                    moved_in = inl first_is;
+                    unfilled = λ c a word _ held_ _. absurd (held_word_unheld it.call c it.scans (at t last h) a
+                        (sym (held_call_word it over) ∙ word) held_);
+                  }
           by_place (halfway it late owes_nothing) =
               stays (resting (record { n = last; from = omega only first_is; to = j_in; rests = moving it owes_nothing }))
                 (says_late word_at t (at t last h) memory it.kind it.is_call late)
@@ -5152,22 +5953,23 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   (says_nothing word_at t (at t last h) memory (first_word by_map) is_call refl)
             | inr (inr (inr (inr (inr (inr (inr (inl second))))))) ↦
                 absurd (never_second mid to_mid walked.moved.is_landed t (at t last h) is_there second)
-            | inr (inr (inr (inr (inr (inr (inr (inr (kind, is_call)))))))) ↦ takes_call kind is_call (is_late kind) refl
+            | inr (inr (inr (inr (inr (inr (inr (inr (inl (kind, is_call, unscans))))))))) ↦ takes_call kind unscans is_call (is_late kind) refl
+            | inr (inr (inr (inr (inr (inr (inr (inr (inr (c, k, early, scans, is_call))))))))) ↦ takes_path c k early scans is_call
           ]
             where
-              takes_call : (kind : MoveKind) → word_at (at t last h).pc ≡ move_word kind → (late : Bool) → is_late kind ≡ late
+              takes_call : (kind : MoveKind) → Unscanned kind → word_at (at t last h).pc ≡ move_word kind → (late : Bool) → is_late kind ≡ late
                   → CameIn memory walked.owed_then mid t j h hear
-              takes_call kind is_call true late = absurd (never_second mid to_mid walked.moved.is_landed t (at t last h) is_there
+              takes_call kind _ is_call true late = absurd (never_second mid to_mid walked.moved.is_landed t (at t last h) is_there
                   (inr (inr (inr (inr (inr (kind, late, is_call)))))))
-              takes_call kind is_call false early =
+              takes_call kind unscans is_call false early =
                 -- The process's kernel has the call before the first piece.
-                let asked = moves_in mid to_mid walked.moved.is_landed (walked.moved.bytes bytes) t (at t last h) kind is_call early is_there (answers_fit last omega) in
+                let asked = moves_in mid to_mid walked.moved.is_landed (walked.moved.bytes bytes) t (at t last h) kind is_call early unscans is_there (answers_fit last omega) in
                 record {
                   next = asked.next;
                   owed_then = put walked.owed_then t nothing_owed;
                   adds = asked.adds;
                   agrees = λ low same_bytes. asked.agrees memory low same_bytes
-                      ∙ says_move word_at t (at t last h) memory kind is_call early;
+                      ∙ says_move word_at t (at t last h) memory kind is_call (unheard_of kind unscans early);
                   moved = walked_of asked.moved;
                   is_within = resting (record {
                     n = last; from = omega only first_is; to = j_in; rests = moving asked.moving (put_same walked.owed_then t nothing_owed);
@@ -5178,6 +5980,37 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   moved_in = inl first_is;
                   unfilled = λ c a word _ held _. absurd (early_unheld kind c (at t last h) a (sym is_call ∙ word) early held);
                 }
+
+              -- The first word of a call with a path: the process's kernel takes the call before the first turn of the step.
+              takes_path : (c : NamedCall) (k : ℕ) → k < parts_of c → scans_path c ≡ true → word_at (at t last h).pc ≡ to_part c k
+                  → CameIn memory walked.owed_then mid t j h hear
+              takes_path c zero early scans is_call =
+                let (next, rest) =
+                  begins_held mid to_mid walked.moved.is_landed (walked.moved.bytes bytes) t (at t last h) c scans is_call is_there in
+                let (moved, both) = rest in
+                let (taken, early_) = both in
+                let kept : ¬ (¬ (0 < parts_of c)) = λ isnt. isnt early in
+                record {
+                  next = next;
+                  owed_then = put walked.owed_then t nothing_owed;
+                  adds = [];
+                  agrees = λ _ _. sym (says_late word_at t (at t last h) memory (by_part c 0 kept) is_call (scan_silent c 0 kept scans));
+                  moved = walked_of moved;
+                  is_within = scanning (record {
+                      n = last; from = omega only first_is; to = j_in;
+                      scans_at = (taken, early_, λ k a low under _. absurd (omega only (low, under, first_is)));
+                    }) (put_same walked.owed_then t nothing_owed);
+                  owed_there = put_other walked.owed_then t nothing_owed;
+                  is_tabled = still_tabled host walked.is_tabled (quiet_move (walked_of moved) (λ a wrong.
+                      absurd (false≢true (sym (ap (λ task. freeing task a) taken.is_at) ∙ wrong))));
+                  moved_in = inl first_is;
+                  unfilled = λ _ a _ _ _ filled. absurd (false≢true (sym (held_unpinned taken a) ∙ filled));
+                }
+              takes_path c (suc k) early _ is_call =
+                let low : 0 < suc k = omega in
+                let late : ltb 0 (suc k) ≡ true = grind only low in
+                absurd (never_second mid to_mid walked.moved.is_landed t (at t last h) is_there
+                  (inr (inr (inr (inr (inr (by_part c (suc k) (λ isnt. isnt early), late, is_call)))))))
 
   -- ### An access
 
@@ -5769,6 +6602,96 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub is_tabled : IsTabled host (λ a. or_else (turns_code.writes t j given a) (memory a)) (put owed t mine_then) next
     pub born : (k : ℕ) → Grants t j given k → Born now next k
     pub stored : StoredThen memory t j given (next.tasks t)
+
+  -- An earlier word of such a call writes nothing: it loads, or does nothing.
+  reads_put_nothing : (c : NamedCall) (k : ℕ) (o : Option (ℕ × ℕ)) (has : Bool) (new old : ℕ)
+      → puts (in_kind (reads_part c k) (sent_access o)) has new old ≡ none
+  reads_put_nothing _ _ none true _ _ = refl
+  reads_put_nothing _ _ none false _ _ = refl
+  reads_put_nothing _ _ (some _) true _ _ = refl
+  reads_put_nothing _ _ (some _) false _ _ = refl
+
+  scan_writes : (t j n : ℕ) (before : History) → parts.first t n ≤ j → j < parts.first t (suc n) → (c : NamedCall) (k : ℕ)
+      → scans_path c ≡ true → k < parts_of c → word_at (at t n before).pc ≡ to_part c k → (given : History)
+      → SameBelow given before j → (a : ℕ) → turns_code.writes t j given a ≡ none
+  scan_writes t j n before from to c k scans there word given below a =
+      its_writes t j n before from to (to_part c k) word given below a
+      ∙ ap (λ (d : Does). puts d (touches parts.limit d (parts.offset t j) (parts.size t j) a)
+            ((after (op_of (to_part c k)) (at t n before) (its_own t j n before from to (to_part c k) word given below)).bytes a)
+            (its_own t j n before from to (to_part c k) word given below a))
+          (scan_does c scans k (at t n before) there)
+      ∙ reads_put_nothing c k (part_of c k (at t n before))
+          (touches parts.limit (in_kind (reads_part c k) (sent_access (part_of c k (at t n before)))) (parts.offset t j) (parts.size t j) a)
+          ((after (op_of (to_part c k)) (at t n before) (its_own t j n before from to (to_part c k) word given below)).bytes a)
+          (its_own t j n before from to (to_part c k) word given below a)
+
+  -- **A byte of a gathered path is where it was gathered from**: it is pinned, so it is mapped, and below 2^47, where nothing
+  -- wraps.
+  held_address : (now : The) → Goes host origin now → now.ended ≡ none → (t : ThreadId) (s : Registers)
+      → (it : IsHeld (now.tasks t) s) → (k : ℕ) → k < path_length (path_from it.entry s)
+      → ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64 ≡ s.x 1 % 2 ^ 64 + k) × ((is_pinned (now.tasks t) (s.x 1 % 2 ^ 64 + k) ≡ true)
+        × ((host.is_loaded (s.x 1 % 2 ^ 64 + k) || now.mapped (s.x 1 % 2 ^ 64 + k) ≡ true) × (s.x 1 % 2 ^ 64 + k < 2 ^ 47)))
+  held_address now from_origin goes_on t s it k under =
+      let address = s.x 1 % 2 ^ 64 + k in
+      let asks = held_asks it.call it.entry s in
+      let sent : in_ranges asks.sent address ≡ true = held_sends it.call it.scans it.entry s k under in
+      let pinned : is_pinned (now.tasks t) address ≡ true =
+        ap (λ task. is_pinned task address) it.is_at ∙ ap (λ b. b || (in_lent asks.lent address || in_ranges asks.filled address)) sent in
+      let may = (sound now from_origin goes_on t).pins address pinned in
+      let low : address < 2 ^ 47 = omega only (under, it.path_low) in
+      (omega only (low), (pinned, (may.is_mapped, low)))
+
+  abbrev head_or : ℕ → List ℕ → ℕ
+  head_or none_ [] = none_
+  head_or _ (byte ∷ _) = byte
+
+  abbrev tail_of : List ℕ → List ℕ
+  tail_of [] = []
+  tail_of (_ ∷ rest) = rest
+
+  bytes_same : (one other : ℕ → ℕ) (from size : ℕ) → bytes_in one from size ≡ bytes_in other from size
+      → (i : ℕ) → i < size → one (from + i) ≡ other (from + i)
+  bytes_same _ _ _ zero _ i under = absurd (omega only (under))
+  bytes_same one other from (suc size) same zero _ =
+      let is : from + 0 ≡ from = omega only tt in
+      ap one is ∙ ap (λ (list : List ℕ). head_or 0 list) same ∙ sym (ap other is)
+  bytes_same one other from (suc size) same (suc i) under =
+      let is : from + suc i ≡ suc from + i = omega only tt in
+      ap one is ∙ bytes_same one other (suc from) size (ap (λ (list : List ℕ). tail_of list) same) i (omega only (under))
+        ∙ sym (ap other is)
+
+  -- **The turns' memory has the path that was gathered**: the kernel holds it, so no thread has written it, and it isn't out of use.
+  held_memory : (now : The) → Goes host origin now → IsLanded host now → (memory : ℕ → ℕ) → Agrees memory now
+      → (t : ThreadId) (s : Registers) (it : IsHeld (now.tasks t) s) → (k : ℕ) → k < path_length (path_from it.entry s)
+      → memory ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64) ≡ it.entry ((s.x 1 % 2 ^ 64 + k) % 2 ^ 64)
+  held_memory now from_origin landed memory same t s it k under =
+      let address = s.x 1 % 2 ^ 64 + k in
+      let (unwrapped, (_, (mapped, low))) = held_address now from_origin landed.goes_on t s it k under in
+      let asks = held_asks it.call it.entry s in
+      let size = path_length (path_from it.entry s) in
+      let start = s.x 1 % 2 ^ 64 in
+      let holds : sent_from (seen_by now.memory t) asks ≡ sent_from it.entry asks =
+        holds_still host now t (sound now from_origin landed.goes_on t) it.asker asks (sent_from it.entry asks) it.is_at in
+      let (rest, is) = held_sent it.call it.scans it.entry s in
+      let first : bytes_in (seen_by now.memory t) start (size % 2 ^ 64) ≡ bytes_in it.entry start (size % 2 ^ 64) =
+        ap (λ (lists : List (List ℕ)). first_of lists)
+          (sym (ap (λ (parts : List Range). map (λ (part : Range). bytes_in (seen_by now.memory t) part.start part.size) parts) is)
+            ∙ holds
+            ∙ ap (λ (parts : List Range). map (λ (part : Range). bytes_in it.entry part.start part.size) parts) is) in
+      let small : size ≤ path_limit = (length_is_path (path_from it.entry s)).within in
+      let gathered : seen_by now.memory t address ≡ it.entry address =
+        bytes_same (seen_by now.memory t) it.entry start (size % 2 ^ 64) first k (omega only (under, small)) in
+      let ram : seen_by now.memory t ≡ now.memory.ram = ap (λ buffer. through buffer now.memory.ram) (landed.nothing_waits t) in
+      let kept : memory address ≡ now.memory.ram address = elim (same address) [
+        | inl is ↦ sym is
+        | inr (inl is_out) ↦ absurd (false≢true (sym (rw (is_out.isnt_loaded, is_out.isnt_mapped) refl) ∙ mapped))
+        | inr (inr high) ↦ absurd (omega only (high, low))
+      ] in
+      ap memory unwrapped ∙ kept ∙ sym (ap (λ (m : ℕ → ℕ). m address) ram) ∙ gathered ∙ sym (ap it.entry unwrapped)
+    where
+      first_of : List (List ℕ) → List ℕ
+      first_of [] = []
+      first_of (list ∷ _) = list
 
   mod _ {memory : ℕ → ℕ} {owed : ThreadId → Owed} (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now)
       (bytes : (a : ℕ) → now.memory.ram a < 256) (tabled : IsTabled host memory owed now)
@@ -6883,7 +7806,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   let state_two : at t (suc (suc n)) given ≡ creating (creating s) =
                     state_next (arm64 word_at) start parts t (suc n) given
                     ∙ goes_by (at t (suc n) given) (found_by t (suc n) given) (to_part c (suc k)) next_part
-                    ∙ moves_on (by_part c (suc k) (λ isnt. isnt more)) (at t (suc n) given) (found_by t (suc n) given)
+                    ∙ moves_on (by_part c (suc k) (λ isnt. isnt more)) (subst (λ (kind : MoveKind). Unscanned kind) is it.unscanned) (at t (suc n) given) (found_by t (suc n) given)
                     ∙ ap (λ (r : Registers). record r { pc = r.pc + 2 ^ 64 }) after_word in
                   let own_word : word_at (at t (suc (suc n)) given).pc ≡ to_call c =
                     ap (λ (r : Registers). word_at r.pc) state_two
@@ -6937,7 +7860,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 λ a wrong. absurd (false≢true (sym (ap (λ task. freeing task a) acted.here) ∙ wrong)) in
               let moving_then : IsMoving (next.tasks t) (at t n given) =
                 subst⁻¹ (λ s. IsMoving (next.tasks t) s) same (record {
-                  kind = it.kind; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = acted.here; wants = it.wants;
+                  kind = it.kind; unscanned = it.unscanned; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = acted.here; wants = it.wants;
                   resumes_there = it.resumes_there;
                 }) in
               record {
@@ -6974,7 +7897,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     let there : (other : ThreadId) → ¬ (other ≡ t) → after_it.tasks other ≡ now.tasks other =
                       λ u differs. returned_it.there u differs ∙ acted.there u differs in
                     let after_word : at t (suc n) given ≡ final_back it.kind s =
-                      its_next t j n before from to word it.is_call given below ∙ moves_on it.kind s (found_by t n given) ∙ ends s in
+                      its_next t j n before from to word it.is_call given below ∙ moves_on it.kind it.unscanned s (found_by t n given) ∙ ends s in
                     record {
                       stored = stored_none memory t j given _ (λ a. ap (λ task. is_being_filled task a) (returned_it.here));
                       next = after_it; mine_then = nothing_owed; goes = goes_twice host acted.goes returned_it.goes;
@@ -6992,10 +7915,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     let none_freed : (a : ℕ) → freeing (next.tasks t) a ≡ true → ⊥ =
                       λ a wrong. absurd (false≢true (sym (ap (λ task. freeing task a) acted.here) ∙ wrong)) in
                     let after_word : at t (suc n) given ≡ creating s =
-                      its_next t j n before from to word it.is_call given below ∙ moves_on it.kind s (found_by t n given)
+                      its_next t j n before from to word it.is_call given below ∙ moves_on it.kind it.unscanned s (found_by t n given)
                       ∙ ap (λ (kind : MoveKind). back_for kind s) is in
                     let moving_then : IsMoving (next.tasks t) s = record {
-                        kind = it.kind; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = acted.here; wants = it.wants;
+                        kind = it.kind; unscanned = it.unscanned; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = acted.here; wants = it.wants;
                         resumes_there = it.resumes_there;
                       } in
                     record {
@@ -7054,6 +7977,151 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     (stored_filled done.kind (at t it.n before) a is_stored)) in
               kept_before it.n it.from it.to a low filled c (done.is_call ∙ ap move_word is_call) held
               ∙ sym (ap (λ kind. final_byte kind (at t it.n before) a) is_call))
+
+    -- **A piece of a word that reads a path.** The process takes no step: its kernel has the path since the call's first word, and the
+    -- byte that the piece loads is the one that was gathered there. After the word's last piece the thread stands before the next.
+    act_scanning : (can : turns_code.can t j before ≡ true) → ((a : ℕ) → given j a ≡ cond (turns_code.reads t j before a) (memory a) 0)
+        → IsScanning (now.tasks t) t j before → owed t ≡ nothing_owed → Acted memory owed now t j given
+    act_scanning can gives it owes_nothing = by_last (dec_lt (suc j) (parts.first t (suc it.n)))
+      where
+        s : Registers
+        s = at t it.n before
+
+        taken : IsHeld (now.tasks t) s
+        taken = it.scans_at.0
+
+        early : taken.index < parts_of taken.call
+        early = it.scans_at.1
+
+        word : ℕ
+        word = to_part taken.call taken.index
+
+        is_word : word_at s.pc ≡ word
+        is_word = held_part_word taken early
+
+        same : at t it.n given ≡ s
+        same = same_here t j it.n before it.from it.to word is_word given below
+
+        D : Does
+        D = does (op_of word) s
+
+        has : (a : ℕ) → Bool
+        has a = touches parts.limit D (parts.offset t j) (parts.size t j) a
+
+        kept : ¬ (¬ (taken.index < parts_of taken.call))
+        kept isnt = isnt early
+
+        born : (next : The) (k : ℕ) → Grants t j given k → Born now next k
+        born _ k g = absurd (no_grant t j given it.n it.from it.to word (ap (λ (r : Registers). word_at r.pc) same ∙ is_word)
+            (λ is. move_isn't_create (by_part taken.call taken.index kept) is) k g)
+
+        stored : StoredThen memory t j given (now.tasks t)
+        stored = stored_none memory t j given _ (λ a. held_unpinned taken a)
+
+        writes_none : (a : ℕ) → turns_code.writes t j given a ≡ none
+        writes_none a =
+            scan_writes t j it.n before it.from it.to taken.call taken.index taken.scans early is_word given below a
+
+        -- What a piece of the word loads, it loads from the path, and the turns' memory has the gathered byte there.
+        gathered : (a : ℕ) → has a ≡ true → (does_load D ≡ true) × (memory a ≡ taken.entry a)
+        gathered a touched =
+            let (i, is, under, a_is) =
+              held_loads taken.call taken.scans taken.index taken.entry s early taken.scanned parts.limit (parts.offset t j)
+                (parts.size t j) a touched in
+            let loads_it : does_load D ≡ true =
+              held_loading taken.call taken.scans taken.index taken.entry s early taken.scanned parts.limit (parts.offset t j)
+                (parts.size t j) a touched in
+            (loads_it,
+              ap memory a_is
+              ∙ held_memory now from_origin landed memory ram_is t s taken i under
+              ∙ sym (ap taken.entry a_is))
+
+        given_gathered : (a : ℕ) → has a ≡ true → given j a ≡ taken.entry a
+        given_gathered a touched =
+            let (loads_it, is) = gathered a touched in
+            let reads_it : turns_code.reads t j before a ≡ true =
+              its_reads t j it.n before it.from it.to word is_word before (λ _ _ _. refl) a ∙ rw (loads_it, touched) refl in
+            gives a ∙ ap (λ (b : Bool). cond b (memory a) 0) reads_it ∙ is
+
+        earlier : (k a : ℕ) → parts.first t it.n ≤ k → k < suc j
+            → touches parts.limit (does (op_of (word_at s.pc)) s) (parts.offset t k) (parts.size t k) a ≡ true → given k a ≡ taken.entry a
+        earlier k a low under touched = elim (dec_lt k j) [
+          | yes before_it ↦ below k a before_it ∙ it.scans_at.2 k a low before_it touched
+          | no last ↦
+              let is : k ≡ j = omega only (last, under) in
+              let now_ : has a ≡ true =
+                subst (λ (piece : ℕ). touches parts.limit D (parts.offset t piece) (parts.size t piece) a ≡ true) is
+                  (subst (λ (w : ℕ). touches parts.limit (does (op_of w) s) (parts.offset t k) (parts.size t k) a ≡ true) is_word touched) in
+              ap (λ (piece : ℕ). given piece a) is ∙ given_gathered a now_
+        ]
+
+        by_last : Dec (suc j < parts.first t (suc it.n)) → Acted memory owed now t j given
+        by_last (yes more) = from_same writes_none
+            (landed_within it.n it.from more (scanning (record {
+                n = it.n; from = omega only it.from; to = more;
+                scans_at = subst (λ (r : Registers). ScansAt (now.tasks t) t (suc j) it.n given r) (sym same) (taken, early, earlier);
+              }) owes_nothing))
+            (born now) stored
+        by_last (no last) = from_same writes_none
+            (landed_after it.n it.from it.to (omega only (last, it.to))
+              (subst⁻¹ (λ (r : Registers). Place (now.tasks t) r (owed t)) after_word (holds_path next_held owes_nothing)))
+            (born now) stored
+          where
+            is_last : parts.first t (suc it.n) ≡ suc j
+            is_last = omega only (last, it.to)
+
+            bytes_found : (i : ℕ) → taken.index ≡ suc i → i < path_length (path_from taken.entry s)
+                → found_by t it.n given ((s.x 1 % 2 ^ 64 + i) % 2 ^ 64) ≡ path_from taken.entry s i
+            bytes_found i is under =
+                let address = (s.x 1 % 2 ^ 64 + i) % 2 ^ 64 in
+                let first_ = parts.first t it.n in
+                let count = parts.first t (suc it.n) - parts.first t it.n in
+                let does_is : (arm64 word_at).does (at t it.n given) ≡ D =
+                  ap (arm64 word_at).does same ∙ ap (λ (w : ℕ). does (op_of w) s) is_word in
+                let at_address : does_load D && touches parts.limit D (parts.offset t j) (parts.size t j) address ≡ true
+                    → given j address ≡ taken.entry address =
+                  λ it_. given_gathered address (both_true (does_load D) (has address) it_).1 in
+                let pieces : (piece : ℕ) → first_ ≤ piece → piece < first_ + count
+                    → does_load D && touches parts.limit D (parts.offset t piece) (parts.size t piece) address ≡ true
+                    → given piece address ≡ taken.entry address =
+                  λ piece low high touched.
+                    let under_ : piece < suc j = omega only (high, low, is_last, it.from) in
+                    let touched_ = (both_true (does_load D) (touches parts.limit D (parts.offset t piece) (parts.size t piece) address) touched).1 in
+                    earlier piece address low under_
+                      (subst⁻¹ (λ (w : ℕ). touches parts.limit (does (op_of w) s) (parts.offset t piece) (parts.size t piece) address ≡ true)
+                        is_word touched_) in
+                let goes : path_ended s ≡ false =
+                  goes_on_while (path_from taken.entry s) (path_length (path_from taken.entry s)) i under s (taken.scanned i is) in
+                let there : suc i < parts_of taken.call = subst (λ (n : ℕ). n < parts_of taken.call) is early in
+                let whole : does_load D && in_all parts.limit D address ≡ true =
+                  subst⁻¹ (λ (w : ℕ). does_load (does (op_of w) s) && in_all parts.limit (does (op_of w) s) address ≡ true)
+                    (ap (to_part taken.call) is)
+                    (scan_loading parts.limit taken.call taken.scans i s there goes
+                      (omega only (the (address < 2 ^ 64) omega, is_wide))) in
+                let fits : fits_step parts t it.n D ≡ true =
+                  subst (λ (w : ℕ). fits_step parts t it.n (does (op_of w) s) ≡ true) is_word
+                    (knows_fits t before it.n (knows_from t before it.n (can_know t j before can it.n (omega only (parts.is_in t it.n j it.from it.to))))) in
+                let (piece, from_, to_, touched) =
+                  fits_all parts t it.n D fits address (omega only (the (address < 2 ^ 64) omega, is_wide))
+                    (both_true (does_load D) (in_all parts.limit D address) whole).1 in
+                let loaded : does_load D && touches parts.limit D (parts.offset t piece) (parts.size t piece) address ≡ true =
+                  rw ((both_true (does_load D) (in_all parts.limit D address) whole).0, touched) refl in
+                found_value (arm64 word_at) start parts t first_ count ((arm64 word_at).does (at t it.n given)) given address (taken.entry address)
+                  (λ piece low high touched_. pieces piece low high
+                    (subst (λ (d : Does). does_load d && touches parts.limit d (parts.offset t piece) (parts.size t piece) address ≡ true) does_is
+                      touched_))
+                  (inl (piece, from_, omega only (to_, parts.rises t it.n),
+                    subst⁻¹ (λ (d : Does). does_load d && touches parts.limit d (parts.offset t piece) (parts.size t piece) address ≡ true)
+                      does_is loaded))
+
+            next_held : IsHeld (now.tasks t) (part_after true taken.index s (found_by t it.n given))
+            next_held = held_on taken early (found_by t it.n given) bytes_found
+
+            after_word : at t (suc it.n) given ≡ part_after true taken.index s (found_by t it.n given)
+            after_word =
+                its_next t j it.n before it.from it.to word is_word given below
+                ∙ ap (λ op. (after op s (found_by t it.n given)).registers) (first_part_op taken.call taken.index early)
+                ∙ ap (λ (scans : Bool). part_after scans taken.index s (found_by t it.n given)) taken.scans
 
     -- A piece of the ID's write.
     act_writing : turns_code.can t j before ≡ true → IsWriting (now.tasks t) t j before → Acted memory owed now t j given
@@ -7241,6 +8309,26 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           (subst⁻¹ (λ s. in_range (whole_pages (asked_for s)) a ≡ true) it.is_caller its_page))
         (spoil_is_low (at t it.n h) a its_page)
 
+  -- A word of a path touches nothing but a byte that the kernel holds, which it only loads.
+  scan_touches : {owed : Owed} (now : The) → Goes host origin now → now.ended ≡ none
+      → (t j : ℕ) (h : History) → IsScanning (now.tasks t) t j h → (a : ℕ) → turns_code.covers t j h a ≡ true
+      → SystemTouches (now.tasks t) owed t j h a
+  scan_touches now from_origin goes_on t j h it a here =
+      let s = at t it.n h in
+      let (taken, early, _) = it.scans_at in
+      let word : word_at s.pc ≡ to_part taken.call taken.index = held_part_word taken early in
+      let covered : touches parts.limit (does (op_of (to_part taken.call taken.index)) s) (parts.offset t j) (parts.size t j) a ≡ true =
+        sym (its_covers t j it.n h it.from it.to (to_part taken.call taken.index) word h (λ _ _ _. refl) a) ∙ here in
+      let (i, _, under, is) =
+        held_loads taken.call taken.scans taken.index taken.entry s early taken.scanned parts.limit (parts.offset t j) (parts.size t j) a
+          covered in
+      let (unwrapped, (pinned, (_, low))) = held_address now from_origin goes_on t s taken i under in
+      let a_is : a ≡ s.x 1 % 2 ^ 64 + i = is ∙ unwrapped in
+      moves_it (subst⁻¹ (λ (address : ℕ). is_pinned (now.tasks t) address ≡ true) a_is pinned) (omega only (a_is, low))
+        (λ given below v writes.
+            absurd (none-ne-some v (sym (scan_writes t j it.n h it.from it.to taken.call taken.index taken.scans early word given below a)
+                ∙ writes)))
+
   rest_touches : {task : Task (processor_of (wider more) abi)} {owed : Owed} (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
       → IsResting task t j h owed → (a : ℕ) → turns_code.covers t j h a ≡ true → SystemTouches task owed t j h a
   rest_touches {task} {owed} t j h can it a covers_it = by_rest it.rests
@@ -7325,7 +8413,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   part_pinned none none_ here =
                       let loaded : in_range (call_buffer (part_of c k (at t it.n h))) a ≡ true =
                         subst (λ o. in_range (call_buffer (touched_of o (part_of c k (at t it.n h)))) a ≡ true) none_ here in
-                      let sent = parts_sent c k (part_below there) (at t it.n h) a loaded in
+                      let sent = parts_sent c (subst (λ (kind : MoveKind). Unscanned kind) is done.unscanned) k (part_below there) (at t it.n h) a loaded in
                       grind_qf only (sent)
                   part_pinned (some buffer) stored_ here =
                       let in_it : in_range (call_buffer (some buffer)) a ≡ true =
@@ -7341,8 +8429,17 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               of_kind (by_call c) is =
                   let here : in_range (call_buffer (touched_of (fills_of c (at t it.n h)) (sends_of c (at t it.n h)))) a ≡ true =
                     subst (λ kind. in_range (buffer_for kind (at t it.n h)) a ≡ true) is in_buffer in
-                  call_pinned (call_filled (part_of c 0 (at t it.n h))) (call_filled (part_stored c 1 (at t it.n h))) (fills_of c (at t it.n h))
-                    (sends_of c (at t it.n h)) here
+                  let whole : (in_ranges (called_of c (at t it.n h)).sent a || (false || in_ranges (called_of c (at t it.n h)).filled a)) ≡ true =
+                    call_sent c (at t it.n h) a
+                      (false || in_ranges (call_filled (part_stored c 1 (at t it.n h)) ++ call_filled (fills_of c (at t it.n h))) a)
+                      (call_pinned (call_filled (part_of c 0 (at t it.n h))) (call_filled (part_stored c 1 (at t it.n h))) (fills_of c (at t it.n h))
+                        (sends_of c (at t it.n h)) here) in
+                  let either : (it_ : Transfer) → it_.lent ≡ none → (in_ranges it_.sent a || (false || in_ranges it_.filled a)) ≡ true
+                      → is_pinned {processor = processor_of (wider more) abi}
+                          (in_kernel done.asker (transfers it_) (copying done.wanted (result_for (by_call c) (at t it.n h)))) a ≡ true =
+                    λ it_ lentless holds.
+                      subst⁻¹ (λ l. (in_ranges it_.sent a || (in_lent l a || in_ranges it_.filled a)) ≡ true) lentless holds in
+                  either (called_of c (at t it.n h)) refl whole
                 where
                   -- Either it is sent, and so pinned, or it is filled.
                   call_pinned : (before early : List Range) (o p : Option (ℕ × ℕ)) → in_range (call_buffer (touched_of o p)) a ≡ true
@@ -7554,6 +8651,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       placed (clearing it) = ap is_absent it.is_at
       placed (telling it) = ap is_absent it.is_at
       placed (halfway it _ _) = ap is_absent it.is_at
+      placed (holds_path it _) = ap is_absent it.is_at
 
       resting_there : {n : ℕ} {s : Registers} → Rests task t j n s owed → is_absent task ≡ false
       resting_there (waits _ is _) = ap is_absent is
@@ -7569,6 +8667,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       inside_there (inside it _) = ap is_absent it.is_at
       inside_there (calling it _) = ap is_absent it.is_giving.is_at
       inside_there (resting it) = resting_there it.rests
+      inside_there (scanning it _) = ap is_absent it.scans_at.0.is_at
       inside_there (writing it _) = ap is_absent it.is_at
 
       go : Stands task t j h owed → is_absent task ≡ false
@@ -7843,12 +8942,16 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         or_true true = refl
         or_true false = refl
 
-    system_touches : {task : Task (processor_of (wider more) abi)} {owed : Owed} (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
-        → IsWithin task t j h owed → (a : ℕ) → turns_code.covers t j h a ≡ true → IsDoing task t j h ⊎ SystemTouches task owed t j h a
-    system_touches t j h _ (inside it _) a _ = inl (inl it)
-    system_touches t j h _ (writing it _) a _ = inl (inr it)
-    system_touches t j h _ (calling it _) a here = inr (call_touches t j h it a here)
-    system_touches t j h can (resting it) a here = inr (rest_touches t j h can it a here)
+    system_touches : {owed : Owed} (now : The) → Goes host origin now → now.ended ≡ none
+        → (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
+        → IsWithin (now.tasks t) t j h owed → (a : ℕ) → turns_code.covers t j h a ≡ true
+        → IsDoing (now.tasks t) t j h ⊎ SystemTouches (now.tasks t) owed t j h a
+    system_touches _ _ _ t j h _ (inside it _) a _ = inl (inl it)
+    system_touches _ _ _ t j h _ (writing it _) a _ = inl (inr it)
+    system_touches _ _ _ t j h _ (calling it _) a here = inr (call_touches t j h it a here)
+    system_touches _ _ _ t j h can (resting it) a here = inr (rest_touches t j h can it a here)
+    system_touches now from_origin goes_on t j h _ (scanning it _) a here =
+        inr (scan_touches now from_origin goes_on t j h it a here)
 
     -- ### A byte that the kernel has
 
@@ -8070,7 +9173,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           ∙ turns_code.writes_covered one (s.slot one) a v ((step turns_code ram_first one s).gave one)
               (sym (writes_here turns_code ram_first one s a) ∙ puts_it) in
         let pinned = filled_is_pinned (now.tasks two) a filled in
-        elim (system_touches one (s.slot one) (s.gave one) can it a covered) [
+        elim (system_touches now same.from_origin same.landed.goes_on one (s.slot one) (s.gave one) can it a covered) [
           | inl doing ↦ writer_meets_pinned same one two differs can doing a v puts_it pinned
           | inr call ↦
               pinned_vs_call same one two a call pinned (omega only low) (λ _ writing.
@@ -8103,13 +9206,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         go (inside it _) = not_filled it.is_at refl
         go (calling it _) = not_filled it.is_giving.is_at refl
         go (resting it) = resting_there it.n it.from it.to it.rests
+        go (scanning it _) = absurd (false≢true (sym (held_unpinned it.scans_at.0 a) ∙ filled))
         go (writing it _) = not_filled it.is_at refl
 
     -- A thread inside the step of a call that moves bytes is in that call.
     moving_here : {task : Task (processor_of (wider more) abi)} {t j : ℕ} {h : History} {owed : Owed} → IsWithin task t j h owed → (n : ℕ)
         → parts.first t n ≤ j → j < parts.first t (suc n) → (kind : MoveKind) → word_at (at t n h).pc ≡ move_word kind
-        → IsMoving task (at t n h)
-    moving_here {task} {t} {j} {h} {owed} within_it n from to kind is_call = go within_it
+        → Unscanned kind → IsMoving task (at t n h)
+    moving_here {task} {t} {j} {h} {owed} within_it n from to kind is_call unscanned = go within_it
       where
         same_step : (m : ℕ) → parts.first t m ≤ j → j < parts.first t (suc m) → word_at (at t m h).pc ≡ move_word kind
         same_step m low high =
@@ -8147,6 +9251,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         go (inside it _) =
             absurd (false≢true (sym it.is_here.0 ∙ ap is_for_call (same_step it.n it.from it.to) ∙ move_is_for kind))
         go (calling it _) = not_word it.n it.from it.to to_spoil it.is_call (refl, refl, refl, refl, refl)
+        go (scanning it _) =
+            let (taken, early, _) = it.scans_at in
+            let kept : ¬ (¬ (taken.index < parts_of taken.call)) = λ isnt. isnt early in
+            let same : kind ≡ by_part taken.call taken.index kept =
+              some_injective (sym (move_of_word kind)
+                ∙ ap move_of (sym (same_step it.n it.from it.to) ∙ held_part_word taken early)
+                ∙ move_of_word (by_part taken.call taken.index kept)) in
+            absurd (false≢true (sym (subst (λ (other : MoveKind). Unscanned other) same unscanned) ∙ taken.scans))
         go (writing it _) = not_word it.n it.from it.to (told_word it.told) (told_at it.told) (told_differs it.told)
         go (resting it) = of it.rests
           where
@@ -8260,7 +9372,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   ∙ here) in
               let earlier : k < s.slot t = omega only (under, not_now) in
               let number_old : parts.number t (s.slot t) ≡ n = parts.is_in t n (s.slot t) first_j j_next in
-              let old = moving_here within_it n first_j j_next kind is_call in
+              let old = moving_here within_it n first_j j_next kind is_call (filled_unscanned kind (at t n (s.gave t)) a filled_there_) in
               let same_kind : old.kind ≡ kind = move_words old.kind kind (sym old.is_call ∙ is_call) in
               let old_filled : is_being_filled (now.tasks t) a ≡ true =
                 subst⁻¹ (λ task. is_being_filled task a ≡ true) old.is_at
@@ -8465,6 +9577,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             go (inside word _) =
                 act_word came.next there.from_origin there.landed there.bytes there.tabled there.ram t (s.slot t) (s.gave t) (after_it.gave t) below can word
                   (given_there s t there can word)
+            go (scanning it owes) =
+                act_scanning came.next there.from_origin there.landed there.bytes there.tabled there.ram t (s.slot t) (s.gave t) (after_it.gave t) below can
+                  (gives_too s t) it owes
             go (writing it _) = act_writing came.next there.from_origin there.landed there.bytes there.tabled there.ram t (s.slot t) (s.gave t) (after_it.gave t) below can it
             go (calling call owes) =
                 act_call came.next there.from_origin there.landed there.bytes there.tabled there.ram t (s.slot t) (s.gave t) (after_it.gave t) below can call owes
@@ -8521,6 +9636,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         go next there (inside it _) = at_step it.n it.from it.to (word_is_fenced next there.from_origin there.landed t it.is_at it.is_here)
         go _ _ (calling it _) = at_step it.n it.from it.to (no_exchange it.n to_spoil it.is_call refl)
         go _ _ (resting it) = at_step it.n it.from it.to (at_rest it.n it.rests)
+        go _ _ (scanning it _) =
+            let (taken, early, _) = it.scans_at in
+            let kept : ¬ (¬ (taken.index < parts_of taken.call)) = λ isnt. isnt early in
+            at_step it.n it.from it.to
+              (no_exchange it.n (move_word (by_part taken.call taken.index kept)) (held_part_word taken early)
+                (move_isn't_casal (by_part taken.call taken.index kept)))
         go _ _ (writing it _) =
             at_step it.n it.from it.to (no_exchange it.n (told_word it.told) (told_at it.told) (tells_as it.told).isn't_casal)
 
@@ -8888,8 +10009,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
           → ⊥
       clash_too {s} {now} same one two differs can other_can it its a v puts_it touches_it loose =
-          go (system_touches one (s.slot one) (s.gave one) can it a (covers_too s one a (inr (v, puts_it))))
-            (system_touches two (s.slot two) (s.gave two) other_can its a (covers_too s two a touches_it))
+          go (system_touches now same.from_origin same.landed.goes_on one (s.slot one) (s.gave one) can it a
+              (covers_too s one a (inr (v, puts_it))))
+            (system_touches now same.from_origin same.landed.goes_on two (s.slot two) (s.gave two) other_can its a
+              (covers_too s two a touches_it))
         where
           written : NextTouches turns_code ram_first one s a
           written = inr (v, puts_it)
@@ -9083,6 +10206,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   Place1 = Place more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Place2 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
   Place2 = Place more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
+  abbrev Held2 : (task : Task (processor_of (wider more) abi)) (s : Registers) → Type 0
+  Held2 = IsHeld more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Rests1 : (task : Task (processor_of (wider more) abi)) (j n : ℕ) (s : Registers) (owed : Owed) → Type 0
   Rests1 task j n s owed = Rests more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j n s owed
   abbrev Rests2 : (task : Task (processor_of (wider more) abi)) (j n : ℕ) (s : Registers) (owed : Owed) → Type 0
@@ -9122,11 +10247,16 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   place_moved : {task : Task (processor_of (wider more) abi)} {s : Registers} {owed : Owed} → Place1 task s owed → Place2 task s owed
   place_moved (ready_here is owes) = ready_here is owes
+  place_moved (holds_path it owes) = holds_path (record {
+      call = it.call; scans = it.scans; index = it.index; within = it.within; is_word = it.is_word; asker = it.asker; keeps = it.keeps;
+      passes = it.passes; entry = it.entry; scanned = it.scanned; find = it.find; asks_it = it.asks_it; is_there = it.is_there;
+      is_found = it.is_found; is_at = it.is_at; path_low = it.path_low;
+    }) owes
   place_moved (giving_back it) = giving_back (giving_moved it)
   place_moved (clearing it) = clearing (clearing_moved it)
   place_moved (telling it) = telling (telling_moved it)
   place_moved (halfway it late owes) = halfway (record {
-      kind = it.kind; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = it.is_at; wants = it.wants;
+      kind = it.kind; unscanned = it.unscanned; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = it.is_at; wants = it.wants;
       resumes_there = it.resumes_there;
     }) late owes
 
@@ -9152,7 +10282,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   rests_moved {j = j} {n = n} (has_forked is after it) = has_forked is (subst (λ f. f n < j) same_first after) (telling_moved it)
   rests_moved (closing is it owes) = closing is (closing_moved it) owes
   rests_moved (moving it owes) = moving (record {
-      kind = it.kind; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = it.is_at; wants = it.wants;
+      kind = it.kind; unscanned = it.unscanned; is_call = it.is_call; asker = it.asker; wanted = it.wanted; is_at = it.is_at; wants = it.wants;
       resumes_there = it.resumes_there;
     }) owes
 
@@ -9231,6 +10361,34 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         to = subst (λ f. j < f (suc it.n)) same_first it.to;
         rests = subst (λ s. Rests2 task j it.n s owed) (same_at it.n h) (rests_moved it.rests);
       })
+  within_moved {task} {j} {h} (scanning it owes) =
+      let at_is = same_at it.n h in
+      let (taken, early, earlier) = it.scans_at in
+      let held2 : Held2 task (At1 it.n h) = record {
+          call = taken.call; scans = taken.scans; index = taken.index; within = taken.within; is_word = taken.is_word; asker = taken.asker;
+          keeps = taken.keeps; passes = taken.passes; entry = taken.entry; scanned = taken.scanned; find = taken.find;
+          asks_it = taken.asks_it; is_there = taken.is_there; is_found = taken.is_found; is_at = taken.is_at; path_low = taken.path_low;
+        } in
+      let earlier2 : (k a : ℕ) → parts2.first t it.n ≤ k → k < j
+          → touches parts2.limit (does (op_of (word_at (At1 it.n h).pc)) (At1 it.n h)) (parts2.offset t k) (parts2.size t k) a ≡ true
+          → h k a ≡ taken.entry a =
+        λ k a low under has. earlier k a (subst⁻¹ (λ (f : ℕ → ℕ). f it.n ≤ k) same_first low) under
+          (subst⁻¹ (λ offset. touches parts1.limit (does (op_of (word_at (At1 it.n h).pc)) (At1 it.n h)) (offset k) (parts1.size t k) a ≡ true)
+              same_offset
+            (subst⁻¹ (λ size. touches parts1.limit (does (op_of (word_at (At1 it.n h).pc)) (At1 it.n h)) (parts2.offset t k) (size k) a ≡ true)
+                same_size
+              (subst⁻¹ (λ limit. touches limit (does (op_of (word_at (At1 it.n h).pc)) (At1 it.n h)) (parts2.offset t k) (parts2.size t k) a ≡ true)
+                  same_limit has))) in
+      scanning (record {
+        n = it.n;
+        from = subst (λ f. f it.n ≤ j) same_first it.from;
+        to = subst (λ f. j < f (suc it.n)) same_first it.to;
+        scans_at = subst (λ (s : Registers).
+            (taken : Held2 task s) × (taken.index < parts_of taken.call)
+            × ((k a : ℕ) → parts2.first t it.n ≤ k → k < j
+                → touches parts2.limit (does (op_of (word_at s.pc)) s) (parts2.offset t k) (parts2.size t k) a ≡ true → h k a ≡ taken.entry a))
+          at_is (held2, early, earlier2);
+      }) owes
   within_moved {task} {j} {h} (writing it owes) =
       let start_is : parts1.first t it.n ≡ parts2.first t it.n = ap (λ f. f it.n) same_first in
       writing (record {
