@@ -94,6 +94,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/RunningInstance.antt` | `holds_together`: the same for `from_c_runs_a_thread`, with six words for a closure that leaves a pair of spare stacks in the record | proved |
 | `lemmas/TiedCalls.antt` | `ends_tied`, `runs_tied`: in a linked program that has the items, the call of `from_c` goes to the code that hosted proved `EndsThread` of, and the call in the new thread's words to that of `RunsThread`. So it is for our callers of C, `UnmapPages` and `_borrowed_size`, and each `BL` to C comes back to a place that isn't protected | proved, on the premise that the program has the items |
 | `lemmas/ThreadsHere.antt` | `runs_here`, `ends_here`: one linked program that has the routines for threads (`HasThreadCode`) runs a new thread by `from_c_runs_a_thread` and ends a thread of C's by `from_c_ends_a_thread`, each from C's call to C's return | proved, on premises about C, the closure, memory and the items |
+| `lemmas/ThreadsListed.antt` | `has_thread_code`: what hosted's `runtime_beside_c` is proved to define gives `HasThreadCode`, if the linker keeps the nine routines that a thread needs | proved, on premises about `_spawn`, `UnmapPages` and the linker |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -447,14 +448,18 @@ leaves by `exit`, so it never returns to C.
   that). **Not shown**: that one image holds all these words, or that C's library does what the two words do.
 - **Where the calls go** (`TiedCalls.antt`): the linker puts an item where its symbol is, so `ends_tied` and `runs_tied` give all that the two
   lemmas and `ending_rests_on_c` and `running_frees` ask of the program's words, for one `Site`. **Two premises stay**: that the program's items are these
-  (`HasRoutine`), as `runtime_beside_c` in `abi/ffi/hosted/src/routines.rt` writes them but doesn't say, and that the entry of each of hosted's
+  (`HasRoutine`), and that the entry of each of hosted's
   routines isn't protected (`may_enter`).
 - **One program with both** (`ThreadsHere.antt`): `runs_here` and `ends_here` are about the same program, image and addresses. What C does is asked
-  where the linker sends our calls (`CAtRun`, `CAtEnd`). **Not shown**: that a program that the compiler writes meets `HasThreadCode`, or that one
-  image meets the premises of both lemmas together.
-- **The wrong variants of these**: 6, all refused. 2 change the code, in `variants.py`: the size is taken from another register, or rounded
-  to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap` write the way back, or C's spare stack start without 1 MiB below it,
-  and show only that these premises are used.
+  where the linker sends our calls (`CAtRun`, `CAtEnd`). **Not shown**: that one image meets the premises of both lemmas
+  together.
+- **Hosted writes these routines** (`ThreadsListed.antt`): `runtime_beside_c` in `abi/ffi/hosted/src/routines.rt` ensures that one of its objects
+  has the nine that a thread needs, each by its name (`specs/Own.antt` there), and `has_thread_code` turns that into the program's items.
+  **Three premises stay**: the linker keeps the nine (`KeepsUsed`), and `_spawn` and `UnmapPages` are there (`HasRest`). Those two go by the
+  standalone runtime's names, and the contract doesn't follow them through the loop over its objects.
+- **The wrong variants of these**: 9, all refused. 3 in `variants.py` change what `runtime_beside_c` defines, and hosted refuses them. 2 more there
+  change the code: the size is taken from another register, or rounded to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap`
+  write the way back, or C's spare stack start without 1 MiB below it, and show only that these premises are used.
 - **Not said**: with the encoder that doesn't push, what runs between the frame's two parts in the start and in a new thread. For
   these only the frame itself is proved, and no theorem finds its words in a linked program.
 
