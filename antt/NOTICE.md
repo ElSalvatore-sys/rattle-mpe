@@ -62,6 +62,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - 7fee747e by Artem MELNYK and 6559578b by AlxcBTW: readers of numbers refuse one with more bits than fit instead of cutting them off (`antt-bytes`, `antt-tree`, `antt-text`, `antt-values`, the rank in `kernels/proved`).
 - 0beae89562 by manelsen, with its command-line test a760ee45, af6a559f and 7375ec61 by AlxcBTW: a qualified operator that a type's member covers is refused (row E269; GHSA-cgf7-hf6v-rpwr). Upstream adapted it from Open Rattle, pull request 1930, by manelsen.
 - c357dcf1 by manelsen, with the test of 47a81ebe by AlxcBTW: the keyword `package` and a block named `«package»` are told apart in operators (row E302).
+- Taken on 2026-12-31: fb3ab8e2 and 814ad811 by manelsen: a path that AnTT cannot look at is an error and no longer taken for nothing there (row E291; `crates/antt-elab`, `crates/antt-cli`).
 
 ## Other works
 
