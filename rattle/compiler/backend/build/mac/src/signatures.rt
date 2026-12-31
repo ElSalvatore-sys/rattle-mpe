@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Whether the program says the signature of each declared C function, with the words that its adapter is written for.
+//! It is the static that `foreign`'s `Crossing` is (`specs/Signature.antt`), which the theorem about a declared
+//! function reads too: without this check the build doesn't say that the theorem takes the program.
+
+ghost { from Rattle.codegen.specs.Program use as_static, code_of, selected };
+ghost { from Rattle.mir.specs.Constants use constants_of };
+ghost {
+    from Rattle.mac_objects.specs.Signature use
+        AreSignedFunctions, IsSignedFunction, Reads, Shape, all_words, code_of_ty, crossing_id, find_static,
+        shape_bytes, shapes_bytes, words_of
+};
+ghost { from RattleGuarantees.Crates use all_code };
+ghost { from RattleLemmas.Options use IfSome };
+ghost { from RattleLemmas.Results use is_ok };
+ghost { from RattleLemmas.Tests use IsTrue };
+ghost { from RattleLemmas.Text use codes };
+ghost { from std.Bool use true };
+ghost { from std.List use map };
+ghost { from std.Option use Option, none, some };
+
+use crate::declared::CFunction;
+use base::ItemId;
+use codegen::{Named, Unit};
+use mir::{Constant, Constants, Declaration, IntTy, PackedDeclaration, Ty};
+
+/// The first static that has this id among these declarations.
+#[never_panics]
+fn find_among<'a>(declarations: &'a [Named<PackedDeclaration>], id: u64) -> Option<&'a PackedDeclaration>
+    ensures absent {
+        result ≡ none → find_static (map (λ it. it.1) (selected as_static declarations.now)) id ≡ none
+    }
+    ensures found {
+        IfSome result λ it. (static : _) × (as_static it.now ≡ some static)
+          × (find_static (map (λ it. it.1) (selected as_static declarations.now)) id ≡ some static)
+    }
+{
+    match declarations {
+        [] => None,
+        [first, rest @ ..] => {
+            if let Declaration::Static(it) = first.item().get()
+                && it.id.to_bits() == id
+            {
+                Some(first.item())
+            } else {
+                find_among(rest, id)
+            }
+        }
+    }
+}
+
+/// The same among the declarations of these units, one after the other.
+#[never_panics]
+fn find_in<'a>(units: &'a [Unit], id: u64) -> Option<&'a PackedDeclaration>
+    ensures found {
+        IfSome result λ it. (static : _) × (as_static it.now ≡ some static)
+          × (find_static (all_code (map code_of units.now)).statics id ≡ some static)
+    }
+{
+    match units {
+        [] => None,
+        [first, rest @ ..] => match find_among(first.declarations(), id) {
+            Some(it) => Some(it),
+            None => find_in(rest, id),
+        },
+    }
+}
+
+/// The next number, if the constant is one of a byte.
+#[never_panics]
+fn byte(fields: &mut Constants<'_>) -> Option<u8>
+    ensures { IfSome result λ value. Reads [ value ] (constants_of fields.old) (constants_of fields.new) }
+{
+    match fields.next() {
+        Some(Constant::Scalar(_, value)) if value < 256 => Some(value as u8),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn skip(fields: &mut Constants<'_>, count: u8) -> bool
+    ensures {
+        IsTrue result
+        → (values : List ℕ) × (length values ≡ count) × Reads values (constants_of fields.old) (constants_of fields.new)
+    }
+{
+    if count == 0 {
+        return true;
+    }
+    match byte(fields) {
+        Some(_) => skip(fields, count - 1),
+        None => false,
+    }
+}
+
+#[never_panics]
+fn code(ty: Ty) -> u8
+    ensures { result ≡ code_of_ty ty }
+{
+    match ty {
+        Ty::Bool => 1,
+        Ty::Int(IntTy::U8) => 2,
+        Ty::Int(IntTy::I8) => 3,
+        Ty::Int(IntTy::U16) => 4,
+        Ty::Int(IntTy::I16) => 5,
+        Ty::Int(IntTy::U32) => 6,
+        Ty::Int(IntTy::I32) => 7,
+        Ty::Int(IntTy::U64) => 8,
+        Ty::Int(IntTy::I64) => 9,
+        Ty::Usize => 8,
+        Ty::Isize => 9,
+        Ty::Unit => 10,
+        _ => 0,
+    }
+}
+
+/// One parameter of the signature, of a kind that is covered, against the words that are left.
+#[never_panics]
+fn entry<'w>(fields: &mut Constants<'_>, words: &'w [Ty]) -> Option<&'w [Ty]>
+    ensures {
+        IfSome result λ rest. (shape : Shape)
+          × Reads (shape_bytes shape) (constants_of fields.old) (constants_of fields.new)
+          × (map code_of_ty words.now ≡ words_of shape ++ map code_of_ty rest.now)
+    }
+{
+    match byte(fields)? {
+        1 => {
+            let kind = byte(fields)?;
+            let [first, rest @ ..] = words else {
+                return None;
+            };
+            if kind >= 1 && kind <= 9 && code(*first) == kind {
+                Some(rest)
+            } else {
+                None
+            }
+        }
+        2 => {
+            let (is_mut, element) = (byte(fields)?, byte(fields)?);
+            let [address, length, rest @ ..] = words else {
+                return None;
+            };
+            if is_mut <= 1 && element >= 1 && element <= 9 && code(*address) == 8 && code(*length) == 8 {
+                Some(rest)
+            } else {
+                None
+            }
+        }
+        3 => {
+            let (is_mut, element) = (byte(fields)?, byte(fields)?);
+            if !skip(fields, 8) {
+                return None;
+            }
+            let [address, rest @ ..] = words else {
+                return None;
+            };
+            if is_mut <= 1 && element >= 1 && element <= 9 && code(*address) == 8 {
+                Some(rest)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `count` parameters, which take all the words.
+#[never_panics]
+fn entries(fields: &mut Constants<'_>, count: u8, words: &[Ty]) -> bool
+    ensures {
+        IsTrue result
+        → (shapes : List Shape) × (length shapes ≡ count)
+          × Reads (shapes_bytes shapes) (constants_of fields.old) (constants_of fields.new)
+          × (map code_of_ty words.now ≡ all_words shapes)
+    }
+{
+    if count == 0 {
+        return words.is_empty();
+    }
+    match entry(fields, words) {
+        Some(rest) => entries(fields, count - 1, rest),
+        None => false,
+    }
+}
+
+#[never_panics]
+fn is_signed_function(crates: &[Unit], function: &CFunction<'_>) -> bool
+    ensures { IsTrue result → IsSignedFunction (all_code (map code_of crates.now)).statics function.now }
+{
+    let wanted = function.id.child("extern-crossing").to_bits();
+    let Some(found) = find_in(crates, wanted) else {
+        return false;
+    };
+    let Declaration::Static(it) = found.get() else {
+        return false;
+    };
+    let Constant::Aggregate(_, _, mut fields) = it.initial else {
+        return false;
+    };
+    // The function's id, the version and the number of parameters.
+    if !skip(&mut fields, 8) {
+        return false;
+    }
+    let (Some(1), Some(count)) = (byte(&mut fields), byte(&mut fields)) else {
+        return false;
+    };
+    if count == 255 || !entries(&mut fields, count, function.parameters) {
+        return false;
+    }
+    let result = code(function.result);
+    if result == 0 {
+        return false;
+    }
+    match byte(&mut fields) {
+        Some(said) => said == result,
+        None => false,
+    }
+}
+
+#[never_panics]
+fn are_signed(crates: &[Unit], declared: &[CFunction<'_>]) -> bool
+    ensures { IsTrue result → AreSignedFunctions (all_code (map code_of crates.now)).statics declared.now }
+{
+    match declared {
+        [] => true,
+        [first, rest @ ..] => is_signed_function(crates, first) && are_signed(crates, rest),
+    }
+}
+
+#[never_panics]
+pub fn note_signatures(crates: &[Unit], declared: &[CFunction<'_>], covered: &mut Result<(), Vec<u8>>)
+    ensures kept { is_ok covered.new ≡ true → is_ok covered.old ≡ true }
+    ensures signed {
+        is_ok covered.new ≡ true → AreSignedFunctions (all_code (map code_of crates.now)).statics declared.now
+    }
+{
+    if covered.is_ok() && !are_signed(crates, declared) {
+        *covered = Err(b"the program doesn't say the signature of each declared C function as its adapter takes it".to_vec());
+    }
+}

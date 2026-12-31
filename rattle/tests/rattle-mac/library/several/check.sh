@@ -111,7 +111,8 @@ expect no-place 133 'rattle start: cannot place the main stack' \
 
 # A library whose runtime can't start: init gives the error, and names the library.
 clang -arch arm64 -O2 -Dpthread_create=fail_create -c "$mac/library/start.c" -o "$work/broken-start.o"
-clang -arch arm64 -dynamiclib "$here/broken.c" "$work/broken-start.o" "$mac/library/panic.c" "$mac/library/pin.c" \
+(cd "$work" && ar x "$(archive first)" panic.o)
+clang -arch arm64 -dynamiclib "$here/broken.c" "$work/broken-start.o" "$work/panic.o" \
   -install_name @rpath/libbroken.dylib -o "$work/libbroken.dylib"
 program broken-own "$work/libbroken.dylib" "$(dylib first)" "$(dylib second)"
 program with-broken "$(dylib first)" "$(dylib second)" -Wl,-needed_library,"$work/libbroken.dylib"

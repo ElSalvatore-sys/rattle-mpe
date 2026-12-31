@@ -7,6 +7,24 @@ A box is ticked only when all of it is done.
 function that names it. No automatic proof covers that use (`a use of a thread local`), as in the original, whose own
 example proves it by hand ([tests/programs/local](../tests/programs/local/proofs/Visit.antt)).
 
+**x86-64 Linux, which the port must not break:** GitHub accepted the original's proofs on our sources on 30 December 2026, commit
+`ebb62944d` ([1325 steps in 30 jobs, 0 faults](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472)): the compiler's
+crates, the 96 crates of its tests, the standard library, the original's own `reference/check.sh` and AnTT's own tests. 1145 of its
+steps were taken from [the run before](https://github.com/punnerud/rattle-mpe/actions/runs/52638695756), so it is no check from
+nothing. The modules that the original's build files list as unproved are left out here too. Our small linker for the first stage
+refuses more than the original's does. Whether a real input meets that hasn't been checked.
+
+**The `-O3`-built compiler (`rattle-aarch64-macos-fast`), not released yet.** [build-fast.sh](../tools/release/build-fast.sh)
+compiles the compiler's own crates at `-O3`, with no C of ours, and checks that the result builds itself again to the same
+bytes. It writes the same bytes as the ordinary compiler for every library and compiler crate and every test program.
+Measured on an M3 Pro while other jobs ran (load 9 to 27): the standard library and a hello built from an empty store in
+6 s instead of 95 to 99 s; proving a small program with the library already proved in 85 to 107 s instead of 208 to 608 s
+(3 rounds), and 100 instead of 594 billion instructions; from an empty cache 4450 instead of 13700 billion instructions,
+most of what is left being AnTT, which is the same program in both. Building one small program with the library already
+built takes the same few seconds with either. The compiler's crates aren't verified and no theorem covers this file;
+that it builds itself to the same bytes proves nothing about it. The ordinary compiler stays the default. `install.sh --fast`
+puts it beside `rattle` as `rattle-fast`, and `RATTLE_FAST=1` makes `rattle-mac` and `rattle-prove` use it.
+
 Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
@@ -41,7 +59,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 - [x] **Libraries and FFI**. Build an [ARM64 static library](../tools/rattle-mac/README.md#standalone-arm64-static-library-for-c-and-rust)
   with `library.sh`, test external C and Rust consumers and document foreign-call assumptions.
   The wrapper supports [multiple Rattle crates](../tests/rattle-mac/library/multi/library.crates)
-  in one archive. Direct library output from `rattle link` remains open.
+  in one archive. Direct library output from `rattle link` remains open. Libraries are tested from C, C++, Swift and
+  `dlopen`, one and two at a time. The C that starts them, and by which `rattle_library_init` finds the other libraries,
+  is our own and unproved.
   - [x] **Fixed: an export with a libSystem name took the runtime's calls.** A function exported with
     `#[unsafe(no_mangle)]` or `#[export_name]` under the name of a function that the Mac runtime calls (such as
     `getrlimit`, `write` or `mmap`) got the runtime's own calls: the program could die as it started. rustc keeps
@@ -142,7 +162,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   **A known fault in the release of 23 December,** which has the older encoder: it writes no barrier after a compare-exchange that fails. By Arm's
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
   sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
-  older encoder writes the barrier after every compare-exchange now, as the proved ones do, but no release has that yet.
+  older encoder writes the barrier after every compare-exchange now, as the proved ones do. The release of 30 December has that.
   **What a reader can skip:** every crate's `lemmas/`, as in the original. The original's test of that (`compiler/lemmas_test.sh`) passes on our port, for ARM64
   and x86-64. Before this version it failed here. The statement about whole programs was written anew for this. The new one gives the old one, which is
   proved. That the old one gives the new one [isn't shown](../compiler/backend/arm64/README.md#definitions-to-read-under-lemmas-none).
@@ -178,7 +198,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         the wrong ones that it has to refuse.
       - **Tests.** The original's series gives the recorded result in all 949 baseline rows: 902 pass, 28 are skipped and 19 fail.
       - **Size and speed.** Finished programs are 1.6 to 1.9 times as large as with the older encoder of the release of 23 December,
-        and took 15 to 52 % more cycles in seven programs. The next release waits until that is better.
+        and took 15 to 52 % more cycles in seven programs. The release of 30 December has it as it is: it was more important to get the repairs out.
 
       This box is about words with a meaning. Not in it: what the runtime's routines do with their words (M7.6), the order that other
       threads see (M7.4), that a linker's stub leads to its function (M7.7), and the runtime's C code. The model of the processor is
@@ -186,7 +206,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       The theorems about Quick's and O3's crates have premises about hidden fields of library types, which M7.8's verdicts meet (below).
     - [x] **Quick.** Each ARM64 word that it writes comes from its own proved encoder, in a compiler built with `--proved-quick`. A
       function with a form that has no proved words gets the baseline's code.
-      **The released compiler of 23 December has the older Quick, which isn't proved.** The next release is built with `--proved-quick`.
+      **The released compiler of 23 December has the older Quick, which isn't proved.** The one of 30 December is built with `--proved-quick`.
       - **Checked from nothing in one piece**, on an Apple M1, 24 December, commit `f82b3df69`, with an empty store: contracts for 96
         crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
         changed were accepted too, with a store of earlier results.
@@ -368,7 +388,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
     and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
-    that, and that the thread is gone isn't said; of what is written, it says each followed thread's own calls of `write` and `read`
+    that, and that the thread is gone isn't said; of the 95 names that a build covers, 81 are followed
+    (`tests/rattle-mac/followed_names.py`), `getsockname`, `getpeername`, `accept`, the nine `getsockopt` options and `poll` among them since 30 December, `openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` since later that day (two statements of the theorem about a safe program, `rest_is` and `finished_silent`, say nothing at a word of a path: `UNCHECKED.md`), and `chdir` and `fstatat` since that evening. `sendto`, `nanosleep` and `fstatat` are more than one word of the model: a run cut between two of them has the reply on the trace already; of what is written, it says each followed thread's own calls of `write` and `read`
     (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access (from its start, for a thread that has made none), `goes_to` takes each thread
     that the process has on to a step that the reader names, its calls of `close` and the like on the trace, and `ends_there` says that where it
     stands at `_exit`, C's `exit` or `pthread_exit` the model's process can end with that status, or lose that thread. `return_ends` draws the
@@ -412,7 +433,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`Pieces.antt`](../compiler/backend/arm64/theorems/lemmas/Pieces.antt)).
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
-      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the gap below. Accepted
+      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the gap below. It,
+      `runs_in_turns` and `never_race_on_macos` start where the kernel fills nothing, as at a program's start: a start in the middle of
+      `getsockname`, `getpeername`, `accept` or `getsockopt`, or of another call whose buffer the kernel fills, isn't covered, since memory would
+      lack what an earlier word stored. Accepted
       [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802). All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
       Since that run the theorem has lost two premises (the next box, and the one on closed pages). That form is accepted
@@ -626,7 +650,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     ARM64, for the compiler's shared crates, and for the theorems of the library's crates. The compiler's code and the proofs here are that commit's.
     It is put together: 1959 steps are taken from [a run from nothing on commit 0f23a77e3](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802), which had proved them with the same input. All wrong
     variants and the second checks ran again. That earlier run isn't green, for two jobs: one wrong variant of O3's was itself written wrongly, and our list for the second checker had an old
-    statement of one definition. Both are corrected. A full run from nothing that is green on one commit comes before the next release.
+    statement of one definition. Both are corrected. The release of 30 December came without a full run from nothing: its commit's
+    proofs were accepted by a daily round, with stored results. A full run from nothing on one commit comes before the next release.
 
     | Wrong variants | Refused | Accepted |
     | --- | --- | --- |
@@ -646,7 +671,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     That check says nothing of the order between threads (M7.4).
     The original's `lemmas_test` fails on the port. No proof is wrong because of it, but some definitions under `lemmas/`, which that test lets a reader of the specs skip, are part of what our theorems say.
     **A known fault in `rattle-prove`, also in the release of 23 December:** after the proof it compiles the source files again. If one was changed while the proof ran, the
-    program isn't the one that was proved. Don't edit the files while it runs. The repair is written, and comes with a later check.
+    program isn't the one that was proved. Don't edit the files while it runs. In the release of 30 December the verdict writes the program itself.
     AnTT's record of its Miri run is out of date: the unsafe code of the proved kernel got macOS's `mmap` numbers after it was made. Miri has to run again, and it stands in for `mmap`, so it won't check those numbers for Linux or for macOS.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
@@ -654,13 +679,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     **A verified program that calls declared C functions, as far as it goes (28 December 2026).**
     - *Proved:* `mac_declared_program_follows` and `mac_declared_fair_program_follows`
       ([`MacDeclared.antt`](../compiler/backend/arm64/darwin/lemmas/MacDeclared.antt)): built for macOS and started by it, such a program of one
-      thread does only what its source allows. The C functions take integers, `bool`s, `&[u8]`s and `&mut [u8]`s, at most 8
-      words of C's in all, and return an integer, a `bool` or nothing; `usize` and `isize` are among the integers. A slice
-      is two words to C, the address and then the length. C may write the bytes of a `&mut [u8]`. No other reference or
-      slice is covered.
+      thread does only what its source allows. The C functions take integers, `bool`s and references to them: `&T`,
+      `&[T; N]`, `&[T]` and their `&mut` for an integer `T`, `&bool` and `&[bool; N]`, at most 8 words of C's in all, and
+      return an integer, a `bool` or nothing; `usize` and `isize` are among the integers, `u128` and `i128` are not. A
+      slice is two words to C, the address and then the length. C may write the bytes of a `&mut`. No struct, raw
+      pointer, float or other reference is covered. The theorem's list of the functions' signatures has to be the
+      program's (`are_signed`, a computation on a constant of the program's; 30 December).
       Accepted with stored results, not from nothing; with `&mut [u8]` (29 December) with the development compiler. The
       integers and `bool`s alone (without `usize`, `isize`, no answer and slices) were accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52323249902), on `c2829d49f`.
-      The box stays open: no other pointer goes to C yet.
+      The box stays open: structs and raw pointers don't go to C yet.
     - *Assumed of each C function:* that it is as its signature says (`IsTrueOf`,
       [`Declared.antt`](../compiler/backend/arm64/darwin/specs/Declared.antt)): its answer and what it writes depend on the bits of its
       arguments, and for each slice on its length and on the bytes that it names, and not on its address. It reads those
@@ -676,6 +703,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       `--table-space`, gets "no". With a slice, the builder also compares the program's declarations of
       `core::slice::RefSlice` and `MutSlice` with the compiler's, and says "no" if they differ; that they are equal gives the theorem the
       layout of the two words.
+    - *Signatures:* MIR keeps only `NonNull` for a reference, so the build checks that the program has each function's
+      signature from the source's types, and the theorem takes only a list that agrees with it
+      ([`UNCHECKED.md`](../tools/arm64-port/M7/UNCHECKED.md) says what of this is trusted).
     - *Refused:* a declared function with the name of one that std calls in libSystem (`getpid` among them); another signature
       (`u128` and `i128` among them); a pointer to a C function (by the verdict); a name that libSystem lacks (at the link);
       `-O3`; `--native-object` and `--entry`.
@@ -702,10 +732,62 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       `pthread_exit`, one thread after another, and then `main`'s return (`threads_end_then_main_returns`). std's `join` is
       verified MIR; of a followed run that ends, `main`'s verified `ensures` holds (`threads_shown_ensures`), for the
       plain, `-O3` and `--dev` builds. That a `join` returns isn't claimed (`UNCHECKED.md`).
-    - [ ] **Gap: C.** The runtime's C (`shim.c`, `threads.c`) has no atomic of its own. It synchronizes by calls of libSystem, and no theorem
-      of ours covers it. C that a program links in may have atomics, whose words its compiler chooses. With foreign code the
-      original's theorem too is about MIR alone, and trusts the linker and all other code in the image
-      ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
+    - [ ] **Gap: C.** No program and no library links C of the runtime's: the builds stop if `shim.c` or `threads.c` would
+      come in, and `entry.c` is gone (its work is done by written words, `link --c-entry`). A program that calls C starts its
+      threads by written words too. Of all these words the theorem says that they are the ones specified, and of C's way in to
+      a new thread that it gives back C's registers ([`BegunFromC`](../compiler/backend/arm64/darwin/lemmas/BegunFromC.antt)).
+      Of `_spawn` of such a program it is proved what its words do from the routine's entry until the thread that spawns is
+      back at its caller ([`SpawnAsks`](../compiler/backend/arm64/darwin/lemmas/SpawnAsks.antt),
+      [`SpawnFails`](../compiler/backend/arm64/darwin/lemmas/SpawnFails.antt)): the answer is 0 with nothing mapped where
+      `mmap` refuses, 0 with the mapping given back where the guard page, the attributes or `pthread_create` are refused,
+      and 1 where `pthread_create` was asked, with attributes that ask for C's stack, to begin at the new thread's words
+      with the address of the three words that they read; the caller's registers and SP are as they were, and of the
+      program's memory only the routine's own frame and the new mapping are written. What C's library does in each call is a
+      premise; those of the attribute functions are assumption 26 of
+      [`arm64/darwin/README.md`](../compiler/backend/arm64/darwin/README.md). Of the new thread it is proved what it does
+      from the word where libSystem starts it to its end ([`NewThread`](../compiler/backend/arm64/darwin/lemmas/NewThread.antt)):
+      it reads the closure's entry, its argument and the mapping from the three words, calls the way in with the end of the
+      new region, its limit, the entry and the argument in X0 to X3, and when the way in is back gives the whole region back
+      with `munmap` and calls `pthread_exit` with 0. There `_run_thread` is a premise. `spawns_a_thread_that_joins`
+      ([`JoinedThread`](../compiler/backend/arm64/darwin/lemmas/JoinedThread.antt)) has `thread_is_run`, which proves it from its
+      instructions, in that premise's place, on premises about what it calls and about the new thread's memory
+      ([`JoinedInstance`](../compiler/backend/arm64/darwin/lemmas/JoinedInstance.antt) shows that they hold together). Premises
+      are also `pthread_self`,
+      `pthread_detach`, `munmap` and `pthread_exit`. Each such premise asks only what a function that saves and restores
+      registers and returns by `RET` gives: X19 to X29 as the processor reads them, and a return only to a place that isn't
+      protected. That the return places of these words aren't protected in a linked image is a hypothesis, not shown. `spawns_a_thread_that_runs` says this and the above as one theorem:
+      where the answer is 1 the thread that `pthread_create` was asked for finds `spawn`'s entry and argument and, if its
+      calls come back as said, ends so. It rests on assumption 21 (it begins at the address it was given, with the argument in
+      X0 and SP at a multiple of 16), 22 (`pthread_create`'s own ordering: it sees the three words) and 27 (its stack, of at
+      least the size asked for, apart from the program's memory); that 224 bytes below its SP may be used follows from the
+      size asked for. No lemma of these words needs our `DMB ISH` before `pthread_create` or the one at the new thread's
+      start. That the new thread can use what the spawning thread could, may read the word before the closure's entry, and
+      may move SP as its words do are premises of no numbered assumption
+      ([listed](../compiler/backend/arm64/darwin/README.md#what-is-assumed)). [`SpawnInstance`](../compiler/backend/arm64/darwin/lemmas/SpawnInstance.antt) proves all these
+      premises at once of a few words for each call, so they don't contradict each other; that macOS's functions meet them
+      is assumed, and no image with all the words is built. Of
+      `_rattle_darwin_main`, the entry that `--c-entry` defines, it is proved what its words do up to the runtime's start
+      ([`CEntry`](../compiler/backend/arm64/darwin/lemmas/CEntry.antt)): the start gets the count, the arguments' list, the
+      fourth argument, LR and SP as `dyld` left them, and in X2 the list of the environment that `_NSGetEnviron` leads to;
+      what `_NSGetEnviron` does is a premise. The theorems about the start don't take over from there: they take X2 to hold
+      the list that `dyld` passed. `hands_start` stands at the chip's level only (steps of the processor, not of a process), and no end theorem speaks of a
+      program that starts through C's `main` yet. So of a program that links C nothing is proved from its
+      entry to its end, and this box stays open. Writing the words down for the proof found
+      that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
+      happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
+      programs. Libraries have C from `tools/rattle-mac/library`
+      (`start.c`, and for some `catch.c` and `catch.s`), none proved. What a library does when it is called before it has
+      started, or panics, is no C: `rattle link --panic-object` writes the words, and
+      [`LibraryPanic`](../compiler/backend/arm64/darwin/lemmas/LibraryPanic.antt) proves that the panic routine never comes
+      back to its caller, ends at a trap, and until then writes only in its own frame and in what is C's. What `dladdr`,
+      `strnlen` and `writev` do is a premise, and **what is printed isn't stated**: a test compares it byte for byte. The
+      words find the library's state, which is `start.c`'s, by `ADRP` and `ADD`; `ld` makes those of the load through the
+      GOT that the object asks for, which a test reads and no proof. A dylib also links an object from
+      `rattle link --pin-object`, with one thread local, for which dyld never unloads it: tested, not proved. `build.sh --o3` is outside the
+      claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
+      what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
+      may have atomics, whose words its compiler chooses. With foreign code the original's theorem too is about MIR alone, and trusts the linker and all other code in
+      the image ([`THREAT_MODEL_DETAILS.md`](THREAT_MODEL_DETAILS.md#with-foreign-code)).
     [Linked adapter proofs](../tools/arm64-port/M7-hosted/) cover nine
     integer arguments and mixed-width stack slots. [Import pruning](../tools/arm64-port/M7-crossings/)
     covers shared symbols and thread cleanup dependencies.
@@ -764,12 +846,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       not something we assume.
     One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
     and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
-    **Declared C functions of integers, `bool`s, `&[u8]`s and `&mut [u8]`s** (`mac_declared_program_follows`): up to 8 words of C's and one result or none, `usize` and `isize` among the integers, called
+    **Declared C functions of integers, `bool`s and references to them** (`mac_declared_program_follows`): up to 8 words of C's and one result or none, `usize` and `isize` among the integers, called
     directly, by a program of one thread; each does what its axiom says. The build's premises follow from the build's record
     ([limits](../tools/arm64-port/M7/UNCHECKED.md)).
     Open: arguments to C **on the stack**, where the routine moves SP; **callbacks**, from C into
-    the program; C functions that write the program's memory other than the bytes of a `&mut [u8]`, or read it other than
-    the bytes of a slice; `errno`; and
+    the program; C functions that write the program's memory other than the bytes of a `&mut`, or read it other than
+    the bytes of a reference; structs; `errno`; and
     other calls and errors.
     What we assume about foreign C is that each function does what its contract says (`HoldsForeign`), and with it that C
     has enough room below the stack pointer that it's called with. The original assumes the same. A guard page is below
@@ -796,7 +878,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         Accepted [from nothing on GitHub](https://github.com/punnerud/rattle-mpe/actions/runs/52501471113). From pull request 13.
       - [ ] The whole way in: what runs in between leaves both alone, for each of the four. A callback, the drop of a thread's
         locals and a new thread have it on premises (`enter_gives_back`, `from_c_gives_back`, `begin_gives_back`): the routines that
-        they call come back with SP and the frame as they were. The start of the encoder that doesn't push, and its new thread, don't
+        they call come back with SP and the frame as they were. For the drop of a thread's locals and for a new thread that is
+        proved of `_end_thread_here` and `_run_thread` themselves, from their own instructions (`from_c_ends_a_thread`,
+        `from_c_runs_a_thread`). The premises are about what they call, that `pthread_setspecific` answers 0, and about memory,
+        the key and the thread's record; a new thread's closure must also leave no call open. Where what they call is C, by our
+        switch to C's stack, only C's own part is a premise (`comes_from_c`), and so it is where a thread frees its memory
+        (`frees`). Of these lemmas only `thread_is_run` is instantiated, with words that stand for what it calls
+        (`JoinedInstance`), and no lemma ties the place where `finds_it` finds `_end_thread_here`
+        or `_run_thread` to the address that the lemmas about its callers use. The start of the encoder that doesn't push, and its new thread, don't
         have it yet. The other start leaves by `exit`, so it gives nothing back to C.
         `begin_gives_back` is from pull request 14; accepted with stored results on 29 December, not yet from nothing on GitHub.
   - [x] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection

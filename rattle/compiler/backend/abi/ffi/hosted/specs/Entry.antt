@@ -5,22 +5,29 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.assembler.specs.Assembler use
-    Binds, Fragment, Is, Label, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+    Binds, ForEach, Fragment, Is, Label, Meets, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
 from Rattle.assembler.specs.Targets use size_scale
 from Rattle.assembler.types use
-    AboveOrEqual, Add, Alu, And, Below, Bits32, Bits64, Call, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, LoadAddress, Locked, Mem, Mov, NotEqual, R12, R13, R14, R15,
+    AboveOrEqual, Add, Alu, And, Below, Bits32, Bits64, Call, CallIndirect, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, LoadAddress, Locked, Mem, Mov, NotEqual, R10, R12, R13, R14, R15,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg, Ret, Rsi, Rsp, Store, Sub, Swap, ZeroExtend, instruction-Address as Address,
-    instruction-Register as Register
+    instruction-Condition as Condition, instruction-Register as Register
 from Rattle.base.specs.Item use child_id, item_id
 from Rattle.base.specs.Text use Text
+from Rattle.object.specs.Code use Code
+from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.core.specs.Numbers.Int use wrapped
-from Rattle.object.types use MapPages, Overflow, Panic, Runtime, UnmapPages, symbol-Symbol as Symbol
-from Rattle.runtime.specs.Routines use MapsStack
+from Rattle.object.types use MapPages, Overflow, Panic, Runtime, Start, UnmapPages, contents-Contents as Kinds, symbol-Marker as Markers, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Made use IsStartOf
+from Rattle.runtime.specs.Routines use FindsRegionSize, FindsThreadPointer, Hole, LoadsStackSize, MapsStack
 from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
+from RattleLemmas.Lists use flat_map
+from RattleLemmas.Quantifiers use Any
 from RattleLemmas.Text use codes
 from native.Bool use eqb
-from std.Bool use Bool, cond
-from std.List use [], ◌++◌, ◌∷◌
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
 
 -- `adapters::PUSHES`: the encoder whose calls push has a stack beside C's, and its instructions may take four times the room.
 abbrev pub pushes : Bool
@@ -59,6 +66,20 @@ LoadsCRegion = FindsPair ▹ Is (Mov R14 (Mem (at R15 (pos 8))))
 
 abbrev pub LoadsBorrowedSize : Fragment
 LoadsBorrowedSize = RefersToSymbol Call (routine (codes "_borrowed_size"))
+
+-- macOS unmaps only pages of 16 KiB. The size is in R13.
+abbrev pub RoundsToMacosPages : Fragment
+RoundsToMacosPages = When pushes (Is (Alu Add R13 (Imm (pos 16383))) ▹ Is (Alu And R13 (Imm (negsuc 16383))))
+
+-- `_borrowed_size`: a region with the default stack, and 64 KiB more if C has one beside it.
+abbrev pub SaysBorrowedSize : (reserve : ℤ) → Fragment
+SaysBorrowedSize reserve =
+    LoadsStackSize Rsi
+    ▹ FindsRegionSize reserve
+    ▹ Is (Mov R13 (Reg Rsi))
+    ▹ When pushes (Is (Alu Add R13 (Imm (pos 65536))))
+    ▹ RoundsToMacosPages
+    ▹ Is Ret
 
 -- A region in RBX has a guard of 1 MiB below it, and its size without that is in R13.
 abbrev pub LoadsMappingSize : Register → Fragment
@@ -237,3 +258,277 @@ Lends note reserve = WithLabel λ elsewhere. WithLabel λ mapped. WithLabel λ f
     ▹ Is Ret
     ▹ Binds failed
     ▹ RefersToSymbol Jump (Symbol.Runtime Overflow)
+
+-- ## `_end_thread`
+
+-- `routines.rt`'s `SAVED`: a routine's frame has a spare word, and then these.
+abbrev pub saved : (index : ℕ) → Register × ℤ
+saved index =
+    get_or [ (Rbx, pos 8), (Rbp, pos 16), (R12, pos 24), (R13, pos 32), (R14, pos 40), (R15, pos 48) ] index (Rbx, pos 8)
+
+abbrev pub OpensFrame : Fragment
+OpensFrame = Is (Alu Sub Rsp (Imm (pos 56))) ▹ ForEach 6 λ index. Stores (at Rsp (saved index).1) (saved index).0
+
+abbrev pub ClosesFrame : Fragment
+ClosesFrame =
+    (ForEach 6 λ index. Is (Mov (saved index).0 (Mem (at Rsp (saved index).1)))) ▹ Is (Alu Add Rsp (Imm (pos 56)))
+
+-- The record that a thread of ours pushed has a mark.
+abbrev pub ReturnsIfPushed : Fragment
+ReturnsIfPushed = WithLabel λ mapped.
+    Is (Mov Rax (Reg Rdi))
+    ▹ Is (Alu And Rax (Imm (pos 1)))
+    ▹ RefersToLabel (JumpIf Equal) mapped
+    ▹ Is Ret
+    ▹ Binds mapped
+
+abbrev pub OverflowsIf : Condition → Fragment
+OverflowsIf condition = RefersToSymbol (JumpIf condition) (Symbol.Runtime Overflow)
+
+abbrev pub CallsOrOverflows : Text → Fragment
+CallsOrOverflows name =
+    CallsLibc name ▹ Is (ZeroExtend Rax Bits32) ▹ Is (Alu Cmp Rax (Imm (pos 0))) ▹ OverflowsIf NotEqual
+
+abbrev pub SetsRecord : Fragment
+SetsRecord = LoadsKey ▹ CallsOrOverflows (codes "pthread_setspecific")
+
+abbrev pub JumpsIfOpen : Label → Fragment
+JumpsIfOpen kept =
+    Is (Mov Rcx (Mem (at R12 (pos 40)))) ▹ Is (Alu Cmp Rcx (Imm (pos 0))) ▹ RefersToLabel (JumpIf NotEqual) kept
+
+abbrev pub ForgetsRecord : Fragment
+ForgetsRecord = Is (Mov Rsi (Imm (pos 0))) ▹ SetsRecord
+
+abbrev pub FreesRecord : Fragment
+FreesRecord =
+    Is (Mov Rbx (Mem (at R12 (pos 16))))
+    ▹ FreesSpare
+    ▹ Is (Mov Rdi (Reg R12))
+    ▹ Is (Mov Rsi (Mem (at R12 (pos 24))))
+    ▹ RefersToSymbol Call (Symbol.Runtime UnmapPages)
+
+-- What drops the thread's locals. They are C functions, so with a stack beside C's another routine of ours calls it.
+abbrev pub drops : Symbol
+drops = routine (cond pushes (codes "_call_drop_locals") (codes "_drop_locals"))
+
+abbrev pub EndsThread : Fragment
+EndsThread =
+    ReturnsIfPushed
+    ▹ OpensFrame
+    ▹ Is (Mov R12 (Reg Rdi))
+    ▹ Is (Mov Rsi (Reg R12))
+    ▹ SetsRecord
+    ▹ WithLabel λ kept.
+      JumpsIfOpen kept
+      ▹ RefersToSymbol Call drops
+      ▹ JumpsIfOpen kept
+      ▹ ForgetsRecord
+      ▹ FreesRecord
+      ▹ Binds kept
+      ▹ ClosesFrame
+      ▹ Is Ret
+
+-- ## `_run_thread`
+
+-- What `beside` asks of a thread's own stacks: the limit of ours, and both ends of C's.
+abbrev pub PushesOwnStacks : Fragment
+PushesOwnStacks =
+    Is (Alu Sub Rsp (Imm (pos 32)))
+    ▹ Stores (at Rsp (pos 0)) R15
+    ▹ CallsLibc (codes "pthread_self")
+    ▹ Is (Mov Rdi (Reg Rax))
+    ▹ CallsLibc (codes "pthread_get_stackaddr_np")
+    ▹ Stores (at Rsp (pos 16)) Rax
+    ▹ CallsLibc (codes "pthread_self")
+    ▹ Is (Mov Rdi (Reg Rax))
+    ▹ CallsLibc (codes "pthread_get_stacksize_np")
+    ▹ Is (Mov Rcx (Mem (at Rsp (pos 16))))
+    ▹ Is (Alu Sub Rcx (Reg Rax))
+    ▹ Stores (at Rsp (pos 8)) Rcx
+
+abbrev pub MakesRoom : Fragment
+MakesRoom =
+    cond pushes (PushesOwnStacks ▹ Is (Mov Rax (Reg Rsp)) ▹ Is (Alu Sub Rsp (Imm (pos 64))))
+      (Is (Lea Rax (at Rsp (negsuc 7))) ▹ Is (Alu Sub Rsp (Imm (pos 64))) ▹ Stores (at Rax (pos 0)) R15)
+
+abbrev pub PushesRecord : Fragment
+PushesRecord =
+    MakesRoom
+    ▹ Stores (at Rsp (pos 0)) R14
+    ▹ Stores (at Rsp (pos 8)) Rax
+    ▹ Stores (at Rsp (pos 32)) Rax
+    ▹ Clears (at Rsp (pos 16))
+    ▹ Clears (at Rsp (pos 24))
+    ▹ Clears (at Rsp (pos 40))
+    ▹ Is (Lea Rsi (at Rsp (pos 1)))
+    ▹ SetsRecord
+
+-- It leaves the number of open calls in R12.
+abbrev pub PopsRecord : Fragment
+PopsRecord = WithLabel λ kept.
+    Is (Mov R12 (Reg Rsp))
+    ▹ ForgetsRecord
+    ▹ JumpsIfOpen kept
+    ▹ FreesRecord
+    ▹ Binds kept
+    ▹ Is (Mov R12 (Mem (at R12 (pos 40))))
+    ▹ Is (Alu Add Rsp (Imm (pos 64)))
+    ▹ When pushes (Is (Alu Add Rsp (Imm (pos 32))))
+
+abbrev pub RunsThread : Fragment
+RunsThread = WithLabel λ done.
+    Is (Alu Sub Rsp (Imm (pos 24)))
+    ▹ Stores (at Rsp (pos 0)) Rdi
+    ▹ Stores (at Rsp (pos 8)) R10
+    ▹ Is (Mov Rbx (Reg Rsp))
+    ▹ PushesRecord
+    ▹ Is (Mov Rdi (Mem (at Rbx (pos 0))))
+    ▹ Is (Mov R10 (Mem (at Rbx (pos 8))))
+    ▹ Is (Mov Rax (Mem (at R10 (negsuc 7))))
+    ▹ Is (CallIndirect Rax)
+    ▹ PopsRecord
+    ▹ Is (Alu Cmp R12 (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) done
+    ▹ Is (Mov Rdi (Imm (pos 0)))
+    ▹ CallsLibc (codes "pthread_exit")
+    ▹ Binds done
+    ▹ Is (Alu Add Rsp (Imm (pos 24)))
+    ▹ Is Ret
+
+-- ## `_adopt_thread`
+
+-- A mapped record has a page to itself, and the thread locals come after it.
+abbrev pub record_page : ℤ
+record_page = cond pushes (pos 16384) (pos 4096)
+
+-- The last byte of a 16 KiB page, counted from its start.
+abbrev pub last_in_page : ℕ
+last_in_page = 16383
+
+-- It maps a page for the record and room for the thread locals, fills the locals in after that page, keeps the locals'
+-- address and the mapping's size in the record, makes the record the key's value, and returns it. A mapping that fails
+-- is an overflow.
+abbrev pub AdoptsThread : Fragment
+AdoptsThread =
+    OpensFrame
+    ▹ RefersToSymbol (LoadAddress R14) (Symbol.Marker Markers.LocalsStart)
+    ▹ RefersToSymbol (LoadAddress R13) (Symbol.Marker Markers.LocalsEnd)
+    ▹ Is (Alu Sub R13 (Reg R14))
+    ▹ Is (Alu Add R13 (Imm record_page))
+    ▹ When pushes (Is (Alu Add R13 (Imm (pos last_in_page))) ▹ Is (Alu And R13 (Imm (negsuc last_in_page))))
+    ▹ Is (Mov Rdi (Reg R13))
+    ▹ RefersToSymbol Call (Symbol.Runtime MapPages)
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ OverflowsIf Equal
+    ▹ Is (Mov R12 (Reg Rax))
+    ▹ Is (Lea Rsi (at R12 record_page))
+    ▹ FindsThreadPointer
+    ▹ Stores (at R12 (pos 0)) R14
+    ▹ Stores (at R12 (pos 24)) R13
+    ▹ Is (Mov Rsi (Reg R12))
+    ▹ SetsRecord
+    ▹ Is (Mov Rax (Reg R12))
+    ▹ ClosesFrame
+    ▹ Is Ret
+
+-- ## `enter::definitions`
+
+-- What it gives where C has a stack beside ours: the key's word, and then these five routines, each with its words.
+pub record AreEnterDefinitions (reserve : ℤ) (definitions : List Definition) : Type 0 where
+  pub lend : Code
+  pub lends : Meets lend (Lends (note reserve) reserve)
+  pub taking_back : Code
+  pub takes_back : Meets taking_back (TakesBack (note reserve))
+  pub adopting : Code
+  pub adopts : Meets adopting AdoptsThread
+  pub sizing : Code
+  pub finds_size : Meets sizing (SaysBorrowedSize reserve)
+  pub ending : Code
+  pub ends : Meets ending EndsThread
+  pub are_named : map symbol_of definitions
+      ≡ key ∷ routine (codes "_lend") ∷ routine (codes "_take_back") ∷ routine (codes "_adopt_thread")
+          ∷ routine (codes "_borrowed_size") ∷ routine (codes "_end_thread_here") ∷ []
+  pub are_filled : map (λ it. it.contents) definitions
+      ≡ Kinds.Zeroed 8 8 ∷ Kinds.Code lend ∷ Kinds.Code taking_back ∷ Kinds.Code adopting ∷ Kinds.Code sizing
+          ∷ Kinds.Code ending ∷ []
+
+-- ## What the added object imports
+
+-- A foreign function, by the name that the system's linker knows.
+abbrev pub c_symbol : Text → Symbol
+c_symbol name = Symbol.Function (child_id (item_id [ codes "extern" ]) name)
+
+-- The C functions that the added routines call: those of `_c_` routines, and then what `_spawn` calls besides.
+abbrev pub called_in_c : List Text
+called_in_c =
+    [ codes "exit", codes "mprotect", codes "pthread_exit", codes "pthread_get_stackaddr_np",
+      codes "pthread_get_stacksize_np", codes "pthread_getspecific", codes "pthread_key_create", codes "pthread_self",
+      codes "pthread_setspecific" ]
+    ++ [ codes "mmap", codes "munmap", codes "pthread_attr_destroy", codes "pthread_attr_init",
+         codes "pthread_attr_setstacksize", codes "pthread_create", codes "pthread_detach" ]
+
+-- ## `_hosted_main`
+
+-- A new pthread key, one more than which goes to `key`. Its destructor is `_end_thread`.
+abbrev pub CreatesKey : Fragment
+CreatesKey =
+    Clears (at Rsp (pos 0))
+    ▹ Is (Mov Rdi (Reg Rsp))
+    ▹ RefersToSymbol (LoadAddress Rsi) (routine (codes "_end_thread"))
+    ▹ CallsOrOverflows (codes "pthread_key_create")
+    ▹ Is (Mov Rax (Mem (at Rsp (pos 0))))
+    ▹ Is (Alu Add Rax (Imm (pos 1)))
+    ▹ RefersToSymbol (LoadAddress Rdi) key
+    ▹ Stores (at Rdi (pos 0)) Rax
+
+-- `_start` calls this in place of `main`: it lets calls in, gives the first thread its record, calls `main`, and gives
+-- what `main` gave to C's `exit`.
+abbrev pub RunsMain : Symbol → Fragment
+RunsMain main =
+    OpensFrame
+    ▹ CreatesKey
+    ▹ PushesRecord
+    ▹ RefersToSymbol Call main
+    ▹ Is (Mov Rdi (Reg Rax))
+    ▹ CallsLibc (codes "exit")
+
+-- What `_hosted_main` is called.
+abbrev pub hosted_main : Symbol
+hosted_main = routine (codes "_hosted_main")
+
+abbrev pub is_start_symbol : Symbol → Bool
+is_start_symbol (Symbol.Runtime Start) = true
+is_start_symbol _ = false
+
+abbrev pub definitions_in : List Object → List Definition
+definitions_in objects = flat_map (λ object. object.definitions) objects
+
+-- A start of the runtime that the given objects define is defined by the result too, whatever it calls.
+abbrev pub KeepsStart : (given result : List Object) → Type 0
+KeepsStart given result =
+    (ids : List ℕ) (holes : List Hole) (main : Symbol) (stack tables reserve : ℕ)
+    → Any (IsStartOf ids holes main stack tables reserve) (definitions_in given)
+    → Any (IsStartOf ids holes main stack tables reserve) (definitions_in result)
+
+-- The definition of `_hosted_main` in a program whose `main` this is.
+pub record IsHostedMain (main : Symbol) (it : Definition) : Type 0 where
+  pub has_symbol : symbol_of it ≡ hosted_main
+  pub code : Code
+  pub is_code : it.contents ≡ Kinds.Code code
+  pub runs_main : Meets code (RunsMain main)
+
+-- The last of the objects that the link adds defines it. What else they define is not said yet.
+pub record HasHostedMain (main : Symbol) (runtime : List Object) : Type 0 where
+  pub before : List Object
+  pub own : Object
+  pub is_last : runtime ≡ before ++ own ∷ []
+  pub above : List Definition
+  pub below : List Definition
+  pub it : Definition
+  pub is_there : own.definitions ≡ above ++ it ∷ below
+  pub is_hosted_main : IsHostedMain main it
+  pub reserved : ℤ
+  pub has_enter : pushes ≡ true → AreEnterDefinitions reserved above
+  -- What that object takes from others: the drop of the thread locals, the crate's `main`, and these of C.
+  pub imports_these : map (λ it. it.symbol) own.imports
+      ≡ routine (codes "_drop_locals") ∷ main ∷ map c_symbol called_in_c

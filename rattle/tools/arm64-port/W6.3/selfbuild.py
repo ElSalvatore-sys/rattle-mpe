@@ -69,18 +69,25 @@ def sha256_file(path, h=None):
 
 def folder_hash(folder):
     """A hash of every file below folder: its path relative to folder and its contents. A symbolic link
-    counts as the file it points to (the compiler reads through it: hundreds of the crates' sources
-    are links into third_party/), and its target path is hashed too; a broken link as broken."""
+    counts as the file it points to: what it leads to is hashed (the compiler reads through it: hundreds
+    of the crates' sources are links into third_party/); a broken link as broken. A relative link's
+    target path is hashed too. An absolute one's isn't: it says where this tree lies (lay_std.py lays
+    a Mac's std as such links), and the hash, and so the library bundle's keys, mustn't depend on that."""
     h = hashlib.sha256()
     entries = []
-    for dirpath, dirnames, filenames in os.walk(folder):
-        dirnames.sort()
+    # A linked folder is read through as the compiler reads it, unless it leads to a folder that it is in.
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=True):
+        real = os.path.realpath(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if not (os.path.islink(os.path.join(dirpath, d)) and
+            (real + os.sep).startswith(os.path.realpath(os.path.join(dirpath, d)).rstrip(os.sep) + os.sep)))
         for name in filenames:
             entries.append(os.path.relpath(os.path.join(dirpath, name), folder))
     for rel in sorted(entries):
         p = os.path.join(folder, rel)
         if os.path.islink(p):
             target = os.readlink(p)
+            if os.path.isabs(target):
+                target = ""
             body = sha256_file(p) if os.path.isfile(p) else "broken"
             h.update(rel.encode() + b"\0-> " + target.encode() + b"\0" + body.encode() + b"\n")
         elif os.path.isfile(p):
@@ -744,7 +751,8 @@ class Build:
             return None
         name = top[0]
         objs = sorted((n for n in self.names), key=lambda n: n + ".object")
-        h = hashlib.sha256((VERSION + self.tool_hash + name + " ".join(self.keys[n] for n in objs)).encode()).hexdigest()[:20]
+        extra = self.args.link_option or []
+        h = hashlib.sha256((VERSION + self.tool_hash + name + " ".join(self.keys[n] for n in objs) + "".join("\0" + o for o in extra)).encode()).hexdigest()[:20]
         out = os.path.join(self.store.path, "link", h, name)
         if os.path.exists(out):
             log("link %s: cached %s" % (name, out))
@@ -752,7 +760,7 @@ class Build:
         tmp = out + ".tmp"
         os.makedirs(os.path.dirname(out), exist_ok=True)
         cmd = [self.stage1, "link", "--library-crates", LIBRARY_CRATES, "--crate-name", name, "--output", tmp,
-               "--unproved"] + (["--target", self.args.compile_target] if self.args.compile_target else []) + \
+               "--unproved"] + extra + (["--target", self.args.compile_target] if self.args.compile_target else []) + \
             [self.store.output(n, self.keys[n], "object") for n in objs]
         self.slot.take()
         try:
@@ -1149,6 +1157,7 @@ def main():
     ap.add_argument("--yield-pause", type=int, default=30)
     ap.add_argument("--max-hours", type=float, default=0, help="start no step after this long")
     ap.add_argument("--link", action="store_true", help="link the binary crate when every object is built")
+    ap.add_argument("--link-option", action="append", help="another option for the link (part of its key)")
     ap.add_argument("--mac-link", metavar="OUT",
                     help="with --link and --compile-target aarch64-macos: make the signed arm64 executable OUT of the "
                     "linked object on this Mac (P3.9/link.sh: cc -arch arm64 with shim.o and threads.o, ad hoc codesign)")

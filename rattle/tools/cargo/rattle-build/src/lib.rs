@@ -26,7 +26,7 @@
 //! 3. `rattle link --unproved` of those objects and a generated host crate whose `main` parks, which
 //!    gives a Mach-O object with the exports and the runtime; its `_main` is renamed
 //!    `_rattle_build_start` (see `macho.rs`);
-//! 4. clang of the runtime's C half (`compiler/backend/runtime/darwin`), and one static library;
+//! 4. one static library of that object, which has no C of ours;
 //! 5. the bindings, from the exports' headers, checked against the object's symbols.
 
 mod bindings;
@@ -87,6 +87,8 @@ pub struct Config {
     out_dir: Option<PathBuf>,
     fixed_names: bool,
     panic_function: Option<String>,
+    pin_object: bool,
+    panic_object: bool,
 }
 
 impl Default for Config {
@@ -97,7 +99,7 @@ impl Default for Config {
 
 impl Config {
     pub fn new() -> Config {
-        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None }
+        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None, pin_object: false, panic_object: false }
     }
 
     /// A Rattle crate: its name and its root (`src/lib.rt`), relative to the package. It depends on
@@ -156,6 +158,22 @@ impl Config {
         self
     }
 
+    /// Also has `rattle link` write `pin.o` into the output directory: linked into a dylib, it keeps dyld from ever
+    /// unloading it. A static library's users link what they like, so the archive doesn't have it.
+    #[doc(hidden)]
+    pub fn pin_object(mut self) -> Config {
+        self.pin_object = true;
+        self
+    }
+
+    /// Also has `rattle link` write `panic.o` into the output directory, for `library.sh`: a library's
+    /// `rattle_library_panic`, which says why a call can't work and traps, and the library's state.
+    #[doc(hidden)]
+    pub fn panic_object(mut self) -> Config {
+        self.panic_object = true;
+        self
+    }
+
     /// For `library.sh`: a C function of its own that a panic jumps to, which mustn't return.
     #[doc(hidden)]
     pub fn panic_function(mut self, name: &str) -> Config {
@@ -198,6 +216,15 @@ struct Build {
     jobs: usize,
     log: fs::File,
     started: Instant,
+}
+
+/// What to add to a failure where the compiler didn't know one of our options: it is older than
+/// this crate.
+fn newer_rattle(stderr: &str) -> &'static str {
+    match stderr.lines().any(|line| line.starts_with("error: unknown option `--")) {
+        true => ": this rattle-build needs a newer Rattle than the compiler it was given",
+        false => "",
+    }
 }
 
 fn fail<T>(text: impl Into<String>) -> Result<T, String> {
@@ -348,8 +375,9 @@ impl Build {
             let lines: Vec<&str> = err.lines().collect();
             let shown = lines[lines.len().saturating_sub(60)..].join("\n");
             return fail(format!(
-                "{name} failed ({}); the last lines of {}:\n{shown}\n{}",
+                "{name} failed ({}){}; the last lines of {}:\n{shown}\n{}",
                 output.status,
+                newer_rattle(&err),
                 self.work.join(format!("{name}.err")).display(),
                 stdout.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
             ));
@@ -486,6 +514,12 @@ impl Build {
         if let Some(name) = &self.config.panic_function {
             link.args(["--panic-function", name]);
         }
+        if self.config.pin_object {
+            link.arg("--pin-object").arg(self.out.join("pin.o"));
+        }
+        if self.config.panic_object {
+            link.arg("--panic-object").arg(self.out.join("panic.o"));
+        }
         link.args(&objects);
         self.run("link", &mut link)?;
         let object = fs::read(&linked).or_else(|e| fail(format!("{}: {e}", linked.display())))?;
@@ -497,21 +531,18 @@ impl Build {
         let rattle_o = self.work.join("rattle.o");
         write_if_changed(&rattle_o, &renamed)?;
 
-        // 4. The runtime's C half, and the archive.
-        let darwin = self.tree.join("compiler/backend/runtime/darwin");
-        let mut members = vec![rattle_o];
-        // The program's header says what cargo asks rustc for. The C half needs 13.0, so its objects never say less.
-        let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
-        let major = asked.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
-        let oldest = format!("-mmacosx-version-min={}", if major < 13 { "13.0" } else { &asked });
-        for part in ["shim", "threads"] {
-            let o = self.work.join(format!("{part}.o"));
-            self.run(
-                &format!("clang-{part}"),
-                Command::new("clang").args(["-arch", "arm64", "-Wall", "-Werror", "-Werror=unguarded-availability-new", "-O2", &oldest, "-c"]).arg(darwin.join(format!("{part}.c"))).arg("-o").arg(&o),
-            )?;
-            members.push(o);
+        // 4. The archive: the Rattle object alone. The runtime is in it, and none of our C goes into a library.
+        // shim.c and threads.c were the runtime of the older encoder, whose code named `rattle_darwin_*` and `rattle_linux_*`.
+        if let Some(s) = symbols.iter().find(|s| {
+            !s.defined && s.external && (s.name.starts_with("_rattle_darwin_") || s.name.starts_with("_rattle_linux_"))
+        }) {
+            return Err(format!(
+                "error: rattle-build: this library would link C of Rattle's own: its code names `{}`. The compiler is older than \
+                 rattle-build; use the one that came with it.",
+                &s.name[1..]
+            ));
         }
+        let members = vec![rattle_o];
         let library = self.out.join(format!("lib{ARCHIVE}.a"));
         let _ = fs::remove_file(&library);
         self.run("ar", Command::new("ar").arg("crs").arg(&library).args(&members))?;
@@ -627,5 +658,16 @@ impl Build {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod newer_rattle_tests {
+    use super::newer_rattle;
+
+    #[test]
+    fn only_an_unknown_option_asks_for_a_newer_compiler() {
+        assert!(newer_rattle("error: unknown option `--panic-function`\n").contains("newer Rattle"));
+        assert_eq!(newer_rattle("error: cannot read `a.rt`\n"), "");
     }
 }

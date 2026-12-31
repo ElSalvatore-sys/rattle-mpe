@@ -14,9 +14,10 @@
 //! so the record keeps and restores those. There `_enter` differs in how it is reached and how it
 //! returns (see [`enter`]), and a mapped record has a whole 16 KiB page.
 
-ghost { from Rattle.assembler.specs.Assembler use Appends };
+ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 ghost { use Rattle.hosted.specs.Entry as spec };
+ghost { from RattleLemmas.Text use codes };
 
 use crate::beside;
 use crate::routines::{
@@ -58,7 +59,9 @@ const PUSHED_BYTES: i32 = 64;
 
 /// A mapped record has a page to itself, and then come the thread locals: 4 KiB on x86-64 Linux and
 /// 16 KiB on arm64 macOS.
-fn record_page() -> i32 {
+fn record_page() -> i32
+    ensures { result ≡ spec.record_page }
+{
     if Instruction::FOR_MACOS { 16384 } else { 4096 }
 }
 
@@ -75,7 +78,9 @@ const C_STACK: i32 = A64_FRAME_BYTES - 8;
 /// d0 to d3.
 const KEPT_RESULT_BYTES: i32 = 48;
 
-pub fn definitions(reserve: i32) -> Vec<Definition> {
+pub fn definitions(reserve: i32) -> Vec<Definition>
+    ensures beside { spec.pushes ≡ true → spec.AreEnterDefinitions reserve result }
+{
     if adapters::PUSHES {
         // `runtime_beside_c` has what calls these from C.
         return vec![
@@ -97,12 +102,16 @@ pub fn definitions(reserve: i32) -> Vec<Definition> {
 }
 
 /// What `_end_thread` does, where that is only the way in from C.
-pub fn end_thread_here() -> Declaration {
+pub fn end_thread_here() -> Declaration
+    ensures { result.symbol ≡ spec.routine (codes "_end_thread_here") }
+{
     routine("_end_thread_here")
 }
 
 /// What drops the locals of a thread that foreign code started.
-pub fn drop_locals() -> Declaration {
+pub fn drop_locals() -> Declaration
+    ensures { result.symbol ≡ spec.routine (codes "_drop_locals") }
+{
     routine("_drop_locals")
 }
 
@@ -121,6 +130,7 @@ pub fn define_drop_locals(destroy_all: Option<ItemId>) -> Definition {
 
 /// Lets calls in from now on. This needs a spare word at `rsp`.
 pub fn create_key(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.CreatesKey }
     ensures settles { SettlesWithin asm.old asm.new 4096 }
 {
     clear(asm, at(Rsp, 0));
@@ -136,6 +146,7 @@ pub fn create_key(asm: &mut Assembler)
 
 /// Gives a thread that we started its record, at the new `rsp`. `r14` and `r15` are set up already.
 pub fn push_record(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.PushesRecord }
     ensures settles { SettlesWithin asm.old asm.new 12288 }
 {
     make_room(asm);
@@ -152,6 +163,7 @@ pub fn push_record(asm: &mut Assembler)
 
 /// Leaves in `rax` what the record at the new `rsp` calls the thread's own stack.
 fn make_room(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.MakesRoom }
     ensures settles { SettlesWithin asm.old asm.new 4608 }
 {
     if adapters::PUSHES {
@@ -170,6 +182,7 @@ fn make_room(asm: &mut Assembler)
 /// This leaves the number of open calls in `r12`. Those still use the record and the old locals, so
 /// unless it is 0 their memory has to stay.
 pub fn pop_record(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.PopsRecord }
     ensures settles { SettlesWithin asm.old asm.new 32768 }
 {
     let kept = asm.new_label();
@@ -189,6 +202,7 @@ pub fn pop_record(asm: &mut Assembler)
 
 /// Pushes what `beside` asks of a thread's own stacks. C's is the one that pthreads knows.
 fn push_own_stacks(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.PushesOwnStacks }
     ensures settles { SettlesWithin asm.old asm.new 4096 }
 {
     asm.emit(Alu(Sub, Rsp, Imm(beside::OWN_BYTES)));
@@ -206,6 +220,7 @@ fn push_own_stacks(asm: &mut Assembler)
 }
 
 fn forget_record(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.ForgetsRecord }
     ensures settles { SettlesWithin asm.old asm.new 8192 }
 {
     asm.emit(Mov(Rsi, Imm(0)));
@@ -215,6 +230,7 @@ fn forget_record(asm: &mut Assembler)
 /// Jumps if the record at `r12` has an open call.
 fn jump_if_open(asm: &mut Assembler, kept: Label)
     requires { IsMade asm.old kept }
+    ensures appends { Appends asm.old asm.new (spec.JumpsIfOpen kept) }
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     asm.emit(Mov(Rcx, Mem(at(R12, OPEN))));
@@ -234,6 +250,7 @@ pub fn count_open(asm: &mut Assembler, change: i32)
 
 /// Frees the record at `r12` and what it has.
 fn free_record(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.FreesRecord }
     ensures settles { SettlesWithin asm.old asm.new 16384 }
 {
     asm.emit(Mov(Rbx, Mem(at(R12, SPARE))));
@@ -493,7 +510,9 @@ pub fn load_borrowed_size(asm: &mut Assembler)
 
 /// Leaves in `r13` the size of a region with the default stack, and if C has one beside it, 64 KiB more for each. So C has
 /// that much for a call from there, whatever `--stack-size` says. It keeps `rdx` and the float registers.
-fn borrowed_size(reserve: i32) -> Code {
+fn borrowed_size(reserve: i32) -> Code
+    ensures { Meets result (spec.SaysBorrowedSize reserve) }
+{
     let mut asm = Assembler::new();
     runtime::load_stack_size(&mut asm, Rsi);
     runtime::find_region_size(&mut asm, reserve);
@@ -508,6 +527,7 @@ fn borrowed_size(reserve: i32) -> Code {
 
 /// Rounds `r13` up to 16 KiB if C has a stack beside ours. macOS unmaps only such pages.
 fn round_to_macos_pages(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.RoundsToMacosPages }
     ensures settles { SettlesWithin asm.old asm.new 256 }
 {
     if adapters::PUSHES {
@@ -517,7 +537,9 @@ fn round_to_macos_pages(asm: &mut Assembler)
 }
 
 /// Gives a thread that foreign code started its record and its thread locals, and returns the record.
-fn adopt_thread() -> Code {
+fn adopt_thread() -> Code
+    ensures { Meets result spec.AdoptsThread }
+{
     let mut asm = Assembler::new();
 
     open_frame(&mut asm);
@@ -555,7 +577,9 @@ fn adopt_thread() -> Code {
 ///
 /// If a call is open, the key stays set. libc then calls this again after its other destructors, a
 /// few times at most, and one of those may finish the call. Otherwise the record leaks.
-fn end_thread() -> Code {
+fn end_thread() -> Code
+    ensures { Meets result spec.EndsThread }
+{
     let mut asm = Assembler::new();
 
     return_if_pushed(&mut asm);
@@ -583,6 +607,7 @@ fn end_thread() -> Code {
 /// If `rdi` marks a pushed record, foreign code ended a thread that we started. The record may be
 /// overwritten by now, so what it has leaks.
 fn return_if_pushed(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.ReturnsIfPushed }
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     let mapped = asm.new_label();
@@ -615,6 +640,7 @@ fn load_key(asm: &mut Assembler)
 
 /// Makes `rsi` the key's value for this thread.
 fn set_record(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.SetsRecord }
     ensures settles { SettlesWithin asm.old asm.new 4096 }
 {
     load_key(asm);
@@ -623,6 +649,7 @@ fn set_record(asm: &mut Assembler)
 
 /// These functions fail only if libc has no more memory or keys.
 fn call_or_overflow(asm: &mut Assembler, name: &str)
+    ensures appends { Appends asm.old asm.new (spec.CallsOrOverflows name.now) }
     ensures settles { SettlesWithin asm.old asm.new 2048 }
 {
     call_libc(asm, name);
@@ -632,6 +659,7 @@ fn call_or_overflow(asm: &mut Assembler, name: &str)
 }
 
 fn overflow_if(asm: &mut Assembler, condition: Condition)
+    ensures appends { Appends asm.old asm.new (spec.OverflowsIf condition) }
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     asm.refer(JumpIf(condition), Symbol::Runtime(Runtime::Overflow));

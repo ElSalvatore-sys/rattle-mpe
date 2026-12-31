@@ -48,6 +48,7 @@ def steps(job):
 
 # The crates of macOS's table of functions. Nothing of the compiler mounts them, so no step of a proof reads them.
 MAC_TABLES = [f"logic/macos/{name}" for name in ("calls", "signatures", "system", "descriptors", "host")]
+PASSING = {"logic/macos/system"}  # `pub from` lines alone
 
 
 # That what crates assume of each call is what is proved of the table is a theorem there, in host/src/Agrees.antt.
@@ -84,7 +85,9 @@ def run_mac_tables(result, prove):
                 print(f"{name}: a project file lists {', '.join(sorted(more))}"); result.step(name, "refused"); continue
             if gone := missing_mounts(root, folder):
                 print(f"{name}: a library that it mounts has no Lib.antt: {', '.join(gone)}"); result.step(name, "refused"); continue
-            run_antt(result, name, [antt, "check", "-j", threads, folder + "/src"], root, lambda text: re.search(r" \d+ declaration\(s\) admitted, 0 not\b", text))
+            # A table with no declaration of its own has to be one that only passes others' on.
+            count = r"\d+" if folder in PASSING else r"[1-9]\d*"
+            run_antt(result, name, [antt, "check", "-j", threads, folder + "/src"], root, lambda text: re.search(rf" {count} declaration\(s\) admitted, 0 not\b", text))
 
 
 def projects(folder, found=None):

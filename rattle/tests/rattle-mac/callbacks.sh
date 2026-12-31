@@ -21,7 +21,7 @@ for mode in baseline default far; do
   esac
   built=0
   "$rattle" build --unproved --threads 1 --target aarch64-macos --crate-name callbacks --library-crates core \
-    --output "$work/$mode.o" ${options[@]+"${options[@]}"} "core=$root/library/core/src/lib.rt" \
+    --output "$work/$mode.o" --c-entry ${options[@]+"${options[@]}"} "core=$root/library/core/src/lib.rt" \
     "callbacks=$here/callbacks/main.rt,core" < /dev/null 2> "$work/$mode.err" || built=$?
   cat "$work/$mode.err" >&2
   if [ $mode = far ] && [ $older = 1 ]; then
@@ -31,7 +31,7 @@ for mode in baseline default far; do
     continue
   fi
   [ $built = 0 ] || { echo "callbacks: FAIL: $mode did not build"; exit 1; }
-  cc -arch arm64 "$work/$mode.o" "$here/callbacks/keeps.c" "$runtime/entry.c" -Wl,-e,_rattle_darwin_main \
+  cc -arch arm64 "$work/$mode.o" "$here/callbacks/keeps.c" -Wl,-e,_rattle_darwin_main \
     "$runtime/shim.c" "$runtime/threads.c" -o "$work/$mode"
   status=0; "$work/$mode" || status=$?
   [ $status = 0 ] || { echo "callbacks: FAIL: $mode gave $status"; exit 1; }

@@ -1,0 +1,250 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The words that read a path, against the path that the kernel gathered** (`Holding`). `path` has the bytes from the path's pointer on, and
+-- `length` is what is sent: up to and with the first zero, or `path_limit` bytes where there is none among them. If each word's byte is the
+-- gathered one, every byte that a word loads is among those sent, and after the last word X116 is the length.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌%◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.ByShape use path_byte, path_count, path_ended, path_limit
+from Rattle.arm64_order.specs.Lemmas.Calls use part_after
+from native.Bool use eqb, leb
+from native.Decide use dec_lt
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What is sent of a path: exactly what may be read.
+pub record IsPath (path : ℕ → ℕ) (length : ℕ) : Type 0 where
+  pub some_ : 0 < length
+  pub within : length ≤ path_limit
+  pub before : (i : ℕ) → suc i < length → eqb (path i) 0 ≡ false
+  pub ends : (eqb (path (length - 1)) 0 ≡ true) ⊎ (length ≡ path_limit)
+
+-- The length that is sent of the path that `path` has: up to and with its first zero, or `path_limit`.
+pub zero_from : (path : ℕ → ℕ) (fuel start : ℕ) → ℕ
+zero_from _ zero start = start
+zero_from path (suc fuel) start = cond (eqb (path start) 0) (suc start) (zero_from path fuel (suc start))
+
+pub path_length : (path : ℕ → ℕ) → ℕ
+path_length path = zero_from path path_limit 0
+
+-- How a path is read, for those who read it another way.
+pub length_by_steps : (path : ℕ → ℕ) (read : (room start : ℕ) → ℕ) → ((start : ℕ) → read zero start ≡ start)
+    → ((room start : ℕ) → read (suc room) start ≡ cond (eqb (path start) 0) (suc start) (read room (suc start)))
+    → path_length path ≡ read path_limit 0
+unfolding zero_from path_length
+length_by_steps path read none_ more = go path_limit 0
+  where
+    go : (room start : ℕ) → zero_from path room start ≡ read room start
+    go zero start = sym (none_ start)
+    go (suc room) start =
+        ap (λ (rest : ℕ). cond (eqb (path start) 0) (suc start) rest) (go room (suc start)) ∙ sym (more room start)
+
+-- A read goes on from where it is, and reads at least one byte where there is room for one.
+reads_on : (path : ℕ → ℕ) (fuel start : ℕ) → start ≤ zero_from path fuel start
+unfolding zero_from
+reads_on _ zero _ = omega only tt
+reads_on path (suc fuel) start = go (reads_on path fuel (suc start)) (eqb (path start) 0) refl
+  where
+    go : suc start ≤ zero_from path fuel (suc start) → (b : Bool) → eqb (path start) 0 ≡ b
+        → start ≤ zero_from path (suc fuel) start
+    go _ true is =
+        let at : zero_from path (suc fuel) start ≡ suc start =
+          ap (λ (b : Bool). cond b (suc start) (zero_from path fuel (suc start))) is in
+        omega only (at)
+    go on false isnt =
+        let at : zero_from path (suc fuel) start ≡ zero_from path fuel (suc start) =
+          ap (λ (b : Bool). cond b (suc start) (zero_from path fuel (suc start))) isnt in
+        omega only (at, on)
+
+-- **Two memories that have one path where it is sent have it of one length.**
+pub same_length : (one other : ℕ → ℕ) → ((i : ℕ) → i < path_length one → one i ≡ other i) → path_length other ≡ path_length one
+unfolding zero_from path_length
+same_length one other alike = go path_limit 0 alike
+  where
+    go : (fuel start : ℕ) → ((i : ℕ) → i < zero_from one fuel start → one i ≡ other i)
+        → zero_from other fuel start ≡ zero_from one fuel start
+    go zero _ _ = refl
+    go (suc fuel) start alike = by (go fuel (suc start)) (eqb (one start) 0) refl
+      where
+        by : (((i : ℕ) → i < zero_from one fuel (suc start) → one i ≡ other i)
+              → zero_from other fuel (suc start) ≡ zero_from one fuel (suc start))
+            → (b : Bool) → eqb (one start) 0 ≡ b → zero_from other (suc fuel) start ≡ zero_from one (suc fuel) start
+        by _ true is =
+            let at : zero_from one (suc fuel) start ≡ suc start =
+              ap (λ (b : Bool). cond b (suc start) (zero_from one fuel (suc start))) is in
+            let here : one start ≡ other start = alike start (omega only (at)) in
+            let too : eqb (other start) 0 ≡ true = ap (λ (byte : ℕ). eqb byte 0) (sym here) ∙ is in
+            ap (λ (b : Bool). cond b (suc start) (zero_from other fuel (suc start))) too ∙ sym at
+        by rest false isnt =
+            let at : zero_from one (suc fuel) start ≡ zero_from one fuel (suc start) =
+              ap (λ (b : Bool). cond b (suc start) (zero_from one fuel (suc start))) isnt in
+            let on : suc start ≤ zero_from one fuel (suc start) = reads_on one fuel (suc start) in
+            let here : one start ≡ other start = alike start (omega only (at, on)) in
+            let too : eqb (other start) 0 ≡ false = ap (λ (byte : ℕ). eqb byte 0) (sym here) ∙ isnt in
+            ap (λ (b : Bool). cond b (suc start) (zero_from other fuel (suc start))) too
+            ∙ rest (λ i low. alike i (omega only (low, at))) ∙ sym at
+
+pub zero_is_path : (path : ℕ → ℕ) (fuel start : ℕ) → start + fuel ≡ path_limit → 0 < path_limit
+    → ((i : ℕ) → i < start → eqb (path i) 0 ≡ false) → IsPath path (zero_from path fuel start)
+unfolding zero_from
+zero_is_path path zero start all positive before =
+    let is_all : start ≡ path_limit = omega only (all) in
+    record {
+      some_ = omega only (is_all, positive);
+      within = omega only (is_all);
+      before = λ i low. before i (omega only (low));
+      ends = inr is_all;
+    }
+zero_is_path path (suc fuel) start all positive before =
+    by (eqb (path start) 0) refl
+      (λ isnt. zero_is_path path fuel (suc start) (omega only (all)) positive (λ i low. elim (dec_lt i start) [
+        | yes under ↦ before i under
+        | no over ↦
+            let is : i ≡ start = omega only (low, over) in
+            subst⁻¹ (λ (j : ℕ). eqb (path j) 0 ≡ false) is isnt
+      ]))
+  where
+    by : (here : Bool) → eqb (path start) 0 ≡ here
+        → (eqb (path start) 0 ≡ false → IsPath path (zero_from path fuel (suc start))) → IsPath path (zero_from path (suc fuel) start)
+    by true is _ =
+        let length_is : zero_from path (suc fuel) start ≡ suc start =
+          ap (λ (b : Bool). cond b (suc start) (zero_from path fuel (suc start))) is in
+        let last : suc start - 1 ≡ start = omega only tt in
+        subst⁻¹ (λ (n : ℕ). IsPath path n) length_is (record {
+          some_ = omega only tt;
+          within = omega only (all);
+          before = λ i low. before i (omega only (low));
+          ends = inl (ap (λ (i : ℕ). eqb (path i) 0) last ∙ is);
+        })
+    by false isnt rest =
+        let length_is : zero_from path (suc fuel) start ≡ zero_from path fuel (suc start) =
+          ap (λ (b : Bool). cond b (suc start) (zero_from path fuel (suc start))) isnt in
+        subst⁻¹ (λ (n : ℕ). IsPath path n) length_is (rest isnt)
+
+pub length_is_path : (path : ℕ → ℕ) → IsPath path (path_length path)
+unfolding path_length
+length_is_path path =
+    zero_is_path path path_limit 0 (omega only tt) (omega only tt) (λ i low. absurd (omega only (low)))
+
+pub at_most : ℕ → ℕ → ℕ
+at_most length k = cond (leb length k) length k
+
+pub is_found : (path : ℕ → ℕ) (length k : ℕ) → ℕ
+is_found path length k = cond (leb length k && eqb (path (length - 1)) 0) 1 0
+
+-- The registers after the words of the first `k` bytes.
+pub record Scanned (path : ℕ → ℕ) (length k : ℕ) (s : Registers) : Type 0 where
+  pub count : path_count s ≡ at_most length k
+  pub found : s.x 117 ≡ is_found path length k
+
+pub starts_scanned : (register : ℕ) (path : ℕ → ℕ) (length : ℕ) → IsPath path length → (s : Registers) (bytes : ℕ → ℕ)
+    → Scanned path length 0 (part_after true register zero s bytes)
+unfolding at_most is_found
+starts_scanned register path length it s bytes =
+    let not_yet : leb length 0 ≡ false = grind_qf only (it.some_) in
+    record {
+      count = sym (ap (λ (b : Bool). cond b length 0) not_yet);
+      found = sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) not_yet);
+    }
+
+-- **A word's byte is among those sent.**
+pub loads_inside : (path : ℕ → ℕ) (length k : ℕ) → IsPath path length → k < path_limit → (s : Registers) → Scanned path length k s
+    → path_ended s ≡ false → k < length
+unfolding at_most is_found
+loads_inside path length k it low s scanned goes = by (leb length k) refl
+  where
+    by : (past : Bool) → leb length k ≡ past → k < length
+    by false is = grind_qf only (is)
+    by true is =
+        let under : length ≤ k = grind_qf only (is) in
+        elim it.ends [
+          | inl at_zero ↦
+              let both : leb length k && eqb (path (length - 1)) 0 ≡ true = grind_qf only (is, at_zero) in
+              let one : s.x 117 ≡ 1 = scanned.found ∙ ap (λ (b : Bool). cond b 1 0) both in
+              let ended : path_ended s ≡ true = ap (λ (v : ℕ). not (eqb v 0)) one in
+              absurd (false≢true (sym goes ∙ ended))
+          | inr full ↦ absurd (omega only (full, under, low))
+        ]
+
+-- **From one byte's word to the next**, where the byte that the word loads is the gathered one.
+pub scans_on : (register : ℕ) (path : ℕ → ℕ) (length k : ℕ) → IsPath path length → k < path_limit → (s : Registers) (bytes : ℕ → ℕ)
+    → Scanned path length k s → (k < length → bytes ((s.x register % 2 ^ 64 + k) % 2 ^ 64) ≡ path k)
+    → Scanned path length (suc k) (part_after true register (suc k) s bytes)
+unfolding at_most is_found
+scans_on register path length k it low s bytes scanned same = by (path_ended s) refl
+  where
+    by : (ended : Bool) → path_ended s ≡ ended → Scanned path length (suc k) (part_after true register (suc k) s bytes)
+    -- The zero was found: nothing is counted.
+    by true is = stays (leb length k) refl
+      where
+        stays : (past : Bool) → leb length k ≡ past → Scanned path length (suc k) (part_after true register (suc k) s bytes)
+        stays false not_past =
+            let none_ : s.x 117 ≡ 0 =
+              scanned.found ∙ ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) not_past in
+            let goes : path_ended s ≡ false = ap (λ (v : ℕ). not (eqb v 0)) none_ in
+            absurd (false≢true (sym goes ∙ is))
+        stays true past =
+            let further : leb length (suc k) ≡ true = grind_qf only (past) in
+            record {
+              count = rw (is) (scanned.count ∙ ap (λ (b : Bool). cond b length k) past ∙ sym (ap (λ (b : Bool). cond b length (suc k)) further));
+              found = rw (is) (scanned.found ∙ ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) past
+                  ∙ sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) further));
+            }
+    by false is =
+        let inside : k < length = loads_inside path length k it low s scanned is in
+        let loaded : bytes ((s.x register % 2 ^ 64 + k) % 2 ^ 64) ≡ path k = same inside in
+        record {
+          count = rw (is) (counted (leb length (suc k)) refl inside);
+          found = rw (is) (ap (λ (v : ℕ). cond (eqb v 0) 1 0) loaded ∙ marked (leb length (suc k)) refl inside);
+        }
+      where
+        counted : (last : Bool) → leb length (suc k) ≡ last → k < length → k + 1 ≡ at_most length (suc k)
+        counted true it_is inside =
+            let same_ : k + 1 ≡ length = grind_qf only (it_is, inside) in
+            same_ ∙ sym (ap (λ (b : Bool). cond b length (suc k)) it_is)
+        counted false it_is _ =
+            let same_ : k + 1 ≡ suc k = omega in
+            same_ ∙ sym (ap (λ (b : Bool). cond b length (suc k)) it_is)
+
+        marked : (last : Bool) → leb length (suc k) ≡ last → k < length → cond (eqb (path k) 0) 1 0 ≡ is_found path length (suc k)
+        marked true it_is inside =
+            let here : length - 1 ≡ k = grind_qf only (it_is, inside) in
+            sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) it_is ∙ ap (λ (i : ℕ). cond (eqb (path i) 0) 1 0) here)
+        marked false it_is _ =
+            let more : suc k < length = grind_qf only (it_is) in
+            ap (λ (b : Bool). cond b 1 0) (it.before k more)
+            ∙ sym (ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) it_is)
+
+-- **After the last word X116 is the length that is sent.**
+pub counted_all : (path : ℕ → ℕ) (length : ℕ) → IsPath path length → (s : Registers) → Scanned path length path_limit s
+    → path_count s ≡ length
+unfolding at_most is_found
+counted_all path length it s scanned =
+    let all : leb length path_limit ≡ true = grind_qf only (it.within) in
+    scanned.count ∙ ap (λ (b : Bool). cond b length path_limit) all
+
+-- **What the word of byte `k` loads is one byte of those sent**, `k` bytes from the pointer. A word that loads after the zero, or elsewhere, has no
+-- proof here.
+pub loads_sent : (register : ℕ) (path : ℕ → ℕ) (length k : ℕ) → IsPath path length → k < path_limit → (s : Registers) → Scanned path length k s
+    → (loaded : ℕ × ℕ) → path_byte register k s ≡ some loaded → (loaded ≡ (s.x register % 2 ^ 64 + k, 1)) × (k < length)
+loads_sent register path length k it low s scanned loaded is = by (path_ended s) refl
+  where
+    by : (ended : Bool) → path_ended s ≡ ended → (loaded ≡ (s.x register % 2 ^ 64 + k, 1)) × (k < length)
+    by true ended =
+        let nothing : path_byte register k s ≡ none = ap (λ (b : Bool). cond b none (some (s.x register % 2 ^ 64 + k, 1))) ended in
+        absurd (none-ne-some _ (sym nothing ∙ is))
+    by false goes =
+        let there : path_byte register k s ≡ some (s.x register % 2 ^ 64 + k, 1) =
+          ap (λ (b : Bool). cond b none (some (s.x register % 2 ^ 64 + k, 1))) goes in
+        (some-injective _ _ (sym is ∙ there), loads_inside path length k it low s scanned goes)
+
+-- A word whose byte is among those sent loads it: no zero has been found before.
+pub goes_on_while : (path : ℕ → ℕ) (length k : ℕ) → k < length → (s : Registers) → Scanned path length k s → path_ended s ≡ false
+unfolding is_found
+goes_on_while path length k low s scanned =
+    let not_past : leb length k ≡ false = grind_qf only (low) in
+    let none_ : s.x 117 ≡ 0 = scanned.found ∙ ap (λ (b : Bool). cond (b && eqb (path (length - 1)) 0) 1 0) not_past in
+    ap (λ (v : ℕ). not (eqb v 0)) none_

@@ -7,7 +7,7 @@ files that run it, and not the library's MIR, which is made without checking any
 [M7](../../docs/STATUS.md), and the command never runs `rattle verdict`.
 
 ```sh
-brew install punnerud/rattle/rattle-mpe node
+brew install punnerud/rattle/rattle-macos node
 git clone --depth 1 https://github.com/punnerud/rattle-mpe
 cd rattle-mpe/rattle/tools/rattle-wasm
 ./rattle-wasm run example/main.rt                                        # build and run under Node

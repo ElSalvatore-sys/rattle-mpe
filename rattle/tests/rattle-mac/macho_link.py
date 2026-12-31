@@ -177,12 +177,19 @@ _main: mov w0, #42
 .section __LLVM,__cmdline
  .byte 0
 """},
-    # A constructor's new environment only reaches `main` through this entry point, runtime/darwin/entry.c.
+    # A constructor's new environment only reaches `main` through an entry that passes the current one. A Rattle program
+    # has it from `link --c-entry`; here it is in C, for the writer.
     "entry": {"a.c": """#include <stdio.h>
 #include <stdlib.h>
 __attribute__((constructor)) static void up(void) { for (int i = 0; i < 99; i++) { char n[9]; snprintf(n, 9, "V%d", i); setenv(n, "x", 1); } }
 int main(int c, char **q, char **e) { int n = 0; for (; *e; e++) n += **e == 'V'; printf("%d %d\\n", c, n >= 99); }
-""", "entry.c": (ROOT / "compiler/backend/runtime/darwin/entry.c").read_text()},
+""", "entry.c": """#include <crt_externs.h>
+extern int main(int argc, char **argv, char **envp, char **apple);
+int rattle_darwin_main(int argc, char **argv, char **envp, char **apple) {
+  (void)envp;
+  return main(argc, argv, *_NSGetEnviron(), apple);
+}
+"""},
 }
 # Where these start, if not at `_main`.
 ENTRY = {"entry": "_rattle_darwin_main"}

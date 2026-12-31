@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     source = work / "lib.rt"
     answers = work / "Lib.antt"
-    command = ["/opt/homebrew/bin/bash", ROOT / "tools/prove/rattle-prove",
+    command = [os.environ.get("BUILD_BASH") or os.environ.get("BASH") or "bash", ROOT / "tools/prove/rattle-prove",
                "--rattle", BIN, "--source", os.environ.get("RATTLE_PROVE_SOURCE", ROOT),
                "--threads", "1", "--work", work / "proof", "--target", "aarch64-macos",
                "--prove-only", "--proof", f"mylib/Lib.antt={answers}", f"mylib={source}"]

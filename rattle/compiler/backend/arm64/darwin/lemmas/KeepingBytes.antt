@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A way whose states hold a byte at each address. The steps keep that: every store of the processor writes bytes, and so does
+-- every step of the kernel and of the C functions that the chip has (`specs/Chip.antt`). So a
+-- premise about a call that is stated over such a way asks of what is called that it leaves bytes, and no premise is about
+-- the states that a program reaches.
+
+from Arm64.Decode use Instr, ldaddal, richer, str, stur_q, casal, swpal
+from Arm64.Execute use set_bytes
+from Arm64.RicherRuns use bytes_after
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌/◌, ◌%◌
+from Rattle.arm64_darwin.specs.Chip use
+    Maps, Quiet, gets_task, gives_start, goes_to_ask, written
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.assembler.specs.Follows use Runs, advances, arrives
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb
+from native.List use drop
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use subst⁻¹
+use Arm64.Execute
+use Arm64.Richer
+use Arm64.RicherRuns
+
+one_of : (b : Bool) (one other : ℕ → ℕ) → AreBytes one → AreBytes other → AreBytes (cond b one other)
+one_of true _ _ are _ = are
+one_of false _ _ _ are = are
+
+either : (b : Bool) (p q : ℕ) → p < 256 → q < 256 → cond b p q < 256
+either true _ _ is _ = is
+either false _ _ _ is = is
+
+stored_keeps : (count address word : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes → AreBytes (Execute.stored count address word bytes)
+unfolding Execute.stored
+stored_keeps zero _ _ _ are a = are a
+stored_keeps (suc count) address word bytes are a =
+    either (eqb a address) _ _ (omega only []) (stored_keeps count (address + 1) (word / 256) bytes are a)
+
+richer_stored_keeps : (count address word : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (RicherRuns.stored count address word bytes)
+unfolding RicherRuns.stored
+richer_stored_keeps zero _ _ _ are a = are a
+richer_stored_keeps (suc count) address word bytes are a =
+    either (eqb a address) _ _ (omega only []) (richer_stored_keeps count (address + 1) (word / 256) bytes are a)
+
+richer_keeps : (it : Richer.Richer) (s : Registers) (bytes : ℕ → ℕ) → AreBytes bytes → AreBytes (bytes_after it s bytes)
+richer_keeps (Richer.moves Richer.store _ _ _) _ _ are = richer_stored_keeps _ _ _ _ are
+richer_keeps (Richer.moves_vector false _ _ _) _ _ are = richer_stored_keeps _ _ _ _ are
+richer_keeps (Richer.store_release _ _ _) _ _ are = richer_stored_keeps _ _ _ _ are
+richer_keeps (Richer.pair false _ _ _) _ _ are = richer_stored_keeps _ _ _ _ (richer_stored_keeps _ _ _ _ are)
+richer_keeps (Richer.pair_vector false _ _ _) _ _ are = richer_stored_keeps _ _ _ _ (richer_stored_keeps _ _ _ _ are)
+richer_keeps _ _ _ are = are
+
+set_keeps : (i : Instr) (s : Registers) (bytes : ℕ → ℕ) → AreBytes bytes → AreBytes (set_bytes i s bytes)
+set_keeps (str _ _ _ _ _) _ _ are = stored_keeps _ _ _ _ are
+set_keeps (stur_q _ _ _) _ _ are = stored_keeps _ _ _ _ are
+set_keeps (swpal _ _ _ _) _ _ are = stored_keeps _ _ _ _ are
+set_keeps (ldaddal _ _ _ _) _ _ are = stored_keeps _ _ _ _ are
+set_keeps (casal _ _ _ _) _ bytes are = one_of _ _ bytes (stored_keeps _ _ _ _ are) are
+set_keeps (richer it) s bytes are = richer_keeps it s bytes are
+set_keeps _ _ _ are = are
+
+written_keeps : (places : List (ℕ × ℕ)) (values : List ℕ) (memory : ℕ → ℕ) → AreBytes memory
+    → AreBytes (written places values memory)
+written_keeps [] _ _ are a = are a
+written_keeps ((place, size) ∷ rest) values memory are a =
+    written_keeps rest (drop size values) _
+      (λ at. either (in_range (range place size) at) _ _ (omega only []) (are at)) a
+
+maps_keep : {quiet : Quiet} {before after : Cpu Registers} → Maps quiet before after → AreBytes before.bytes
+    → AreBytes after.bytes
+maps_keep (gets_task _ same _ _ _) are = subst⁻¹ (λ (bytes : ℕ → ℕ). AreBytes bytes) same are
+maps_keep (goes_to_ask _ same) are = subst⁻¹ (λ (cpu : Cpu Registers). AreBytes cpu.bytes) same are
+maps_keep (gives_start gives) are = λ a. gives.are_bytes a (are a)
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) where
+  step_keeps : {rights : Rights} {before after : Cpu Registers}
+      → (turning_with has_room may_move quiet).Step image rights before after
+      → AreBytes before.bytes
+      → AreBytes after.bytes
+  step_keeps {before = before} step are =
+      elim step [
+        | inl run ↦
+            subst⁻¹ (λ (cpu : Cpu Registers). AreBytes cpu.bytes) run.2 (set_keeps run.0 before.registers before.bytes are)
+        | inr (inl called) ↦ subst⁻¹ (λ (bytes : ℕ → ℕ). AreBytes bytes) called.2 are
+        | inr (inr (inl named)) ↦ λ a. named.1.are_bytes a (are a)
+        | inr (inr (inr (inl mapped))) ↦ maps_keep mapped.1 are
+        | inr (inr (inr (inr filled))) ↦
+            subst⁻¹ (λ (bytes : ℕ → ℕ). AreBytes bytes) filled.1.bytes (written_keeps (filled.1.function.writes before.registers.x)
+              (filled.1.function.stores before.registers.x before.bytes) before.bytes are)
+      ]
+
+  -- What the way goes on from, with the bytes that the run keeps beside it.
+  pub carried : {Then : Cpu Registers → Type 0} {readable writable : (address : ℕ) → Bool} {now : Cpu Registers}
+      → Runs (turning_with has_room may_move quiet) image (plain readable writable)
+        (λ last. way.Has last readable writable × AreBytes last.bytes → way.Goes Then last) now
+      → AreBytes now.bytes
+      → Runs (turning_with has_room may_move quiet) image (plain readable writable)
+        (λ last. way.Has last readable writable → way.Goes Then last) now
+  carried (arrives there) are = arrives λ has. there (has, are)
+  carried {readable = readable} {writable = writable} {now = now} (advances may goes) are = advances may λ after step.
+      carried (goes after step) (step_keeps {rights = plain readable writable} step are)
+
+  abbrev pub keeping_bytes : Way (turning_with has_room may_move quiet) image
+  keeping_bytes = record {
+    Goes = way.Goes;
+    Has = λ now readable writable. way.Has now readable writable × AreBytes now.bytes;
+    is_done = way.is_done;
+    then_own = λ has runs. way.then_own has.0 (carried runs has.1);
+    then_on = way.then_on;
+  }

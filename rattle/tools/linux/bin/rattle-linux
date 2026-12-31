@@ -1,0 +1,108 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# rattle-linux: builds a program for x86-64 Linux with the installed package, unproved or proved.
+usage() {
+  cat << 'END'
+usage: rattle-linux main.rt [--prove [--without-shipped-proofs]] -o PROGRAM
+       rattle-linux app.crates [--prove [--without-shipped-proofs]] -o PROGRAM
+
+A .crates file has a line for each crate, dependencies first: NAME ROOT DEPENDENCIES...
+ROOT is a root file or a crate's folder (with src/), relative to the .crates file. The last line is the program.
+Lines that are empty or begin with # are skipped. The standard library's crates (std, alloc, ...) aren't listed.
+
+  --prove    check the contracts and proofs first; refused (exit 1) if one doesn't hold. Without it nothing
+             is checked, and even safe code can corrupt memory
+  --without-shipped-proofs
+             don't trust the results of rattle-mpe-proofs for the standard library: prove it again on this
+             machine (about 45 minutes on 4 processors, and 7 GB in ~/.cache/rattle-prove)
+END
+}
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+set -euo pipefail
+
+die() { echo "rattle-linux: $*" >&2; exit 2; }
+input= output= prove= shipped=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --help | -h) usage; exit 0 ;;
+    --prove) prove=1 ;;
+    --without-shipped-proofs) shipped=no ;;
+    -o) [ $# -ge 2 ] || die "-o needs a file"; output=$2; shift ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) [ -z "$input" ] || die "one program at a time (see --help)"; input=$1 ;;
+  esac
+  shift
+done
+[ -n "$input" ] && [ -n "$output" ] || { usage >&2; exit 2; }
+[ -f "$input" ] || die "no file $input"
+[ ! "$input" -ef "$output" ] || die "the program would overwrite $input"
+[ -z "$shipped" ] || [ -n "$prove" ] || die "--without-shipped-proofs goes with --prove"
+
+# names, roots and dependencies of the program's crates, in the file's order
+names=() roots=() deps=()
+if [[ $input == *.rt ]]; then
+  names=(app) roots=("$(readlink -f "$input")") deps=(std)
+else
+  base=$(dirname "$(readlink -f "$input")")
+  while read -r name place rest || [ -n "${name:-}" ]; do  # `root` is the package's folder
+    case $name in '' | '#'*) continue ;; esac
+    [ -n "${place:-}" ] || die "$input: $name has no root"
+    [[ $place != *:* ]] || die "$input: $name: Rust and C crates aren't handled here (see rattle --help)"
+    [[ $place == /* ]] || place=$base/$place
+    names+=("$name") roots+=("$place") deps+=("$rest")
+  done < "$input"
+  [ ${#names[@]} -gt 0 ] || die "$input lists no crate"
+fi
+program=${names[${#names[@]} - 1]}
+
+if [ -n "$prove" ]; then
+  words=()
+  for i in "${!names[@]}"; do
+    # shellcheck disable=SC2086
+    words+=("${names[i]}=${roots[i]}$(printf ',%s' ${deps[i]})")
+    [ -n "${deps[i]}" ] || words[i]=${names[i]}=${roots[i]}
+  done
+  options=(--output "$output")
+  [ -z "$shipped" ] || options+=(--no-system-cache)
+  exec "$root/bin/rattle-prove" "${options[@]}" "${words[@]}"
+fi
+
+# Unproved: the library comes built. lib/crates lists `NAME DEPENDENCY...`, dependencies first.
+declare -A library wanted
+order=()
+while read -r name rest; do library[$name]=$rest; order+=("$name"); done < "$root/lib/crates"
+want() {
+  local dependency
+  [ -z "${wanted[$1]:-}" ] || return 0
+  wanted[$1]=yes
+  for dependency in ${library[$1]}; do want "$dependency"; done
+}
+want core
+crates=()
+for i in "${!names[@]}"; do
+  file=${roots[i]}
+  if [ -d "$file" ]; then
+    if [ -f "$file/src/main.rt" ]; then file=$file/src/main.rt; else file=$file/src/lib.rt; fi
+  fi
+  [ -f "$file" ] || die "no root file for ${names[i]}: ${roots[i]}"
+  word=${names[i]}=$file
+  [[ " ${deps[i]} " == *" core "* ]] || word+=,core
+  for dependency in ${deps[i]}; do
+    word+=,$dependency
+    if [ -n "${library[$dependency]+x}" ]; then want "$dependency"
+    elif [[ " ${names[*]} " != *" $dependency "* ]]; then
+      die "${names[i]} depends on $dependency, which is neither listed nor in the built library (${order[*]})"
+    fi
+  done
+  crates+=("$word")
+done
+built=()
+for name in "${order[@]}"; do
+  [ -n "${wanted[$name]:-}" ] || continue
+  word=$name=$root/lib/$name.rti
+  for dependency in ${library[$name]}; do word+=,$dependency; done
+  built+=("$word")
+done
+"$root/compiler/rattle" build --unproved --crate-name "$program" --output "$output" \
+  --library-crates "$(IFS=,; echo "${order[*]}")" "${built[@]}" "${crates[@]}"
+chmod +x "$output"

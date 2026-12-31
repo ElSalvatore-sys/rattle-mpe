@@ -201,7 +201,7 @@ fn main() {
     std::process::exit(n as i32 + 2);
 }
 END
-    # One that opens a file: that call has no stand-in, the theorem follows a thread up to it only, so the yes is in part.
+    # One that opens a file: `openat` has a stand-in that reads the path, so the yes is for the whole run.
     cat > "$d/opens.rt" << 'END'
 #![dialect(Rust)]
 
@@ -209,6 +209,26 @@ fn main() {
     let other = std::thread::spawn(|| 40u32);
     let n = other.join().unwrap_or(0);
     let opened = std::fs::File::open("/dev/null").is_ok();
+    std::process::exit(n as i32 + if opened { 2 } else { 0 });
+}
+END
+    # One that sets a file's times by its path: `utimensat` has no stand-in, the theorem follows a thread up to it only, so
+    # the yes is in part. Both times are UTIME_OMIT, so nothing is changed, and the answer isn't looked at.
+    # followed_names.py fails once `utimensat` is followed: give this test another call then.
+    cat > "$d/dates.rt" << 'END'
+#![dialect(Rust)]
+
+fn main() {
+    let other = std::thread::spawn(|| 40u32);
+    let n = other.join().unwrap_or(0);
+    let opened = std::fs::File::open("/dev/null").is_ok();
+    // Two times as std encodes them, each with UTIME_OMIT (-2) for its nanoseconds.
+    let times: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    // -2 is AT_FDCWD.
+    let _ = std::os::macos::utimensat(0xffff_fffe, b"/dev/null\0", Some(&times), 0);
     std::process::exit(n as i32 + if opened { 2 } else { 0 });
 }
 END
@@ -225,19 +245,20 @@ fn main() -> u8
     there + 2
 }
 END
-    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/joined.Lib.antt"
+    # The default tactic proves what `joined` promises and what `utimensat` asks of `dates`.
+    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/auto.Lib.antt"
     python3 -I "$here/followed_names.py" > "$d/followed.log" 2>&1
     check o3/followed-names $? "$(cat "$d/followed.log")"
     for case in -O3:mac_optimized_threads_follow --baseline:mac_threads_follow --dev:mac_quick_threads_follow; do
       way=${case%%:*} theorem=${case#*:}
-      for name in threads sleeps opens joined; do
-        proof=(); [ $name != joined ] || proof=(--proof app/Lib.antt="$d/joined.Lib.antt")
+      for name in threads sleeps opens dates joined; do
+        proof=(); [ $name != joined ] && [ $name != dates ] || proof=(--proof app/Lib.antt="$d/auto.Lib.antt")
         "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work-$name$way" ${RATTLE_PROVE_ARGS:-} \
           ${proof[@]+"${proof[@]}"} --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
         st=$?
         want="covered by the theorem: yes ($theorem)$ending"
-        [ $name != opens ] ||
-          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`openat\`$ending"
+        [ $name != dates ] ||
+          want="covered by the theorem: in part ($theorem): each thread is followed up to its first call of \`utimensat\`$ending"
         [ $st = 0 ] && [ "$(run "$d/$name$way")" = 42 ] && grep -qF "$want" "$d/$name$way.log"
         check o3/covered-$name$way $? "$(grep -o 'covered by the theorem: .*' "$d/$name$way.log") ($d/$name$way.log)"
       done

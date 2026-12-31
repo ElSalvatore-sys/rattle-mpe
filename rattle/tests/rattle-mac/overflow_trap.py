@@ -50,7 +50,7 @@ def main():
     with open(program + ".crates", "w") as out:
         out.write("overflow  overflow.rt std\n")
     build = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/rattle-mac/build.sh")
-    subprocess.run([os.environ.get("BUILD_BASH", "/opt/homebrew/bin/bash"), build, program + ".crates", "-o", program,
+    subprocess.run([os.environ.get("BUILD_BASH") or os.environ.get("BASH") or "bash", build, program + ".crates", "-o", program,
                     "--store", os.path.join(work, "store")], stdin=subprocess.DEVNULL, check=True)
 
     ended = subprocess.run([program], capture_output=True)

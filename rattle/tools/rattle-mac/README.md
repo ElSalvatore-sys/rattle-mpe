@@ -76,7 +76,7 @@ tools/rattle-mac/build.sh app.crates -o app --jobs 4           # more processes 
 tools/rattle-mac/build.sh app.crates -o app --check-with-rustc # also build the program with rustc, run both, compare
 tools/rattle-mac/build.sh app.crates -o app --self-link        # P5.1's own Mach-O writer instead of cc (see below)
 tools/rattle-mac/build.sh app.crates -o app --prove            # prove, and build what was proved (see below)
-tools/rattle-mac/build.sh app.crates -o app --o3              # prove, then optimize the verdict MIR with LLVM O3
+tools/rattle-mac/build.sh app.crates -o app --o3              # experimental: prove the MIR, then compile it with LLVM O3
 tools/rattle-mac/build.sh app.crates -o app --unproved-o3    # LLVM O3 with C crates, and no proof (see below)
 tests/rattle-mac/run.sh /tmp/rattle-mac-tests                  # the examples, with expected outputs
 ```
@@ -98,7 +98,8 @@ block, rustc and cargo for the Rust crates, one staticlib (`librattle_foreign.a`
 `rattle link --unproved`, and `cc -arch arm64` with the runtime's C half (`shim.o`, `threads.o`) and the
 staticlib. The result passes `codesign -v`.
 
-**`--o3` (`-O3`)** enables the experimental LLVM ARM64 backend and implies `--prove`. The proof driver
+**`--o3` (`-O3`)** is experimental, and **the program that it writes is not proved**: the verdict covers the MIR, and
+no theorem covers what comes after it (`build.sh` says so when it is done). It enables the LLVM ARM64 backend and implies `--prove`. The proof driver
 runs its normal interface, contracts, theorem, typing and verdict steps, passing `--mir` to the last step.
 The resulting whole-program MIR is passed directly to `tools/variant-b-llvm/mir2ll.py --verdict` and
 compiled by clang at `-O3`, allowing LLVM to specialize, inline, allocate registers and optimize loops
@@ -296,6 +297,53 @@ the runtime themselves.
 
 For Python, [rattle-native](../python/README.md) runs this command and writes
 a module with checked arguments.
+
+#### Use a Rattle library from C, C++, Swift and others
+
+Any language that can call C can use a library of `library.sh`. Beside the
+libraries, the output directory has `NAME.h`, which declares the two calls that
+start library `NAME`, and `module.modulemap`, by which Swift and clang modules
+find that header. Declare the crates' own functions yourself, with their exact C
+ABI.
+
+- `rattle_library_init()` starts every Rattle library of the process. A program
+  that links several has one function of this name, and that one starts them all.
+- `NAME_library_init()` starts `NAME` alone.
+
+Call one of the two and require zero before the first export. Both may be called
+again, in any order and from several threads. A call into a library that wasn't
+started ends the process with a message that names `rattle_library_init`. Calling
+either from the thread that is starting the library waits for ever.
+
+C and C++ include the header and link the dylib (several dylibs may be linked,
+but only one static archive):
+
+```sh
+tools/rattle-mac/library.sh --dynamic first tests/rattle-mac/library/several/first/src/lib.rt ./first
+clang -arch arm64 -Ifirst -Itests/rattle-mac/library/languages \
+  tests/rattle-mac/library/languages/use.c first/libfirst.dylib -Wl,-rpath,"$PWD/first" -o use
+```
+
+Swift imports the module for the start and takes the crates' functions from a
+header of your own:
+
+```sh
+swiftc -target arm64-apple-macosx13.0 -Ifirst -Lfirst -lfirst \
+  -import-objc-header tests/rattle-mac/library/languages/exports.h \
+  tests/rattle-mac/library/languages/use.swift -Xlinker -rpath -Xlinker "$PWD/first" -o use-swift
+```
+
+A program that loads the library while it runs (`dlopen`, Python's `ctypes`, and
+the like) finds the same two functions by `dlsym`:
+
+```sh
+python3 -I tests/rattle-mac/library/languages/use.py own first/libfirst.dylib
+```
+
+[`tests/rattle-mac/library/languages/check.sh`](../../tests/rattle-mac/library/languages/check.sh)
+runs each of these with one library and with two. That `rattle_library_init`
+finds the other libraries is C code of `library/start.c`, which is tested and not
+proved.
 
 `--prove`, before or after `--dynamic`, runs rattle-prove over the crates first
 and stops if a contract doesn't hold. It proves the crates' MIR and nothing

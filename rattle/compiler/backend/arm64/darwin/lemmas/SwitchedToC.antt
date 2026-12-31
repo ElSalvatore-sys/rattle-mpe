@@ -1,0 +1,554 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Our switch to C and back: the words of `calling_pushed` in `runtime/specs/Darwin.antt`. Each routine by which hosted calls a function
+-- of C has them (`_c_pthread_setspecific` and the like, and `_call_drop_locals`), and so has any other routine that is written with
+-- `open_pushed` and `close_pushed`.
+--
+-- Our code has its own stack, with X4 as its pointer, and SP stays where C left it. So the switch saves below X4 what C may change
+-- and our code wants kept, puts the arguments where C looks for them, and calls. X19, which C keeps, has X4 meanwhile.
+--
+-- Here those words are followed on the processor's model, wherever they lie. What C does is a premise: it comes back with SP and
+-- X19 as they were, and leaves the 224 bytes and the way back alone. All else is proved.
+
+from Arm64.Decode use bits64, decode, decode_more, ldr, post, richer
+
+from Arm64.Richer use ahead, decode_richer, pair, pair_vector, return
+use Arm64.RicherRuns
+from Arm64.Execute use runs, wrap
+use Arm64.Execute
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, flags_of, is_at
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use all_but, no_detour, only_low
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, is_call_to
+from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.OnOurStack use
+    ComesTo, Frame, IsBack, IsPlaced, Stands, Thread, in_own, leaves, own, reg as reg_of, same_rights, still_stands
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use
+    Flags, Owns, at, gets_two, gets_vectors, goes_to, laid, laid_has, laid_writes, may_read, may_write, registers_at, set, sets,
+    steps, two_more
+from Rattle.arm64_darwin.specs.Turning use turning_chip, turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Lands, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_cong, load_unchanged
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Reaches, through
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.assembler.types use
+    Rax, Rbx, Rdi, Rsi, R8, R9, R12, R13, R14, R15, Rbp, Rdx, instruction-Register as Register
+from Rattle.object.specs.Code use Code, little_endian, overwrite, relocate, set_bits, word_at
+from Rattle.object.types use Branch26, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use calling_pushed
+from Rattle.runtime.specs.Written use code_in, named_by
+from Rattle.runtime.types use macos_arm64-words-Target as Target
+from Rattle.runtime_theory.specs.Lemmas.Bytes use Changes, stored_byte
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bits use zero-bit_or
+use native.List
+from native.List use get_or, length, take
+from native.Nat use mul-suc
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub open_words : List ℕ
+open_words = [
+  0xA9320C82,  -- STP X2, X3, [X4, #-224]
+  0xA9331493,  -- STP X19, X5, [X4, #-208]
+  0xA9341C86,  -- STP X6, X7, [X4, #-192]
+  0xA9352488,  -- STP X8, X9, [X4, #-176]
+  0xA936348C,  -- STP X12, X13, [X4, #-160]
+  0xA9373C8E,  -- STP X14, X15, [X4, #-144]
+  0xAD3C0480,  -- STP Q0, Q1, [X4, #-128]
+  0xAD3D0C82,  -- STP Q2, Q3, [X4, #-96]
+  0xAD3E1484,  -- STP Q4, Q5, [X4, #-64]
+  0xAD3F1C86,  -- STP Q6, Q7, [X4, #-32]
+  0xAA0403F3,  -- MOV X19, X4
+  0xAA0103E3,  -- MOV X3, X1
+  0xAA0703E0,  -- MOV X0, X7
+  0xAA0603E1,  -- MOV X1, X6
+  0xAA0803E4,  -- MOV X4, X8
+  0xAA0903E5  -- MOV X5, X9
+]
+
+abbrev pub close_words : List ℕ
+close_words = [
+  0xAA1303E4,  -- MOV X4, X19
+  0xA9720C82,  -- LDP X2, X3, [X4, #-224]
+  0xA9731493,  -- LDP X19, X5, [X4, #-208]
+  0xA9741C86,  -- LDP X6, X7, [X4, #-192]
+  0xA9752488,  -- LDP X8, X9, [X4, #-176]
+  0xA976348C,  -- LDP X12, X13, [X4, #-160]
+  0xA9773C8E,  -- LDP X14, X15, [X4, #-144]
+  0xAD7C0480,  -- LDP Q0, Q1, [X4, #-128]
+  0xAD7D0C82,  -- LDP Q2, Q3, [X4, #-96]
+  0xAD7E1484,  -- LDP Q4, Q5, [X4, #-64]
+  0xAD7F1C86,  -- LDP Q6, Q7, [X4, #-32]
+  0xF8408490,  -- LDR X16, [X4], #8
+  0xD65F0200  -- RET X16
+]
+
+-- The word between them is a `BL` to C's function.
+abbrev pub switch_words : (calls : ℕ) → List ℕ
+switch_words calls = open_words ++ (calls ∷ close_words)
+
+abbrev pub switch_code : (c : Symbol) → Code
+switch_code c = record {
+  bytes = code_bytes (switch_words 0x94000000);
+  relocations = [ record { offset = 64; field = Branch26; target = c } ];
+}
+
+-- What the runtime's own specification says that such a routine is.
+pub is_what_calling_writes : (target : Target) (main : Symbol)
+    → code_in (calling_pushed target) main ≡ switch_code (named_by main target)
+unfolding code_bytes native.List.replicate little_endian
+is_what_calling_writes target main = refl
+
+pub record HasSwitch (image : Image) (base to_c : ℕ) : Type 0 where
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base + 120 < 2 ^ 47
+  pub opening : (k : ℕ) → k < 16 → HasWord image (base + 4 * k) (get_or open_words k 0)
+  pub calls_c : IsCall image (base + 64) to_c
+  pub closing : (j : ℕ) → j < 13 → HasWord image (base + 68 + 4 * j) (get_or close_words j 0)
+
+-- A linked program that has the routine has these words, with a `BL` to where the linker put C's function or a stub for it.
+pub has_switch : {image : Image} {linked : Linked} {base : ℕ} (c : Symbol)
+    → HasCode image linked
+    → IsLoaded linked base (switch_code c)
+    → HasSwitch image base (linked.address c)
+unfolding code_bytes little_endian overwrite set_bits word_at
+has_switch {image} {linked} {base} c code loaded =
+    let first : Relocation Symbol = record { offset = 64; field = Branch26; target = c } in
+    let one : loaded.detours (base + 64) ≡ none =
+      no_detour linked _ Branch26 _ _ refl ((loaded.reaches 0 first (omega only tt)).1 refl) in
+    let near =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 64) (linked.address c)) one
+        ((loaded.reaches 0 first (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let word = branch_word (base + 64) (linked.address c) % 2 ^ 32 in
+    let words = switch_words word in
+    let bytes = (switch_code c).bytes in
+    let by : (this : Option ℕ) → List ℕ = λ this.
+      relocate linked.address base [ record { offset = 64; field = through this Branch26; target = c } ] bytes in
+    let filled : by none ≡ code_bytes words = λ i.
+      code_bytes open_words
+        ++ (only_low (branch_word (base + 64) (linked.address c)) i ++ code_bytes close_words) in
+    let text : HasText linked.text base (code_bytes words) =
+      subst (HasText linked.text base) (ap by one ∙ filled) loaded.has_text in
+    let fits : AreWords words = all_but open_words (and_word (omega only) (all_fit close_words refl)) refl in
+    let there : HasWords image base words = has_words image linked words base code text fits in
+    let few : (k : ℕ) → k < 30 → HasWord image (base + 4 * k) (get_or words k 0) = λ k inside.
+      Entering.word_of there k (omega only inside) in
+    record {
+      is_aligned = loaded.is_aligned;
+      is_low = omega only text.in_user_space;
+      opening = λ k inside.
+          subst (HasWord image (base + 4 * k)) (get_or-front open_words (word ∷ close_words) k inside)
+            (few k (omega only inside));
+      calls_c =
+          is_call_to (omega only loaded.is_aligned, near.2.2)
+            (omega only text.in_user_space, omega only (linked.in_user_space, (linked.has_symbol c).1))
+            (near.2.0, near.2.1) (few 16 omega);
+      closing = λ j inside.
+          subst⁻¹ (λ at. HasWord image at (get_or close_words j 0)) {x = base + 68 + 4 * j} {y = base + 4 * (17 + j)} (omega only tt)
+            (subst (HasWord image (base + 4 * (17 + j)))
+              (get_or-back (open_words ++ [ word ]) close_words j)
+              (few (17 + j) (omega only inside)));
+    }
+
+-- ## What the switch saves
+
+-- X2, X3, X19, X5 to X9 and X12 to X15.
+abbrev pub saved_words : (x : ℕ → ℕ) → List ℕ
+saved_words x = [
+  x 2 % 2 ^ 64, x 3 % 2 ^ 64, x 19 % 2 ^ 64, x 5 % 2 ^ 64, x 6 % 2 ^ 64, x 7 % 2 ^ 64, x 8 % 2 ^ 64, x 9 % 2 ^ 64, x 12 % 2 ^ 64, x 13 % 2 ^ 64, x 14 % 2 ^ 64, x 15 % 2 ^ 64,
+]
+
+abbrev pub saved_vectors : (q : ℕ → ℕ) → List ℕ
+saved_vectors q = [
+  q 0 % 2 ^ 128, q 1 % 2 ^ 128, q 2 % 2 ^ 128, q 3 % 2 ^ 128, q 4 % 2 ^ 128, q 5 % 2 ^ 128, q 6 % 2 ^ 128, q 7 % 2 ^ 128,
+]
+
+-- The registers as C finds them, without X30. The first four arguments of ours are in X7, X6, X2 and X1.
+abbrev pub given_c : (stack : ℕ) (x : ℕ → ℕ) → ℕ → ℕ
+given_c stack x =
+    set 5 (x 9 % 2 ^ 64) (
+      set 4 (x 8 % 2 ^ 64) (set 1 (x 6 % 2 ^ 64) (set 0 (x 7 % 2 ^ 64) (set 3 (x 1 % 2 ^ 64) (set 19 stack x)))))
+
+abbrev pub when_saved : (stack : ℕ) (x q ram : ℕ → ℕ) → ℕ → ℕ
+when_saved stack x q ram = laid 16 (saved_vectors q) (stack - 128) (laid 8 (saved_words x) (stack - 224) ram)
+
+abbrev put_back : (stack : ℕ) (x ram : ℕ → ℕ) → ℕ → ℕ
+put_back stack x ram =
+    set 15 (load 8 (stack - 224 + 80 + 8) ram) (set 14 (load 8 (stack - 224 + 80) ram) (set 13 (load 8 (stack - 224 + 64 + 8) ram) (set 12 (load 8 (stack - 224 + 64) ram) (set 9 (load 8 (stack - 224 + 48 + 8) ram) (set 8 (load 8 (stack - 224 + 48) ram) (set 7 (load 8 (stack - 224 + 32 + 8) ram) (set 6 (load 8 (stack - 224 + 32) ram) (set 5 (load 8 (stack - 224 + 16 + 8) ram) (set 19 (load 8 (stack - 224 + 16) ram) (set 3 (load 8 (stack - 224 + 0 + 8) ram) (set 2 (load 8 (stack - 224 + 0) ram) (set 4 stack x))))))))))))
+
+abbrev regained : (stack : ℕ) (x ram : ℕ → ℕ) → ℕ → ℕ
+regained stack x ram = set 16 (load 8 stack ram) (set 4 (stack + 8) (put_back stack x ram))
+
+abbrev regained_vectors : (stack : ℕ) (q ram : ℕ → ℕ) → ℕ → ℕ
+regained_vectors stack q ram =
+    set 7 (load 16 (stack - 128 + 96 + 16) ram) (set 6 (load 16 (stack - 128 + 96) ram) (set 5 (load 16 (stack - 128 + 64 + 16) ram) (set 4 (load 16 (stack - 128 + 64) ram) (set 3 (load 16 (stack - 128 + 32 + 16) ram) (set 2 (load 16 (stack - 128 + 32) ram) (set 1 (load 16 (stack - 128 + 0 + 16) ram) (set 0 (load 16 (stack - 128 + 0) ram) (q))))))))
+
+-- ## The words, one by one
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) (flags : Flags) (base : ℕ)
+    (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47) where
+  abbrev Here : (k sp : ℕ) (x q ram : ℕ → ℕ) → Type 0
+  Here k sp x q ram =
+      Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal (at flags (base + 4 * k) sp x q ram)
+
+  -- `STP` of two registers, from any base.
+  saves_from : {word sp n offset t u : ℕ} {x q ram : ℕ → ℕ} (k place start : ℕ) (words : List ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (pair false (ahead n offset) t u))
+      → runs (richer (pair false (ahead n offset) t u)) (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) ≡ place
+      → place ≡ start + 8 * length words
+      → AllPass writable (range place 16)
+      → let s = registers_at flags (base + 4 * k) sp x q in
+        Here (suc k) sp x q (laid 8 ((words ++ (reg s t ∷ [])) ++ (reg s u ∷ [])) start ram)
+      → Here k sp x q (laid 8 words start ram)
+  saves_from {sp = sp} {n = n} {offset = offset} {t = t} {u = u} {x = x} {q = q} {ram = ram} k place start words word near means
+        runs_now there is allowed =
+      let s = registers_at flags (base + 4 * k) sp x q in
+      steps has_room may_move quiet Goal flags base is_aligned is_low {i = richer (pair false (ahead n offset) t u)} k word near means
+        runs_now refl tt tt
+        (subst⁻¹ (λ at. AllPass writable (range at 16)) there allowed)
+        (ap (λ new. at flags (wrap (base + 4 * k + 4)) sp x q new)
+          (two_more 8 words start (reg s t) (reg s u) _ ram (there ∙ is) (omega only (there, allowed.is_low))))
+
+  -- And of two vectors.
+  saves_vectors_from : {word sp n offset t u : ℕ} {x q ram : ℕ → ℕ} (k place start : ℕ) (words : List ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (pair_vector false (ahead n offset) t u))
+      → runs (richer (pair_vector false (ahead n offset) t u)) (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) ≡ place
+      → place ≡ start + 16 * length words
+      → AllPass writable (range place 32)
+      → Here (suc k) sp x q (laid 16 ((words ++ (q t % 2 ^ 128 ∷ [])) ++ (q u % 2 ^ 128 ∷ [])) start ram)
+      → Here k sp x q (laid 16 words start ram)
+  saves_vectors_from {sp = sp} {n = n} {offset = offset} {t = t} {u = u} {x = x} {q = q} {ram = ram} k place start words word near
+        means runs_now there is allowed =
+      steps has_room may_move quiet Goal flags base is_aligned is_low {i = richer (pair_vector false (ahead n offset) t u)} k word near
+        means runs_now refl tt tt
+        (subst⁻¹ (λ at. AllPass writable (range at 32)) there allowed)
+        (ap (λ new. at flags (wrap (base + 4 * k + 4)) sp x q new)
+          (two_more 16 words start (q t % 2 ^ 128) (q u % 2 ^ 128) _ ram (there ∙ is) (omega only (there, allowed.is_low))))
+
+  -- `stack` is where our stack's pointer is, with the way back in its word.
+  mod _ (stack : ℕ) (has_space : 224 ≤ stack) (owns : Owns {readable = readable} {writable = writable} (stack - 224) 232) where
+    pub opens : {sp : ℕ} {x q ram : ℕ → ℕ}
+        → ((k : ℕ) → k < 16 → HasWord image (base + 4 * k) (get_or open_words k 0))
+        → x 4 % 2 ^ 64 ≡ stack
+        → Here 16 sp (given_c stack x) q (when_saved stack x q ram)
+        → Here 0 sp x q ram
+    unfolding decode decode_more decode_richer
+    opens {x = x} {q = q} {ram = ram} word is_stack rest =
+      let low : (stack - 224 + 232 < 2 ^ 47) × (224 ≤ stack) × (x 4 % 2 ^ 64 ≡ stack) = (owns.is_user, has_space, is_stack) in
+      let words = saved_words x in
+      let vectors = saved_vectors q in
+      (saves_from 0 (stack - 224 + 0) (stack - 224) (take 0 words) (word 0 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 224 + 0) 16 refl omega (omega only low))
+      (saves_from 1 (stack - 224 + 16) (stack - 224) (take 2 words) (word 1 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 224 + 16) 16 refl omega (omega only low))
+      (saves_from 2 (stack - 224 + 32) (stack - 224) (take 4 words) (word 2 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 224 + 32) 16 refl omega (omega only low))
+      (saves_from 3 (stack - 224 + 48) (stack - 224) (take 6 words) (word 3 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 224 + 48) 16 refl omega (omega only low))
+      (saves_from 4 (stack - 224 + 64) (stack - 224) (take 8 words) (word 4 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 224 + 64) 16 refl omega (omega only low))
+      (saves_from 5 (stack - 224 + 80) (stack - 224) (take 10 words) (word 5 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 224 + 80) 16 refl omega (omega only low))
+      (saves_vectors_from 6 (stack - 128 + 0) (stack - 128) (take 0 vectors) (word 6 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 128 + 0) 32 refl (omega only low) (omega only low))
+      (saves_vectors_from 7 (stack - 128 + 32) (stack - 128) (take 2 vectors) (word 7 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 128 + 32) 32 refl (omega only low) (omega only low))
+      (saves_vectors_from 8 (stack - 128 + 64) (stack - 128) (take 4 vectors) (word 8 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 128 + 64) 32 refl (omega only low) (omega only low))
+      (saves_vectors_from 9 (stack - 128 + 96) (stack - 128) (take 6 vectors) (word 9 omega) omega refl refl (omega only low) (omega only tt)
+        (may_write owns (stack - 128 + 96) 32 refl (omega only low) (omega only low))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 10 19 (word 10 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only low)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 11 3 (word 11 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only low)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 12 0 (word 12 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only low)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 13 1 (word 13 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only low)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 14 4 (word 14 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only low)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 15 5 (word 15 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only low)
+      rest))))))))))))))))
+
+    -- C has left `stack` in X19.
+    pub closes : {sp : ℕ} {x q ram : ℕ → ℕ}
+        → ((k : ℕ) → k < 13 → HasWord image (base + 4 * k) (get_or close_words k 0))
+        → x 19 % 2 ^ 64 ≡ stack
+        → Lands image (load 8 stack ram)
+        → Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+          (at flags (load 8 stack ram) sp (regained stack x ram) (regained_vectors stack q ram) ram)
+        → Here 0 sp x q ram
+    unfolding decode decode_more decode_richer load RicherRuns.load_bytes Arm64.Execute.load
+    closes {sp = sp} {x = x} {q = q} {ram = ram} word is_stack lands rest =
+      let low : (stack - 224 + 232 < 2 ^ 47) × (224 ≤ stack) = (owns.is_user, has_space) in
+      let first : stack % 2 ^ 64 ≡ stack = omega only low in
+      let past : (stack % 2 ^ 64 + 8) % 2 ^ 64 ≡ stack + 8 = omega only low in
+      let after = (base + 4 * 11 + 4) % 2 ^ 64 in
+      let one = RicherRuns.load_bytes 8 (stack % 2 ^ 64) ram in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 0 4 (word 0 omega) omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only (is_stack, low))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 1 2 3 (stack - 224 + 0) (word 1 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 224 + 0) 16 refl omega (omega only low))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 2 19 5 (stack - 224 + 16) (word 2 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 224 + 16) 16 refl omega (omega only low))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 3 6 7 (stack - 224 + 32) (word 3 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 224 + 32) 16 refl omega (omega only low))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 4 8 9 (stack - 224 + 48) (word 4 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 224 + 48) 16 refl omega (omega only low))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 5 12 13 (stack - 224 + 64) (word 5 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 224 + 64) 16 refl omega (omega only low))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 6 14 15 (stack - 224 + 80) (word 6 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 224 + 80) 16 refl omega (omega only low))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 7 0 1 (stack - 128 + 0) (word 7 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 128 + 0) 32 refl (omega only low) (omega only low))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 8 2 3 (stack - 128 + 32) (word 8 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 128 + 32) 32 refl (omega only low) (omega only low))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 9 4 5 (stack - 128 + 64) (word 9 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 128 + 64) 32 refl (omega only low) (omega only low))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 10 6 7 (stack - 128 + 96) (word 10 omega) omega refl refl (omega only low)
+        (may_read owns (stack - 128 + 96) 32 refl (omega only low) (omega only low))
+      (steps has_room may_move quiet Goal flags base is_aligned is_low {i = ldr bits64 post 16 4 8} 11 (word 11 omega) omega refl refl refl tt tt
+        (may_read owns stack 8 (omega only low) (omega only low) (omega only low))
+        (ap (λ to. at flags after sp (set 16 one (set 4 to (put_back stack x ram))) (regained_vectors stack q ram) ram) past
+          ∙ ap (λ it. at flags after sp (set 16 it (set 4 (stack + 8) (put_back stack x ram))) (regained_vectors stack q ram) ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) first))
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (return 16)} 12 (word 12 omega) refl refl refl tt
+        (subst⁻¹ (Lands image) (omega only (load-lt 8 stack ram)) lands) tt
+        (ap (λ to. at flags to sp (regained stack x ram) (regained_vectors stack q ram) ram) (omega only (load-lt 8 stack ram)))
+      rest)))))))))))))
+
+-- ## From our code to C and back
+
+changes_laid : {writable : ℕ → Bool} (size : ℕ) (words : List ℕ) (at : ℕ) (old ram : ℕ → ℕ)
+    → AllPass writable (range at (size * length words))
+    → Changes writable old ram
+    → Changes writable old (laid size words at ram)
+changes_laid _ [] _ _ _ _ changes = changes
+changes_laid size (word ∷ rest) at old ram allowed changes =
+    let total = mul-suc size (length rest) in
+    changes_laid size rest (at + size) old (stored size at word ram)
+      (record {
+        each = λ a above below. allowed.each a (omega only above) (omega only (below, total));
+        is_low = omega only (allowed.is_low, total);
+      })
+      λ a. elim (stored_byte size at word ram a) [
+        | inl same ↦ elim (changes a) [ | inl before ↦ inl (same ∙ before) | inr wrote ↦ inr (wrote.0, rw same wrote.1) ]
+        | inr (above, below, is_byte) ↦ inr (allowed.each a above (omega only (below, total)), is_byte)
+      ]
+
+-- The registers of ours that come back as they were. RAX has C's result, and RCX, R10 and R11 are anyone's.
+pub record KeepsMost (old new : Register → ℕ) : Type 0 where
+  pub keeps_rdx : new Rdx ≡ old Rdx
+  pub keeps_rbx : new Rbx ≡ old Rbx
+  pub keeps_rbp : new Rbp ≡ old Rbp
+  pub keeps_rsi : new Rsi ≡ old Rsi
+  pub keeps_rdi : new Rdi ≡ old Rdi
+  pub keeps_r8 : new R8 ≡ old R8
+  pub keeps_r9 : new R9 ≡ old R9
+  pub keeps_r12 : new R12 ≡ old R12
+  pub keeps_r13 : new R13 ≡ old R13
+  pub keeps_r14 : new R14 ≡ old R14
+  pub keeps_r15 : new R15 ≡ old R15
+
+mod _ {quiet : Quiet} (thread : Thread quiet) (frame : Frame) where
+  abbrev way : Way (turning_chip thread.may_move quiet) thread.site.image
+  way = thread.way
+
+  abbrev low : ℕ
+  low = frame.low
+
+  -- What the switch writes, and the way back above it.
+  abbrev pub saves : Frame
+  saves = record { low = frame.low - 224; size = 232; sp = frame.sp; Ours = frame.Ours; Kept = frame.Kept }
+
+  -- C comes back as Apple's rules for a call say, with SP and X19 as they were. It leaves alone what the switch saved and what is
+  -- the caller's.
+  pub record LeftByC (Answers : (readable : ℕ → Bool) (ram : ℕ → ℕ) (result : ℕ) → Type 0) (back : ℕ) (was last : Cpu Registers)
+      : Type 0 where
+    pub is_there : last.registers.pc ≡ back
+    pub has_sp : last.registers.sp ≡ was.registers.sp
+    pub keeps_19 : last.registers.x 19 % 2 ^ 64 ≡ was.registers.x 19 % 2 ^ 64
+    pub keeps_saved : (a : ℕ) → low - 224 ≤ a → a < low + 8 → last.bytes a ≡ was.bytes a
+    pub keeps_ours : (a : ℕ) → frame.Ours a → last.bytes a ≡ was.bytes a
+    pub stands : Stands thread last
+    pub answers : Answers stands.readable last.bytes (last.registers.x 0 % 2 ^ 64)
+
+  -- The premise about C: what the function at `to`, or the linker's stub for it, does with its first two arguments.
+  pub record CDoes (to : ℕ) (Asks : (readable : ℕ → Bool) (ram : ℕ → ℕ) (first second : ℕ) → Type 0)
+      (Answers : (readable : ℕ → Bool) (ram : ℕ → ℕ) (result : ℕ) → Type 0) : Type 0 where
+    pub comes_back : (back : ℕ) (now : Cpu Registers)
+        → now.registers.pc ≡ to
+        → now.registers.sp ≡ frame.sp
+        → now.registers.x 30 % 2 ^ 64 ≡ back
+        → Lands thread.site.image back
+        → (stands : Stands thread now)
+        → Asks stands.readable now.bytes (now.registers.x 0 % 2 ^ 64) (now.registers.x 1 % 2 ^ 64)
+        → way.Goes (LeftByC Answers back now) now
+
+  -- What the caller of the switch has to say of its own stack and of what it asks.
+  pub record MaySwitch (Asks : (readable : ℕ → Bool) (ram : ℕ → ℕ) (first second : ℕ) → Type 0) : Type 0 where
+    pub has_space : 224 ≤ low
+    pub placed : IsPlaced thread saves
+    pub ours_off : (a : ℕ) → frame.Ours a → (a < low - 224) ⊎ (low ≤ a)
+    pub kept : (old new : Register → ℕ) → KeepsMost old new → frame.Kept old new
+    pub spares : (readable : ℕ → Bool) (old new : ℕ → ℕ) (first second : ℕ)
+        → ((a : ℕ) → own thread saves a ≡ false → new a ≡ old a)
+        → Asks readable old first second
+        → Asks readable new first second
+
+  mod _ {Asks : (readable : ℕ → Bool) (ram : ℕ → ℕ) (first second : ℕ) → Type 0}
+      {Answers : (readable : ℕ → Bool) (ram : ℕ → ℕ) (result : ℕ) → Type 0} (may : MaySwitch Asks) {base to : ℕ}
+      (code : HasSwitch thread.site.image base to) where
+    has_space : 224 ≤ low
+    has_space = may.has_space
+
+    -- With what C left alone, each register of ours is what it was.
+    word_back : {x q ram now : ℕ → ℕ} (i a own : ℕ)
+        → i < 12
+        → a ≡ low - 224 + 8 * i
+        → get_or (saved_words x) i 0 ≡ own % 2 ^ 64
+        → ((a : ℕ) → low - 224 ≤ a → a < low + 8 → now a ≡ when_saved low x q ram a)
+        → load 8 a now % 2 ^ 64 ≡ own % 2 ^ 64
+    word_back {x} {q} {ram} {now} i a own inside is means same =
+        let words = laid 8 (saved_words x) (low - 224) ram in
+        let kept : load 8 a now ≡ load 8 a (when_saved low x q ram) =
+          load_cong 8 a a (when_saved low x q ram) now λ j few.
+            ap (λ b. b % 256) (same (a + j) (omega only is) (omega only (is, inside, few, may.has_space))) in
+        let has : load 8 a (when_saved low x q ram) ≡ get_or (saved_words x) i 0 % 256 ^ 8 =
+          load_unchanged 8 a (laid_writes 16 (saved_vectors q) (low - 128) words) (inl (omega only (is, inside, may.has_space)))
+          ∙ ap (λ at. load 8 at words) is
+          ∙ laid_has 8 (saved_words x) (low - 224) ram i inside in
+        omega only (kept, has, means)
+
+    -- A routine that is written so comes back to our code when C comes back to it.
+    pub comes_from_c : {Given : Cpu Registers → Type 0} {Gives : (was last : Cpu Registers) → Type 0}
+        → Lands thread.site.image base
+        → Lands thread.site.image (base + 68)
+        → CDoes to Asks Answers
+        → ((now : Cpu Registers) → Given now
+            → (stands : Stands thread now) × Asks stands.readable now.bytes (reg_of thread now Rdi) (reg_of thread now Rsi))
+        → ((was last : Cpu Registers) (stands : Stands thread last)
+            → Answers stands.readable last.bytes (reg_of thread last Rax)
+            → Gives was last)
+        → ComesTo thread frame base Given Gives
+    comes_from_c {Given} {Gives} may_enter lands does enters gives = record {
+      may_enter = may_enter;
+      comes_back = λ back now called given.
+          let x = now.registers.x in
+          let q = now.registers.q in
+          let ram = now.bytes in
+          let flags = flags_of now in
+          let stands = (enters now given).0 in
+          let asks = (enters now given).1 in
+          let space = may.has_space in
+          let low_end : base + 120 < 2 ^ 47 = code.is_low in
+          let Goal : Cpu Registers → Type 0 = λ last. IsBack thread frame back now last × Gives now last in
+          let start : now ≡ at flags (base + 4 * 0) frame.sp x q ram =
+            is_at now (called.is_there ∙ omega only tt) called.has_sp in
+          let owns = may.placed.gives stands.owns in
+          let after = set 30 ((base + 68) % 2 ^ 64) (given_c low x) in
+          let saved = when_saved low x q ram in
+          let changes : Changes (own thread saves) ram saved =
+            changes_laid 16 (saved_vectors q) (low - 128) ram (laid 8 (saved_words x) (low - 224) ram)
+              (record {
+                each = λ a above below. in_own thread saves may.placed a (omega only above) (omega only (below, space));
+                is_low = omega only (may.placed.is_low, space);
+              })
+              (changes_laid 8 (saved_words x) (low - 224) ram ram
+                (record {
+                  each = λ a above below. in_own thread saves may.placed a (omega only above) (omega only (below, space));
+                  is_low = omega only (may.placed.is_low, space);
+                })
+                λ _. inl refl) in
+          let spared : (a : ℕ) → (a < low - 224) ⊎ (low ≤ a) → saved a ≡ ram a = λ a off.
+            (laid_writes 16 (saved_vectors q) (low - 128) (laid 8 (saved_words x) (low - 224) ram)).keeps a (omega only (off, space))
+            ∙ (laid_writes 8 (saved_words x) (low - 224) ram).keeps a (omega only (off, space)) in
+          let ends : (last : Cpu Registers)
+                → LeftByC Answers (base + 68) (at flags to frame.sp after q saved) last
+                → way.Goes Goal last = λ last left.
+            let regs = last.registers.x in
+            let there : last ≡ at (flags_of last) (base + 68 + 4 * 0) frame.sp regs last.registers.q last.bytes =
+              is_at last (left.is_there ∙ omega only tt) left.has_sp in
+            let owns_there = may.placed.gives left.stands.owns in
+            let still_saved : (a : ℕ) → low - 224 ≤ a → a < low + 8 → last.bytes a ≡ saved a =
+              λ a above below. left.keeps_saved a (omega only above) (omega only below) in
+            let is_back : load 8 low last.bytes ≡ back =
+              load_cong 8 low low ram last.bytes
+                (λ i few. ap (λ b. b % 256)
+                  (still_saved (low + i) (omega only tt) (omega only few) ∙ spared (low + i) (inr (omega only tt))))
+              ∙ called.has_address in
+            subst⁻¹ (way.Goes Goal) there (
+              way.then_own (subst (λ cpu. way.Has cpu left.stands.readable left.stands.writable) there left.stands.has)
+                (closes quiet.has_room thread.may_move quiet _ (flags_of last) (base + 68) (omega only code.is_aligned)
+                  (omega only low_end) low space owns_there code.closing
+                  (left.keeps_19 ∙ omega only called.has_stack)
+                  (subst⁻¹ (Lands thread.site.image) is_back called.may_land)
+                  (arrives λ has_there.
+                    let done = at (flags_of last) (load 8 low last.bytes) frame.sp (regained low regs last.bytes)
+                      (regained_vectors low last.registers.q last.bytes) last.bytes in
+                    way.is_done (
+                      record {
+                        is_there = is_back;
+                        has_sp = sym called.has_sp;
+                        has_stack = omega only (called.has_stack, may.placed.is_low, space);
+                        keeps_registers = may.kept (reg_of thread now) (reg_of thread done) (record {
+                          keeps_rdx = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 0 (low - 224 + 0) (x 2) (omega only tt) (omega only space) refl still_saved;
+                          keeps_rbx = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 1 (low - 224 + 0 + 8) (x 3) (omega only tt) (omega only space) refl still_saved;
+                          keeps_rbp = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 3 (low - 224 + 16 + 8) (x 5) (omega only tt) (omega only space) refl still_saved;
+                          keeps_rsi = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 4 (low - 224 + 32) (x 6) (omega only tt) (omega only space) refl still_saved;
+                          keeps_rdi = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 5 (low - 224 + 32 + 8) (x 7) (omega only tt) (omega only space) refl still_saved;
+                          keeps_r8 = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 6 (low - 224 + 48) (x 8) (omega only tt) (omega only space) refl still_saved;
+                          keeps_r9 = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 7 (low - 224 + 48 + 8) (x 9) (omega only tt) (omega only space) refl still_saved;
+                          keeps_r12 = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 8 (low - 224 + 64) (x 12) (omega only tt) (omega only space) refl still_saved;
+                          keeps_r13 = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 9 (low - 224 + 64 + 8) (x 13) (omega only tt) (omega only space) refl still_saved;
+                          keeps_r14 = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 10 (low - 224 + 80) (x 14) (omega only tt) (omega only space) refl still_saved;
+                          keeps_r15 = word_back {x = x} {q = q} {ram = ram} {now = last.bytes} 11 (low - 224 + 80 + 8) (x 15) (omega only tt) (omega only space) refl still_saved;
+                        });
+                        keeps_ours = λ a is. left.keeps_ours a is ∙ spared a (may.ours_off a is);
+                      },
+                      gives now done
+                        (record {
+                          readable = left.stands.readable;
+                          writable = left.stands.writable;
+                          has = has_there;
+                          owns = left.stands.owns;
+                          reads_image = left.stands.reads_image;
+                          has_image = left.stands.has_image;
+                          are_bytes = left.stands.are_bytes;
+                          reads_key = left.stands.reads_key;
+                          has_key = left.stands.has_key;
+                        })
+                        left.answers))))
+          in
+          subst⁻¹ (way.Goes Goal) start (
+            way.then_own (subst (λ cpu. way.Has cpu stands.readable stands.writable) start stands.has)
+              (opens quiet.has_room thread.may_move quiet _ flags base code.is_aligned (omega only low_end) low space owns
+                code.opening called.has_stack
+                (calls quiet.has_room thread.may_move quiet base code.is_aligned (omega only low_end) 16 _ flags frame.sp
+                  (given_c low x) q saved (omega only tt) code.calls_c
+                  (arrives λ has_c.
+                    let here = at flags to frame.sp after q saved in
+                    let stands_c : Stands thread here = still_stands thread saves may.placed {last = here} stands has_c changes in
+                    way.then_on ends (does.comes_back (base + 68) here refl refl (omega only low_end) lands stands_c
+                      (subst⁻¹ (λ readable. Asks readable saved (after 0 % 2 ^ 64) (after 1 % 2 ^ 64))
+                        (same_rights thread saves may.placed {last = here} stands has_c changes)
+                      (subst (λ first. Asks stands.readable saved first (after 1 % 2 ^ 64)) (omega only tt)
+                        (subst (λ second. Asks stands.readable saved (reg_of thread now Rdi) second) (omega only tt)
+                          (may.spares stands.readable ram saved (reg_of thread now Rdi) (reg_of thread now Rsi)
+                            (leaves thread saves changes) asks)))))))));
+    }

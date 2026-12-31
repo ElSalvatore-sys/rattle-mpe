@@ -7,8 +7,10 @@
 `object -O3` (or with Quick, `--level dev`) and links them with the same runtime halves and Rust library. No compiler
 code is changed, and what comes out is covered by no theorem: it's a tool for development, not for a release.
 
-usage: build.py --crates tree.crates --rattle COMPILER --parts DIR --work DIR [--level o3|dev|baseline] [--dev-identity] [--jobs N]
+usage: build.py --crates tree.crates --rattle COMPILER --parts DIR --work DIR [--level o3|dev|baseline] [--dev-identity] [--no-own-c] [--jobs N]
 DIR of --parts has shim.o, threads.o and librattle_image.a of a release build of the same sources.
+With --no-own-c the compiler is linked with `--c-entry` and no shim.o and threads.o, so DIR needs the library alone;
+the crates have to be compiled by a compiler whose code calls into neither.
 Each crate has its own objects in --work. A step whose output is there is not run again, unless the sources of the crate
 or of one below it, or the compiler, have changed since (--work/inputs.json). A crate that the level
 refuses gets the baseline's object, and is listed at the end.
@@ -28,8 +30,10 @@ def main():
     for name in ("--crates", "--rattle", "--parts", "--work"): p.add_argument(name, required=True)
     p.add_argument("--level", choices=("o3", "dev", "baseline"), default="o3")
     p.add_argument("--dev-identity", action="store_true")
+    p.add_argument("--no-own-c", action="store_true")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
+    halves = [] if a.no_own_c else ["shim.o", "threads.o"]
     crates = {}
     for line in open(a.crates):
         name, root, *deps = line.split()
@@ -52,7 +56,7 @@ def main():
     if a.dev_identity:
         # The level is no part of it: it changes how fast the compiler is, and the optimizer is the bootstrap's.
         extra = [("target", "aarch64-macos"), ("compiled by", sum_of(a.rattle))] + [
-            (p, sum_of(f"{a.parts}/{p}")) for p in ("librattle_image.a", "shim.o", "threads.o")]
+            (p, sum_of(f"{a.parts}/{p}")) for p in ["librattle_image.a", *halves]]
         name = identity.identity(identity.graph(a.crates), extra)
         with open(crates["compiler_source"][0], "w") as f:
             f.write(f'#![dialect(Rust)]\npub const HASH: &[u8] = b"{name}";\n')
@@ -137,12 +141,13 @@ def main():
     main_crate = next(n for n in order if crates[n][0].endswith("/main.rt"))
     program = f"{level}/rattle.o"
     words = ["link", "--library-crates", LIBRARY, "--crate-name", main_crate, "--output", program, "--unproved",
-             "--target", "aarch64-macos"] + [f"{level}/{n}.object" for n in sorted(order, key=lambda n: n + ".object")]
+             "--target", "aarch64-macos"] + (["--c-entry"] if a.no_own_c else []) + [f"{level}/{n}.object" for n in sorted(order, key=lambda n: n + ".object")]
     if not run(main_crate, "link-" + a.level, words, program): sys.exit(f"link failed; see {work}/logs")
     parts = os.path.abspath(a.parts)
     out = f"{work}/rattle-{a.level}"
-    subprocess.run(["cc", "-arch", "arm64", "-mmacosx-version-min=13.0", "-o", out, program, parts + "/shim.o",
-                    parts + "/threads.o", parts + "/librattle_image.a", "-liconv", "-lc", "-lm", "-Wl,-dead_strip",
+    subprocess.run(["cc", "-arch", "arm64", "-mmacosx-version-min=13.0", "-o", out, program,
+                    *[f"{parts}/{h}" for h in halves], *(["-Wl,-e,_rattle_darwin_main"] if a.no_own_c else []),
+                    parts + "/librattle_image.a", "-liconv", "-lc", "-lm", "-Wl,-dead_strip",
                     "-Wl,-S"], check=True)
     if name:
         identity.set_uuid(out, name)

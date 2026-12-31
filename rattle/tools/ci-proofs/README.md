@@ -44,6 +44,7 @@ prover, which the usual run doesn't have (`parts=x86-all` does).
 | `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
+| `x86-library` 1 to 3 | [The theorems of the standard library for x86-64 Linux](#the-part-x86-library), only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 12, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `verdicts-ground`, `verdicts-builds` | [The original's verdict over crates of the compiler](#the-part-verdicts) as checked for ARM64, first over `mac_objects` with the wrong variants, then over the two builds above it, only if the part `verdicts` is named | `build`, then `verdicts-ground` |
@@ -125,8 +126,8 @@ aren't known; each may take 350 minutes.
 
 ## The parts of a round, and the part `shared`
 
-We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
-`x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
+We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all`, `x86-tests` and `x86-library` are a run of their own,
+`x86 x86-all x86-tests x86-library`, which holds up no round. Its verdict says that it is no full check.
 
 `shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
 of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-long-*` and `x86-shared-*`, as they
@@ -151,6 +152,25 @@ says `full: no`, since it is no full check.
 
 **`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
 start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
+
+## The part `x86-library`
+
+The original proves its standard library for x86-64 Linux, with a `theorem_test` for each crate (`bazel test //library/...`). `x86-library` does
+that for the library as it is here, which isn't the original's file for file: `theorem` and `typing` of each crate that `targets.py --library`
+lists, which adds `redundant`, ours. Start it with `-f parts=x86-library`. Its verdict says `full: no`.
+
+- **Each crate gets the original's own words**, as `bazel/proofs.bzl` and `rattle-prove` give them: `--max-type-depth` from `needs_type_depth`,
+  `--sliced`, and `--unproved-module` for each module that its `BUILD.bazel` lists as unproved.
+- **Left out:** those modules, in `core`, `alloc` and `std`, which the original leaves unproved too. The verdict names them. The library's tests
+  aren't proved, and no program's verdict is built.
+- It starts from `x86-ground`, which has the logic and the interfaces and contracts of the crates that the compiler uses. A job makes those of
+  the others (`arena`, `bump` and `redundant`) itself. So a fault of `x86-ground`, in a crate of the compiler, also keeps this part from running.
+- Its steps are [taken from earlier runs](#what-is-reused) as those of the other parts are. Their names are `x86 library CRATE theorem`, as part
+  `x86` also proves `heap`, without those words.
+- The jobs are cut by [times.json](times.json), and by a guess from the files' sizes until a run is in it.
+- **Memory and time.** `core`'s and `std`'s theorems are large, so each gets one thread (`THEOREM_THREADS` has neither). On an M3 Pro, with a
+  compiler for the Mac built with -O3, those took 8.5 GB and 380 s, and 8.1 GB and 446 s, and no other step over 1.7 GB. All ten crates, one after
+  another, took 20 minutes. On GitHub's machines neither is measured.
 
 ## Before a push
 
@@ -213,12 +233,19 @@ job of our own, the same compiler, no run from nothing), if its key is the same.
   what only cuts the jobs or fetches earlier results is left out too (`CUT`), so a new cut runs no row again. What judges a row,
   makes its copy and unpacks its ground stays in,
 - the row: its edits, what is expected, and its kind,
-- every tracked file of the repository, unchanged, except two kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
-  project, the other tools, `statements.tsv`, `times.json`), and the files of crates that none of the row's commands names, not even as one below. The
-  scripts count by their code, as above. Nothing lists what a row reads, so a file that nobody thought of is in the key.
+- every tracked file of the repository, unchanged, except three kinds: those that `rows.py`'s `LEFT_OUT` names (docs, the tests of the whole
+  project, the other tools, the scripts that no job of rows loads, `statements.tsv`, `definitions.tsv`, `times.json`), the files of crates
+  that none of the row's commands names, not even as one below, and for a list other than `quick-wrong` the folder `arm64/quick/`. A crate
+  is one that the scripts list, or any folder with a `src/lib.rt` or `src/main.rt`. The scripts, and the tables of `variants.py`, count by
+  their code, as above. Nothing lists what a row reads, so a file outside every crate that nobody thought of is in the key.
+
+A crate below a row's counts with all its files, its proofs too. A command reads the outputs of the crates below, which the ground job
+makes from their sources. A sum of their statements alone would need a reader of those outputs that knows which bodies another module
+may unfold (AnTT's `abbrev` and `unfoldable`), and there is none here.
 
 What is out of the key is away while the row runs, so no result can rest on it. The jobs of wrong variants, and the ground jobs that they
-start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder), and
+start from, run in a copy of the repository without the files of `LEFT_OUT` (`ci_proofs.py run` makes it, beside the output folder; a
+ground job, which stores no row, gets the scripts of `ci-proofs` too, and a job of rows loses `arm64/quick/` unless it is Quick's), and
 during each command of a row the files of the other crates are moved aside. A command that needs one of them fails. Only the commands are
 held to this: what the scripts themselves read of another crate, to choose a command's words, isn't checked.
 
@@ -229,6 +256,10 @@ that left the tree changed. A missing or unreadable entry means that the row run
 **The check on this.** About 1 in 20 of the rows that could be taken, and at least one of each list, run all the same, chosen from the
 run's number. If verdict, claim or place differ from what was stored, the job fails and names the row, and later runs don't take it. The
 verdict says how many rows were taken, how old the oldest is and from which run, and a run with one is no full check.
+
+**What stopped the others.** Each stored row has a short sum of each part of its key and of the files of each folder. The verdict says
+for each list how many rows were taken and what stopped the rest, the most frequent first: the changed folders with the first files of
+each, the files that every key has, the checker, the code, the row itself, or that there was no earlier result.
 
 **The jobs' shares.** The ground job reads the earlier results, and gives each job its rows by what each took last time, a row that will
 be taken counting as next to nothing. A job checks each key itself, so the shares decide only who does what. The verdict asks that each
@@ -331,6 +362,8 @@ verdict names each file that a check's answer may rest on and that differs from 
 - `plan` stops the run if AnTT, `x86-model`, the bootstrap, `bazel/`, `compiler/antt-facade` or a `.antt` file of the logic's libraries in
   `compiler_logic` and `stated_logic` has changed since the daily checker's commit. A compiler holds those libraries to the hashes that it was
   built with, so it would refuse them. The other libraries, such as `logic/darwin` and `logic/macos`, are inputs in the steps' keys.
+  Two things below `bootstrap/` stop nothing, as neither is a part of the checker: `notices.sh`, and the small linker's proofs in
+  `proof/`, which no daily step checks and which the verdict names if they differ.
 - If the daily checker can't read the new sources, a step is refused. Then start an ordinary run.
 - **The daily checker** comes from a run that checked with its own compiler (ordinary or from nothing, never daily or put together) with
   all four grounds green, and no other job red but those with wrong variants and second checks, each named in `red` as below. `guard` asks

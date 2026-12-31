@@ -274,11 +274,10 @@ class Runner:
             self.targets["library/std:std"]["crate_features"] = ["linux-calls"]
             return
         self.runtime = []
-        for name in ("shim", "threads", "entry"):
+        for name in ("shim", "threads"):
             source, o = ROOT / "compiler/backend/runtime/darwin" / f"{name}.c", out / f"{name}.o"
             subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", source, "-o", o], check=True)
             self.runtime.append(o)
-        self.runtime.pop()
 
     def check_std(self, linux_calls):
         """Says which std these programs are built with, and stops if it is the other system's."""
@@ -427,12 +426,14 @@ class Runner:
             if t.get(size):
                 options += ["--" + size.replace("_", "-"), t[size]]
         linked = work / "linked.o"
+        if native:
+            # As tools/rattle-mac/build.sh does for foreign objects.
+            options.append("--c-entry")
         library = ",".join(STD)
         self.step(work / "build.log", "link", "--unproved", "--library-crates", library, "--crate-name", name,
                   *options, "--output", linked, *objects)
-        # As tools/rattle-mac/build.sh does for foreign objects.
-        native = [*native, self.out / "entry.o", "-Wl,-e,_rattle_darwin_main"] if native else []
-        halves = [str(o) for o in self.runtime if o.name != "entry.o"]
+        native = [*native, "-Wl,-e,_rattle_darwin_main"] if native else []
+        halves = [str(o) for o in self.runtime]
         needed = [dict(zip(c_halves.HALVES, halves))[half]
                   for half, _, _ in c_halves.need(*halves, [str(linked), *map(str, native[:1])])]
         done = subprocess.run(["cc", "-arch", "arm64", linked, *needed, *native, "-o", exe],

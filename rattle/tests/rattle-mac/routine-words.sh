@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # routine-words.sh WORK: builds three programs (one with threads, two that call C) with RATTLE_BIN and has routine_words.py
-# compare the routines that the macOS lemmas write out word for word with what is in them.
+# compare the routines that the macOS lemmas write out word for word with what is in them. call_reads.py then has no
+# code that calls C read what the call may have changed, in the same programs.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
@@ -24,3 +25,4 @@ RATTLE_BIN=$rattle "$BASH" "$build" "$here/declares.crates" -o "$work/declares" 
 "$work/declares"
 python3 -I "$here/routine_words.py" "$work/spawns" "$work/beside-c" "$work/declares"
 python3 -I "$here/call_barriers.py" "$work/spawns"
+python3 -I "$here/call_reads.py" "$work/spawns" "$work/beside-c" "$work/declares" "$work"/*.build/c/*.o

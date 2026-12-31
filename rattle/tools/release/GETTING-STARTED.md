@@ -14,7 +14,7 @@ rattle-mac hello.rt -o hello
 The [tap](https://github.com/punnerud/homebrew-rattle#run-your-first-program) includes
 the native compiler, standard library and build tools. Homebrew installs Bash and Python automatically.
 The single-file command uses the prebuilt library and Rattle’s own linker. Use `rattle-mac` in place of
-`tools/rattle-mac/build.sh` in the examples below. The package is named `rattle-macos`
+`tools/rattle-mac/build.sh` in the examples below. The package is `rattle-mpe` (the formula is named `rattle-macos`)
 and the compiler is named `rattle`.
 For the examples that use a checkout, follow the instructions below.
 
@@ -189,6 +189,21 @@ adler32("Wikipedia") = 11e60398
 into the program. If Homebrew's `cargo` does not start, `build.sh` finds rustup's (as here).
 
 ## 4. Proving a program
+
+`--prove` takes a `.crates` file, not a single `.rt` file, and the root file in its line has to be called `main.rt` or
+`lib.rt`. Since `println!` may do any IO, a `main` that prints has to say so. This is `main.rt`:
+
+```rust
+#[unconfined]
+fn main() -> u8 { println!("Hello from Rattle"); 0 }
+```
+
+With the line `hello main.rt std` in `app.crates` beside it, this proves and runs it:
+
+```sh
+rattle-mac app.crates --prove -o proved
+./proved
+```
 
 `--prove` runs the proof driver, `tools/prove/rattle-prove`, over the program's Rattle crates: for each crate
 it checks the contracts and proofs, and then a verdict over the whole program. The verdict compiles the MIR that it

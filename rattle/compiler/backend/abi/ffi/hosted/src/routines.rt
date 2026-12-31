@@ -15,11 +15,13 @@
 //! - a region is mapped by the runtime's `MapPages`, which is libSystem's `mmap`, since x86's
 //!   `map_stack` is a Linux system call.
 
-ghost { from Rattle.assembler.specs.Assembler use Appends };
+ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 ghost { use Rattle.hosted.specs.Entry as spec };
+ghost { from RattleLemmas.Text use codes };
+ghost { from Rattle.object.types use contents-Contents as Kinds };
 
-use crate::boundary::{Boundary, LIBC, LIBC_BESIDE};
+use crate::boundary::{Boundary, LIBC, LIBC_BESIDE, SPAWNING};
 use crate::enter;
 use assembler::AluOp::{Add, And, Cmp, Sub};
 use assembler::Instruction::{
@@ -57,7 +59,9 @@ pub const FRAME_BYTES: i32 = 56;
 pub const A64_FRAME_BYTES: i32 = 64;
 
 /// What `_start` is to call in place of `main`.
-pub fn entry() -> Declaration {
+pub fn entry() -> Declaration
+    ensures { result.symbol ≡ spec.routine (codes "_hosted_main") }
+{
     routine("_hosted_main")
 }
 
@@ -93,21 +97,16 @@ pub fn runtime_beside_c(
     foreign_stack: u64,
 ) -> Vec<Object>
     requires { reserve ≤ 65536 }
+    ensures has_main { spec.HasHostedMain main.symbol result }
+    ensures keeps_start { spec.KeepsStart standalone.now result }
 {
     let routines = runtime::macos_arm64::foreign_routines(reserve, foreign_stack, main.symbol());
-    let mut own = enter::definitions(routines.reserve as i32);
-    own.push(define(entry(), run_main(main.symbol())));
-    own.push(define(routine("_run_thread"), run_thread()));
-    own.push(define(adapters::enter(), routines.enter.clone()));
-    own.push(define(adapters::call_c(), routines.call_c.clone()));
-    own.push(define(adapters::call_c_in_registers(), routines.call_c_in_registers.clone()));
-    own.push(define(routine("_end_thread"), routines.end_thread.clone()));
-    own.push(define(routine("_call_drop_locals"), routines.call_drop_locals.clone()));
+    let mut c_routines = Vec::new();
     for name in LIBC_BESIDE {
-        own.push(define(libc_routine(name), runtime::macos_arm64::calling_c(name, main.symbol())));
+        c_routines.push(define(libc_routine(name), runtime::macos_arm64::calling_c(name, main.symbol())));
     }
 
-    let mut objects = Vec::new();
+    let (mut objects, mut moved) = (Vec::new(), Vec::new());
     for object in standalone {
         let mut kept = Vec::new();
         for batch in object.batches() {
@@ -115,9 +114,9 @@ pub fn runtime_beside_c(
                 let symbol = definition.symbol();
                 let declaration = definition.declaration().clone();
                 if symbol == Symbol::Runtime(Runtime::Spawn) {
-                    own.push(define(declaration, routines.spawn.clone()));
+                    moved.push(define(declaration, routines.spawn.clone()));
                 } else if symbol == system_call("exit_group") {
-                    own.push(define(declaration, jump_to(libc_routine("exit").symbol())));
+                    moved.push(define(declaration, jump_to(libc_routine("exit").symbol())));
                 } else {
                     kept.push(definition.clone());
                 }
@@ -126,13 +125,35 @@ pub fn runtime_beside_c(
         objects.push(Object::new(kept, object.imports().to_vec()));
     }
 
+    // Built after the loops, so that they can't change what it begins with.
+    let mut own = enter::definitions(routines.reserve as i32);
+    own.push(define(entry(), run_main(main.symbol())));
+    own.push(define(routine("_run_thread"), run_thread()));
+    own.push(define(adapters::enter(), routines.enter.clone()));
+    own.push(define(adapters::call_c(), routines.call_c.clone()));
+    own.push(define(adapters::call_c_in_registers(), routines.call_c_in_registers.clone()));
+    own.push(define(routine("_end_thread"), routines.end_thread.clone()));
+    own.push(define(routine("_call_drop_locals"), routines.call_drop_locals.clone()));
+    own.append(&mut c_routines);
+    own.append(&mut moved);
+
     let mut imports = vec![enter::drop_locals(), main];
     for name in LIBC_BESIDE {
-        imports.push(Declaration::foreign(name));
+        imports.push(c_function(name));
     }
-    imports.push(Declaration::foreign(runtime::macos_arm64::SPAWN));
+    // What `_spawn` calls besides.
+    for name in SPAWNING {
+        imports.push(c_function(name));
+    }
     objects.push(Object::new(own, imports));
     objects
+}
+
+/// As `Declaration::foreign`, with its symbol said.
+fn c_function(name: &str) -> Declaration
+    ensures { result.symbol ≡ spec.c_symbol name.now }
+{
+    Declaration::new(Symbol::Function(foreign_id(name)), Name::new(name), Vec::new())
 }
 
 /// The routine that calls this function on C's stack.
@@ -143,7 +164,7 @@ fn libc_routine(name: &str) -> Declaration
 }
 
 /// Makes a panic jump to this C function, which mustn't return, instead of ending the process where it is. A library
-/// says there why it ended (tools/rattle-mac/library/panic.c).
+/// says there why it ended (tools/rattle-mac/library.sh, `link --panic-object`).
 pub fn panic_in_c(objects: Vec<Object>, name: &str) -> Vec<Object> {
     let mut all = Vec::new();
     for object in objects {
@@ -268,7 +289,9 @@ fn replacement(symbol: Symbol, is_library: bool, reserve: i32) -> Option<Code> {
     }
 }
 
-fn system_call(name: &str) -> Symbol {
+fn system_call(name: &str) -> Symbol
+    ensures { spec.is_start_symbol result ≡ false }
+{
     Symbol::Runtime(Runtime::SystemCall(ItemId::root(name)))
 }
 
@@ -287,7 +310,9 @@ fn start_library(config: RuntimeConfig) -> Code {
     asm.finish_short()
 }
 
-fn run_main(main: Symbol) -> Code {
+fn run_main(main: Symbol) -> Code
+    ensures { Meets result (spec.RunsMain main) }
+{
     let mut asm = Assembler::new();
     open_frame(&mut asm);
     enter::create_key(&mut asm);
@@ -298,9 +323,12 @@ fn run_main(main: Symbol) -> Code {
     asm.finish_short()
 }
 
-/// What a thread of ours runs instead of its entry if C has a stack beside: that, with a record. threads.c started
-/// it and frees its region as this returns, unless an open call still needs that. Then the thread ends here.
-fn run_thread() -> Code {
+/// What a thread of ours runs instead of its entry if C has a stack beside: that, with a record. The words of
+/// `_spawn` started it, and unmap its region as this returns, unless an open call still needs that. Then the thread
+/// ends here.
+fn run_thread() -> Code
+    ensures { Meets result spec.RunsThread }
+{
     let mut asm = Assembler::new();
     let done = asm.new_label();
 
@@ -488,6 +516,7 @@ fn load_mapping_size(asm: &mut Assembler, to: Register)
 /// On A64 this first pushes the record of x29 and x30 (`stp x29, x30, [sp, #-16]!; mov x29, sp`),
 /// since a `Call` leaves the return address in x30, which the next call overwrites.
 pub fn open_frame(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.OpensFrame }
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     if Instruction::WRITES_A64 {
@@ -504,6 +533,7 @@ pub fn open_frame(asm: &mut Assembler)
 /// On A64, the saved `rbp` is the record's address again, which `Instruction::close_frame` pops
 /// (`mov sp, x29; ldp x29, x30, [sp], #16`).
 pub fn close_frame(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.ClosesFrame }
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     for (register, offset) in SAVED {
@@ -549,7 +579,9 @@ pub fn call_libc(asm: &mut Assembler, name: &str)
     }
 }
 
-pub fn define(declaration: Declaration, code: Code) -> Definition {
+pub fn define(declaration: Declaration, code: Code) -> Definition
+    ensures { result ≡ record { declaration = declaration; contents = Kinds.Code code } }
+{
     Definition::new(declaration, Contents::Code(code))
 }
 

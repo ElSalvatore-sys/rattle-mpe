@@ -16,7 +16,7 @@ def measured(results):
     for result in results:
         job = re.sub(r"-\d+$", "", result["job"])
         kind = "x86-shared" if job == "x86-long" else job.removesuffix("-theorems") if job in ("arm64-theorems", "quick-theorems") else job
-        if kind in ("arm64", "x86-shared", "quick"):
+        if kind in ("arm64", "x86-shared", "x86-library", "quick"):
             crates = {}
             for name, code, seconds, *_ in result["commands"]:
                 crate, _, step = name.partition(" ")

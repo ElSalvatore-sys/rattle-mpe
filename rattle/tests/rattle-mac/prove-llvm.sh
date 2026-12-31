@@ -57,6 +57,9 @@ run70 "$work/app-bin"
 build_case --o3 > "$work/optimized.log" 2>&1
 run70 "$work/app-bin"
 grep -q 'the verdict holds' "$work/build/prove.log"
+# The LLVM route says what it is, and never "proved:" of the program that it wrote.
+grep -q '^rattle-mac: experimental, not proved: ' "$work/optimized.log"
+if grep -q '^rattle-mac: proved:' "$work/optimized.log"; then echo 'FAIL: the LLVM route says "proved:"' >&2; exit 1; fi
 mir=$work/build/prove/app-bin.mir
 report=$work/build/llvm/app-bin.report.json
 python3 - "$mir" "$report" <<'PY'

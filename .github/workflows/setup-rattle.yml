@@ -1,0 +1,138 @@
+# Tries the action rattle/tools/setup-rattle on the four systems: a cold build, then a job with what that one cached
+# (the same sources, then changed ones, then a broken contract), then one whose sources changed before the cache was
+# restored. The times are in the run's summary. The proving jobs on a Mac are apart and may fail: its first proof
+# proves the standard library, and the machine is small.
+name: setup-rattle
+
+on:
+  push:
+    branches: [setup-rattle]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    strategy: &four
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, prove: 'true' }
+          - { os: ubuntu-24.04-arm, prove: 'false' }
+          - { os: macos-15, prove: 'false' }
+          - { os: windows-2025, prove: 'false' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.protectNTFS false  # the tree has a con.rs
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: rattle/tools/setup-rattle
+      - &project
+        shell: bash
+        run: cp -R rattle/tools/setup-rattle/test proj
+      - &setup
+        uses: ./rattle/tools/setup-rattle
+        with:
+          prove: ${{ matrix.prove }}
+          directory: proj
+          cache-name: test-${{ github.run_id }}-${{ github.run_attempt }}
+      - shell: bash
+        working-directory: proj
+        env:
+          PROVE: ${{ matrix.prove }}
+        run: bash run.sh cold
+
+  warm:
+    needs: cold
+    strategy: *four
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.protectNTFS false  # the tree has a con.rs
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: rattle/tools/setup-rattle
+      - *project
+      - *setup
+      - shell: bash
+        working-directory: proj
+        env:
+          PROVE: ${{ matrix.prove }}
+        run: bash run.sh warm
+
+  changed:
+    needs: cold
+    strategy: *four
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.protectNTFS false  # the tree has a con.rs
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: rattle/tools/setup-rattle
+      - *project
+      - shell: bash
+        run: perl -pi -e 's/next\(41\)/next(40)/' proj/app/src/main.rt
+      - *setup
+      - shell: bash
+        working-directory: proj
+        env:
+          PROVE: ${{ matrix.prove }}
+        run: bash run.sh changed
+
+  # 40 minutes of a Mac: only when the commit's message says mac-prove, or by hand.
+  mac-prove-cold:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, 'mac-prove')
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: rattle/tools/setup-rattle
+      - *project
+      - &macsetup
+        uses: ./rattle/tools/setup-rattle
+        with:
+          prove: 'true'
+          directory: proj
+          cache-name: test-${{ github.run_id }}-${{ github.run_attempt }}
+      - shell: bash
+        working-directory: proj
+        env:
+          PROVE: 'true'
+        run: bash run.sh cold
+
+  mac-prove-warm:
+    needs: mac-prove-cold
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: rattle/tools/setup-rattle
+      - *project
+      - *macsetup
+      - shell: bash
+        working-directory: proj
+        env:
+          PROVE: 'true'
+        run: bash run.sh warm
+
+  # As a user writes it: GitHub fetches the action from the repository, the whole tree with it.
+  from-outside:
+    strategy: *four
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: punnerud/rattle-mpe/rattle/tools/setup-rattle@setup-rattle
+        with:
+          prove: 'false'
+      - shell: bash
+        run: |
+          echo 'fn main() -> u8 { println!("Hello, world!"); 0 }' > hello.rt
+          rattle-ci hello.rt hello
+          test "$(./hello)" = "Hello, world!"

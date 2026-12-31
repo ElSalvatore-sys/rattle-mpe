@@ -23,8 +23,6 @@ FILES = (
     "tools/rattle-mac/library/catch.s",
     "tools/rattle-mac/library/driver.rs",
     "tools/rattle-mac/library/library.h",
-    "tools/rattle-mac/library/panic.c",
-    "tools/rattle-mac/library/pin.c",
     "tools/rattle-mac/library/rattle.h",
     "tools/rattle-mac/library/start.c",
     "tools/cargo/rattle-build/src/bindings.rs",
