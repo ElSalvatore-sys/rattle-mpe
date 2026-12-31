@@ -1,0 +1,65 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Mach-O object writer on code whose references change a byte twice, or are listed out of order: each has to be
+//! refused with `Error::MachReferences`, and the same code with its references apart and in order has to be written.
+//! A test, not a proof.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![dialect(Rust)]
+
+use base::{ItemId, Name};
+use link::Error;
+use object::{Code, Contents, Declaration, Definition, Field, Object, Relocation, Symbol, foreign_id};
+use pool::Pool;
+
+fn function(name: &str) -> Declaration {
+    Declaration::new(Symbol::Function(foreign_id(name)), Name::new(name), Vec::new())
+}
+
+/// Writes `caller`, two `bl` whose references to `callee` are at these offsets. Whether it was written, or `None`
+/// if it was refused for another reason than its references.
+fn written(first: u32, second: u32) -> Option<bool> {
+    let caller = function("caller");
+    let callee = function("callee");
+    let call = [0x00u8, 0x00, 0x00, 0x94];
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&call);
+    bytes.extend_from_slice(&call);
+    bytes.extend_from_slice(&call);
+    let relocations = vec![
+        Relocation::new(first, Field::Branch26, callee.symbol()),
+        Relocation::new(second, Field::Branch26, callee.symbol()),
+    ];
+    let definitions = vec![
+        Definition::new(caller, Contents::Code(Code::new(bytes, relocations))),
+        Definition::new(callee, Contents::Code(Code::new(vec![0xC0u8, 0x03, 0x5F, 0xD6], Vec::new()))),
+    ];
+    match macho::macho_part_object(&[Object::new(definitions, Vec::new())], &Pool::new(1)) {
+        Ok(_) => Some(true),
+        Err(Error::MachReferences(name)) if name.as_str() == "caller" => Some(false),
+        Err(error) => {
+            println!("another refusal: {error:?}");
+            None
+        }
+    }
+}
+
+fn main() -> u8 {
+    let cases = [
+        ("apart and in order", 0, 4, true),
+        ("apart, with a gap", 0, 8, true),
+        ("of the same bytes", 4, 4, false),
+        ("that share two bytes", 0, 2, false),
+        ("out of order", 4, 0, false),
+    ];
+    let mut faults = 0;
+    for (what, first, second, expected) in cases {
+        let got = written(first, second);
+        println!("references {what}: {got:?}");
+        if got != Some(expected) {
+            faults += 1;
+        }
+    }
+    faults
+}

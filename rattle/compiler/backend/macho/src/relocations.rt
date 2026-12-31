@@ -28,7 +28,7 @@ ghost {
     from Rattle.object.specs.Code use AreInside, fill, long_distance, overwrite, set_bits, width, word_at
 };
 ghost { from Rattle.macho.specs.Entries use AddsAt, HasBranches, IsNoBranchAt, SameOutside };
-ghost { from Rattle.macho.specs.Object use IsBranch, IsUntouched, place_in, reach };
+ghost { from Rattle.macho.specs.Object use IsApart, IsBranch, IsUntouched, place_in, reach };
 ghost { from Rattle.link.specs.Internal.Measure use definitions_in };
 ghost { from Rattle.link.specs.Internal.Sections use section_of };
 ghost { from Rattle.link.types use Text };
@@ -62,6 +62,33 @@ const MOVE_KEEP: u32 = 0xffe0_001f;
 /// `ldr xd, [xn, #0]`, and the bits of an `add` or a load that name its registers.
 const LOAD_IMMEDIATE: u32 = 0xf940_0000;
 const REGISTERS: u32 = 0x3ff;
+
+/// How many bytes of the code a reference of this field may change, from its offset: a `WordLow` also takes the
+/// `WordHigh` after it.
+fn bytes_taken(field: Field) -> u32
+    ensures value { result ≡ reach field }
+{
+    match field {
+        Field::WordLow => 8,
+        field => field.width(),
+    }
+}
+
+/// Whether the references are listed in the order of their offsets, and each ends, as far as it may change the code,
+/// before the next begins. The writer refuses code whose references don't, since it could change a byte twice.
+fn are_apart(relocations: &[Relocation<Symbol>]) -> bool
+    ensures apart { result ≡ true → IsApart relocations.now }
+{
+    let mut end = 0u64;
+    for at in 0..relocations.len() {
+        let relocation = &relocations[at];
+        if (relocation.offset() as u64) < end {
+            return false;
+        }
+        end = relocation.offset() as u64 + bytes_taken(relocation.field()) as u64;
+    }
+    true
+}
 
 /// A section's relocations.
 #[derive(Drop)]
@@ -98,6 +125,7 @@ impl Relocator {
         requires is_small { (self.old.start + place + length code.old < 2 ^ 32) × (length code.old < 2 ^ 32) }
         ensures start { self.new.start ≡ self.old.start }
         ensures length { length code.new ≡ length code.old }
+        ensures apart { IfOk result (λ _. IsApart relocations.now) }
         ensures untouched {
             IfOk result (λ _. (i : ℕ) → IsUntouched i relocations.now
                 → get_or code.new i 0 ≡ get_or code.old i 0)
@@ -114,6 +142,10 @@ impl Relocator {
                 (self.old.start + place) relocations.now relocations.now code.old code.new)
         }
     {
+        if !are_apart(relocations) {
+            return Err(overlapping(definition));
+        }
+
         for relocation in relocations {
             self.reference(resolver, scope, definition, relocation, code, place)?;
         }
@@ -403,6 +435,10 @@ impl Relocator {
             write_addend(&mut self.entries, at as u32, addend);
         }
     }
+}
+
+fn overlapping(definition: &Definition) -> Error {
+    Error::MachReferences(definition.declaration().name().clone())
 }
 
 fn malformed(definition: &Definition) -> Error {
