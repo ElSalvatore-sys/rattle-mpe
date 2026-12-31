@@ -277,3 +277,92 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
             writes = refl;
             has = stopped;
           })))))))))
+
+-- ## `rattle_build_park`
+
+abbrev pub park_words : List ℕ
+park_words = [
+  0xD2800000, 0, 0xD28000A0, 0, 0, 0xD2800022, 0xD2800003, 0xD2800004,
+  0, 0x17FFFFF9,
+]
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    (way : Way (turning_with has_room may_move quiet) image) (theirs : (address : ℕ) → Bool)
+    {readable writable : (address : ℕ) → Bool}
+    (sp : ℕ) (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 64 < 2 ^ 47)
+    (code : HasRoutine image base park_words) (once : ℕ) (finds_once : Points image (base + 4 * 3) 1 once)
+    (waits : ℕ) (calls_wait : IsCall image (base + 4 * 8) waits) (returns_at : Lands image (base + 4 * 9))
+    (Waited : Type 0)
+    (wait_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+        → (x 0 ≡ 5) × (x 1 ≡ once) × (x 2 ≡ 1) × (x 3 ≡ 0) × (x 4 ≡ 0)
+        → Lands image (x 30 % 2 ^ 64)
+        → way.Has (at flags waits sp x q ram) readable writable
+        → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+              sp x ram 0 0 last × Waited) (at flags waits sp x q ram)) where
+  -- It is at word 2 again, having called `__ulock_wait2`.
+  pub record IsStillParked (ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 4 * 2
+    pub has_sp : last.registers.sp ≡ sp
+    pub writes : (a : ℕ) → theirs a ≡ false → last.bytes a ≡ ram a
+    pub waited : Waited
+    pub has : way.Has last readable writable
+
+  low_park : base < 2 ^ 47
+  low_park = omega only (is_low)
+
+  park_word : (j : ℕ) → j < 10 → eqb (get_or park_words j 0) 0 ≡ false
+      → HasWord image (base + 4 * j) (get_or park_words j 0)
+  park_word j inside is = code j (omega only (inside)) is
+
+  abbrev Parked : (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  Parked ram now = way.Has now readable writable → way.Goes (IsStillParked ram) now
+
+  -- One round: from word 2 back to word 2. There is no other way on, so it never returns.
+  pub parks_round : (flags : Flags) (x q ram : ℕ → ℕ)
+      → Runs (turning_with has_room may_move quiet) image (plain readable writable) (Parked ram)
+        (at flags (base + 4 * 2) sp x q ram)
+  unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+  parks_round flags x q ram =
+      let zeroth : ℕ → ℕ = set 0 5 x in
+      let page : ℕ = ((base + 4 * 3) / 4096 * 4096 + extended 21 64 finds_once.imm21 * 4096) % 2 ^ 64 in
+      let found : (page % 2 ^ 64 + finds_once.imm12) % 2 ^ 64 ≡ once =
+        ap (λ v. (v + finds_once.imm12) % 2 ^ 64) (omega only []) ∙ finds_once.finds in
+      let paging : ℕ → ℕ = set 1 page zeroth in
+      let placed : ℕ → ℕ = set 1 once paging in
+      let two : ℕ → ℕ = set 2 1 placed in
+      let three : ℕ → ℕ = set 3 0 two in
+      let four : ℕ → ℕ = set 4 0 three in
+      let asked : ℕ → ℕ = set 30 ((base + 4 * 8 + 4) % 2 ^ 64) four in
+      sets has_room may_move quiet (Parked ram) flags base is_aligned low_park {value = 5} 2 0 (park_word 2 omega refl) omega
+        refl refl refl tt tt tt refl refl
+      (sets has_room may_move quiet (Parked ram) flags base is_aligned low_park {value = page}
+        {i = richer (page_address finds_once.imm21 1)} 3 1 finds_once.has_page omega finds_once.page_means refl refl tt tt tt refl refl
+      (sets has_room may_move quiet (Parked ram) flags base is_aligned low_park {value = once}
+        {i = richer (sum_constant true false false finds_once.imm12 1 1)} 4 1 (next_word base 3 finds_once.has_add) omega
+        finds_once.add_means refl refl tt tt tt refl (omega only (found))
+      (sets has_room may_move quiet (Parked ram) flags base is_aligned low_park {value = 1} 5 2 (park_word 5 omega refl) omega
+        refl refl refl tt tt tt refl refl
+      (sets has_room may_move quiet (Parked ram) flags base is_aligned low_park {value = 0} 6 3 (park_word 6 omega refl) omega
+        refl refl refl tt tt tt refl refl
+      (sets has_room may_move quiet (Parked ram) flags base is_aligned low_park {value = 0} 7 4 (park_word 7 omega refl) omega
+        refl refl refl tt tt tt refl refl
+      (calls has_room may_move quiet base is_aligned low_park 8 (Parked ram) flags sp four q ram refl calls_wait
+      (arrives λ still. way.then_on
+        (λ last got.
+          let back = got.0 in
+          way.then_own back.has
+            (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Parked ram))
+              (is_at last {pc = base + 4 * 9} (back.is_there ∙ omega only (is_low)) back.has_sp)
+              (goes_to has_room may_move quiet (Parked ram) (flags_of last) base is_aligned low_park {to = base + 4 * 2}
+                {x' = last.registers.x} {q' = last.registers.q} {ram' = last.bytes} 9 (park_word 9 omega refl) refl refl refl
+                tt tt tt
+                (ap (λ pc. at (flags_of last) pc sp last.registers.x last.registers.q last.bytes) (omega only (is_low)))
+              (arrives λ stopped. way.is_done (record {
+                is_there = refl;
+                has_sp = refl;
+                writes = λ a mine. back.writes a mine (inr (omega only []));
+                waited = got.1;
+                has = stopped;
+              })))))
+        (wait_runs flags asked q ram (refl, refl, refl, refl, refl)
+          (subst⁻¹ (Lands image) {x = (base + 4 * 8 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) returns_at) still))))))))
