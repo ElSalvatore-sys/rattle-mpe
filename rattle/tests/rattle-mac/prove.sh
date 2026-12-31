@@ -222,15 +222,11 @@ fn main() {
     let other = std::thread::spawn(|| 40u32);
     let n = other.join().unwrap_or(0);
     let opened = std::fs::File::open("/dev/null").is_ok();
-    let mut times = [0u8; 32];
-    times[8] = 0xfe;
-    times[24] = 0xfe;
-    let mut i = 9;
-    while i < 16 {
-        times[i] = 0xff;
-        times[i + 16] = 0xff;
-        i += 1;
-    }
+    // Two times as std encodes them, each with UTIME_OMIT (-2) for its nanoseconds.
+    let times: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
     // -2 is AT_FDCWD.
     let _ = std::os::macos::utimensat(0xffff_fffe, b"/dev/null\0", Some(&times), 0);
     std::process::exit(n as i32 + if opened { 2 } else { 0 });
@@ -249,13 +245,14 @@ fn main() -> u8
     there + 2
 }
 END
-    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/joined.Lib.antt"
+    # The default tactic proves what `joined` promises and what `utimensat` asks of `dates`.
+    echo 'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$d/auto.Lib.antt"
     python3 -I "$here/followed_names.py" > "$d/followed.log" 2>&1
     check o3/followed-names $? "$(cat "$d/followed.log")"
     for case in -O3:mac_optimized_threads_follow --baseline:mac_threads_follow --dev:mac_quick_threads_follow; do
       way=${case%%:*} theorem=${case#*:}
       for name in threads sleeps opens dates joined; do
-        proof=(); [ $name != joined ] || proof=(--proof app/Lib.antt="$d/joined.Lib.antt")
+        proof=(); [ $name != joined ] && [ $name != dates ] || proof=(--proof app/Lib.antt="$d/auto.Lib.antt")
         "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work-$name$way" ${RATTLE_PROVE_ARGS:-} \
           ${proof[@]+"${proof[@]}"} --output "$d/$name$way" app="$d/$name.rt",std > "$d/$name$way.log" 2>&1
         st=$?
