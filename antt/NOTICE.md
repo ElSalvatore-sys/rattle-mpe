@@ -66,6 +66,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - Taken on 2026-12-31: 348c0ea4 by noler-projects: `open … use *` lends no name that is taken further down (row E307; `crates/antt-elab`). Upstream adapted it from Open Rattle, commit 8400ea6c, by noler-projects.
 - Taken on 2026-12-31: b3b025db and d664fbfc by manelsen: one operator is not imported with two fixities (row E172), and a constructor behind a type name needs its own name (row R101; `crates/antt-elab`). Upstream took both from Open Rattle.
 - Taken on 2026-12-31: 89f3697c, 3f13c2c2 and 35bc8d17 by manelsen: a mounted library behind an applied name, or a first name that a glob covered over a library, no longer changes what a use line means (rows R131 and R111; `crates/antt-elab`). Upstream took them from Open Rattle.
+- Taken on 2026-12-31: 4e8eafcf by Bhanu Prakash Bathini: the guard over an interface also names a sealed row (`crates/antt-formats`). Upstream took it from anthropics/rattle pull request 303.
 
 ## Other works
 
