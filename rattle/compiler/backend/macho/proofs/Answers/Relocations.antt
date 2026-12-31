@@ -3,21 +3,30 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Relocations {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.macho.crate.needs {𝓁} as goal
 use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 from Rattle.object.specs.Lemmas.Bytes use little_endian-4
 from Rattle.object.specs.Code use fill, little_endian, long_distance, overwrite, set_bits, set_branch, set_condition, width, word_at
 from RattleLemmas.Proofs.Rules use common_steps
-from Rattle.macho.specs.Entries use AddsAt, SameOutside
+from Rattle.macho.specs.Entries use AddsAt, IsNoBranchAt, SameOutside
 from Rattle.object.specs.Lemmas.Overwrite use length-little_endian
 from RattleLemmas.Proofs.Quantifiers use All-append
-from Rattle.macho.specs.Object use reach
+from Rattle.macho.specs.Object use IsApart, IsBranch, IsUntouched, place_in, reach
 from Rattle.macho.specs.Entries use entry_bytes
 from Rattle.object.specs.Code use field_value
 from Rattle.object.types use relocation-Field as Field
 from RattleLemmas.Proofs.Lists.Maps use flat_map-append
+from RattleLemmas.Proofs.Quantifiers use
+    All-head, Contains-append_cases, Contains-append_left, Contains-cons_cases, Contains-head, Contains-push_cases
+from RattleLemmas.Proofs.Lists.Appending use drop-append_at, take-append_at
+from RattleLemmas.Proofs.Lists.Hints use ext_get_or-zero
+from RattleLemmas.Quantifiers use All, Contains
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.link.specs.Internal.Sections use section_of
+from Rattle.link.types use Text
+from std.Logic use ◌≢◌
 from std.List use append-nil, append_assoc, List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from Prim.Native.Nat use bit_and, bit_or, ◌*◌, ◌-◌, ◌/◌, ◌%◌
@@ -25,7 +34,7 @@ from native.Bits use bit_and-two-pow-sub-one, bit_and-mul-two-pow
 from Rattle.macho.crate.proofs.Answers.Placing {𝓁} use first_of
 from Rattle.object.types use contents-Pointer as Pointer, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from RattleLemmas.Proofs.Quantifiers use All-tail_of_eq
-from native.List use get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length, length-take_of_le, take, drop
+from native.List use get_or, get_or-append, get_or_irrel, length-append, length-drop, get_or-append_right, get_or-drop, get_or-take, length, length-take_of_le, take, drop
 from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
 
 pub relocations-impl-Relocator-pointers-loop-pointer-preserved :
@@ -121,13 +130,13 @@ adds_trans IsWanted old between new first second = record {
   wanted = All-append (λ (entry : ℕ × ℕ). IsWanted entry.0) first.entries second.entries first.wanted second.wanted;
 }
 
-reach_is_positive : (field : Field) → 4 ≤ reach field
-reach_is_positive field = grind_qf
+width_is_positive : (field : Field) → 4 ≤ width field
+width_is_positive field = grind_qf
 
 -- A relocation's own place is among those that its entries may name.
 at_own : (place offset : ℕ) (field : Field) (at : ℕ) → at ≡ place + offset
-    → (place + offset ≤ at) × (at < place + offset + reach field)
-at_own place offset field at same = (omega only (same), omega only (same, reach_is_positive field))
+    → (place + offset ≤ at) × (at < place + offset + width field)
+at_own place offset field at same = (omega only (same), omega only (same, width_is_positive field))
 
 -- What a splice makes of the code, from the word that goes in.
 spliced : (offset span : ℕ) (word old new : List ℕ) → new ≡ take offset old ++ word ++ drop (offset + span) old
@@ -137,7 +146,7 @@ spliced offset span word old new is long inside =
 
 at_range : (place offset : ℕ) (field : Field) (at : ℕ) (old new : List ℕ) → at ≡ place + offset
     → AddsAt (λ it. it ≡ at) old new
-    → AddsAt (λ it. (place + offset ≤ it) × (it < place + offset + reach field)) old new
+    → AddsAt (λ it. (place + offset ≤ it) × (it < place + offset + width field)) old new
 at_range place offset field at old new same added =
     adds_mono _ _ old new added (λ it is. at_own place offset field it (is ∙ same))
 
@@ -411,10 +420,266 @@ relocations-impl-Relocator-address-returns-clause-entries known =
         (adds_trans _ _ _ _ (adds_mono _ _ _ _ known.add_addend-2.ensures.entries second)
           (adds_mono _ _ _ _ known.add-2.ensures.entries second)))
 
+-- ## The references of one item of code
+
+width_within_reach : (field : Field) → width field ≤ reach field
+width_within_reach field = grind_qf
+
+each_of : (P : Relocation Symbol → Type 0) → {all : List (Relocation Symbol)} → All P all → (r : Relocation Symbol)
+    → Contains all r → P r
+each_of P each r (i, inside, there) = subst P there (each i r inside)
+
+-- Two references apart from each other.
+abbrev Disjoint : Relocation Symbol → Relocation Symbol → Type 0
+Disjoint a b = (a.offset + reach a.field ≤ b.offset) ⊎ (b.offset + reach b.field ≤ a.offset)
+
+apart_two : (all : List (Relocation Symbol)) → IsApart all → (i j : ℕ) → i < length all → j < length all → i ≢ j
+    → (a b : Relocation Symbol) → get_or all i a ≡ a → get_or all j b ≡ b → Disjoint a b
+apart_two all apart i j first second other a b one two =
+    let left : get_or all i a ≡ a = one in
+    let right : get_or all j a ≡ b = get_or_irrel all a b second ∙ two in
+    let pair = apart i j a first second other in
+    rw (left, right) at pair
+
+-- One that is done, and one that isn't.
+done_apart : (done rest : List (Relocation Symbol)) → IsApart (done ++ rest) → (a b : Relocation Symbol)
+    → Contains done a → Contains rest b → Disjoint a b
+done_apart done rest apart a b (i, inside, one) (j, within, two) =
+    let back : (length done + j) - length done ≡ j = omega in
+    apart_two (done ++ rest) apart i (length done + j)
+      (omega only (inside, length-append done rest))
+      (omega only (within, length-append done rest))
+      (omega only (inside))
+      a b
+      (get_or-append done rest a i inside ∙ one)
+      (get_or-append_right done rest b (length done + j) (omega)
+        ∙ ap (λ (k : ℕ). get_or rest k b) back ∙ two)
+
+-- A byte of a reference that isn't done is none of a done one's.
+byte_untouched : (done : List (Relocation Symbol)) (next : Relocation Symbol) (rest : List (Relocation Symbol))
+    → IsApart (done ++ next ∷ rest) → (i : ℕ) → next.offset ≤ i → i < next.offset + width next.field
+    → IsUntouched i done
+byte_untouched done next rest apart i low high k default inside =
+    elim (done_apart done (next ∷ rest) apart (get_or done k default) next
+        (k, inside, get_or_irrel done _ default inside) (Contains-head next rest)) [
+      | inl before ↦ inr (omega only (before, low))
+      | inr after ↦ inl (omega only (after, high, width_within_reach next.field))
+    ]
+
+no_entry_bytes : (entries : List (ℕ × ℕ)) (old : List ℕ) → old ++ entry_bytes entries ≡ old → length entries ≡ 0
+unfolding entry_bytes
+no_entry_bytes [] _ _ = refl
+no_entry_bytes (first ∷ rest) old same =
+    let long = ap (λ (bytes : List ℕ). length bytes) same in
+    absurd (grind (length-append, length-little_endian 4 first.0, length-little_endian 4 first.1))
+
+later_apart : (done : List (Relocation Symbol)) (next : Relocation Symbol) (rest : List (Relocation Symbol))
+    → IsApart (done ++ next ∷ rest) → (r : Relocation Symbol) → Contains rest r → Disjoint r next
+later_apart done next rest apart r (i, inside, there) =
+    let back : (length done + suc i) - length done ≡ suc i = omega in
+    let none : length done - length done ≡ 0 = omega in
+    apart_two (done ++ next ∷ rest) apart (length done + suc i) (length done)
+      (grind (length-append done (next ∷ rest)))
+      (grind (length-append done (next ∷ rest)))
+      (omega) r next
+      (get_or-append_right done (next ∷ rest) r (length done + suc i) (omega)
+        ∙ ap (λ (k : ℕ). get_or (next ∷ rest) k r) back ∙ there)
+      (get_or-append_right done (next ∷ rest) next (length done) (omega)
+        ∙ ap (λ (k : ℕ). get_or (next ∷ rest) k next) none)
+
+-- What `reference` appends names no place of a branch within `__text`.
+entries_of_one : (items : List Definition) (done : List (Relocation Symbol)) (next : Relocation Symbol)
+    (rest all : List (Relocation Symbol)) (place size : ℕ) (old new : List ℕ)
+    → all ≡ done ++ next ∷ rest
+    → next.offset + width next.field ≤ size
+    → ((plain : Field) → IsBranch next.field plain → (to : Definition) → Contains items to
+        → symbol_of to ≡ next.target → section_of to.contents ≡ Text → new ≡ old)
+    → AddsAt (λ it. (place + next.offset ≤ it) × (it < place + next.offset + width next.field)) old new
+    → AddsAt (λ it. (place ≤ it) × (it < place + size) × IsNoBranchAt items all place it) old new
+entries_of_one items done next rest all place size old new split inside quiet added = record {
+  entries = added.entries;
+  is = added.is;
+  wanted = λ k default within.
+      let window = added.wanted k default within in
+      (omega only (window.0), omega only (window.1, inside),
+        λ apart r listed plain branch to there same text clash.
+          elim (Contains-append_cases done (next ∷ rest) r (rw split at listed)) [
+            | inl before ↦
+                elim (done_apart done (next ∷ rest) (rw split at apart) r next before (Contains-head next rest)) [
+                  | inl first ↦ omega only (first, window.0, clash, width_within_reach r.field, width_is_positive r.field)
+                  | inr second ↦
+                      omega only (second, window.1, clash, width_within_reach next.field)
+                ]
+            | inr from ↦
+                elim (Contains-cons_cases next rest r from) [
+                  | inl itself ↦
+                      let unchanged = quiet plain (rw (sym itself) at branch) to there (same ∙ ap (λ (x : _). x.target) (sym itself)) text in
+                      let none = no_entry_bytes added.entries old (sym added.is ∙ unchanged) in
+                      absurd (omega only (none, within))
+                  | inr later ↦
+                      elim (later_apart done next rest (rw split at apart) r later) [
+                        | inl first ↦ omega only (first, window.0, clash, width_within_reach r.field, width_is_positive r.field)
+                        | inr second ↦ omega only (second, window.1, clash, width_within_reach next.field)
+                      ]
+                ]
+          ]);
+}
+
+-- ### The word of a branch
+
+window_of : (a b : List ℕ) (offset : ℕ) → length a ≡ length b → offset + 4 ≤ length a
+    → ((i : ℕ) → offset ≤ i → i < offset + 4 → get_or a i 0 ≡ get_or b i 0)
+    → take 4 (drop offset a) ≡ take 4 (drop offset b)
+window_of a b offset long inside same =
+    let one : length (take 4 (drop offset a)) ≡ 4 = grind (length-take_of_le, length-drop) in
+    let two : length (take 4 (drop offset b)) ≡ 4 = grind (length-take_of_le, length-drop) in
+    ext_get_or-zero _ _ (one ∙ sym two) (λ k within.
+      let small : k < 4 = omega only (within, one) in
+      get_or-take 4 (drop offset a) k 0 small ∙ get_or-drop offset a k 0
+      ∙ same (offset + k) (omega) (omega only (small))
+      ∙ sym (get_or-take 4 (drop offset b) k 0 small ∙ get_or-drop offset b k 0))
+
+word_of : (a b : List ℕ) (offset : ℕ) → ((i : ℕ) → offset ≤ i → i < offset + 4 → get_or a i 0 ≡ get_or b i 0)
+    → word_at offset a ≡ word_at offset b
+unfolding word_at
+word_of a b offset same =
+    grind (same offset, same (offset + 1), same (offset + 1 + 1), same (offset + 1 + 1 + 1))
+
+window_of_set_bits : (offset keep bits : ℕ) (bytes : List ℕ) → offset + 4 ≤ length bytes
+    → take 4 (drop offset (set_bits offset keep bits bytes))
+        ≡ little_endian 4 (bit_or (bit_and (word_at offset bytes) keep) (bit_and bits (2 ^ 32 - 1 - keep)))
+unfolding set_bits overwrite
+window_of_set_bits offset keep bits bytes inside =
+    let word = little_endian 4 (bit_or (bit_and (word_at offset bytes) keep) (bit_and bits (2 ^ 32 - 1 - keep))) in
+    let front : length (take offset bytes) ≡ offset = length-take_of_le offset bytes (omega only (inside)) in
+    ap (λ (xs : List ℕ). take 4 (drop offset xs))
+        (append_assoc (take offset bytes) word (drop (offset + 4) bytes))
+    ∙ ap (λ (xs : List ℕ). take 4 xs) (drop-append_at (take offset bytes) _ offset front)
+    ∙ take-append_at word _ 4 (length-little_endian 4 _)
+
+same_window : (field plain : Field) → IsBranch field plain → (offset place target : ℕ) (a b : List ℕ)
+    → offset + 4 ≤ length a → offset + 4 ≤ length b
+    → ((i : ℕ) → offset ≤ i → i < offset + 4 → get_or a i 0 ≡ get_or b i 0)
+    → take 4 (drop offset (fill plain offset place target a)) ≡ take 4 (drop offset (fill plain offset place target b))
+same_window field plain branch offset place target a b one two same =
+    let word = word_of a b offset same in
+    let both : (keep bits : ℕ) → take 4 (drop offset (set_bits offset keep bits a))
+          ≡ take 4 (drop offset (set_bits offset keep bits b)) = λ keep bits.
+          window_of_set_bits offset keep bits a one
+          ∙ ap (λ (w : ℕ). little_endian 4 (bit_or (bit_and w keep) (bit_and bits (2 ^ 32 - 1 - keep)))) word
+          ∙ sym (window_of_set_bits offset keep bits b two) in
+    elim branch [
+      | inl it ↦ rw it.0 (both _ _)
+      | inr it ↦ rw it.0 (both _ _)
+    ]
+
+branch_width : (field plain : Field) → IsBranch field plain → width field ≡ 4
+branch_width field plain branch =
+    elim branch [
+      | inl it ↦ elim it.1 [ | inl is ↦ rw is refl | inr with ↦ rw with.1 refl ]
+      | inr it ↦ elim it.1 [ | inl is ↦ rw is refl | inr with ↦ rw with.1 refl ]
+    ]
+
+pub relocations-impl-Relocator-code-loop-relocation-init :
+    goal.relocations-impl-Relocator-code-loop-relocation-init-goal
+relocations-impl-Relocator-code-loop-relocation-init known =
+    ([], sym known.into_iter.ensures.value, rw known.into_iter.ensures.value known.requires.inside, refl, refl,
+      λ _ _. refl,
+      adds_none _ _ _ refl,
+      λ _ _ listed. absurd (omega only (listed.1)))
+
 pub relocations-impl-Relocator-code-loop-relocation-preserved :
     goal.relocations-impl-Relocator-code-loop-relocation-preserved-goal
 relocations-impl-Relocator-code-loop-relocation-preserved known =
-    (All-tail_of_eq (λ r. r.offset + width r.field ≤ length known.args.code.old) _ _ _
-        (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-relocation.invariant.0,
-      known.reference.ensures.length ∙ known.loop-relocation.code-keeps_length,
-      known.reference.ensures.start ∙ known.loop-relocation.invariant.2)
+    let next = known.in-Some.field-0.now in
+    let step : known.loop-relocation.relocation-iterator ≡ next ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let held = known.loop-relocation.invariant in
+    let done = held.0 in
+    let split = held.1 in
+    let inside = held.2 in
+    let length_was = held.3 in
+    let start_was = held.4 in
+    let untouched = held.5 in
+    let entries = held.6 in
+    let branches = held.7 in
+    let whole : known.args.relocations.now ≡ done ++ next ∷ known.borrow-next.new =
+      split ∙ ap (λ (xs : List (Relocation Symbol)). done ++ xs) step in
+    let here : next.offset + width next.field ≤ length known.args.code.old =
+      All-head (λ r. r.offset + width r.field ≤ length known.args.code.old) next known.borrow-next.new (rw step at inside) in
+    let ensured = known.reference.ensures in
+    let kept = ensured.kept in
+    (done ++ [ next ],
+      whole ∙ sym (append_assoc done [ next ] known.borrow-next.new),
+      All-tail_of_eq (λ r. r.offset + width r.field ≤ length known.args.code.old) _ _ _ step inside,
+      ensured.length ∙ length_was,
+      ensured.start ∙ start_was,
+      λ i away.
+        let claim : Relocation Symbol → Type 0 = λ r. (i < r.offset) ⊎ (r.offset + reach r.field ≤ i) in
+        let earlier : IsUntouched i done = λ k default within.
+          subst claim (get_or-append done [ next ] default k within)
+            (away k default (grind (length-append done [ next ]))) in
+        let none : length done - length done ≡ 0 = omega in
+        let last : get_or (done ++ [ next ]) (length done) next ≡ next =
+          get_or-append_right done [ next ] next (length done) (omega)
+          ∙ ap (λ (k : ℕ). get_or [ next ] k next) none in
+        let this : (i < next.offset) ⊎ (next.offset + reach next.field ≤ i) =
+          subst claim last (away (length done) next (grind (length-append done [ next ]))) in
+        kept i this ∙ untouched i earlier,
+      adds_trans _ _ _ _ entries
+        (entries_of_one _ done next known.borrow-next.new _ _ _ _ _ whole here
+          (λ plain branch to there same text.
+            (rw known.in_ok-reference.is at ensured.text plain branch to there same text).1)
+          ensured.entries),
+      λ apart r listed plain branch to there same text.
+        let apart_done : IsApart (done ++ next ∷ known.borrow-next.new) = rw whole at apart in
+        let narrow : width r.field ≡ 4 = branch_width r.field plain branch in
+        elim (Contains-push_cases done next r listed) [
+          | inl before ↦
+              let listed_all : Contains known.args.relocations.now r =
+                rw whole (Contains-append_left done (next ∷ known.borrow-next.new) r before) in
+              let fits : r.offset + width r.field ≤ length known.args.code.old =
+                each_of (λ r. r.offset + width r.field ≤ length known.args.code.old) known.requires.inside r listed_all in
+              let away = done_apart done (next ∷ known.borrow-next.new) apart_done r next before (Contains-head next _) in
+              window_of _ _ r.offset (ensured.length) (omega only (fits, narrow, ensured.length, length_was))
+                (λ i low high. kept i (elim away [
+                  | inl first ↦ inl (omega only (first, high, narrow, width_within_reach r.field))
+                  | inr second ↦ inr (omega only (second, low))
+                ]))
+              ∙ branches apart r before plain branch to there same text
+          | inr itself ↦
+              let filled = (rw known.in_ok-reference.is at
+                    ensured.text plain (rw (sym itself) at branch) to there (same ∙ ap (λ (x : Relocation Symbol). x.target) (sym itself)) text).0 in
+              let fits : next.offset + 4 ≤ length known.args.code.old =
+                omega only (here, narrow, ap (λ (x : Relocation Symbol). width x.field) itself) in
+              let original = same_window next.field plain (rw (sym itself) at branch) next.offset
+                    (known.args.self.old.start + known.args.place + next.offset) (get_or known.args.resolver.now.addresses.starts 0 0 + place_in known.args.resolver.now.layout.now to) known.loop-relocation.code
+                    known.args.code.old (omega only (fits, length_was)) fits
+                    (λ i low high.
+                      untouched i (byte_untouched done next known.borrow-next.new apart_done i low
+                        (omega only (high, narrow, ap (λ (x : Relocation Symbol). width x.field) itself)))) in
+              rw (sym itself) (ap (λ (xs : List ℕ). take 4 (drop next.offset xs))
+                  (filled ∙ ap (λ (s : ℕ). fill plain next.offset (s + known.args.place + next.offset) (get_or known.args.resolver.now.addresses.starts 0 0 + place_in known.args.resolver.now.layout.now to) known.loop-relocation.code) start_was)
+                ∙ original)
+        ])
+
+pub relocations-impl-Relocator-code-returns-clause-untouched :
+    goal.relocations-impl-Relocator-code-returns-clause-untouched-goal
+relocations-impl-Relocator-code-returns-clause-untouched known =
+    let held = known.loop-relocation.invariant in
+    let over : known.loop-relocation.relocation-iterator ≡ [] =
+      (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let all : known.args.relocations.now ≡ held.0 =
+      held.1 ∙ ap (λ (xs : List (Relocation Symbol)). held.0 ++ xs) over ∙ append-nil held.0 in
+    λ i away. rw known.end-code (held.5 i (rw all at away))
+
+pub relocations-impl-Relocator-code-returns-clause-branches :
+    goal.relocations-impl-Relocator-code-returns-clause-branches-goal
+relocations-impl-Relocator-code-returns-clause-branches known =
+    let held = known.loop-relocation.invariant in
+    let over : known.loop-relocation.relocation-iterator ≡ [] =
+      (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let all : known.args.relocations.now ≡ held.0 =
+      held.1 ∙ ap (λ (xs : List (Relocation Symbol)). held.0 ++ xs) over ∙ append-nil held.0 in
+    λ apart r listed plain branch to there same text.
+      rw known.end-code (held.7 apart r (rw all at listed) plain branch to there same text)
