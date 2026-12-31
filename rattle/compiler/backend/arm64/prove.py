@@ -745,7 +745,7 @@ def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor
 # About several threads: what `arm64_theorems` says of accesses, pages and turns. Each names the module that has to refuse it.
 WRONG_RACES = [
     # Several accesses in one instruction.
-    ("a `pwrite`'s bytes aren't on the trace", [('++ call_filled (sends_of c s); unshown = 0;', '; unshown = 0;')], "InProcess"),
+    ("a `pwrite`'s bytes aren't on the trace", [('++ call_filled (sends_of c s)); unshown = 0;', '); unshown = 0;')], "InProcess"),
     ("between the two words of a `sendto` the kernel holds the first buffer only", [
         ("move_transfer (by_part c _ _) s = called_of c s",
          "move_transfer (by_part c _ _) s = record (called_of c s) { sent = call_filled (part_of c 0 s) }")], "InProcess"),
@@ -1792,6 +1792,15 @@ WRONG_MACOS = [
     ('call by name: the turns may start where the kernel fills a buffer', 'theorems/lemmas/InProcess.antt', [
         ("    -- The process's kernel is filling no buffer.\n    pub unfilled : (t : ThreadId) (a : ℕ) → is_being_filled (now.tasks t) a ≡ false\n",
          "    -- The process's kernel is filling no buffer.\n    pub unfilled : (t : ThreadId) (a : ℕ) → is_being_filled (now.tasks t) a ≡ is_being_filled (now.tasks t) a\n")], "InProcess"),
+    # What a library's panic routine does (`panic.o`), of the words that the lemma is about.
+    ("a library's panic: the word after its call returns, and isn't the trap", "darwin/lemmas/LibraryPanic.antt", [
+        ("        → HasWord image (at_ + 4) 0\n", "        → HasWord image (at_ + 4) 3596551104\n")], "LibraryPanic"),
+    ("a library's panic: its message is kept above its frame", "darwin/lemmas/LibraryPanic.antt", [
+        ("0xD10183FF, 0xF9002BE8, 0xF9002FFE, 0, 0,", "0xD10183FF, 0xF90033E8, 0xF9002FFE, 0, 0,"),
+        ("low 9 80 (sp - 16) [] (word 9", "low 9 96 (sp - 16) [] (word 9"),
+        ("may_write owns (bottom + 80) 8", "may_write owns (bottom + 96) 8")], "LibraryPanic"),
+    ("a library's panic: CBNZ for CBZ, so the message's branch is taken the other way", "darwin/lemmas/LibraryPanic.antt", [
+        ("0, 0, 0x39400108, 0xD1000909, 0xB4000089,", "0, 0, 0x39400108, 0xD1000909, 0xB5000089,")], "LibraryPanic"),
 ]
 
 

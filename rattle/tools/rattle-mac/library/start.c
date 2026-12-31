@@ -33,6 +33,9 @@ struct found {
     struct found *next;
 };
 
+// What `panic.o`'s words read: until `finish`, a call into the library says that it hasn't started.
+HIDDEN _Atomic int rattle_library_state = NOT_STARTED;
+
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -96,14 +99,8 @@ static int start_this(void) {
 
 __attribute__((used, section(SEGMENT "," SECTION))) static struct library this_library = {MAGIC, start_this};
 
-__attribute__((constructor)) static void wait_for_init(void) {
-    // Another image's constructor can have started this library already.
-    int unknown = UNKNOWN;
-    atomic_compare_exchange_strong(&rattle_library_state, &unknown, NOT_STARTED);
-}
-
 // dyld calls this for each image that is loaded, and later for each new one, before the image can be unloaded again.
-// A Rattle library stays loaded for good (pin.c), so the pointer stays valid.
+// A Rattle library stays loaded for good (it has a thread local: `rattle link --pin-object`), so the pointer stays valid.
 static void note(const struct mach_header *header, intptr_t slide) {
     unsigned long size = 0;
     const struct library *library =
@@ -141,13 +138,25 @@ static int start_all(void) {
     return first;
 }
 
-int rattle_library_init(void) {
-    // Cancellation at cond_wait reacquires the mutex before unwinding.
-    // Defer it until after unlock so other initializers cannot be stranded.
+// Cancellation at cond_wait reacquires the mutex before unwinding.
+// Defer it until after unlock so other initializers cannot be stranded.
+static int uncancelled(int (*start_some)(void)) {
     int previous;
     int status = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous);
     if (status) return status;
-    status = start_all();
+    status = start_some();
     pthread_setcancelstate(previous, NULL);
     return status;
 }
+
+int rattle_library_init(void) {
+    return uncancelled(start_all);
+}
+
+// `library.sh` defines LIBRARY_INIT as the library's name and `_library_init`. It starts this library alone, so it
+// needs nothing of the list of the others.
+#ifdef LIBRARY_INIT
+int LIBRARY_INIT(void) {
+    return uncancelled(start_this);
+}
+#endif

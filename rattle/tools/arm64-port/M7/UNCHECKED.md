@@ -32,19 +32,48 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
 - **A program that is Rattle only** (plain, `-O3`, `--dev`, threads or not): none.
 - **A program that calls C, or that C calls:** none. The builds stop if `shim.c` or `threads.c` would be linked, and
   `entry.c` is gone: a program that links foreign objects starts at `_rattle_darwin_main`, written words that the link
-  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). **What they do isn't proved**, only that they are the
-  specified words. What is assumed of `_NSGetEnviron` is assumption 25 of
-  `compiler/backend/arm64/darwin/README.md`; no theorem uses it yet.
+  adds (`link --c-entry`, `c_entry` in `runtime/specs/Darwin.antt`). What is proved of such words ends at the runtime's start,
+  at the chip's level only (`hands_start` in `darwin/lemmas/CEntry.antt`, about a list of words of its own, which no lemma
+  ties to those that the link adds; it takes assumption 25 of `compiler/backend/arm64/darwin/README.md`, about
+  `_NSGetEnviron`). **No end theorem speaks of such a program.**
+- **What the link adds for such a program** (`with_hosted_macos_runtime`, codegen). Its contract says, on arm64 macOS:
+  the objects given are kept, in order, before the added ones, and the last added object defines `_hosted_main` with the
+  written words (`RunsMain`, `hosted/specs/Entry.antt`: a frame, the pthread key, the first thread's record, the call of
+  the crate's `main`, C's `exit`). Before it in that object are the key's word and `_lend`, `_take_back`,
+  `_adopt_thread`, `_borrowed_size` and `_end_thread_here`, each with its written words (`AreEnterDefinitions`; how much
+  room they reserve isn't said there). That object imports the drop of the thread locals, the crate's `main` and the
+  C functions that `called_in_c` names, and nothing else. One of the added objects defines the runtime's start, and that
+  start calls `_hosted_main` (`IsStartOf`, `runtime/specs/Made.antt`); `ids` and `holes` there are those of the statics
+  that the start fills, and that they are those of the crates' copies is not known. **Not said:** what else the added
+  objects define, and what the runtime's three import, among them `_run_thread`, `_enter`, `_call_c`, `_end_thread`,
+  `_spawn` and the calls of libc; that the other definitions of the runtime are as `IsMacRuntime` has them (the moved
+  `_spawn` and `exit_group` aren't); the limits of the tables' code. No theorem says what these words do when run, and
+  nothing is said of C's code, and that `ld` resolves the symbols of our object and of C's as intended is
+  assumed. That no other definition has one of these names is no part of this contract:
+  the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
+  Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
+  call's target. With `link --panic-function`, `hosted::panic_in_c` replaces the runtime's panic routine after that
+  function has returned: the contract doesn't speak of the objects so changed.
+- **Where `ld` starts such a program** (`with_macos_c_entry`, codegen). Its contract says: the objects given are kept, and
+  one more is added whose one definition, `_rattle_darwin_main`, is the words of `c_entry` (`runtime/specs/Darwin.antt`:
+  they call `_NSGetEnviron` and go on to the runtime's start), with the imports of those two. **Not said:** that `cli`
+  calls it when it should, what `hosted::panic_in_c` changes before it, that `ld` starts the program there, or what these
+  words do when run (`darwin/lemmas/CEntry.antt` is about a list of words of its own, which no lemma ties to these).
 - **Its threads** are started by the words of `pushed::spawn` (`runtime/src/macos_arm64/pushed.rt`). Proved: that they are
-  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`), and `begin_gives_back` on its premises for the way in to the
-  new thread. **Not proved:** what the thread that spawns does (the mapping, the three attribute calls, `pthread_create`,
-  the answer and the failure paths), and what the new thread does around the way in (`pthread_detach`, the four arguments,
-  the `munmap`, `pthread_exit`). `spawn_from_run` and the theorem about threads are about `spawn_itself` of a Rattle-only
-  program, not about these words. `darwin/specs/Attributes.antt` says what the three attribute functions do, and no
-  theorem uses it yet.
+  the words of `pushed_spawn` (`runtime/specs/Darwin.antt`); what the thread that spawns does until it is back at its
+  caller (`SpawnAsks.antt`, `SpawnFails.antt`), and what the new thread does to its end (`NewThread.antt`,
+  `JoinedThread.antt`), each on premises about the calls of C (`darwin/README.md`). **Not proved:** that macOS meets
+  them, and no theorem about a whole program uses these: `spawn_from_run` and the theorem about threads are about
+  `spawn_itself` of a Rattle-only program.
 - **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
-  `tools/rattle-mac/library/start.c` and `panic.c`; a dylib also `pin.c`; with `--catch-panics` also `catch.c`,
-  `catch.s` and a generated `stubs.s`. None is proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
+  `tools/rattle-mac/library/start.c`; a dylib also has an object from `rattle link --pin-object` (tested, not proved); with `--catch-panics` also `catch.c`,
+  `catch.s` and a generated `stubs.s`. None is proved. Unproved code of ours in it: that `rattle_library_init` finds the
+  other Rattle libraries of the process and starts them (a dyld callback and a list, in `start.c`).
+  `NAME_library_init` starts one library without any of that, so it is the call that a proof can cover first. The panic routine and what it says before the start are written
+  words (`panic.o`, `link --panic-object`), with a lemma (`darwin/lemmas/LibraryPanic.antt`): it never comes back to its
+  caller and writes only in its frame and in C's memory. **What it prints isn't stated** (`messages.c` compares it), what
+  `dladdr`, `strnlen` and `writev` do is a premise, and that `ld` turns the GOT load of the state's address into `ADRP`
+  and `ADD` is tested (`check.sh`), not proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
 - **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
   generated `.sys.c` and `darwin/shim.c`, and LLVM itself. That route alone still links `shim.c`.
 - The C files of `darwin/` stay in the tree: the runtime of the older encoder, which the compiler's own binary has, names
@@ -310,6 +339,8 @@ word on, so no other thread reads or writes the range that it fills while the ca
 the trace are what the store writes. No order inside the kernel is claimed, and nothing is claimed of the reply of a call that
 is cut between the two words.
 
+- **A run that is cut between the two words of a `sendto` or a `nanosleep` has the reply on the trace already**: the request and
+  the reply are said together, at the word where the call is said.
 - **Where macOS leaves x1's 16 bytes unwritten** (a sleep that isn't interrupted), the model has them as a write of any 16
   bytes, among them the ones that were there. That is no weaker: the range is held for the whole call, so no other thread
   can tell.
@@ -383,8 +414,19 @@ covered (the row's test asks for one, as the row lends no array of none; `std` p
 nothing but the array is assumed (item 29 of `darwin/README.md`).
 
 **The calls with a path.** `openat` was the first whose path is read by the stand-in: 4097 words, one that takes the call
-and one for each byte up to the zero, or 4096. `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` are done the same way.
-With them, 79 of the 95 names that a build covers are followed by the theorem about programs with threads, and 16 are not.
+and one for each byte up to the zero, or 4096. `mkdirat`, `unlinkat`, `fchmodat`, `fchownat` and `chdir` are done the same
+way, `chdir` with its path at X0. With them, 80 of the 95 names that a build covers were followed by the theorem about
+programs with threads. No program that calls `chdir` was built with `--prove` for this.
+
+**`fstatat`** is the 81st, and 14 names are not followed. It reads a path and fills 144 bytes, and a word has at most one
+access, so its stand-in has one word more than the others: after the words that count the path, one loads the whole path,
+and the request and the reply are said there; the call's own word only stores the 144 bytes. They are the bytes of the reply
+that is on the trace since the word before (`held_loads_whole`, `goes_halfway`, `last_byte`,
+`theorems/lemmas/InProcess.antt`). So **a run that is cut between these two words has the reply on the trace already**, with
+bytes that no word has stored yet. The path stays held until the call returns: a write by another thread to a byte of it in
+that time is a data race in the model (`sends_are_pinned`), so the theorem about a safe program's runs has none. A part
+word's buffer is now said at the word's own index (`run_call`, `said_of_two`, `said_of_loads`); of every other call a word
+that says anything is the first (`said_is_first`), so what they say of those is what they said.
 For the four after `openat`, one program whose thread calls each of them by its name in `std::os::macos` was built with
 `--prove` on 30 December: at `-O3` and `--baseline` the build said "covered by the theorem: yes", and it ran. The same
 with `std::fs::create_dir` and `remove_file` was covered "in part", up to the first call of `fstatat`. There is no kernel
@@ -433,16 +475,16 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-five functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-seven functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
   The fifteen calls by name were asked by `dlsym` on 28 December, on macOS 26.7.2 (M3) and 26.7.1 (M1): none shares its
   address with a name that the proofs ask about. `getsockname`, `getpeername` and `accept` were asked on 30 December, on
   macOS 26 on the M3 and the M1, with every name that the proofs ask about: none shares its address. (`accept` has the
-  address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
+  address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
   `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of

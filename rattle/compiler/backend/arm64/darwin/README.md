@@ -95,6 +95,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/TiedCalls.antt` | `ends_tied`, `runs_tied`: in a linked program that has the items, the call of `from_c` goes to the code that hosted proved `EndsThread` of, and the call in the new thread's words to that of `RunsThread`. So it is for our callers of C, `UnmapPages` and `_borrowed_size`, and each `BL` to C comes back to a place that isn't protected | proved, on the premise that the program has the items |
 | `lemmas/ThreadsHere.antt` | `runs_here`, `ends_here`: one linked program that has the routines for threads (`HasThreadCode`) runs a new thread by `from_c_runs_a_thread` and ends a thread of C's by `from_c_ends_a_thread`, each from C's call to C's return | proved, on premises about C, the closure, memory and the items |
 | `lemmas/ThreadsListed.antt` | `has_thread_code`: what hosted's `runtime_beside_c` is proved to make of the runtime that `named_object` returns gives `HasThreadCode` | proved, if the linker keeps the eleven routines that a thread needs and the image is shorter than 2 GiB |
+| `lemmas/LibraryPanic.antt` | `explains`, `panics`: the written words of a library's panic routine come back as a function does, or never, at the trap, and write only in their frame and C's memory, if `dladdr`, `strnlen` and `writev` come back as functions do. What is printed isn't stated. `LibraryPanicInstance.antt` shows that the premises hold together | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -453,11 +454,11 @@ leaves by `exit`, so it never returns to C.
 - **One program with both** (`ThreadsHere.antt`): `runs_here` and `ends_here` are about the same program, image and addresses. What C does is asked
   where the linker sends our calls (`CAtRun`, `CAtEnd`). **Not shown**: that one image meets the premises of both lemmas
   together.
-- **The compiler writes these routines** (`ThreadsListed.antt`): `runtime_beside_c` in `abi/ffi/hosted/src/routines.rt` ensures that one of its
-  objects has nine that a thread needs, each by its name, that its own `_spawn` is in the place of the standalone runtime's, and that the runtime's
+- **The compiler writes these routines** (`ThreadsListed.antt`): `runtime_beside_c` in `abi/ffi/hosted/src/routines.rt` ensures, where C has a stack beside ours
+  (`pushes`), that one of its objects has nine that a thread needs, each by its name, that its own `_spawn` is in the place of the standalone runtime's, and that the runtime's
   `UnmapPages` stays (`specs/Own.antt` there). `has_thread_code` turns that into the program's items. The standalone runtime is what
   `named_object` ensures (`IsMacRuntime`). **Two premises stay**: the linker keeps these eleven (`KeepsUsed`), and the image is shorter than 2 GiB.
-  `with_hosted_macos_runtime` in `codegen/src/program.rt` calls both functions, but has no contract that says so.
+  `with_hosted_macos_runtime` in `codegen/src/program.rt` calls both functions, but its contract doesn't pass this on.
 - **The wrong variants of these**: 11, all refused. 5 in `variants.py` change what `runtime_beside_c` defines, and hosted refuses them. 2 more there
   change the code: the size is taken from another register, or rounded to 8 KiB. 2 change what the size is said to be. The other 2 let `munmap`
   write the way back, or C's spare stack start without 1 MiB below it, and show only that these premises are used.
@@ -779,12 +780,15 @@ following.
     row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
     `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
 
-30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` read no byte of the path after its first zero.** It is
+30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat` read no byte of the path after its first zero.** It is
     assumed of each that of the program's memory macOS reads
-    nothing but the path at X1, from its first byte up to and including the first zero, and writes nothing. Where Apple's
+    nothing but the path at X1 (X0 for `chdir`), from its first byte up to and including the first zero, and writes nothing. Where Apple's
     published kernel does this: `bsd/vfs/vfs_lookup.c` (`namei` copies the path in with `copyinstr`), `osfmk/arm64/copyio.c`
     (`copyinstr`) and `osfmk/arm64/machine_routines_asm.s` (`_bcopyinstr` loads a byte, stores it in the kernel's buffer and
-    stops after the zero). No order of the accesses is assumed. (A remark, which nothing rests on: macOS also copies no
+    stops after the zero). No order of the accesses is assumed. **A real kernel may read the path once or more, at any time
+    before the call returns.** The call holds those bytes until it returns, so no thread of a safe program writes them
+    meanwhile and every such read finds what the model's word loaded. (`fstatat`'s 144 bytes at X2 are what the row fills;
+    that macOS writes no byte beyond them is what the row says, as of each buffer that a row fills.) (A remark, which nothing rests on: macOS also copies no
     more than 1024 bytes, `MAXPATHLEN`, unless the process has asked for long paths.)
 
     **The model's kernel is given more than macOS looks at.** The stand-in reads the path up to its zero, or 4096 bytes where

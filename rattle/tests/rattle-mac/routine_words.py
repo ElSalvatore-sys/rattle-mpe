@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""routine_words.py PROGRAM...: compares the routines that lemmas of arm64/darwin write out, as lists of words, with what
+"""routine_words.py [--library] PROGRAM...: compares the routines that lemmas of arm64/darwin write out, as lists of words, with what
 is in the built programs. A lemma about a routine's words says nothing of a program in which they aren't, and nothing
 else notices: the lemma stays accepted.
 
-Every list of three or more words in a file of darwin/lemmas has to be in one of the three tables below, so that a new one
-can't go unnoticed. An entry of a list that isn't a number or `move` (0, a name) matches any word: the linker or the
+Every list of three or more words in a file of darwin/lemmas has to be in one of the four tables below, so that a new one
+can't go unnoticed. With --library, PROGRAM... are linked with a library for C, and only the lists of IN_A_LIBRARY are compared. An entry of a list that isn't a number or `move` (0, a name) matches any word: the linker or the
 caller fills it in. A number that depends on the program has its bits in VARIES."""
 import glob, os, re, struct, sys
 
@@ -63,6 +63,7 @@ CallingOut out_words
 HAND_MADE = table("""
 Failing telling_words
 Routed table_words empty_table_words
+LibraryPanicInstance linked_words
 SpawnInline pieces
 SpawnInstance stub_words
 JoinedInstance back_words leaving_words clean_words sizing_words
@@ -70,6 +71,12 @@ EndedInstance zero_words
 RunningInstance sparing_words
 ShortCode wake_front unmap_front wait_front map_front
 Transferring front_words empty_front_words
+""")
+
+
+# What a library's panic.o writes, which no program built by build.sh has: library/check.sh compares it.
+IN_A_LIBRARY = table("""
+LibraryPanic explain_words
 """)
 
 
@@ -122,6 +129,8 @@ def found(known, programs, varies):
 
 
 def main(paths):
+    library = paths[:1] == ["--library"]
+    paths = paths[library:]
     programs = []
     for path in paths:
         with open(path, "rb") as file:
@@ -136,17 +145,19 @@ def main(paths):
         seen.add(key)
         label = "%s.%s" % key
         here = found(known, programs, VARIES.get(key, {}))
-        if key in BUILT:
+        if library and key not in IN_A_LIBRARY:
+            continue
+        if library or key in BUILT:
             print("same " if here else "DIFFERS ", label)
             if not here:
                 wrong.append(f"{label}: the compiler doesn't write these words")
-        elif key in PROVED_BUILD or key in HAND_MADE:
-            print("proved-build" if key in PROVED_BUILD else "hand-made", label)
+        elif key in PROVED_BUILD or key in HAND_MADE or key in IN_A_LIBRARY:
+            print("proved-build" if key in PROVED_BUILD else "hand-made" if key in HAND_MADE else "in a library", label)
             if here:
                 wrong.append(f"{label}: now in a built program. Move it to BUILT")
         else:
             wrong.append(f"{label}: a list of words that routine_words.py doesn't know. Add it to one of its tables")
-    for a, b in sorted((BUILT | PROVED_BUILD | HAND_MADE) - seen):
+    for a, b in sorted((BUILT | PROVED_BUILD | HAND_MADE | IN_A_LIBRARY) - seen):
         print(f"note: {a}.{b} is in a table, but there is no such list")
     for line in wrong:
         print("FAIL:", line, file=sys.stderr)

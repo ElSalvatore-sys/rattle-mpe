@@ -17,8 +17,10 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
   Open: no contract says that the object's imports list each foreign name that the start's words refer to, and no
   other for the start. A wrong name there is found by the link, or not at all if another function has that name.
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
-- Apple's linker and the stubs that it adds,
-- `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C. The rest of `codegen` is proved.
+- Apple's linker and the stubs that it adds, and how it resolves the symbols of our object against those of C's objects:
+  both are assumed,
+- much of what `with_hosted_macos_runtime` in `codegen` adds to a Mac program that calls C (below says what its contract
+  says).
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -463,7 +465,13 @@ compiler's:
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
   exit. `darwin/` has one for its own small programs only. A Mac's `-O3` build folds too: there folding is one of the passes of
   which `mac_objects` says that the program that they made may stand in for the verified one.
-- **`with_hosted_macos_runtime` in `codegen`.** It adds the runtime to a Mac program that calls C and has no contract.
+- **`with_hosted_macos_runtime` in `codegen`.** It adds the runtime to a Mac program that calls C. Its contract says, on
+  arm64 macOS, that the given objects are kept, in order, before the added ones; that the last added object defines
+  `_hosted_main` with its written words, which call the crate's `main`, and before it the pthread key and the five routines
+  of `enter::definitions` with theirs, and imports the drop of the thread locals, `main` and the C functions of
+  `called_in_c`; and that one added object defines the runtime's start, which calls `_hosted_main`. The start fills the
+  statics of some `ids` and `holes`: that they are those of the crates' copies isn't known. It says nothing else of the
+  added objects. `ld`'s resolving against C's objects is assumed.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
   ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
