@@ -1,0 +1,57 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+//! A stream socket's `write_vectored`: what one call takes of a list, that the peer gets exactly those bytes,
+//! and the error for a closed peer.
+
+use std::io::{self, IoSlice, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::thread;
+
+const MIB: usize = 1 << 20;
+
+fn one(stream: &mut UnixStream, name: &str, parts: &[&[u8]], sent: &mut Vec<u8>) -> io::Result<()> {
+    let mut list = Vec::new();
+    let mut joined = Vec::new();
+    for part in parts {
+        list.push(IoSlice::new(part));
+        joined.extend_from_slice(part);
+    }
+    let count = stream.write_vectored(&list)?;
+    sent.extend_from_slice(&joined[..count]);
+    println!("{name}: {count}");
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let (mut here, mut there) = UnixStream::pair()?;
+    let reader = thread::spawn(move || {
+        let mut got = Vec::new();
+        there.read_to_end(&mut got).map(|_| got)
+    });
+    let mut sent = Vec::new();
+    let mut data = vec![0u8; 3 * MIB];
+    for (index, byte) in data.iter_mut().enumerate() {
+        *byte = (index % 251) as u8;
+    }
+    one(&mut here, "few", &[b"ab", b"", b"cde"], &mut sent)?;
+    one(&mut here, "one filled", &[b"", b"xyz", b""], &mut sent)?;
+    one(&mut here, "all empty", &[b"", b""], &mut sent)?;
+    one(&mut here, "no buffers", &[], &mut sent)?;
+    one(&mut here, "2000 of 1 byte", &[&data[..1]; 2000], &mut sent)?;
+    one(&mut here, "1024 of 1 KiB", &[&data[..1024]; 1024], &mut sent)?;
+    one(&mut here, "3 MiB alone", &[&data], &mut sent)?;
+    one(&mut here, "1 byte, then 3 MiB", &[b"a", &data], &mut sent)?;
+    one(&mut here, "two of 1 MiB", &[&data[..MIB], &data[MIB..2 * MIB]], &mut sent)?;
+    one(&mut here, "3 MiB, then 1 byte", &[&data, b"a"], &mut sent)?;
+    drop(here);
+    let got = reader.join().unwrap()?;
+    println!("the peer got what was counted: {}", got == sent);
+
+    let (mut here, there) = UnixStream::pair()?;
+    drop(there);
+    let error = here.write_vectored(&[IoSlice::new(b"a"), IoSlice::new(b"b")]).unwrap_err();
+    println!("closed peer: {:?}", error.kind());
+    Ok(())
+}
