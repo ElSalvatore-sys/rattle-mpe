@@ -64,6 +64,7 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - c357dcf1 by manelsen, with the test of 47a81ebe by AlxcBTW: the keyword `package` and a block named `«package»` are told apart in operators (row E302).
 - Taken on 2026-12-31: fb3ab8e2 and 814ad811 by manelsen: a path that AnTT cannot look at is an error and no longer taken for nothing there (row E291; `crates/antt-elab`, `crates/antt-cli`).
 - Taken on 2026-12-31: 348c0ea4 by noler-projects: `open … use *` lends no name that is taken further down (row E307; `crates/antt-elab`). Upstream adapted it from Open Rattle, commit 8400ea6c, by noler-projects.
+- Taken on 2026-12-31: b3b025db and d664fbfc by manelsen: one operator is not imported with two fixities (row E172), and a constructor behind a type name needs its own name (row R101; `crates/antt-elab`). Upstream took both from Open Rattle.
 
 ## Other works
 
