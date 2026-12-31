@@ -14,6 +14,19 @@ steps were taken from [the run before](https://github.com/punnerud/rattle-mpe/ac
 nothing. The modules that the original's build files list as unproved are left out here too. Our small linker for the first stage
 refuses more than the original's does. Whether a real input meets that hasn't been checked.
 
+**AnTT and the case of letters:** AnTT's module lookup was tested on a case-sensitive volume, as Linux has. On the disk that a Mac
+usually has, AnTT takes a `use` or a `mod` that is wrongly cased and reads the one file that is there, and two files that differ only
+in the case of letters can't both be there. It can't make a false statement accepted, since each module is checked from the text that
+was read; the harm is that a Mac accepts a tree that Linux refuses, or misses that a checkout lost one of two case twins.
+[`preflight.py`](../tools/ci-proofs/preflight.py) refuses both in our own tree. AnTT's own tests run on a Mac with their temporary
+files on a case-sensitive volume.
+
+**AnTT judges some modules again:** with the soundness fix for axioms of modules passed on whole (C104), some modules around such a
+facade are judged again in a warm run, though nothing was edited. Their verdicts are compared with a run from nothing and are equal.
+AnTT's `incremental_oracle` test names those modules and, for them alone, accepts that they are judged again. Warm runs of
+`port/seplogic` and `rattle/reference` took the same time with and without the fix (0.05 s and 0.10 s). The time on the standard
+library's proofs hasn't been measured.
+
 **The `-O3`-built compiler (`rattle-aarch64-macos-fast`), not released yet.** [build-fast.sh](../tools/release/build-fast.sh)
 compiles the compiler's own crates at `-O3`, with no C of ours, and checks that the result builds itself again to the same
 bytes. It writes the same bytes as the ordinary compiler for every library and compiler crate and every test program.
@@ -21,9 +34,11 @@ Measured on an M3 Pro while other jobs ran (load 9 to 27): the standard library 
 6 s instead of 95 to 99 s; proving a small program with the library already proved in 85 to 107 s instead of 208 to 608 s
 (3 rounds), and 100 instead of 594 billion instructions; from an empty cache 4450 instead of 13700 billion instructions,
 most of what is left being AnTT, which is the same program in both. Building one small program with the library already
-built takes the same few seconds with either. The compiler's crates aren't verified and no theorem covers this file;
-that it builds itself to the same bytes proves nothing about it. The ordinary compiler stays the default. `install.sh --fast`
-puts it beside `rattle` as `rattle-fast`, and `RATTLE_FAST=1` makes `rattle-mac` and `rattle-prove` use it.
+built takes the same few seconds with either. It is built from the same sources as `rattle`, but its machine
+code isn't proved; that it builds itself to the same bytes proves nothing about it. The ordinary compiler stays the default. In a release the fast one
+is a file of its own with its own checksum (`rattle-aarch64-macos-fast.sha256`), after
+[check-fast.sh](../tools/release/check-fast.sh). `install.sh --fast` puts it beside `rattle` as `rattle-fast`, and
+`RATTLE_FAST=1` makes `rattle-mac` and `rattle-prove` use it.
 
 Work in this order. Add a baseline comparison for each new Quick operation.
 
@@ -388,8 +403,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the theorem assumes nothing of our own code about a run: that each run goes through the barriers around the runtime's calls
     and the start of a thread is proved of a build whose text passed the check; a thread is followed to the step before its first call of libSystem that has no stand-in (a failed call doesn't
     end that: `errno` is read through words that have stand-ins), so of `pthread_exit` it is followed to the step before its exit call, join reads memory written before
-    that, and that the thread is gone isn't said; of the 95 names that a build covers, 81 are followed
-    (`tests/rattle-mac/followed_names.py`), `getsockname`, `getpeername`, `accept`, the nine `getsockopt` options and `poll` among them since 30 December, `openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` since later that day (two statements of the theorem about a safe program, `rest_is` and `finished_silent`, say nothing at a word of a path: `UNCHECKED.md`), and `chdir` and `fstatat` since that evening. `sendto`, `nanosleep` and `fstatat` are more than one word of the model: a run cut between two of them has the reply on the trace already; of what is written, it says each followed thread's own calls of `write` and `read`
+    that, and that the thread is gone isn't said; of the 95 names that a build covers, 82 are followed
+    (`tests/rattle-mac/followed_names.py`), `getsockname`, `getpeername`, `accept`, the nine `getsockopt` options and `poll` among them since 30 December, `openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` since later that day (two statements of the theorem about a safe program, `rest_is` and `finished_silent`, say nothing at a word of a path: `UNCHECKED.md`), `chdir` and `fstatat` since that evening, and `readlinkat` since 31 December. `sendto`, `nanosleep`, `fstatat` and `readlinkat` are more than one word of the model: a run cut between two of them has the reply on the trace already; of what is written, it says each followed thread's own calls of `write` and `read`
     (`thread_heard`, and its limits in `UNCHECKED.md`), nothing of the order between threads. Past a thread's last access (from its start, for a thread that has made none), `goes_to` takes each thread
     that the process has on to a step that the reader names, its calls of `close` and the like on the trace, and `ends_there` says that where it
     stands at `_exit`, C's `exit` or `pthread_exit` the model's process can end with that status, or lose that thread. `return_ends` draws the
@@ -623,9 +638,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
     The contract of the command line tool's `image` covers from the objects that it is given to the exact bytes that are
     handed to `disk::write_executable` (the premise `written_is` and the linked file); it is checked on the x86-64 build.
-    Trusted: the thin unconfined driver code that passes the build's objects on to it, writes the file and prints the line,
-    as the original's `link_inputs` is on Linux ([the driver](THREAT_MODEL.md);
-    [what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
+    Trusted: the unconfined driver code that passes the build's objects on to it, writes the file and prints the line
+    ([the driver](THREAT_MODEL.md)). That is more than the original trusts on Linux for a build that its verdict proves: there
+    a contract says that the bytes written are built from the verdict's crates. The port has no such contract yet
+    ([what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
@@ -776,13 +792,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
       happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
       programs. Libraries have C from `tools/rattle-mac/library`
-      (`start.c`, and for some `catch.c` and `catch.s`), none proved. What a library does when it is called before it has
-      started, or panics, is no C: `rattle link --panic-object` writes the words, and
-      [`LibraryPanic`](../compiler/backend/arm64/darwin/lemmas/LibraryPanic.antt) proves that the panic routine never comes
-      back to its caller, ends at a trap, and until then writes only in its own frame and in what is C's. What `dladdr`,
-      `strnlen` and `writev` do is a premise, and **what is printed isn't stated**: a test compares it byte for byte. The
-      words find the library's state, which is `start.c`'s, by `ADRP` and `ADD`; `ld` makes those of the load through the
-      GOT that the object asks for, which a test reads and no proof. A dylib also links an object from
+      (`start.c`, and for some `catch.c` and `catch.s`), none proved. How a library's runtime is started, waited for,
+      parked and finished, and what a panic does before and after that, are no C: `rattle link --panic-object` writes the
+      words. [`LibraryPanic`](../compiler/backend/arm64/darwin/lemmas/LibraryPanic.antt) proves that the panic routine
+      never comes back to its caller, ends at a trap, and until then writes only in its own frame and in what is C's.
+      [`LibraryStart`](../compiler/backend/arm64/darwin/lemmas/LibraryStart.antt) proves the start's words path by path:
+      the claim, a round of the wait (and, for every `n`, that the wait has returned the error or made `n` rounds), the
+      store of the error before the state, the park and the start thread. **Each is of one thread's own steps: nothing is
+      proved about several threads.** What the C functions do is a premise, and **what is printed isn't stated**: tests
+      compare it. That `ld` turns the two `GOT` loads of a routine's own address (for `dladdr`) into `ADRP` and `ADD`
+      is tested, not proved. `start.c` finds the other libraries of a process for `rattle_library_init`; it is unproved. A dylib
+      also links an object from
       `rattle link --pin-object`, with one thread local, for which dyld never unloads it: tested, not proved. `build.sh --o3` is outside the
       claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
       what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
@@ -816,8 +836,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     The list of the names is compared with the theorem's by a test (`tests/rattle-mac/followed_names.py`); the line itself is
     printed by unproved driver code.
     It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
-    exact bytes handed to `disk::write_executable`; the thin unconfined driver code that passes the objects on, writes the
-    file and prints the line is trusted. With `-O3` the check is of the MIR that the
+    exact bytes handed to `disk::write_executable`; the unconfined driver code that passes the objects on, writes the
+    file and prints the line is trusted, and no contract yet says that the file written is that of the theorem. With `-O3` the check is of the MIR that the
     passes made, and the "yes" names `mac_optimized_program_follows`, not `mac_program_follows`. What is assumed of
     `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and `recvmsg`:
     [`Listed.antt`](../compiler/backend/arm64/darwin/specs/Listed.antt), from the man pages and XNU

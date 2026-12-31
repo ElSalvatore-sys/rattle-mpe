@@ -51,6 +51,18 @@ Each file below has a part that follows a program or a proof of the project that
 
 Also: `Derive.antt` and its print have proofs of redtt's library, and the same terms stand in cctt's tests; `SetTruncElimIntoSets.core.antt` has a term of cctt's; `grind_found.txt` has some proofs of redtt's; `nearest.rs`, `Nat.antt` and its print follow files of Lean 4 too, and carry their headers, whose license file is `third_party/lean4/LICENSE`.
 
+## Fixes taken from rattle-foundation/rattle
+
+rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.0. Fixes for faults in soundness, taken on 2026-12-26 and copied over by hand or as patches. New files keep its header.
+
+- 1a2efd7b and e1e4bbb8 by manelsen: a fixity line in a `mutual` block is no longer dropped in silence (row R89; `crates/antt-elab`).
+- de528bc8 and 67651e90 by AlxcBTW: a check is refused where the parts of an earlier run can't be moved away (row C125).
+- f89c3f3f, a7864f0b, 42205ccf and 9dbaa216 by AlxcBTW: a module that passes another on whole lists that module's axioms (row C104). The hunk of a7864f0b in `elab/forms/grind/told.rs` was not taken. The two fields that the incremental oracle names for them are those of f37560c0, also by AlxcBTW.
+- b206abcf by AlxcBTW: the proved kernel clears the memo of opened faces in every task, and notes the reads of definition 0 (`kernels/proved`).
+- 7fee747e by Artem MELNYK and 6559578b by AlxcBTW: readers of numbers refuse one with more bits than fit instead of cutting them off (`antt-bytes`, `antt-tree`, `antt-text`, `antt-values`, the rank in `kernels/proved`).
+- 0beae89562 by manelsen, with its command-line test a760ee45, af6a559f and 7375ec61 by AlxcBTW: a qualified operator that a type's member covers is refused (row E269; GHSA-cgf7-hf6v-rpwr). Upstream adapted it from Open Rattle, pull request 1930, by manelsen.
+- c357dcf1 by manelsen, with the test of 47a81ebe by AlxcBTW: the keyword `package` and a block named `«package»` are told apart in operators (row E302).
+
 ## Other works
 
 The crates that `Cargo.lock` takes from outside state these licenses in their manifests: MIT (`libmimalloc-sys`, `mimalloc`, `zmij`); Unlicense or MIT (`memchr`); MIT or Apache-2.0, with the Unicode License v3 (`unicode-ident`); MIT or Apache-2.0 (all others).
