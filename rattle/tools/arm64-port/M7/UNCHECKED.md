@@ -336,6 +336,15 @@ not what the count is, nor that the call succeeds. The stricter kernel takes 200
 `IsStarted.comes_back` speaks of `sysconf(200)` only where the thread has room for the call, which assumes less than
 before.
 
+**The sockets' `write_vectored`** (a `TcpStream`'s and a `UnixStream`'s, on a Mac) is one `sendto` since it no longer
+needs `sendmsg`: several buffers are copied into one, up to 1 MiB, and the rest is a short count; with no memory for the
+copy the first buffer goes alone. No theorem speaks of what it sends (it has no contract); `tests/rattle-mac/socket-vectored.sh`
+tries it. In an unoptimized build a list of many small buffers is much slower than it was (1024 of 16 bytes: about 1.3 ms
+a call, not 0.05 ms); with -O3 it isn't slower. These of std's functions still end in one of the six calls with a list of
+buffers, so the theorem about programs with threads doesn't cover a program that uses them: `read_vectored` (of a file, a
+pipe, standard input or a socket), `write_vectored` of a file or a pipe, `read_vectored_at`, `write_vectored_at`,
+`send_message` and `receive_message`.
+
 **`getattrlistbulk`.** Its stand-in has two words in the model, as `nanosleep`'s has: the first loads the 24 bytes of the
 attribute list at X1, and the call's own stores all of the X3 bytes at X2, with any bytes. A null pointer has no access.
 No program that calls it was run for this.
