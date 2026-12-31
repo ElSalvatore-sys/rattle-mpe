@@ -63,6 +63,7 @@ HAND_MADE = table("""
 Failing telling_words
 Routed table_words empty_table_words
 LibraryPanicInstance linked_words
+LibraryStartInstance linked_words
 SpawnInline pieces
 SpawnInstance stub_words
 ShortCode wake_front unmap_front wait_front map_front
@@ -73,6 +74,7 @@ Transferring front_words empty_front_words
 # What a library's panic.o writes, which no program built by build.sh has: library/check.sh compares it.
 IN_A_LIBRARY = table("""
 LibraryPanic explain_words
+LibraryStart start_words finish_words park_words
 """)
 
 

@@ -85,6 +85,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/SpawnInstance.antt` | `holds_together`: a few words for each call of C's library meet every premise of `spawns_a_thread_that_runs`, on the processor's own steps. No image with all the words is built | proved |
 | `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
 | `lemmas/LibraryPanic.antt` | `explains`, `panics`: the written words of a library's panic routine come back as a function does, or never, at the trap, and write only in their frame and C's memory, if `dladdr`, `strnlen` and `writev` come back as functions do. What is printed isn't stated. `LibraryPanicInstance.antt` shows that the premises hold together | proved |
+| `lemmas/LibraryStart.antt` | The written words that start a library's runtime, wait for it, park its main thread and finish: `opens`, `swaps`, `loses`, `wins`, `runs_rounds`, `runs_main`, `parks_enters`, `parks_round`, `reports`, `skips`, `publishes`. Each is of one thread's own steps, with C's functions as premises. `LibraryStartInstance.antt` shows that the premises hold together | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words

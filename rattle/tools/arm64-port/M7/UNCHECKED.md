@@ -46,11 +46,31 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   `tools/rattle-mac/library/start.c`; a dylib also has an object from `rattle link --pin-object` (tested, not proved); with `--catch-panics` also `catch.c`,
   `catch.s` and a generated `stubs.s`. None is proved. Unproved code of ours in it: that `rattle_library_init` finds the
   other Rattle libraries of the process and starts them (a dyld callback and a list, in `start.c`).
-  `NAME_library_init` starts one library without any of that, so it is the call that a proof can cover first. The panic routine and what it says before the start are written
-  words (`panic.o`, `link --panic-object`), with a lemma (`darwin/lemmas/LibraryPanic.antt`): it never comes back to its
-  caller and writes only in its frame and in C's memory. **What it prints isn't stated** (`messages.c` compares it), what
-  `dladdr`, `strnlen` and `writev` do is a premise, and that `ld` turns the GOT load of the state's address into `ADRP`
-  and `ADD` is tested (`check.sh`), not proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
+  The panic routine, and how a library's runtime is started, waited for, parked and finished, are written words
+  (`panic.o`, `link --panic-object`), with lemmas (`darwin/lemmas/LibraryPanic.antt` and `LibraryStart.antt`). **What
+  isn't stated of them:**
+  - **Every lemma is of one thread's own steps.** Shared words may hold anything at each call that blocks. No theorem
+    says that at most one thread makes the start thread, that a thread which reads a state other than "not started" also
+    sees the error that was stored before it, or that a waiter is always woken. The words are written for that (`SWPAL`;
+    `STR` of the error before `STLR` of the state; `DMB ISH` after the load; `__ulock_wait2` compares the value), and
+    the tests run it, but nothing proves it.
+  - **The claim is three lemmas, joined by hand.** `opens` ends before the `SWPAL`, `swaps` is that one access,
+    `loses` and `wins` go on from the word after it. The joint takes for granted that nothing but this thread changes its
+    registers and its frame between them. What other threads may do there: change the once word before the access
+    (`swaps` is for whatever it holds) and the state and error words at any time (read only later). No lemma says that
+    the thread which got 0 is the only one that did.
+  - **A run of the wait needn't end.** `runs_rounds` says for every `n` that it has returned or made `n` rounds.
+  - **What C's functions do is a premise**, `pthread_create`, `pthread_detach`, `__ulock_wait2`, `__ulock_wake`,
+    `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `memcpy`, `dladdr`, `strnlen`, `strerror`, `writev` and
+    `rattle_build_start` among them: each comes back as a function does.
+  - **What is printed isn't stated**, by the panic nor by a start that fails; tests compare it.
+  - **The entry of a failed or finished start is in pieces**: `reports` and `skips` end where `publishes` begins. They
+    aren't one lemma.
+  - **The GOT.** `panic` and `finish` hand `dladdr` their own address, which the object asks for through the GOT; that
+    `ld` makes `ADRP` and `ADD` of it, as the lemmas have it, is tested (`check.sh`), not proved. The shared words are
+    reached by `ADRP` and `ADD` as written.
+  - That the built object has these words, except where the linker fills them in, is tested (`routine_words.py`), not
+    proved. `darwin/threads.c` and `darwin/shim.c` are no longer in a library.
 - **`build.sh --o3` and `--unproved-o3`** (LLVM) are outside the claim: `tools/variant-b-llvm/rt/rt.c`, `sys_darwin.c`, a
   generated `.sys.c` and `darwin/shim.c`, and LLVM itself. That route alone still links `shim.c`.
 - The C files of `darwin/` stay in the tree: the runtime of the older encoder, which the compiler's own binary has, names

@@ -773,13 +773,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       that `_spawn` left the address of the three words in X3 over two calls of C, which may change it; libSystem on macOS 26
       happened not to. The words were moved, and `tests/rattle-mac/call_reads.py` now looks for such a read in the built
       programs. Libraries have C from `tools/rattle-mac/library`
-      (`start.c`, and for some `catch.c` and `catch.s`), none proved. What a library does when it is called before it has
-      started, or panics, is no C: `rattle link --panic-object` writes the words, and
-      [`LibraryPanic`](../compiler/backend/arm64/darwin/lemmas/LibraryPanic.antt) proves that the panic routine never comes
-      back to its caller, ends at a trap, and until then writes only in its own frame and in what is C's. What `dladdr`,
-      `strnlen` and `writev` do is a premise, and **what is printed isn't stated**: a test compares it byte for byte. The
-      words find the library's state, which is `start.c`'s, by `ADRP` and `ADD`; `ld` makes those of the load through the
-      GOT that the object asks for, which a test reads and no proof. A dylib also links an object from
+      (`start.c`, and for some `catch.c` and `catch.s`), none proved. How a library's runtime is started, waited for,
+      parked and finished, and what a panic does before and after that, are no C: `rattle link --panic-object` writes the
+      words. [`LibraryPanic`](../compiler/backend/arm64/darwin/lemmas/LibraryPanic.antt) proves that the panic routine
+      never comes back to its caller, ends at a trap, and until then writes only in its own frame and in what is C's.
+      [`LibraryStart`](../compiler/backend/arm64/darwin/lemmas/LibraryStart.antt) proves the start's words path by path:
+      the claim, a round of the wait (and, for every `n`, that the wait has returned the error or made `n` rounds), the
+      store of the error before the state, the park and the start thread. **Each is of one thread's own steps: nothing is
+      proved about several threads.** What the C functions do is a premise, and **what is printed isn't stated**: tests
+      compare it. That `ld` turns the two `GOT` loads of a routine's own address (for `dladdr`) into `ADRP` and `ADD`
+      is tested, not proved. `start.c` finds the other libraries of a process for `rattle_library_init`; it is unproved. A dylib
+      also links an object from
       `rattle link --pin-object`, with one thread local, for which dyld never unloads it: tested, not proved. `build.sh --o3` is outside the
       claim: its runtime is C and its code is LLVM's. The released compiler itself still links `shim.c` and `threads.c`, and
       what `rattle-live` and `rattle-trace` build has C of their own (`tools/trace-back/traceable`). C that a program links in
