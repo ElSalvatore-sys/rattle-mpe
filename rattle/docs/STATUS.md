@@ -14,6 +14,19 @@ steps were taken from [the run before](https://github.com/punnerud/rattle-mpe/ac
 nothing. The modules that the original's build files list as unproved are left out here too. Our small linker for the first stage
 refuses more than the original's does. Whether a real input meets that hasn't been checked.
 
+**AnTT and the case of letters:** AnTT's module lookup was tested on a case-sensitive volume, as Linux has. On the disk that a Mac
+usually has, AnTT takes a `use` or a `mod` that is wrongly cased and reads the one file that is there, and two files that differ only
+in the case of letters can't both be there. It can't make a false statement accepted, since each module is checked from the text that
+was read; the harm is that a Mac accepts a tree that Linux refuses, or misses that a checkout lost one of two case twins.
+[`preflight.py`](../tools/ci-proofs/preflight.py) refuses both in our own tree. AnTT's own tests run on a Mac with their temporary
+files on a case-sensitive volume.
+
+**AnTT judges some modules again:** with the soundness fix for axioms of modules passed on whole (C104), some modules around such a
+facade are judged again in a warm run, though nothing was edited. Their verdicts are compared with a run from nothing and are equal.
+AnTT's `incremental_oracle` test names those modules and, for them alone, accepts that they are judged again. Warm runs of
+`port/seplogic` and `rattle/reference` took the same time with and without the fix (0.05 s and 0.10 s). The time on the standard
+library's proofs hasn't been measured.
+
 **The `-O3`-built compiler (`rattle-aarch64-macos-fast`), not released yet.** [build-fast.sh](../tools/release/build-fast.sh)
 compiles the compiler's own crates at `-O3`, with no C of ours, and checks that the result builds itself again to the same
 bytes. It writes the same bytes as the ordinary compiler for every library and compiler crate and every test program.
