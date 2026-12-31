@@ -940,7 +940,9 @@ pub arrives_at : {image"""),
     ("the routine that takes pages back exits instead", "routines-runtime_beside_c-loop-definition-preserved", HOSTED, [
         (ROUTINES, "} else if symbol == system_call(\"exit_group\") {\n                    moved", "} else if symbol == Symbol::Runtime(Runtime::UnmapPages) {\n                    moved"),
         (PASSED, "≡ Symbol.Runtime (SystemCall (item_id [ codes \"exit_group\" ])) =", "≡ Symbol.Runtime UnmapPages ="),
-        (PASSED, "known.symbol-symbol.ensures.value, b.system_call.ensures.value) in", "known.symbol-symbol.ensures.value) in")]),
+        (PASSED, "known.symbol-symbol.ensures.value, b.system_call.ensures.value) in", "known.symbol-symbol.ensures.value) in"),
+        (PASSED, "b.eq-else-eq.ensures.value, b.system_call.ensures.value,\n", "b.eq-else-eq.ensures.value,\n"),
+        (PASSED, "Spawn, SystemCall, contents-Contents", "Spawn, SystemCall, UnmapPages, contents-Contents")]),
     # The end of a thread (`darwin/lemmas/EndingThread.antt`). The first changes only the code. The code and what hosted says of
     # it change in the other two, so hosted accepts them, and what the code does is left to fail.
     ("a thread's end that leaves 1 in the key", "enter-forget_record-returns-clause-appends", HOSTED, [
