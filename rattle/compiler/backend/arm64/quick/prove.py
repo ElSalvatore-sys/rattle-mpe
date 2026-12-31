@@ -189,7 +189,7 @@ WRONG = [
         (OWN, "wrap (cpu.registers.pc + signed 21 16)", "wrap (cpu.registers.pc + signed 21 12)")], None, "Own"),
     ("an address counted from the word after the line", SYMBOLS, [(SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6"),
         (NAMING, "here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1", "here 24 3 r distance target (next_word 6) 0x98000071 given is_next_word.2"),
-        (NAMING, "(pc + size < 2 ^ 47)", "(pc + size < 2 ^ 48)")], None, "o3_bytes/Naming"),
+        (NAMING, "(pc + size < user_space_end)", "(pc + size < user_space_end + user_space_end)")], None, "o3_bytes/Naming"),
     ("a stack check that skips one word less", SYMBOLS, [(SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5"),
         (NAMING, "goes (branch_if (opposite_code c) 6) first (is_branch 6 _", "goes (branch_if (opposite_code c) 5) first (is_branch 5 _"),
         (NAMING, "signed 21 (4 * 6)", "signed 21 (4 * 5)")], None, "o3_bytes/Naming"),

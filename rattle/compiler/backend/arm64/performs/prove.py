@@ -1260,7 +1260,7 @@ WRONG = [
         ("compiler/backend/arm64/performs/specs/Symbols.antt", "address_words r = next_word 5", "address_words r = next_word 6"),
         ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "cpu here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1",
          "cpu here 24 3 r distance target (next_word 6) 0x98000071 given is_next_word.2"),
-        ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "(pc + size < 2 ^ 47)", "(pc + size < 2 ^ 48)")], None, "o3_bytes contracts"),
+        ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "(pc + size < user_space_end)", "(pc + size < user_space_end + user_space_end)")], None, "o3_bytes contracts"),
     ("a branch to a symbol skips one word less", SYMBOLS, [
         ("compiler/backend/arm64/performs/specs/Symbols.antt", "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5"),
         ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "(opposite_code c) 6) first (is_branch 6 _",
