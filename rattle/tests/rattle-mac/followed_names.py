@@ -52,6 +52,9 @@ for name, path in files:
         wrong.append(f"{name} of the Mac's std has an `extern` block")
     wrong += [f"{name} of the Mac's std calls `{call}` by name, which isn't in COVERED"
               for call in re.findall(r'#\[system_call\s*=\s*"([^"]+)"\]', text) if call not in covered]
+# prove.sh's program `dates` wants "in part" for this name.
+if "utimensat" not in not_followed:
+    wrong.append("utimensat is followed now: give prove.sh's program `dates` another call, and name it here")
 for line in wrong:
     print(line)
 print(f"{len(covered)} covered, {len(followed & covered)} followed, {len(not_followed)} not followed")
