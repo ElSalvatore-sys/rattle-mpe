@@ -130,3 +130,5 @@ if "$mac/library.sh" --catch-panics panics missing.rt "$work/no-dylib" 2>/dev/nu
 fi
 "$testdir/several/check.sh" "$work/several"
 echo "several libraries passed"
+LIBRARIES="$work/several/libraries" "$testdir/languages/check.sh" "$work/languages"
+echo "other languages passed"
