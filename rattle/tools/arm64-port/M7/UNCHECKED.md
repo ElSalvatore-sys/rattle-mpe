@@ -21,9 +21,15 @@ the three ARM64 scripts prove (`mac_followed` and `chosen`, so `mac_quick`, `mac
 is met; its own statement is about an empty `main`, it names no export, and the crate theorems keep their premises.
 Modules left out stay left out.
 
+It has two more roots, over the front end and then over the front end and the prover, with the driver, the crates of the
+command line that rest on no file left out, and `link_versions`. They are the only ARM64 check of the theorems of `driver`,
+`cli`, `prover` and `link_versions`, so those four are checked only where part `verdicts` of ci-proofs runs. **That last
+verdict assumes what the foreign functions of `antt` promise** (`--axiom antt`, the axiom that the original's `cli/rattle` has
+in its build file). Neither of the two is a verdict over the compiler.
+
 Still not discharged: the premises for the compiler as a whole, `cli/rattle`. Its `backend/build` needs modules of
-`specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
-prover and driver crates are in no ARM64 script.
+`specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), `beside` speaks of
+an x86-64 process on Linux, and the theory about `asm fn`s that `assembled` rests on is x86-64's.
 
 ## C of ours in a user's Mac program (29 December 2026)
 
@@ -174,8 +180,7 @@ The specializer's build side is `specialized`, which is in part, below. The othe
 
 | Crate | What isn't known |
 | --- | --- |
-| `link_versions` | that an unproved link refuses objects compiled against other interfaces |
-| `rattle`, `driver`, `cli`, `prover` | that the commands' own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
+| `rattle` | that the command's own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
 
 ## Theory
 
