@@ -34,9 +34,11 @@ Measured on an M3 Pro while other jobs ran (load 9 to 27): the standard library 
 6 s instead of 95 to 99 s; proving a small program with the library already proved in 85 to 107 s instead of 208 to 608 s
 (3 rounds), and 100 instead of 594 billion instructions; from an empty cache 4450 instead of 13700 billion instructions,
 most of what is left being AnTT, which is the same program in both. Building one small program with the library already
-built takes the same few seconds with either. The compiler's crates aren't verified and no theorem covers this file;
-that it builds itself to the same bytes proves nothing about it. The ordinary compiler stays the default. `install.sh --fast`
-puts it beside `rattle` as `rattle-fast`, and `RATTLE_FAST=1` makes `rattle-mac` and `rattle-prove` use it.
+built takes the same few seconds with either. It is built from the same sources as `rattle`, but its machine
+code isn't proved; that it builds itself to the same bytes proves nothing about it. The ordinary compiler stays the default. In a release the fast one
+is a file of its own with its own checksum (`rattle-aarch64-macos-fast.sha256`), after
+[check-fast.sh](../tools/release/check-fast.sh). `install.sh --fast` puts it beside `rattle` as `rattle-fast`, and
+`RATTLE_FAST=1` makes `rattle-mac` and `rattle-prove` use it.
 
 Work in this order. Add a baseline comparison for each new Quick operation.
 
