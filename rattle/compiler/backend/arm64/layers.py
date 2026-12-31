@@ -25,6 +25,8 @@ def layer_of(crate, library, build, reads_model):
     """The layer that the crate's own BUILD.bazel names, and the whole for one that is about ARM64, or that uses such a
     crate (`reads_model`). What we don't know gets the whole."""
     if crate in library: return "base"
+    # A crate that the build computes from other files uses std alone, and crates of any layer read it.
+    if "/rattle/build/compiler/" in build: return "base"
     if reads_model or not os.path.exists(build): return "whole"
     named = re.findall(r'\n    logic = "([^"]*)"', open(build).read())
     if named == ["//compiler:front_logic"]: return "front"
