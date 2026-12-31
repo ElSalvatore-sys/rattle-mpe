@@ -7,17 +7,20 @@
 -- shared with other threads (`theirs`) may have changed in any way. None of it is a theorem about several threads: it says
 -- nothing of which other thread's store a load reads, nor that a waiting thread is ever woken.
 
-from Arm64.Decode use decode, decode_more, richer
+from Arm64.Decode use Instr, decode, decode_more, richer
+from Arm64.Execute use execute
 from Arm64.Execute use total, wrap
-from Arm64.Richer use decode_richer, moves, page_address, sum_constant
+from Arm64.Richer use ahead, decode_richer, moves, page_address, sum_constant
 from Arm64.RicherRuns use bits_of, cut_to, extended
 from Arm64.State use Registers, reg
+use Arm64.Decode
 use Arm64.Richer
 use Arm64.RicherRuns
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
 from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, flags_of, is_at
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use same_store
 from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
 from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
 from Rattle.arm64_darwin.specs.Lemmas.Library use either_way
@@ -25,13 +28,14 @@ from Rattle.arm64_darwin.specs.Lemmas.LibraryPanic use cut_whole, decide, next_w
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
 from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use IsBack
 from Rattle.arm64_darwin.specs.Lemmas.Stepping use
-    Flags, Owns, at, gets, goes_to, is_whole, may_read, moves_sp, registers_at, set, sets, steps
+    Flags, Owns, at, gets, goes_to, is_whole, may_read, may_write, moves_sp, registers_at, set, sets, steps
 from Rattle.arm64_darwin.specs.Turning use turning_with
-from Rattle.arm64_theory.specs.Chip use HasWord
-from Rattle.assembler.specs.Follows use AllPass, Runs, arrives, Lands
-from Rattle.assembler.specs.Lemmas.Bytes use load-lt
-from Rattle.assembler.specs.Machine use load
-from RattleFunction.Processor use Cpu, Image, plain
+from Rattle.arm64_darwin.specs.Lemmas.Turned use goes_one_way
+from Rattle.arm64_theory.specs.Chip use HasWord, IsNext
+from Rattle.assembler.specs.Follows use AllPass, Runs, advances, arrives, Lands
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain, updates
 from RattleLanguage.Bytes use range
 from native.Bool use eqb, eqb-eq-true_iff
 from native.List use get_or
@@ -115,18 +119,18 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
   abbrev pub paged : (k imm21 : ℕ) → ℕ
   paged k imm21 = ((base + 4 * k) / 4096 * 4096 + extended 21 64 imm21 * 4096) % 2 ^ 64
 
+  abbrev Later : (Final : Cpu Registers → Type 0) → Cpu Registers → Type 0
+  Later Final now = way.Has now readable writable → way.Goes Final now
+
+  abbrev Here : (Final : Cpu Registers → Type 0) (flags : Flags) (k stack : ℕ) (now q bytes : ℕ → ℕ) → Type 0
+  Here Final flags k stack now q bytes =
+      Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later Final)
+        (at flags (base + 4 * k) stack now q bytes)
+
   mod _ (state error : ℕ) (finds_state : Points image (base + 4 * 18) 1 state)
       (finds_error : Points image (base + 4 * 30) 9 error)
       (reads_state : AllPass readable (range state 8)) (reads_error : AllPass readable (range error 8))
       (owns : Owns {readable = readable} {writable = writable} bottom 32) where
-    abbrev Later : (Final : Cpu Registers → Type 0) → Cpu Registers → Type 0
-    Later Final now = way.Has now readable writable → way.Goes Final now
-
-    abbrev Here : (Final : Cpu Registers → Type 0) (flags : Flags) (k stack : ℕ) (now q bytes : ℕ → ℕ) → Type 0
-    Here Final flags k stack now q bytes =
-        Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later Final)
-          (at flags (base + 4 * k) stack now q bytes)
-
     -- From word 18 to the test of the state, which is in X8 with 2 less than it in X9.
     looks : (Final : Cpu Registers → Type 0) (flags : Flags) (now q ram : ℕ → ℕ)
         → Here Final flags 23 bottom
@@ -277,6 +281,104 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
             writes = refl;
             has = stopped;
           })))))))))
+
+  -- ## The claim: words 0 to 5
+  --
+  -- The `SWPAL` is one atomic access, which a run with plain rights can't make. So there are three lemmas: up to it, the
+  -- access itself, and on from it (`claims_first`, `claims_late`). `entry` is SP at the entry, `bottom + 32`.
+
+  mod _ (claimed : ℕ) (finds_once : Points image (base + 4 * 2) 9 claimed)
+      (owns : Owns {readable = readable} {writable = writable} bottom 32) where
+    -- What the words to here have left: LR in the frame.
+    abbrev pub framed : (link : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
+    framed link ram = stored 8 (bottom + 24) link ram
+
+    -- At the `SWPAL`, with 1 in X8 and the once word's address in X9.
+    pub record IsAboutToClaim (x ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+      pub is_there : last.registers.pc ≡ base + 4 * 5
+      pub has_sp : last.registers.sp ≡ bottom
+      pub has_one : last.registers.x 8 ≡ 1
+      pub has_once : last.registers.x 9 ≡ claimed
+      pub kept : Keeps x last.registers.x
+      pub stored_link : last.bytes ≡ framed (x 30 % 2 ^ 64) ram
+      pub has : way.Has last readable writable
+
+    pub opens : (may : may_move (bottom + 32) bottom ≡ true)
+        (flags : Flags) (x q ram : ℕ → ℕ)
+        → Runs (turning_with has_room may_move quiet) image (plain readable writable)
+            (λ now. way.Has now readable writable → way.Goes (IsAboutToClaim x ram) now)
+            (at flags (base + 4 * 0) (bottom + 32) x q ram)
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    opens may flags x q ram =
+        let Final : Cpu Registers → Type 0 = IsAboutToClaim x ram in
+        let link : ℕ = x 30 % 2 ^ 64 in
+        let page : ℕ = paged 2 finds_once.imm21 in
+        let found : (page % 2 ^ 64 + finds_once.imm12) % 2 ^ 64 ≡ claimed =
+          ap (λ v. (v + finds_once.imm12) % 2 ^ 64) (omega only []) ∙ finds_once.finds in
+        let moved : ℕ → ℕ = set 31 bottom x in
+        let paging : ℕ → ℕ = set 9 page moved in
+        let placed : ℕ → ℕ = set 9 claimed paging in
+        let one : ℕ → ℕ = set 8 1 placed in
+        let allowed : AllPass writable (range (bottom + 24) 8) =
+          may_write owns (bottom + 24) 8 refl (omega only []) (omega only []) in
+        let place : (bottom % 2 ^ 64 + 24) % 2 ^ 64 ≡ bottom + 24 = omega only (allowed.is_low) in
+        moves_sp has_room may_move quiet (Later Final) flags base is_aligned low {sp' = bottom} 0 (word 0 omega refl) omega
+          refl refl tt tt refl (omega only (is_user)) refl may tt
+        (steps has_room may_move quiet (Later Final) flags base is_aligned low
+          {x' = moved} {q' = q} {ram' = framed link ram} {i = richer (moves Richer.store 3 (ahead 31 24) 30)}
+          1 (word 1 omega refl) omega refl (is_whole _ is_bottom) refl tt tt
+          (subst⁻¹ (λ to. AllPass writable (range to 8)) place allowed)
+          (ap (λ new. at flags (wrap (base + 4 * 1 + 4)) bottom moved q new)
+            (same_store 8 _ link ram ∙ ap (λ to. stored 8 to link ram) place))
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = page}
+          {i = richer (page_address finds_once.imm21 9)} 2 9 finds_once.has_page omega finds_once.page_means refl refl tt tt tt refl refl
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = claimed}
+          {i = richer (sum_constant true false false finds_once.imm12 9 9)} 3 9 (next_word base 2 finds_once.has_add) omega
+          finds_once.add_means refl refl tt tt tt refl (omega only (found))
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = 1} 4 8 (word 4 omega refl) omega
+          refl refl refl tt tt tt refl refl
+        (arrives λ stopped. way.is_done (record {
+          is_there = refl;
+          has_sp = refl;
+          has_one = refl;
+          has_once = refl;
+          kept = keeps_after 8 _ x placed (inl omega) (keeps_after 9 _ x paging (inl omega) (keeps_after 9 _ x moved (inl omega)
+            (keeps_after 31 _ x x (inr omega) (λ _ _ _. refl))));
+          stored_link = refl;
+          has = stopped;
+        }))))))
+
+    abbrev pub claim_rights : Rights
+    claim_rights = atomic (updates (range claimed 8))
+
+    -- The access: X10 gets what the word had, and the word is 1. One step, whatever other threads do before or after.
+    pub swaps : (is_apart : claimed % 8 ≡ 0) (is_user_once : claimed + 8 < 2 ^ 47)
+        (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 8 ≡ 1
+        → x 9 ≡ claimed
+        → Runs (turning_with has_room may_move quiet) image claim_rights
+            (λ now. now ≡ at flags (base + 4 * 6) bottom (set 10 (load 8 claimed ram) x) q (stored 8 claimed 1 ram))
+            (at flags (base + 4 * 5) bottom x q ram)
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond stored load Arm64.Execute.load Arm64.Execute.stored
+    swaps is_apart is_user_once flags x q ram has_one has_once =
+        let i : Instr = Decode.swpal Decode.bits64 8 10 9 in
+        let next : IsNext image (registers_at flags (base + 4 * 5) bottom x q) i = record {
+          word = 0xF8E8812A;
+          is_aligned = omega only is_aligned;
+          has_word = word 5 omega refl;
+          means = refl;
+          runs = refl;
+        } in
+        let a : ℕ = x 9 % 2 ^ 64 in
+        let place : a ≡ claimed = ap (λ v. v % 2 ^ 64) has_once ∙ omega only (is_user_once) in
+        let allowed : (updates (range a 8) ≡ updates (range claimed 8)) × (a % 8 ≡ 0) × (a + 8 < 2 ^ 47) =
+          (ap (λ b. updates (range b 8)) place, ap (λ b. b % 8) place ∙ is_apart,
+           subst⁻¹ (λ b. b + 8 < 2 ^ 47) place is_user_once) in
+        advances (inl (inl (i, record { leaves = refl }, (next, tt, (refl, allowed)), tt))) λ after step.
+          arrives (goes_one_way has_room may_move quiet image {rights = claim_rights} next step
+            ∙ ap (λ (v : ℕ). at flags (wrap (base + 4 * 5 + 4)) bottom (set 10 (load 8 a ram) x) q (stored 8 a (v % 2 ^ 64) ram)) has_one
+            ∙ ap (λ (b : ℕ). at flags (wrap (base + 4 * 5 + 4)) bottom (set 10 (load 8 b ram) x) q (stored 8 b 1 ram)) place
+            ∙ ap (λ (pc : ℕ). at flags pc bottom (set 10 (load 8 claimed ram) x) q (stored 8 claimed 1 ram)) (omega only (is_low)))
 
 -- ## `rattle_build_park`
 
