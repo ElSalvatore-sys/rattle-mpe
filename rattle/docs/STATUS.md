@@ -623,9 +623,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
     The contract of the command line tool's `image` covers from the objects that it is given to the exact bytes that are
     handed to `disk::write_executable` (the premise `written_is` and the linked file); it is checked on the x86-64 build.
-    Trusted: the thin unconfined driver code that passes the build's objects on to it, writes the file and prints the line,
-    as the original's `link_inputs` is on Linux ([the driver](THREAT_MODEL.md);
-    [what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
+    Trusted: the unconfined driver code that passes the build's objects on to it, writes the file and prints the line
+    ([the driver](THREAT_MODEL.md)). That is more than the original trusts on Linux for a build that its verdict proves: there
+    a contract says that the bytes written are built from the verdict's crates. The port has no such contract yet
+    ([what stays trusted](../tools/arm64-port/M7/UNCHECKED.md#what-the-macs-cli-does-between-the-objects-and-the-writer-27-december)).
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
@@ -816,8 +817,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     The list of the names is compared with the theorem's by a test (`tests/rattle-mac/followed_names.py`); the line itself is
     printed by unproved driver code.
     It also gets "no" with a `--table-space` other than the default. The contract of the command line tool's `image` covers from its objects to the
-    exact bytes handed to `disk::write_executable`; the thin unconfined driver code that passes the objects on, writes the
-    file and prints the line is trusted. With `-O3` the check is of the MIR that the
+    exact bytes handed to `disk::write_executable`; the unconfined driver code that passes the objects on, writes the
+    file and prints the line is trusted, and no contract yet says that the file written is that of the theorem. With `-O3` the check is of the MIR that the
     passes made, and the "yes" names `mac_optimized_program_follows`, not `mac_program_follows`. What is assumed of
     `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and `recvmsg`:
     [`Listed.antt`](../compiler/backend/arm64/darwin/specs/Listed.antt), from the man pages and XNU

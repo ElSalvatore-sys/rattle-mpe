@@ -683,9 +683,14 @@ Still trusted, read and not proved:
   that `mac_objects` set for the same crates, `main`, limits and settings (an `-O3` build's comes from the same check, of the passes' MIR). `mac_objects` has a
   contract for the value; that this value and this file go with the line, and that its reader has the same file, is trusted.
 
-The original does as much on Linux: `link_inputs` is `#[unconfined]` and hands the bytes of `codegen::link_program` to
-`disk::write_executable`, and [the threat model](../../../docs/THREAT_MODEL.md) trusts the code that writes the executable
-("The driver").
+**For a build that the verdict proves, the original does more on Linux, and the port has no counterpart yet.** There the
+command line tool's `executable` ensures that its bytes are built from the verdict's crates, and `write_built` requires that
+before it writes them (`cli/rattle/src/proved.rt`). On a Mac, `proved::write_mach_program` and `declared.rt` have no contract:
+`mac_objects`, `mac_quick` and `mac_optimized` ensure what the objects hold, `image` ensures what file is made of the objects
+that it gets, and nothing that is checked joins the two or says that the file written is that file, for any of the three
+levels, with threads or with C. A verdict over the compiler's crates doesn't show this. It is like the original only for its
+unverified link (`link_inputs`, which is `#[unconfined]`), and [the threat model](../../../docs/THREAT_MODEL.md) trusts that
+code ("The driver").
 
 The covered line also says "no" for a static with the number of the
 input's and for a space for tables other than the default: the theorem of the start is of those programs only.
@@ -911,9 +916,10 @@ nothing about the source.
 - **Anything about a Mac's page or data layout.** The source is verified for `x86_64`: 64-bit pointers, little endian, and
   pages of 4096 bytes where a Mac has 16384 (see "What a macOS verdict says that isn't macOS").
 - **That the file on disk is the program of the statement.** The contract of `image::image` covers from the objects that it is given to
-  the exact bytes that are handed to `disk::write_executable` (`written_is`, see "What the Mac's cli does"). Trusted: the thin
-  unconfined driver code that passes the build's objects on to it, writes the file and prints the line, as the original's
-  `link_inputs` is on Linux (`docs/THREAT_MODEL.md`, "The driver"), and that what is on disk and started is that file.
+  the exact bytes that are handed to `disk::write_executable` (`written_is`, see "What the Mac's cli does"). Trusted: the
+  unconfined driver code that passes the build's objects on to it, writes the file and prints the line, and that what is on
+  disk and started is that file. For a build that the verdict proves, the original trusts less on Linux (see the same
+  section).
 
 ## Assumed of macOS's kernel: the mapping call's address comes after its mapping (27 December)
 
