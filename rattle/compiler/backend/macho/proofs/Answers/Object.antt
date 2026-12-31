@@ -16,17 +16,134 @@ from Rattle.link.types use ThreadLocals
 from Rattle.macho.crate.contracts {𝓁} use format-ORDER-value
 from Rattle.object.specs.Contents use pointers_of, relocations_of, size_of
 from Rattle.object.types use Code
+from Rattle.object.types use contents-Contents as Kinds
+from Rattle.object.specs.Code use Code as CodeBody
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.object.specs.Object use Definition
 from RattleLemmas.Proofs.Lists.Edits use get_or-set_other
-from RattleLemmas.Proofs.Quantifiers use All-replicate, All-set, All-tail_of_eq
+from RattleLemmas.Proofs.Quantifiers use All-append, All-cons, All-head, All-nil, All-replicate, All-set, All-tail, All-tail_of_eq
+from Rattle.macho.crate.proofs.Answers.Relocations {𝓁} use adds_mono, adds_none, adds_trans, window_of
+from Rattle.macho.specs.Entries use AddsAt, HasBranches, HasCodeAt, IsNoBranchAt, IsNoBranchOfAny, IsWritten
+from Rattle.macho.specs.Object use IsUntouched, place_in
+from Rattle.link.specs.Internal.Sections use padding_at
+from native.Nat use mod_self
+from Rattle.object.specs.Code use fill
+from Rattle.object.types use relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.object.specs.Code use width
+from Rattle.macho.crate.proofs.Answers.Relocations {𝓁} use branch_width, each_listed
+from RattleLemmas.Proofs.Lists.Appending use drop-append_at, take-append_at
+from Rattle.link.specs.Internal.Layout use Owns
+from Rattle.link.specs.Internal.Measure use definitions_in
+from Rattle.link.specs.Link use definitions_of
+from RattleLemmas.Lists use flat_map
 from RattleLanguage.Target use address_space
 from RattleLemmas.Quantifiers use All
 from RattleLists.Cases use same_or_not
-from native.List use get_elem?, get_or, get_or-set_same, length, length-append, length-drop, length-replicate, set
-from std.List use List, ◌++◌, ◌∷◌
+from native.List use get_elem?, get_or, get_or-set_same, length, length-append, length-drop, length-replicate, set, drop, drop-append_of_le, drop-drop, get_or-append, get_or-append_right, replicate, take, take-append_of_le, drop, drop-append_of_le, drop-drop, get_or-append, get_or-append_right, replicate, take, take-append_of_le
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## The sections' bytes
+
+-- The definitions of the owners' items are those of their objects.
+owned_definitions : (layout : Layout) (owners : List Owner) → All (Owns layout) owners
+    → flat_map (λ (owner : Owner). definitions_in owner.items.now) owners
+        ≡ definitions_of (map (λ (owner : Owner). owner.object.now) owners)
+owned_definitions _ [] _ = refl
+owned_definitions layout (first ∷ rest) own =
+    let here = All-head (Owns layout) first rest own in
+    ap (λ (xs : List Definition). xs ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) rest) here.definitions
+    ∙ ap (λ (xs : List Definition). first.object.now.definitions ++ xs)
+        (owned_definitions layout rest (All-tail (Owns layout) first rest own))
+
+-- What isn't code has nothing to show.
+written_of_data : (items done : List Definition) (spots : Definition → ℕ) (text : List ℕ) (it : Definition)
+    → ((code : CodeBody) → it.contents ≢ Kinds.Code code)
+    → All (IsWritten items spots text) done → All (IsWritten items spots text) (done ++ [ it ])
+written_of_data items done spots text it other written =
+    All-append (IsWritten items spots text) done [ it ] written
+      (All-cons (IsWritten items spots text) it [] (λ code is. absurd (other code is))
+        (All-nil (IsWritten items spots text)))
+
+adds_of_data : (items done : List Definition) (spots : Definition → ℕ) (size : ℕ) (entries : List ℕ) (it : Definition)
+    → ((code : CodeBody) → it.contents ≢ Kinds.Code code)
+    → AddsAt (λ at. (at < size) × (at < 2 ^ 32) × IsNoBranchOfAny items spots done at) [] entries
+    → AddsAt (λ at. (at < size) × (at < 2 ^ 32) × IsNoBranchOfAny items spots (done ++ [ it ]) at) [] entries
+adds_of_data items done spots size entries it other added =
+    adds_mono _ _ _ _ added (λ at held.
+      let none = λ (d : Definition). (code : CodeBody) → d.contents ≡ Kinds.Code code
+            → IsNoBranchAt items code.relocations (spots d) at in
+      (held.0, held.1,
+        All-append none done [ it ] held.2 (All-cons none it [] (λ code is. absurd (other code is)) (All-nil none))))
+
+-- ### What `__text` holds
+
+regrouped : (a b c d : List ℕ) → a ++ b ++ c ++ d ≡ a ++ (b ++ c ++ d)
+regrouped a b c d =
+    ap (λ (xs : List ℕ). xs ++ d) (append_assoc a b c) ∙ append_assoc a (b ++ c) d
+
+-- Four bytes of the front of a list aren't those that follow it.
+word_suffix : (bytes more : List ℕ) (at : ℕ) → at + 4 ≤ length bytes
+    → take 4 (drop at (bytes ++ more)) ≡ take 4 (drop at bytes)
+word_suffix bytes more at inside =
+    let long : 4 ≤ length (drop at bytes) = grind (length-drop) in
+    ap (λ (xs : List ℕ). take 4 xs) (drop-append_of_le at bytes more (omega only (inside)))
+    ∙ take-append_of_le 4 (drop at bytes) more long
+
+drop_past : (before rest : List ℕ) (at : ℕ) → drop (length before + at) (before ++ rest) ≡ drop at rest
+drop_past before rest at =
+    sym (drop-drop at (length before) (before ++ rest))
+    ∙ ap (λ (xs : List ℕ). drop at xs) (drop-append_at before rest _ refl)
+
+-- What is written stays when more is appended.
+code_kept : (items : List Definition) (spots : Definition → ℕ) (text more : List ℕ) (it : Definition) (code : CodeBody)
+    → HasCodeAt items spots text it code → HasCodeAt items spots (text ++ more) it code
+code_kept items spots text more it code held = record {
+  within = omega only (held.within, length-append text more);
+  inside = held.inside;
+  bytes_at = λ i short away.
+      get_or-append text more 0 (spots it + i) (omega only (short, held.within)) ∙ held.bytes_at i short away;
+  branches = λ apart r listed plain branch to there same place.
+      let fits : r.offset + width r.field ≤ length code.bytes =
+        each_listed (λ (r : Relocation Symbol). r.offset + width r.field ≤ length code.bytes) held.inside r listed in
+      word_suffix text more (spots it + r.offset)
+        (omega only (fits, branch_width r.field plain branch, held.within))
+      ∙ held.branches apart r listed plain branch to there same place;
+}
+
+written_kept : (items : List Definition) (spots : Definition → ℕ) (text more : List ℕ) (done : List Definition)
+    → All (IsWritten items spots text) done → All (IsWritten items spots (text ++ more)) done
+written_kept items spots text more done written i default inside =
+    λ code is. code_kept items spots text more _ code (written i default inside code is)
+
+-- What the references of an item make of its bytes, `before` before it and `after` after it.
+code_new : (items : List Definition) (spots : Definition → ℕ) (before now after : List ℕ) (it : Definition)
+    (code : CodeBody)
+    → length before ≡ spots it → length now ≡ length code.bytes
+    → All (λ r. r.offset + width r.field ≤ length code.bytes) code.relocations
+    → ((i : ℕ) → IsUntouched i code.relocations → get_or now i 0 ≡ get_or code.bytes i 0)
+    → HasBranches items spots (spots it) code.relocations code.relocations code.bytes now
+    → HasCodeAt items spots (before ++ now ++ after) it code
+code_new items spots before now after it code place long all_inside untouched branched = record {
+  within = omega only (place, long, length-append before now, length-append (before ++ now) after);
+  inside = all_inside;
+  bytes_at = λ i short away.
+      get_or-append (before ++ now) after 0 (spots it + i)
+        (omega only (short, place, long, length-append before now))
+      ∙ get_or-append_right before now 0 (spots it + i) (omega only (place))
+      ∙ ap (λ (k : ℕ). get_or now k 0) (omega only (place))
+      ∙ untouched i away;
+  branches = λ apart r listed plain branch to there same text.
+      let fits : r.offset + width r.field ≤ length code.bytes =
+        each_listed (λ (r : Relocation Symbol). r.offset + width r.field ≤ length code.bytes) all_inside r listed in
+      let four : r.offset + 4 ≤ length now = omega only (fits, long, branch_width r.field plain branch) in
+      let at_it : spots it + r.offset ≡ length before + r.offset = omega only (place) in
+      word_suffix (before ++ now) after (spots it + r.offset) (omega only (four, place, length-append before now))
+      ∙ ap (λ (k : ℕ). take 4 (drop k (before ++ now))) at_it
+      ∙ ap (λ (xs : List ℕ). take 4 xs) (drop_past before now r.offset)
+      ∙ branched apart r listed plain branch to there same text;
+}
 
 pub object-section_bytes-loop-owner-init : goal.object-section_bytes-loop-owner-init-goal
 object-section_bytes-loop-owner-init known =
@@ -36,15 +153,28 @@ object-section_bytes-loop-owner-init known =
       grind_qf,
       known.new-3.ensures.value
         ∙ sym (element_is known.args.starts.now 0 known.element-starts.value 0
-            (rw (known.place_of-2.ensures.text refl) at known.element-starts.is)))
+            (rw (known.place_of-2.ensures.text refl) at known.element-starts.is)),
+      [],
+      rw (known.iter.ensures.value, known.deref.ensures.value)
+        (sym (owned_definitions known.args.layout.now known.owners.result known.owners.ensures.own
+              ∙ ap definitions_of known.owners.ensures.objects)),
+      All-nil _,
+      adds_none _ _ _ known.new-3.ensures.empty)
 
 pub object-section_bytes-loop-item-init : goal.object-section_bytes-loop-item-init-goal
 object-section_bytes-loop-item-init known =
     let loop = known.loop-owner.invariant in
     let Ready = λ (owner : Owner). AreReady known.args.layout.now owner.items.now in
-    (rw known.into_iter.ensures.value
-        (first_of Ready _ _ _ (rw known.in-Some.is at known.next.ensures.value.lower) loop.0),
-      loop.1, loop.2)
+    let step = rw known.in-Some.is at known.next.ensures.value.lower in
+    let others = flat_map (λ (owner : Owner). definitions_in owner.items.now) known.borrow-next.new in
+    let split : definitions_of known.args.objects.now
+          ≡ loop.3 ++ definitions_in known.into_iter.result ++ others =
+      loop.4
+      ∙ ap (λ (owners : List Owner). loop.3 ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) owners) step
+      ∙ sym (append_assoc loop.3 (definitions_in known.in-Some.field-0.now.items.now) others)
+      ∙ ap (λ (items : List Placed). loop.3 ++ definitions_in items ++ others) (sym known.into_iter.ensures.value) in
+    (rw known.into_iter.ensures.value (first_of Ready _ _ _ step loop.0),
+      loop.1, loop.2, loop.3, split, loop.5, loop.6)
 
 pub object-section_bytes-site-site-requires : goal.object-section_bytes-site-site-requires-goal
 object-section_bytes-site-site-requires known =
@@ -370,9 +500,18 @@ object-section_bytes-push_zeros-2-requires known =
 pub object-section_bytes-loop-owner-preserved : goal.object-section_bytes-loop-owner-preserved-goal
 object-section_bytes-loop-owner-preserved known =
     let loop = known.loop-item.invariant in
+    let over : known.loop-item.item-iterator ≡ [] =
+      (rw known.in-None-next.is at known.next-2.ensures.value.lower).0 in
+    let split : definitions_of known.args.objects.now
+          ≡ loop.3 ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) known.borrow-next.new =
+      loop.4
+      ∙ ap (λ (items : List Placed). loop.3 ++ definitions_in items
+              ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) known.borrow-next.new) over
+      ∙ ap (λ (xs : List Definition). xs ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) known.borrow-next.new)
+          (append-nil loop.3) in
     (All-tail_of_eq (λ (owner : Owner). AreReady known.args.layout.now owner.items.now) _ _ _
         (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-owner.invariant.0,
-      loop.1, loop.2)
+      loop.1, loop.2, loop.3, split, loop.5, loop.6)
 
 pub object-section_bytes-loop-item-preserved : goal.object-section_bytes-loop-item-preserved-goal
 object-section_bytes-loop-item-preserved known =
@@ -390,6 +529,15 @@ object-section_bytes-loop-item-preserved known =
       (rw known.contents-contents.ensures.value at known.of-section.ensures.value) start
       (rw known.contents-contents.ensures.value at known.slack.ensures.value) in
     let left = All-tail_of_eq Ready _ _ _ step loop.0 in
+    let done = loop.3 in
+    let it = item.definition.now in
+    let others = flat_map (λ (owner : Owner). definitions_in owner.items.now) known.borrow-next.new in
+    let split : definitions_of known.args.objects.now
+          ≡ (done ++ [ it ]) ++ definitions_in known.borrow-next-2.new ++ others =
+      loop.4
+      ∙ ap (λ (items : List Placed). done ++ definitions_in items ++ others) step
+      ∙ ap (λ (xs : List Definition). xs ++ others)
+          (sym (append_assoc done [ it ] (definitions_in known.borrow-next-2.new))) in
     elim known.after-match-contents.branch [
       | inl arm ↦
           let code_is : contents ≡ Code arm.in-Code.field-0 =
@@ -405,12 +553,138 @@ object-section_bytes-loop-item-preserved known =
           let long : length arm.borrow-text.new ≡ known.place.result + size_of contents + known.after.result =
             ap length (grown known.after.result arm.resize-in-Code.ensures.value
               (rw arm.len-in-Code-2.ensures.value refl)) ∙ grind (length-append, length-replicate, whole) in
+          let code = arm.in-Code.field-0 in
+          let items = definitions_of known.args.objects.now in
+          let spots = place_in layout in
+          let old_text = known.loop-item.bytes-text in
+          let zeros : arm.borrow-resize.new ≡ old_text ++ replicate known.before-2.result 0 =
+            grown known.before-2.result arm.resize.ensures.value (rw arm.len-in-Code.ensures.value refl) in
+          let after_zeros = arm.borrow-resize.new in
+          let taken : arm.deref_mut.result.old ≡ after_zeros ++ code.bytes =
+            arm.deref_mut.ensures.before
+            ∙ appended arm.extend_from_slice.ensures.value
+            ∙ ap (λ (xs : List ℕ). after_zeros ++ xs) arm.bytes.ensures.value in
+          let start_is : arm.len-start.result ≡ length after_zeros = arm.len-start.ensures.value in
+          let bytes_old : arm.index.result.old ≡ code.bytes =
+            arm.index.ensures.value.0
+            ∙ ap (λ (xs : List ℕ). drop arm.len-start.result xs) taken
+            ∙ ap (λ (n : ℕ). drop n (after_zeros ++ code.bytes)) start_is
+            ∙ drop-append_at after_zeros code.bytes _ refl in
+          let now = arm.borrow.new in
+          let joined_up : arm.borrow-deref_mut.new ≡ after_zeros ++ now =
+            sym arm.deref_mut.ensures.after
+            ∙ arm.index.ensures.value.1
+            ∙ ap (λ (xs : List ℕ). take arm.len-start.result xs ++ arm.index.result.new) taken
+            ∙ ap (λ (n : ℕ). take n (after_zeros ++ code.bytes) ++ arm.index.result.new) start_is
+            ∙ ap (λ (xs : List ℕ). xs ++ arm.index.result.new) (take-append_at after_zeros code.bytes _ refl)
+            ∙ ap (λ (xs : List ℕ). after_zeros ++ xs) arm.end-value in
+          let tail = replicate known.after.result 0 in
+          let final : arm.borrow-text.new ≡ after_zeros ++ now ++ tail =
+            grown known.after.result arm.resize-in-Code.ensures.value (rw arm.len-in-Code-2.ensures.value refl)
+            ∙ ap (λ (xs : List ℕ). xs ++ tail) joined_up in
+          let place = known.place.result in
+          let long_now : length now ≡ length code.bytes = arm.borrow.length ∙ ap length bytes_old in
+          let from = arm.code.ensures in
+          let ok = arm.in_ok-code.is in
+          let is_text : known.of-section.result ≡ Text =
+            known.of-section.ensures.value ∙ rw (known.contents-contents.ensures.value, code_is) refl in
+          let spot_is : spots it ≡ place =
+            grind_qf only (known.place.is, known.start.ensures.value, known.sizes-sizes.ensures.value, is_text,
+              known.site-site.ensures.value.address) in
+          let all_inside : All (λ (r : Relocation Symbol). r.offset + width r.field ≤ length code.bytes) code.relocations =
+            arm.relocations.ensures.are_inside in
+          let zero_start : known.loop-item.bytes-text_relocations.start ≡ 0 = loop.2 ∙ known.requires.first in
+          let same_items : definitions_in known.args.resolver.now.layout.now.items ≡ items =
+            rw known.requires.same.0 known.requires.is_layout.has_items in
+          let rels_is : arm.relocations.result.now ≡ code.relocations = arm.relocations.ensures.value in
+          let untouched : (i : ℕ) → IsUntouched i code.relocations → get_or now i 0 ≡ get_or code.bytes i 0 =
+            λ i away.
+              (rw ok at from.untouched) i (rw (sym rels_is) at away)
+              ∙ ap (λ (xs : List ℕ). get_or xs i 0) bytes_old in
+          let branched : HasBranches items spots (spots it) code.relocations code.relocations code.bytes now =
+            λ apart r listed plain branch to there same text.
+              let got = (rw ok at from.branches) (rw (sym rels_is) at apart) r (rw (sym rels_is) at listed) plain branch to
+                    (rw (sym same_items) at there) same text in
+              let base_is : known.loop-item.bytes-text_relocations.start + place + r.offset ≡ spots it + r.offset =
+                omega only (zero_start, spot_is) in
+              let no_start : get_or known.args.resolver.now.addresses.starts 0 0 ≡ 0 =
+                rw known.requires.same.1 known.requires.first in
+              let same_place : place_in known.args.resolver.now.layout.now to ≡ spots to =
+                ap (λ (l : Layout). place_in l to) known.requires.same.0 in
+              let target_is : get_or known.args.resolver.now.addresses.starts 0 0
+                    + place_in known.args.resolver.now.layout.now to ≡ spots to =
+                omega only (no_start, same_place) in
+              got
+              ∙ ap (λ (bytes : List ℕ). take 4 (drop r.offset (fill plain r.offset
+                    (known.loop-item.bytes-text_relocations.start + place + r.offset)
+                    (get_or known.args.resolver.now.addresses.starts 0 0 + place_in known.args.resolver.now.layout.now to)
+                    bytes))) bytes_old
+              ∙ ap (λ (n : ℕ). take 4 (drop r.offset (fill plain r.offset n
+                    (get_or known.args.resolver.now.addresses.starts 0 0 + place_in known.args.resolver.now.layout.now to)
+                    code.bytes))) base_is
+              ∙ ap (λ (n : ℕ). take 4 (drop r.offset (fill plain r.offset (spots it + r.offset) n code.bytes))) target_is in
+          let padded_at : length after_zeros ≡ spots it = padded ∙ sym spot_is in
+          let current : IsWritten items spots (after_zeros ++ now ++ tail) it = λ written is.
+              let one : code ≡ written = grind_qf only (code_is, is) in
+              rw (sym one) (code_new items spots after_zeros now tail it code padded_at long_now all_inside untouched branched) in
+          let rest = replicate known.before-2.result 0 ++ now ++ tail in
+          let as_old : arm.borrow-text.new ≡ old_text ++ rest =
+            final
+            ∙ ap (λ (xs : List ℕ). xs ++ now ++ tail) zeros
+            ∙ regrouped old_text (replicate known.before-2.result 0) now tail in
+          let written_now : All (IsWritten items spots arm.borrow-text.new) (done ++ [ it ]) =
+            All-append (IsWritten items spots arm.borrow-text.new) done [ it ]
+              (rw as_old (written_kept items spots old_text rest done loop.5))
+              (All-cons (IsWritten items spots arm.borrow-text.new) it [] (rw final current)
+                (All-nil (IsWritten items spots arm.borrow-text.new))) in
+          let longer : length arm.borrow-text.new ≡ length old_text + length rest =
+            ap length as_old ∙ length-append old_text rest in
+          let old_short : length old_text ≤ spots it =
+            omega only (padded_at, ap length zeros, length-append old_text (replicate known.before-2.result 0)) in
+          let whole_new : length arm.borrow-text.new ≡ spots it + length now + length tail =
+            omega only (ap length final, padded_at, length-append after_zeros now, length-append (after_zeros ++ now) tail) in
+          let now_is : length arm.index.result.old ≡ length now = sym arm.borrow.length in
+          let small : place + length code.bytes < 2 ^ 32 =
+            grind_qf only (size_is, is_text, slot.ends, slot.after, known.place.is, known.requires.has_room.text) in
+          let entries_now : AddsAt
+                (λ at. (at < length arm.borrow-text.new) × (at < 2 ^ 32) × IsNoBranchOfAny items spots (done ++ [ it ]) at)
+                [] arm.borrow-code.new.entries =
+            let NoneOf = λ (at : ℕ) (d : Definition). (c : CodeBody) → d.contents ≡ Kinds.Code c
+                  → IsNoBranchAt items c.relocations (spots d) at in
+            adds_trans _ [] known.loop-item.bytes-text_relocations.entries arm.borrow-code.new.entries
+              (adds_mono _ _ _ _ loop.6 (λ at held.
+                let none : NoneOf at it = λ c is apart r listed plain branch to there same text clash.
+                    omega only (held.0, old_short, clash) in
+                (omega only (held.0, longer), held.1,
+                  All-append (NoneOf at) done [ it ] held.2 (All-cons (NoneOf at) it [] none (All-nil (NoneOf at))))))
+              (adds_mono _ _ _ _ (rw ok at from.entries) (λ at added.
+                let below : at < place + length now = omega only (added.1, now_is) in
+                let earlier : All (NoneOf at) done = λ k default within c is apart r listed plain branch to there same text clash.
+                    let held = loop.5 k default within c is in
+                    let fits : r.offset + width r.field ≤ length c.bytes =
+                      each_listed (λ (r : Relocation Symbol). r.offset + width r.field ≤ length c.bytes) held.inside r listed in
+                    omega only (held.within, fits, branch_width r.field plain branch, clash, added.0, old_short, spot_is) in
+                let here : NoneOf at it = λ c is apart r listed plain branch to there same text.
+                    let one : code ≡ c = grind_qf only (code_is, is) in
+                    let mine = rw (sym rels_is) at (rw (sym one) at listed) in
+                    let got = added.2 (rw (sym rels_is) at (rw (sym one) at apart)) r mine plain branch to
+                          (rw (sym same_items) at there) same text in
+                    λ clash. got (clash ∙ ap (λ (n : ℕ). n + r.offset) spot_is) in
+                (omega only (below, whole_new, spot_is), omega only (below, small, long_now),
+                  All-append (NoneOf at) done [ it ] earlier (All-cons (NoneOf at) it [] here (All-nil (NoneOf at)))))) in
           (left,
             (omega only (long, ap length arm.bytes-text-is, slot.ends, slot.is_small, slot.has_small_slack, known.place.is, known.after.is),
               rw arm.bytes-rodata-is loop.1.1, rw arm.bytes-data-is loop.1.2),
-            rw arm.bytes-text_relocations-is (arm.code.ensures.start ∙ loop.2))
+            rw arm.bytes-text_relocations-is (arm.code.ensures.start ∙ loop.2),
+            done ++ [ it ], split, rw arm.bytes-text-is written_now,
+            rw (arm.bytes-text-is, arm.bytes-text_relocations-is) entries_now)
       | inr (inl arm) ↦
           let value = arm.after-match-contents-3.value.now in
+          let data_is : (code : CodeBody) → contents ≡ Kinds.Code code → ⊥ = λ code is.
+            elim arm.after-match-contents-3.branch [
+              | inl way ↦ (grind_qf only (known.contents-contents.ensures.value, way.in-Constant.is, is))
+              | inr way ↦ (grind_qf only (known.contents-contents.ensures.value, way.in-Variable.is, is))
+            ] in
           let size_is : size_of contents ≡ length value.bytes =
             elim arm.after-match-contents-3.branch [
               | inl way ↦ rw (way.value-is, sym known.contents-contents.ensures.value ∙ way.in-Constant.is) refl
@@ -449,11 +723,23 @@ object-section_bytes-loop-item-preserved known =
                   rw (arm.bytes-rodata-is, way.bytes-rodata-is) loop.1.1,
                   rw (arm.bytes-data-is, way.bytes-data-is) (rw way.out-is at few))
             ],
-            rw arm.bytes-text_relocations-is loop.2)
+            rw arm.bytes-text_relocations-is loop.2,
+            done ++ [ it ], split,
+            rw arm.bytes-text-is (written_of_data (definitions_of known.args.objects.now) done (place_in layout) known.loop-item.bytes-text it data_is loop.5),
+            rw (arm.bytes-text-is, arm.bytes-text_relocations-is) (adds_of_data (definitions_of known.args.objects.now) done (place_in layout) (length known.loop-item.bytes-text) known.loop-item.bytes-text_relocations.entries it data_is loop.6))
       | inr (inr arm) ↦
+          let zeros_are_no_code : (code : CodeBody) → contents ≡ Kinds.Code code → ⊥ = λ code is.
+            elim arm.after-match-contents-2.branch [
+              | inl way ↦ (grind_qf only (known.contents-contents.ensures.value, way.in-Zeroed.is, is))
+              | inr (inl way) ↦ (grind_qf only (known.contents-contents.ensures.value, way.in-ThreadLocal.is, is))
+              | inr (inr way) ↦ (grind_qf only (known.contents-contents.ensures.value, way.in-Cache.is, is))
+            ] in
           (left,
             (rw arm.bytes-text-is loop.1.0, rw arm.bytes-rodata-is loop.1.1, rw arm.bytes-data-is loop.1.2),
-            rw arm.bytes-text_relocations-is loop.2)
+            rw arm.bytes-text_relocations-is loop.2,
+            done ++ [ it ], split,
+            rw arm.bytes-text-is (written_of_data (definitions_of known.args.objects.now) done (place_in layout) known.loop-item.bytes-text it zeros_are_no_code loop.5),
+            rw (arm.bytes-text-is, arm.bytes-text_relocations-is) (adds_of_data (definitions_of known.args.objects.now) done (place_in layout) (length known.loop-item.bytes-text) known.loop-item.bytes-text_relocations.entries it zeros_are_no_code loop.6))
     ]
 
 -- ## The sections' places
@@ -466,9 +752,15 @@ third_is_data : (place : ℕ) (section : Section)
     → get_elem? format-ORDER-value place ≡ some section → place ≡ 2 → section ≡ Data
 third_is_data place section is two = grind_qf only (rw two at is)
 
+-- The start of the object needs no padding.
+none_at_start : (align : ℕ) → padding_at 0 align ≡ 0
+unfolding padding_at
+none_at_start align = grind (mod_self align)
+
 pub object-write-loop-place-init : goal.object-write-loop-place-init-goal
 object-write-loop-place-init known =
-    (omega, All-replicate (λ (start : ℕ). start ≤ 0) 6 0 omega, (λ never. absurd (omega only never)), λ never. absurd (omega only never))
+    (omega, All-replicate (λ (start : ℕ). start ≤ 0) 6 0 omega, (λ never. absurd (omega only never)), (λ never. absurd (omega only never)),
+      λ never. absurd (omega only never))
 
 pub object-write-loop-place-preserved : goal.object-write-loop-place-preserved-goal
 object-write-loop-place-preserved known =
@@ -504,4 +796,39 @@ object-write-loop-place-preserved known =
       λ after. elim (same_or_not place 2) [
         | inl two ↦ rw (← statics two) (omega only ends)
         | inr other ↦ omega only (loop.3 (omega only (rw next at after, other)), grows, ends)
+      ],
+      λ _. elim (same_or_not place 0) [
+        | inl zero ↦
+            rw (zero, get_or-set_same starts 0 start 0 (omega only (in_starts, zero)))
+              (let ends_at_start : known.loop-place.end ≡ 0 = omega only (loop.0, zero) in
+                let unpadded : known.padding_at.result ≡ 0 =
+                  known.padding_at.ensures.value ∙ ap (λ (end : ℕ). padding_at end known.page-page.result) ends_at_start
+                  ∙ none_at_start known.page-page.result in
+                omega only (known.start.is, ends_at_start, unpadded))
+        | inr other ↦ rw (get_or-set_other starts place 0 start 0 (λ same. other (sym same)))
+            (loop.4 (omega only other))
       ])
+
+-- ### All that is written
+
+pub object-section_bytes-returns-clause-written : goal.object-section_bytes-returns-clause-written-goal
+object-section_bytes-returns-clause-written known =
+    let held = known.loop-owner.invariant in
+    let over : known.loop-owner.owner-iterator ≡ [] = (rw known.in-None-next-2.is at known.next.ensures.value.lower).0 in
+    let all : definitions_of known.args.objects.now ≡ held.3 =
+      held.4 ∙ ap (λ (owners : List Owner). held.3 ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) owners) over
+      ∙ append-nil held.3 in
+    subst (All (IsWritten (definitions_of known.args.objects.now) (place_in known.args.layout.now)
+        known.loop-owner.bytes-text)) (sym all) held.5
+
+pub object-section_bytes-returns-clause-entries : goal.object-section_bytes-returns-clause-entries-goal
+object-section_bytes-returns-clause-entries known =
+    let held = known.loop-owner.invariant in
+    let over : known.loop-owner.owner-iterator ≡ [] = (rw known.in-None-next-2.is at known.next.ensures.value.lower).0 in
+    let all : definitions_of known.args.objects.now ≡ held.3 =
+      held.4 ∙ ap (λ (owners : List Owner). held.3 ++ flat_map (λ (owner : Owner). definitions_in owner.items.now) owners) over
+      ∙ append-nil held.3 in
+    adds_mono _ _ _ _ held.6 (λ at kept.
+      let none = λ (d : Definition). (code : CodeBody) → d.contents ≡ Kinds.Code code
+            → IsNoBranchAt (definitions_of known.args.objects.now) code.relocations (place_in known.args.layout.now d) at in
+      (kept.1, subst (All none) (sym all) kept.2))
