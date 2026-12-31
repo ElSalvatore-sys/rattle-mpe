@@ -75,6 +75,7 @@ export RATTLE_PROVE_CACHE=/Volumes/<big disk>/rattle-prove
 release's `SHA256SUMS`, removes macOS's quarantine attribute, checks the signature and `rattle --help`, and
 installs `PREFIX/bin/rattle` and `PREFIX/share/rattle/rattle-lib-aarch64-macos/` (default prefix
 `~/.local`):
+`rattle --version` says which release it is and what it runs on; a build of your own says `development`.
 
 ```sh
 $RATTLE_SRC/tools/release/install.sh --tag <release tag> [--sha256 <sha256 from the release notes>]
