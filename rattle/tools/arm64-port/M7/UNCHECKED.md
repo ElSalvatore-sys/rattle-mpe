@@ -67,7 +67,9 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   `spawn_itself` of a Rattle-only program.
 - **A library** (`library.sh`, and `rattle-build` for cargo) is outside the claim of M7.6:
   `tools/rattle-mac/library/start.c`; a dylib also has an object from `rattle link --pin-object` (tested, not proved); with `--catch-panics` also `catch.c`,
-  `catch.s` and a generated `stubs.s`. None is proved. Unproved code of ours in it: that `rattle_library_init` finds the
+  `catch.s` and a generated `stubs.s`. None is proved. **With `--catch-panics`, `catch.c`, `catch.s` and the generated
+  stubs are our unproved code, and the lemmas of `panic.o` don't describe that build**: its object's panic routine and
+  imports are changed. The Python package builds with it unless `catch_panics=False`. Unproved code of ours in it: that `rattle_library_init` finds the
   other Rattle libraries of the process and starts them (a dyld callback and a list, in `start.c`).
   The panic routine, and how a library's runtime is started, waited for, parked and finished, are written words
   (`panic.o`, `link --panic-object`), with lemmas (`darwin/lemmas/LibraryPanic.antt` and `LibraryStart.antt`). **What
