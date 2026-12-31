@@ -90,6 +90,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/AskingC.antt` | `ending_calls_do`, `running_calls_do`: what `_end_thread_here` and `_run_thread` ask of those routines, from what C itself does (`CEnds`, `CRuns`). `ending_rests_on_c` and `running_frees` put `frees` in too (`FreesHere`) | proved, on premises about C and the closure |
 | `lemmas/UnmappedHere.antt` | `unmaps_here`: `UnmapPages`, run from its words on any thread, comes back with SP and our registers as they were, if C's `munmap` does what its caller needs. `has_unmap` finds the words in a linked program | proved, on that premise about C |
 | `lemmas/SizedHere.antt` | `sizes_here`: `_borrowed_size`, from hosted's own instructions, answers the length of a spare pair. `frees`: all that a thread asks of both routines to free its memory (`FreesDo`) | proved, on premises about `munmap` and memory |
+| `lemmas/LibraryPanic.antt` | `explains`, `panics`: the written words of a library's panic routine come back as a function does, or never, at the trap, and write only in their frame and C's memory, if `dladdr`, `strnlen` and `writev` come back as functions do. What is printed isn't stated. `LibraryPanicInstance.antt` shows that the premises hold together | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 The routine of `SpawnCode.antt` (177 words, with its stubs inside) is not what the compiler writes today: 128 words
@@ -756,12 +757,15 @@ following.
     row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
     `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
 
-30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat` and `fchownat` read no byte of the path after its first zero.** It is
+30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat` read no byte of the path after its first zero.** It is
     assumed of each that of the program's memory macOS reads
-    nothing but the path at X1, from its first byte up to and including the first zero, and writes nothing. Where Apple's
+    nothing but the path at X1 (X0 for `chdir`), from its first byte up to and including the first zero, and writes nothing. Where Apple's
     published kernel does this: `bsd/vfs/vfs_lookup.c` (`namei` copies the path in with `copyinstr`), `osfmk/arm64/copyio.c`
     (`copyinstr`) and `osfmk/arm64/machine_routines_asm.s` (`_bcopyinstr` loads a byte, stores it in the kernel's buffer and
-    stops after the zero). No order of the accesses is assumed. (A remark, which nothing rests on: macOS also copies no
+    stops after the zero). No order of the accesses is assumed. **A real kernel may read the path once or more, at any time
+    before the call returns.** The call holds those bytes until it returns, so no thread of a safe program writes them
+    meanwhile and every such read finds what the model's word loaded. (`fstatat`'s 144 bytes at X2 are what the row fills;
+    that macOS writes no byte beyond them is what the row says, as of each buffer that a row fills.) (A remark, which nothing rests on: macOS also copies no
     more than 1024 bytes, `MAXPATHLEN`, unless the process has asked for long paths.)
 
     **The model's kernel is given more than macOS looks at.** The stand-in reads the path up to its zero, or 4096 bytes where

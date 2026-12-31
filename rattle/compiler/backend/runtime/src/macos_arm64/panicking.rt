@@ -1,0 +1,100 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a library for C does when a panic reaches it, or a call that comes before its runtime has started (see
+//! `library.sh` in tools/rattle-mac). A library's runtime jumps to `rattle_library_panic` instead of ending the process
+//! where it is (`link --panic-function`). These words say why, if the library hasn't started or has failed to start, and
+//! then trap.
+//!
+//! The lemma about them (arm64/darwin/lemmas/LibraryPanic.antt) says that they end in the trap and never return, and
+//! write only below SP until then. It doesn't say what is printed: tests/rattle-mac/library/messages.c compares that.
+
+ghost { use Rattle.runtime.specs.Darwin as parts };
+ghost { from Rattle.runtime.specs.Words use IsWhole, view };
+
+use super::words::{LR, SP, Jump, Target, Words};
+use runtime_words::{self, block};
+
+/// The states of a library in which a call can't work (library/library.h).
+const NOT_STARTED: u32 = 2;
+const FAILED: u32 = 3;
+
+/// `rattle_library_explain`, which returns. It reads the state's low byte and returns at once unless that is
+/// `NOT_STARTED` or `FAILED`. If it is, it writes the message by one `writev`: a prefix, the library's path, cut to 1024
+/// bytes, and the rest. The frame has, from SP, the three `iovec`s, a `Dl_info` at 48, the state at 80 and LR at 88.
+pub fn explain() -> Words
+    ensures { IsWhole result × (view result ≡ parts.library_explain) }
+{
+    let mut w = Words::new();
+    let say = w.label();
+    let unnamed = w.label();
+    let named = w.label();
+    let failed = w.label();
+    let write = w.label();
+
+    w.address(8, Target::Foreign("rattle_library_state"));
+    w.put(runtime_words::ldrb(8, 8, 0));
+    w.put(runtime_words::sub_imm(9, 8, NOT_STARTED));
+    w.jump(Jump::Cbz(9), say);
+    w.put(runtime_words::sub_imm(9, 8, FAILED));
+    w.jump(Jump::Cbz(9), say);
+    w.put(runtime_words::RET);
+
+    w.bind(say);
+    w.put(runtime_words::sub_imm(SP, SP, 96));
+    w.put(runtime_words::str_x(8, SP, 80));
+    w.put(runtime_words::str_x(LR, SP, 88));
+    w.address(0, Target::Foreign("rattle_library_explain"));
+    w.put(runtime_words::add_imm(1, SP, 48));
+    w.call(Target::Foreign("dladdr"));
+    // The answer is an `int`.
+    w.put(runtime_words::mov_w(0, 0));
+    w.jump(Jump::Cbz(0), unnamed);
+    w.put(runtime_words::ldr_x(0, SP, 48));
+    w.jump(Jump::B, named);
+    w.bind(unnamed);
+    w.address(0, Target::Constant("_library_unnamed"));
+
+    w.bind(named);
+    w.put(runtime_words::str_x(0, SP, 16));
+    w.put(runtime_words::movz(1, 1024, 0));
+    w.call(Target::Foreign("strnlen"));
+    w.put(runtime_words::str_x(0, SP, 24));
+    w.address(9, Target::Constant("_library_prefix"));
+    w.put(runtime_words::str_x(9, SP, 0));
+    w.put(runtime_words::movz(9, 8, 0));
+    w.put(runtime_words::str_x(9, SP, 8));
+    w.put(runtime_words::ldr_x(8, SP, 80));
+    w.put(runtime_words::sub_imm(9, 8, FAILED));
+    w.jump(Jump::Cbz(9), failed);
+    w.address(9, Target::Constant("_library_not_started"));
+    w.put(runtime_words::movz(10, 106, 0));
+    w.jump(Jump::B, write);
+    w.bind(failed);
+    w.address(9, Target::Constant("_library_failed"));
+    w.put(runtime_words::movz(10, 86, 0));
+
+    w.bind(write);
+    w.put(runtime_words::str_x(9, SP, 32));
+    w.put(runtime_words::str_x(10, SP, 40));
+    w.put(runtime_words::movz(0, 2, 0));
+    w.put(runtime_words::add_imm(1, SP, 0));
+    w.put(runtime_words::movz(2, 3, 0));
+    w.call(Target::Foreign("writev"));
+    w.put(runtime_words::ldr_x(LR, SP, 88));
+    w.put(runtime_words::add_imm(SP, SP, 96));
+    w.put(runtime_words::RET);
+    w.finish();
+    w
+}
+
+/// `rattle_library_panic`, which doesn't return: `rattle_library_explain`, and then the trap, `udf #0`.
+pub fn panic() -> Words
+    ensures { IsWhole result × (view result ≡ parts.library_panic) }
+{
+    let mut w = Words::new();
+    w.call(Target::Foreign("rattle_library_explain"));
+    w.put(runtime_words::udf());
+    w.finish();
+    w
+}

@@ -1,0 +1,322 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The premises of `panics` and `explains` hold together** (`LibraryPanic.antt`): of one image that holds both
+-- routines' words, linked, and one `RET` that serves for `dladdr`, `strnlen` and `writev`, every premise is true, on the
+-- processor's own steps. So `traps_here` has no premise about the image or about what is called.
+--
+-- **Not shown.** The `RET` is not C's library. It writes nothing, so it fills no `Dl_info`.
+
+from Arm64.Decode use decode, decode_more
+from Arm64.Richer use decode_richer
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, and_then
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
+from Rattle.arm64_darwin.specs.Lemmas.LibraryPanic use IsTrapped, explain_words, panics
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use Each, HasRoutine, each
+from Rattle.arm64_darwin.specs.Lemmas.SpawnFails use IsBack
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, goes_to
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use AllPass, Chip, Lands, Runs, arrives
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, false≢true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `explain`'s 49 words with their fields filled in, `panic`'s two, and `RET`.
+abbrev pub linked_words : List ℕ
+linked_words = [
+  0x90000008, 0x91200108, 0x39400108, 0xD1000909, 0xB4000089, 0xD1000D09, 0xB4000049, 0xD65F03C0,
+  0xD10183FF, 0xF9002BE8, 0xF9002FFE, 0x90000000, 0x91000000, 0x9100C3E1, 0x94000025, 0x2A0003E0,
+  0xB4000060, 0xF9401BE0, 0x14000003, 0x90000000, 0x91202000, 0xF9000BE0, 0xD2808001, 0x9400001C,
+  0xF9000FE0, 0x90000009, 0x91208129, 0xF90003E9, 0xD2800109, 0xF90007E9, 0xF9402BE8, 0xD1000D09,
+  0xB40000A9, 0x90000009, 0x9120C129, 0xD2800D4A, 0x14000004, 0x90000009, 0x91228129, 0xD2800ACA,
+  0xF90013E9, 0xF90017EA, 0xD2800040, 0x910003E1, 0xD2800062, 0x94000006, 0xF9402FFE, 0x910183FF,
+  0xD65F03C0, 0x97FFFFCF, 0x00000000, 0xD65F03C0,
+]
+
+abbrev pub base : ℕ
+base = 1048576
+
+abbrev pub its_image : Image
+its_image = record {
+  bytes = λ address. cond (leb 1048576 address && ltb address 1048784)
+      (some (get_or linked_words ((address - 1048576) / 4) 0 / 256 ^ ((address - 1048576) % 4) % 256)) none;
+  code = range 1048576 208;
+  entry = λ _. none;
+  static_address = λ _. 0;
+  thread_local_offset = λ _ _ _. none;
+  cache_words = range 0 0;
+  protected = λ _. false;
+  table_space = range 0 0;
+  instance = λ _. [];
+}
+
+abbrev pub all : (address : ℕ) → Bool
+all _ = true
+
+placed : (j word : ℕ) → j < 52 → get_or linked_words j 0 ≡ word → word < 2 ^ 32 → HasWord its_image (base + 4 * j) word
+placed j word inside is fits = record {
+  is_word = fits;
+  byte = λ i below.
+    let first : leb 1048576 (base + 4 * j + i) ≡ true = grind_qf only (inside, below) in
+    let second : ltb (base + 4 * j + i) 1048784 ≡ true = grind_qf only (inside, below) in
+    let which : (base + 4 * j + i - 1048576) / 4 ≡ j = omega only (below) in
+    let part : (base + 4 * j + i - 1048576) % 4 ≡ i = omega only (below) in
+    let inside_is : (leb 1048576 (base + 4 * j + i) && ltb (base + 4 * j + i) 1048784) ≡ true =
+      ap (λ (b : Bool). b && ltb (base + 4 * j + i) 1048784) first ∙ second in
+    ap (λ (b : Bool). cond b (some (get_or linked_words ((base + 4 * j + i - 1048576) / 4) 0
+          / 256 ^ ((base + 4 * j + i - 1048576) % 4) % 256)) none) inside_is
+    ∙ ap (λ (k : ℕ). some (get_or linked_words k 0 / 256 ^ ((base + 4 * j + i - 1048576) % 4) % 256)) which
+    ∙ ap (λ (k : ℕ). some (get_or linked_words j 0 / 256 ^ k % 256)) part
+    ∙ ap (λ (w : ℕ). some (w / 256 ^ i % 256)) is;
+  is_code = λ i below. grind_qf only (inside, below);
+}
+
+its_routine : HasRoutine its_image base explain_words
+its_routine k inside =
+    each 49 (λ j. eqb (get_or explain_words j 0) 0 ≡ false → HasWord its_image (base + 4 * j) (get_or explain_words j 0))
+      (
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 2 0x39400108 omega refl omega),
+      ((λ _. placed 3 0xD1000909 omega refl omega),
+      ((λ _. placed 4 0xB4000089 omega refl omega),
+      ((λ _. placed 5 0xD1000D09 omega refl omega),
+      ((λ _. placed 6 0xB4000049 omega refl omega),
+      ((λ _. placed 7 0xD65F03C0 omega refl omega),
+      ((λ _. placed 8 0xD10183FF omega refl omega),
+      ((λ _. placed 9 0xF9002BE8 omega refl omega),
+      ((λ _. placed 10 0xF9002FFE omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 13 0x9100C3E1 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 15 0x2A0003E0 omega refl omega),
+      ((λ _. placed 16 0xB4000060 omega refl omega),
+      ((λ _. placed 17 0xF9401BE0 omega refl omega),
+      ((λ _. placed 18 0x14000003 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 21 0xF9000BE0 omega refl omega),
+      ((λ _. placed 22 0xD2808001 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 24 0xF9000FE0 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 27 0xF90003E9 omega refl omega),
+      ((λ _. placed 28 0xD2800109 omega refl omega),
+      ((λ _. placed 29 0xF90007E9 omega refl omega),
+      ((λ _. placed 30 0xF9402BE8 omega refl omega),
+      ((λ _. placed 31 0xD1000D09 omega refl omega),
+      ((λ _. placed 32 0xB40000A9 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 35 0xD2800D4A omega refl omega),
+      ((λ _. placed 36 0x14000004 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 39 0xD2800ACA omega refl omega),
+      ((λ _. placed 40 0xF90013E9 omega refl omega),
+      ((λ _. placed 41 0xF90017EA omega refl omega),
+      ((λ _. placed 42 0xD2800040 omega refl omega),
+      ((λ _. placed 43 0x910003E1 omega refl omega),
+      ((λ _. placed 44 0xD2800062 omega refl omega),
+      ((λ is. absurd (false≢true (sym is))),
+      ((λ _. placed 46 0xF9402FFE omega refl omega),
+      ((λ _. placed 47 0x910183FF omega refl omega),
+      ((λ _. placed 48 0xD65F03C0 omega refl omega),
+      tt)))))))))))))))))))))))))))))))))))))))))))))))))) k inside
+
+mod _ where
+  unfolding decode decode_more decode_richer
+
+  finds_state : Points its_image (base + 4 * 0) 8 1050624
+  finds_state = record {
+    page_word = 0x90000008;
+    imm21 = 0;
+    has_page = placed 0 0x90000008 omega refl omega;
+    page_means = refl;
+    add_word = 0x91200108;
+    imm12 = 2048;
+    has_add = placed 1 0x91200108 omega refl omega;
+    add_means = refl;
+    finds = omega;
+  }
+
+  finds_own : Points its_image (base + 4 * 11) 0 1048576
+  finds_own = record {
+    page_word = 0x90000000;
+    imm21 = 0;
+    has_page = placed 11 0x90000000 omega refl omega;
+    page_means = refl;
+    add_word = 0x91000000;
+    imm12 = 0;
+    has_add = placed 12 0x91000000 omega refl omega;
+    add_means = refl;
+    finds = omega;
+  }
+
+  finds_unnamed : Points its_image (base + 4 * 19) 0 1050632
+  finds_unnamed = record {
+    page_word = 0x90000000;
+    imm21 = 0;
+    has_page = placed 19 0x90000000 omega refl omega;
+    page_means = refl;
+    add_word = 0x91202000;
+    imm12 = 2056;
+    has_add = placed 20 0x91202000 omega refl omega;
+    add_means = refl;
+    finds = omega;
+  }
+
+  finds_prefix : Points its_image (base + 4 * 25) 9 1050656
+  finds_prefix = record {
+    page_word = 0x90000009;
+    imm21 = 0;
+    has_page = placed 25 0x90000009 omega refl omega;
+    page_means = refl;
+    add_word = 0x91208129;
+    imm12 = 2080;
+    has_add = placed 26 0x91208129 omega refl omega;
+    add_means = refl;
+    finds = omega;
+  }
+
+  finds_early : Points its_image (base + 4 * 33) 9 1050672
+  finds_early = record {
+    page_word = 0x90000009;
+    imm21 = 0;
+    has_page = placed 33 0x90000009 omega refl omega;
+    page_means = refl;
+    add_word = 0x9120C129;
+    imm12 = 2096;
+    has_add = placed 34 0x9120C129 omega refl omega;
+    add_means = refl;
+    finds = omega;
+  }
+
+  finds_late : Points its_image (base + 4 * 37) 9 1050784
+  finds_late = record {
+    page_word = 0x90000009;
+    imm21 = 0;
+    has_page = placed 37 0x90000009 omega refl omega;
+    page_means = refl;
+    add_word = 0x91228129;
+    imm12 = 2208;
+    has_add = placed 38 0x91228129 omega refl omega;
+    add_means = refl;
+    finds = omega;
+  }
+
+  calls_dladdr : IsCall its_image (base + 4 * 14) (base + 4 * 51)
+  calls_dladdr = record {
+    word = 0x94000025;
+    imm26 = 37;
+    has_word = placed 14 0x94000025 omega refl omega;
+    means = refl;
+    leads = omega;
+  }
+
+  calls_strnlen : IsCall its_image (base + 4 * 23) (base + 4 * 51)
+  calls_strnlen = record {
+    word = 0x9400001C;
+    imm26 = 28;
+    has_word = placed 23 0x9400001C omega refl omega;
+    means = refl;
+    leads = omega;
+  }
+
+  calls_writev : IsCall its_image (base + 4 * 45) (base + 4 * 51)
+  calls_writev = record {
+    word = 0x94000006;
+    imm26 = 6;
+    has_word = placed 45 0x94000006 omega refl omega;
+    means = refl;
+    leads = omega;
+  }
+
+  calls_explain : IsCall its_image (base + 4 * 49) (base + 4 * 0)
+  calls_explain = record {
+    word = 0x97FFFFCF;
+    imm26 = 67108815;
+    has_word = placed 49 0x97FFFFCF omega refl omega;
+    means = refl;
+    leads = omega;
+  }
+
+  has_trap : HasWord its_image (base + 4 * 49 + 4) 0
+  has_trap = placed 50 0 omega refl omega
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet)
+    (moves : (from to : ℕ) → may_move from to ≡ true) where
+  abbrev its_chip : Chip
+  its_chip = turning_with has_room may_move quiet
+
+  pub own_step : {Then : Cpu its_chip.Registers → Type 0} {reads writes : (address : ℕ) → Bool} {now : Cpu its_chip.Registers}
+      → (reads ≡ all) × (writes ≡ all)
+      → Runs its_chip its_image (plain reads writes)
+        (λ last. (reads ≡ all) × (writes ≡ all) → Runs its_chip its_image (plain all all) Then last) now
+      → Runs its_chip its_image (plain all all) Then now
+  own_step {Then} {reads} {writes} {now} (same_reads, same_writes) runs =
+      let Ends : Cpu its_chip.Registers → Type 0 = λ last.
+        (reads ≡ all) × (writes ≡ all) → Runs its_chip its_image (plain all all) Then last in
+      and_then (λ _ rest. rest (same_reads, same_writes))
+        (subst (λ r. Runs its_chip its_image (plain r all) Ends now) same_reads
+          (subst (λ w. Runs its_chip its_image (plain reads w) Ends now) same_writes runs))
+
+  abbrev its_way : Way its_chip its_image
+  its_way = record {
+    Goes = Runs its_chip its_image (plain all all);
+    Has = λ _ reads writes. (reads ≡ all) × (writes ≡ all);
+    is_done = arrives;
+    then_own = own_step;
+    then_on = and_then;
+  }
+
+  -- The `RET` at word 51, as each of the three.
+  returns : (flags : Flags) (sp low size : ℕ) (x q ram : ℕ → ℕ)
+      → Lands its_image (x 30 % 2 ^ 64)
+      → Runs its_chip its_image (plain all all)
+        (IsBack has_room may_move quiet its_way (λ _. false) {readable = all} {writable = all} sp x ram low size)
+        (at flags (base + 4 * 51) sp x q ram)
+  unfolding decode decode_more decode_richer
+  returns flags sp low size x q ram lands =
+      goes_to has_room may_move quiet
+        (IsBack has_room may_move quiet its_way (λ _. false) {readable = all} {writable = all} sp x ram low size)
+        flags base omega omega {to = x 30 % 2 ^ 64} {x' = x} {q' = q} {ram' = ram} 51 (placed 51 0xD65F03C0 omega refl omega)
+        refl refl refl tt lands tt refl
+        (arrives (record {
+          is_there = refl;
+          has_sp = refl;
+          kept = λ _ _ _. refl;
+          writes = λ _ _ _. refl;
+          has = (refl, refl);
+        }))
+
+  -- From `rattle_library_panic`'s first word, whatever is in the registers and in memory: the trap.
+  pub traps_here : (flags : Flags) (x q ram : ℕ → ℕ)
+      → Runs its_chip its_image (plain all all)
+        (IsTrapped has_room may_move quiet its_way (λ _. false) {readable = all} {writable = all}
+          1048576 omega omega omega Unit (base + 4 * 49 + 4) (load 1 1050624 ram) ram)
+        (at flags (base + 4 * 49 + 4 * 0) 1048576 x q ram)
+  traps_here flags x q ram =
+      panics has_room may_move quiet its_way (λ _. false) {readable = all} {writable = all} 1048576 omega omega omega
+        base omega omega its_routine 1050624 1048576 1050632 1050656 1050672 1050784 omega
+        finds_state finds_own finds_unnamed finds_prefix finds_early finds_late (base + 4 * 51) (base + 4 * 51)
+        (base + 4 * 51) calls_dladdr calls_strnlen calls_writev (λ _ _. refl)
+        (record { each = λ _ _ _. (refl, refl); is_user = omega; })
+        (record { each = λ _ _ _. refl; is_low = omega; })
+        (moves _ _, moves _ _) (λ _ _ _. refl) Unit
+        (λ flags x q ram _ lands _. returns flags (1048576 - 96) (1048576 - 48) 32 x q ram lands)
+        (λ flags x q ram _ lands _. returns flags (1048576 - 96) 0 0 x q ram lands)
+        (λ flags x q ram _ lands _.
+          and_then (λ _ back. arrives (back, tt)) (returns flags (1048576 - 96) 0 0 x q ram lands))
+        (base + 4 * 49) omega omega calls_explain has_trap refl flags x q ram (refl, refl)

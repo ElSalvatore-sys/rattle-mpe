@@ -29,7 +29,8 @@
 
 ghost {
     from Rattle.runtime.specs.Made use
-        HasMacReport, HasNamedCall, HasNamedCalls, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart, foreign_room,
+        HasMacReport, HasNamedCall, HasNamedCalls, HasOnlyWords, IsCEntryObject, IsMacRuntime, IsOfWords, IsStart,
+        foreign_room,
         named_triple, exit_row
 };
 ghost { from Rattle.runtime.specs.NamedRows use named_rows };
@@ -38,7 +39,7 @@ ghost { use Rattle.runtime.specs.Syscalls as made_calls };
 ghost { from Rattle.runtime.specs.Object use routine_for, wanted_by };
 ghost { from Rattle.runtime.specs.Routines use AreFew };
 ghost { from Rattle.runtime.specs.Words use IsWhole, view };
-ghost { from Rattle.runtime.specs.Written use code_in, hosted, named_by };
+ghost { from Rattle.runtime.specs.Written use code_in, foreign, hosted, named_by };
 ghost { from RattleLemmas.Text use codes };
 ghost { from Rattle.runtime_words.specs.Words use AreWords };
 ghost { from RattleLemmas.Quantifiers use All };
@@ -49,6 +50,7 @@ ghost { from std.Option use some };
 
 mod begin;
 mod named;
+mod panicking;
 mod pushed;
 mod routines;
 mod spawn;
@@ -61,7 +63,7 @@ use crate::{Calls, Fills, RuntimeConfig};
 use assembler::{Assembler, Instruction, Register, RelativeOp};
 use base::{ItemId, Name};
 use object::{
-    Code, Contents, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol, foreign_id,
+    Code, Contents, Data, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol, foreign_id,
 };
 use words::{Target, Words};
 
@@ -298,12 +300,75 @@ pub fn c_entry(main: Symbol) -> Code
 }
 
 /// [`c_entry`] in an object of its own. The link adds it when it is asked for.
-pub fn c_entry_object() -> Object {
+pub fn c_entry_object() -> Object
+    ensures is_entry { IsCEntryObject result }
+{
     // These words don't name `main`.
     let code = c_entry(Symbol::Runtime(Runtime::Start));
-    let entry = Definition::new(Declaration::foreign("rattle_darwin_main"), Contents::Code(code));
+    let entry = Definition::new(c_declaration("rattle_darwin_main"), Contents::Code(code));
     let start = Declaration::new(Symbol::Runtime(Runtime::Start), Name::new("_start"), Vec::new());
-    Object::new(vec![entry], vec![start, Declaration::foreign("_NSGetEnviron")])
+    Object::new(vec![entry], vec![start, c_declaration("_NSGetEnviron")])
+}
+
+/// `Declaration::foreign`, with a contract that says which symbol it names.
+fn c_declaration(name: &str) -> Declaration
+    ensures { result.symbol ≡ foreign name.now }
+{
+    Declaration::new(Symbol::Function(foreign_id(name)), Name::new(name), Vec::new())
+}
+
+/// What a panic in a library for C does (`panicking.rt`): `rattle_library_explain` and the trap.
+pub fn library_explain(main: Symbol) -> Code
+    ensures { result ≡ code_in parts.library_explain main }
+    ensures are_words { AreWords result.bytes }
+{
+    code_of(&panicking::explain(), main)
+}
+
+pub fn library_panic(main: Symbol) -> Code
+    ensures { result ≡ code_in parts.library_panic main }
+    ensures are_words { AreWords result.bytes }
+{
+    code_of(&panicking::panic(), main)
+}
+
+/// What the words write, without the path between the first two (`messages.c` compares all of it).
+const PREFIX: &str = "rattle: ";
+const NOT_STARTED_TEXT: &str =
+    " was called before its runtime was started: call rattle_library_init() first, and check that it returns 0\n";
+const FAILED_TEXT: &str =
+    " was called, but its runtime failed to start: rattle_library_init() returned an error\n";
+const UNNAMED: &str = "a Rattle library\0";
+
+/// The object that `link --panic-object` writes: the two routines and the texts. It has no `_main`; a library links it
+/// with its other objects. The library's state is `start.c`'s, so `ld` turns the load of its address into an `add`.
+pub fn library_object() -> Object {
+    // These words don't name `main`.
+    let main = Symbol::Runtime(Runtime::Start);
+    let explain = Declaration::foreign("rattle_library_explain");
+    let panic = Declaration::foreign("rattle_library_panic");
+    let definitions = vec![
+        Definition::new(explain, Contents::Code(library_explain(main))),
+        Definition::new(panic, Contents::Code(library_panic(main))),
+        text("_library_prefix", PREFIX),
+        text("_library_not_started", NOT_STARTED_TEXT),
+        text("_library_failed", FAILED_TEXT),
+        text("_library_unnamed", UNNAMED),
+    ];
+    let imports = vec![
+        Declaration::foreign("rattle_library_state"),
+        Declaration::foreign("dladdr"),
+        Declaration::foreign("strnlen"),
+        Declaration::foreign("writev"),
+    ];
+    Object::new(definitions, imports)
+}
+
+/// A constant that only these words name, by `Target::Constant`.
+fn text(name: &str, value: &str) -> Definition {
+    let symbol = Symbol::Static(foreign_id("main").child(name));
+    let declaration = Declaration::new(symbol, Name::new(name), Vec::new());
+    Definition::new(declaration, Contents::Constant(Data::new(value.as_bytes().to_vec(), Vec::new(), 1)))
 }
 
 /// `ret`, for a C function that does nothing.
@@ -485,5 +550,6 @@ fn symbol_of(target: Target, main: Symbol) -> Symbol
         Target::LocalsAlign => Symbol::Marker(Marker::LocalsAlign),
         Target::DropLocals => drop_locals(),
         Target::Hosted(name) => Symbol::Function(foreign_id("main").child(name)),
+        Target::Constant(name) => Symbol::Static(foreign_id("main").child(name)),
     }
 }

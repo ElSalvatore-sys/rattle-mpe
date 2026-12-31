@@ -6,10 +6,10 @@
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌^◌
 from Rattle.runtime.types use
-    Adr, B, BCond, Cbnz, Cbz, FirstLocal, Foreign, Hosted, InputBounds, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Main, Overflow,
+    Adr, B, BCond, Cbnz, Cbz, Constant, FirstLocal, Foreign, Hosted, InputBounds, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Main, Overflow,
     Panic, PointersEnd, PointersStart, Settings, Start, macos_arm64-words-Target as Target
 from Rattle.runtime.specs.Named use
-    add_imm, add_reg, and_align16, and_low_byte, blr, brk, cmp_reg, constant, dmb_ish, ldr_post, ldr_x, ldur_x, mov_reg, mov_sp,
+    add_imm, add_reg, and_align16, and_low_byte, blr, brk, cmp_reg, constant, dmb_ish, ldr_post, ldr_x, ldrb, ldur_x, mov_reg, mov_sp,
     mov_w, movk, movz, mul, ret, ret_x16, stlr_x, str_pre, str_x, sub_imm, sub_reg, udf, udiv
 from Rattle.runtime.specs.Words use
     View, address, bind, branch, call, finish, fresh, jump, last_label, make_label, put, puts, up_to
@@ -28,6 +28,10 @@ c_function name = Foreign (record { now = name })
 -- One of hosted's routines.
 abbrev pub of_hosted : (name : List ℕ) → Target
 of_hosted name = Hosted (record { now = name })
+
+-- A constant of the object that holds a library's panic routine.
+abbrev pub of_constant : (name : List ℕ) → Target
+of_constant name = Constant (record { now = name })
 
 -- ---- What the start and the thread share
 
@@ -150,6 +154,39 @@ close_pushed it = return_pushed (puts [
 
 abbrev pub calling_pushed : Target → View
 calling_pushed target = finish (close_pushed (call target (open_pushed fresh)))
+
+-- What a library says why with, and ends by, when a panic or an early call reaches it (`panicking.rt`). The second
+-- returns at once unless the state's low byte is 2 (not started) or 3 (failed).
+abbrev pub library_explain : View
+library_explain =
+    let one = make_label fresh in
+    let two = make_label one in
+    let three = make_label two in
+    let four = make_label three in
+    let five = make_label four in
+    let say = last_label one in
+    let unnamed = last_label two in
+    let named = last_label three in
+    let failed = last_label four in
+    let write = last_label five in
+    let tested = jump (Cbz 9) say (put (sub_imm 9 8 3) (jump (Cbz 9) say (put (sub_imm 9 8 2) (
+        put (ldrb 8 8 0) (address 8 (c_function (codes "rattle_library_state")) five))))) in
+    let asked = call (c_function (codes "dladdr")) (put (add_imm 1 31 48) (
+        address 0 (c_function (codes "rattle_library_explain")) (
+          puts [ sub_imm 31 31 96, str_x 8 31 80, str_x 30 31 88 ] (bind say (put ret tested))))) in
+    let found = jump B named (put (ldr_x 0 31 48) (jump (Cbz 0) unnamed (put (mov_w 0 0) asked))) in
+    let path = address 0 (of_constant (codes "_library_unnamed")) (bind unnamed found) in
+    let measured = call (c_function (codes "strnlen")) (puts [ str_x 0 31 16, movz 1 1024 0 ] (bind named path)) in
+    let first = puts [ str_x 9 31 0, movz 9 8 0, str_x 9 31 8, ldr_x 8 31 80, sub_imm 9 8 3 ] (
+        address 9 (of_constant (codes "_library_prefix")) (put (str_x 0 31 24) measured)) in
+    let early = jump B write (put (movz 10 106 0) (
+        address 9 (of_constant (codes "_library_not_started")) (jump (Cbz 9) failed first))) in
+    let late = put (movz 10 86 0) (address 9 (of_constant (codes "_library_failed")) (bind failed early)) in
+    finish (puts [ ldr_x 30 31 88, add_imm 31 31 96, ret ] (call (c_function (codes "writev")) (
+      puts [ str_x 9 31 32, str_x 10 31 40, movz 0 2 0, add_imm 1 31 0, movz 2 3 0 ] (bind write late))))
+
+abbrev pub library_panic : View
+library_panic = finish (put udf (call (c_function (codes "rattle_library_explain")) fresh))
 
 -- The entry of a program that links foreign objects: it keeps what dyld passed, X0, X1, X3 and LR, puts the environment
 -- that `_NSGetEnviron` gives in X2, and goes on to the runtime's start.
