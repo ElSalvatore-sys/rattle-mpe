@@ -16,10 +16,10 @@ from Arm64.State use Registers, reg
 use Arm64.Decode
 use Arm64.Richer
 use Arm64.RicherRuns
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
-from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, flags_of, is_at, same_word
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, and_then, flags_of, is_at, same_word
 from Rattle.arm64_darwin.specs.Lemmas.CallingC use same_store
 from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
 from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
@@ -283,6 +283,113 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
             has = stopped;
           })))))))))
 
+  -- ## The wait, for as many rounds as it takes
+  --
+  -- A run of the wait needn't end, so nothing here says that it does. What is said, for every `n`: however the thread goes
+  -- from word 18, it comes to the return by a round that read a state other than 2, or it has made `n` rounds. A run that
+  -- comes to the return has made finitely many, so it is of the first kind. X0 is then the error word as it was after that
+  -- state was read, and the frame and every other word of this thread are as they were.
+
+  -- What the `n` calls of `__ulock_wait2` answered.
+  pub Rounds : (Waited : Type 0) (n : ℕ) → Type 0
+  Rounds Waited zero = Unit
+  Rounds Waited (suc n) = Waited × Rounds Waited n
+
+  mod _ (state error : ℕ) (finds_state : Points image (base + 4 * 18) 1 state)
+      (finds_error : Points image (base + 4 * 30) 9 error)
+      (reads_state : AllPass readable (range state 8)) (reads_error : AllPass readable (range error 8))
+      (owns : Owns {readable = readable} {writable = writable} bottom 32)
+      -- C's memory isn't the frame.
+      (is_ours : (a : ℕ) → bottom ≤ a → a < bottom + 32 → theirs a ≡ false) where
+    -- It has returned, after a round that found the memory `read`.
+    pub record HasReturned (link : ℕ) (x ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+      pub read : ℕ → ℕ
+      pub not_waiting : load 8 state read ≡ 2 → ⊥
+      pub meanwhile : Ours ram read
+      pub answered : IsAnswered (load 8 error read) link x read last
+
+    abbrev pub After : (Waited : Type 0) (n link : ℕ) (x ram : ℕ → ℕ) → Cpu Registers → Type 0
+    After Waited n link x ram last = HasReturned link x ram last ⊎ IsStillWaiting (Rounds Waited n) x ram last
+
+    pub runs_rounds : (Waited : Type 0) (waits : ℕ) (calls_wait : IsCall image (base + 4 * 28) waits)
+        (returns_at : Lands image (base + 4 * 29))
+        (wait_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+            → (x 0 ≡ 5) × (x 1 ≡ state) × (x 2 ≡ 2) × (x 3 ≡ 0) × (x 4 ≡ 0)
+            → Lands image (x 30 % 2 ^ 64)
+            → way.Has (at flags waits bottom x q ram) readable writable
+            → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom x ram 0 0 last × Waited) (at flags waits bottom x q ram))
+        (link : ℕ) (returns_to : Lands image (link % 2 ^ 64))
+        (may : may_move bottom (bottom + 32) ≡ true)
+        (n : ℕ) (flags : Flags) (x q ram : ℕ → ℕ)
+        → load 8 (bottom + 24) ram ≡ link
+        → Here (After Waited n link x ram) flags 18 bottom x q ram
+    unfolding Rounds
+    runs_rounds Waited waits calls_wait returns_at wait_runs link returns_to may zero flags x q ram has_link =
+        arrives λ stopped. way.is_done (inr (record {
+          is_there = refl;
+          has_sp = refl;
+          kept = λ _ _ _. refl;
+          writes = λ _ _. refl;
+          waited = tt;
+          has = stopped;
+        }))
+    runs_rounds Waited waits calls_wait returns_at wait_runs link returns_to may (suc m) flags x q ram has_link =
+        let Final : Cpu Registers → Type 0 = After Waited (suc m) link x ram in
+        elim (decide (eqb (load 8 state ram) 2)) [
+          | inl two ↦
+              and_then (λ end later. arrives (λ has. way.then_on
+                  (λ last still. way.then_own still.has
+                    (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later Final))
+                      (is_at last {pc = base + 4 * 18} still.is_there still.has_sp)
+                      (and_then (λ end2 later2. arrives (λ has2. way.then_on
+                          (λ l after. way.is_done (elim after [
+                            | inl done ↦ inl (record {
+                                read = done.read;
+                                not_waiting = done.not_waiting;
+                                meanwhile = λ a mine. done.meanwhile a mine ∙ still.writes a mine;
+                                answered = record {
+                                  is_there = done.answered.is_there;
+                                  has_sp = done.answered.has_sp;
+                                  answers = done.answered.answers;
+                                  kept = λ k from_19 to_29. done.answered.kept k from_19 to_29 ∙ still.kept k from_19 to_29;
+                                  writes = done.answered.writes;
+                                  has = done.answered.has;
+                                };
+                              })
+                            | inr waiting ↦ inr (record {
+                                is_there = waiting.is_there;
+                                has_sp = waiting.has_sp;
+                                kept = λ k from_19 to_29. waiting.kept k from_19 to_29 ∙ still.kept k from_19 to_29;
+                                writes = λ a mine. waiting.writes a mine ∙ still.writes a mine;
+                                waited = (still.waited, waiting.waited);
+                                has = waiting.has;
+                              })
+                          ]))
+                          (later2 has2)))
+                        (runs_rounds Waited waits calls_wait returns_at wait_runs link returns_to may m (flags_of last)
+                          last.registers.x last.registers.q last.bytes
+                          (same_word {low = bottom + 24} {size = 8} 8 (bottom + 24)
+                              (λ a from_slot to_slot. still.writes a (is_ours a (omega only (from_slot)) (omega only (to_slot))))
+                              (omega only []) (omega only []) ∙ has_link)))))
+                  (later has)))
+                (waits_again state error finds_state finds_error reads_state reads_error owns Waited waits calls_wait returns_at
+                  wait_runs flags x q ram ((eqb-eq-true_iff (load 8 state ram) 2).0 two))
+          | inr other ↦
+              let not_two : load 8 state ram ≡ 2 → ⊥ = λ is.
+                false≢true (sym other ∙ (eqb-eq-true_iff (load 8 state ram) 2).1 is) in
+              and_then (λ end later. arrives (λ has. way.then_on
+                  (λ last answered. way.is_done (inl (record {
+                    read = ram;
+                    not_waiting = not_two;
+                    meanwhile = λ _ _. refl;
+                    answered = answered;
+                  })))
+                  (later has)))
+                (waits_returns state error finds_state finds_error reads_state reads_error owns link returns_to may flags x q ram
+                  not_two has_link)
+        ]
+
   -- ## The claim: words 0 to 5
   --
   -- The `SWPAL` is one atomic access, which a run with plain rights can't make. So there are three lemmas: up to it, the
@@ -514,8 +621,8 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
             sets has_room may_move quiet (Later Final) flags base is_aligned low {value = answer} 12 0 (word 12 omega refl)
               omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only [])
             (elim (decide (eqb answer 0)) [
-              | inl zero ↦
-                  let is_zero : answer ≡ 0 = (eqb-eq-true_iff answer 0).0 zero in
+              | inl nought ↦
+                  let is_zero : answer ≡ 0 = (eqb-eq-true_iff answer 0).0 nought in
                   let thread : ℕ → ℕ = set 0 (load 8 bottom bytes) cut in
                   let detaching : ℕ → ℕ = set 30 ((base + 4 * 17 + 4) % 2 ^ 64) thread in
                   let kept_detaching : Keeps x detaching =
@@ -699,19 +806,19 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
             (same_store 8 _ (status % 2 ^ 64) ram ∙ ap (λ to. stored 8 to (status % 2 ^ 64) ram) at_error
             ∙ ap (λ v. stored 8 error v ram) cut_status))
           (elim (decide (eqb status 0)) [
-            | inl zero ↦
+            | inl nought ↦
                 goes_to has_room may_move quiet (Then Woken link x ram) flags base is_aligned low_finish {to = base + 4 * 48}
                   {x' = placed} {q' = q} {ram' = first} 47 (finish_word 47 omega refl) refl refl refl tt tt tt
                   (ap (λ pc. at flags pc bottom placed q first)
                     (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 47 + 4)) (wrap (base + 4 * 47 + 12)))
-                      (ap (λ v. eqb v 0) cut_status ∙ zero)
+                      (ap (λ v. eqb v 0) cut_status ∙ nought)
                       ∙ omega only (is_low)))
                 (sets has_room may_move quiet (Then Woken link x ram) flags base is_aligned low_finish {value = 1} 48 8
                   (finish_word 48 omega refl) omega refl refl refl tt tt tt refl refl
                 (goes_to has_room may_move quiet (Then Woken link x ram) flags base is_aligned low_finish {to = base + 4 * 51}
                   {x' = set 8 1 placed} {q' = q} {ram' = first} 49 (finish_word 49 omega refl) refl refl refl tt tt tt
                   (ap (λ pc. at flags pc bottom (set 8 1 placed) q first) (omega only (is_low)))
-                (from_state flags (set 8 1 placed) q (sym (ap (λ (is : Bool). std.Bool.cond is 1 3) zero)) (omega only [])
+                (from_state flags (set 8 1 placed) q (sym (ap (λ (is : Bool). std.Bool.cond is 1 3) nought)) (omega only [])
                   (λ n from_19 to_29. keeps_after 8 1 x placed (inl omega) (keeps_after 9 _ x paging (inl omega)
                     (keeps_after 9 _ x loaded (inl omega) (keeps_after 8 _ x x (inl omega) (λ _ _ _. refl)))) n from_19 to_29))))
             | inr other ↦
@@ -902,10 +1009,10 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
           (at flags (base + 4 * 0) sp x q ram)
   unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
   parks_enters Finished finish calls_finish finish_runs returns_to flags x q ram =
-      let zero : ℕ → ℕ = set 0 0 x in
+      let nil_x0 : ℕ → ℕ = set 0 0 x in
       sets has_room may_move quiet (Entering Finished ram) flags base is_aligned low_park {value = 0} 0 0
         (park_word 0 omega refl) omega refl refl refl tt tt tt refl refl
-      (calls has_room may_move quiet base is_aligned low_park 1 (Entering Finished ram) flags sp zero q ram refl calls_finish
+      (calls has_room may_move quiet base is_aligned low_park 1 (Entering Finished ram) flags sp nil_x0 q ram refl calls_finish
       (arrives λ still. way.then_on
         (λ last got.
           let back = got.0 in
@@ -919,7 +1026,7 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
                 finished = got.1;
                 has = stopped;
               }))))
-        (finish_runs flags (set 30 ((base + 4 * 1 + 4) % 2 ^ 64) zero) q ram refl
+        (finish_runs flags (set 30 ((base + 4 * 1 + 4) % 2 ^ 64) nil_x0) q ram refl
           (subst⁻¹ (Lands image) {x = (base + 4 * 1 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) returns_to)
           still)))
 
