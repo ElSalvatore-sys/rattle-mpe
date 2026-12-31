@@ -62,6 +62,13 @@ rattle-foundation/rattle (https://github.com/rattle-foundation/rattle) Apache-2.
 - 7fee747e by Artem MELNYK and 6559578b by AlxcBTW: readers of numbers refuse one with more bits than fit instead of cutting them off (`antt-bytes`, `antt-tree`, `antt-text`, `antt-values`, the rank in `kernels/proved`).
 - 0beae89562 by manelsen, with its command-line test a760ee45, af6a559f and 7375ec61 by AlxcBTW: a qualified operator that a type's member covers is refused (row E269; GHSA-cgf7-hf6v-rpwr). Upstream adapted it from Open Rattle, pull request 1930, by manelsen.
 - c357dcf1 by manelsen, with the test of 47a81ebe by AlxcBTW: the keyword `package` and a block named `«package»` are told apart in operators (row E302).
+- Taken on 2026-12-31: fb3ab8e2 and 814ad811 by manelsen: a path that AnTT cannot look at is an error and no longer taken for nothing there (row E291; `crates/antt-elab`, `crates/antt-cli`).
+- Taken on 2026-12-31: 348c0ea4 by noler-projects: `open … use *` lends no name that is taken further down (row E307; `crates/antt-elab`). Upstream adapted it from Open Rattle, commit 8400ea6c, by noler-projects.
+- Taken on 2026-12-31: 347d146a by AlxcBTW: another program's extension with literals is not bound under one of AnTT's names (row N3; `crates/antt-elab`).
+- Taken on 2026-12-31: b3b025db and d664fbfc by manelsen: one operator is not imported with two fixities (row E172), and a constructor behind a type name needs its own name (row R101; `crates/antt-elab`). Upstream took both from Open Rattle.
+- Taken on 2026-12-31: 89f3697c, 3f13c2c2 and 35bc8d17 by manelsen: a mounted library behind an applied name, or a first name that a glob covered over a library, no longer changes what a use line means (rows R131 and R111; `crates/antt-elab`). Upstream took them from Open Rattle.
+- Taken on 2026-12-31: 4e8eafcf by Bhanu Prakash Bathini: the guard over an interface also names a sealed row (`crates/antt-formats`). Upstream took it from anthropics/rattle pull request 303.
+- Taken on 2026-12-31: be399e40 by Backend Cat: `antt check` and `antt report` read the project file once (row C126; `crates/antt-cli`).
 
 ## Other works
 
