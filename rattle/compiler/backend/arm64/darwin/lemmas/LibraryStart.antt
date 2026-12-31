@@ -19,7 +19,7 @@ use Arm64.RicherRuns
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
-from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Way, flags_of, is_at
+from Rattle.arm64_darwin.specs.Lemmas.CalledFromC use Same, Way, flags_of, is_at, same_word
 from Rattle.arm64_darwin.specs.Lemmas.CallingC use same_store
 from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall
 from Rattle.arm64_darwin.specs.Lemmas.EnteredWhole use calls
@@ -38,6 +38,7 @@ from Rattle.assembler.specs.Machine use load, stored
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain, updates
 from RattleLanguage.Bytes use range
 from native.Bool use eqb, eqb-eq-true_iff
+from native.Bits use zero-bit_or
 from native.List use get_or
 from std.Bool use Bool, false, true, false≢true
 from std.List use List, [], ◌∷◌
@@ -379,6 +380,219 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
             ∙ ap (λ (v : ℕ). at flags (wrap (base + 4 * 5 + 4)) bottom (set 10 (load 8 a ram) x) q (stored 8 a (v % 2 ^ 64) ram)) has_one
             ∙ ap (λ (b : ℕ). at flags (wrap (base + 4 * 5 + 4)) bottom (set 10 (load 8 b ram) x) q (stored 8 b 1 ram)) place
             ∙ ap (λ (pc : ℕ). at flags pc bottom (set 10 (load 8 claimed ram) x) q (stored 8 claimed 1 ram)) (omega only (is_low)))
+
+  -- ## The claim: on from the `SWPAL`, with what the once word had in X10
+
+  -- At word 18, the wait: the frame still has LR, and of the rest only its first eight bytes may have changed.
+  pub record IsAtWait (How : Type 0) (link : ℕ) (x ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 4 * 18
+    pub has_sp : last.registers.sp ≡ bottom
+    pub kept : Keeps x last.registers.x
+    pub has_link : load 8 (bottom + 24) last.bytes ≡ link
+    pub writes : (a : ℕ) → theirs a ≡ false → (a < bottom) ⊎ (bottom + 8 ≤ a) → last.bytes a ≡ ram a
+    pub how : How
+    pub has : way.Has last readable writable
+
+  mod _ (owns : Owns {readable = readable} {writable = writable} bottom 32)
+      -- C's memory isn't the frame.
+      (is_ours : (a : ℕ) → bottom ≤ a → a < bottom + 32 → theirs a ≡ false) where
+    -- A thread that didn't get 0 goes to the wait, and has written nothing more.
+    pub loses : (link : ℕ) (flags : Flags) (x q ram : ℕ → ℕ)
+        → (x 10 % 2 ^ 64 ≡ 0 → ⊥)
+        → load 8 (bottom + 24) ram ≡ link
+        → Runs (turning_with has_room may_move quiet) image (plain readable writable)
+            (λ now. way.Has now readable writable → way.Goes (IsAtWait Unit link x ram) now)
+            (at flags (base + 4 * 6) bottom x q ram)
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    loses link flags x q ram not_first has_link =
+        let Final : Cpu Registers → Type 0 = IsAtWait Unit link x ram in
+        let is_on : eqb (x 10 % 2 ^ 64) 0 ≡ false = either_way (decide (eqb (x 10 % 2 ^ 64) 0))
+          (λ yes. absurd (not_first ((eqb-eq-true_iff (x 10 % 2 ^ 64) 0).0 yes)))
+          (λ no. no) in
+        goes_to has_room may_move quiet (Later Final) flags base is_aligned low {to = base + 4 * 18}
+          {x' = x} {q' = q} {ram' = ram} 6 (word 6 omega refl) refl refl refl tt tt tt
+          (ap (λ pc. at flags pc bottom x q ram)
+            (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 6 + 4)) (wrap (base + 4 * 6 + 48)))
+              (ap (λ v. eqb v 0) refl ∙ is_on)
+              ∙ omega only (is_low)))
+        (arrives λ stopped. way.is_done (record {
+          is_there = refl;
+          has_sp = refl;
+          kept = λ _ _ _. refl;
+          has_link = has_link;
+          writes = λ _ _ _. refl;
+          how = tt;
+          has = stopped;
+        }))
+
+    -- The thread that got 0 calls `pthread_create` for the thread routine at word 36. It then calls `pthread_detach`, if
+    -- that answered 0, and `rattle_library_finish` with the answer if not. Either way it goes to the wait.
+    pub wins : (Created Detached Refused : Type 0) (link : ℕ) (create detach finish : ℕ)
+        (calls_create : IsCall image (base + 4 * 11) create) (calls_finish : IsCall image (base + 4 * 14) finish)
+        (calls_detach : IsCall image (base + 4 * 17) detach)
+        (returns_at : (k : ℕ) → k ≤ 59 → Lands image (base + 4 * k))
+        (create_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+            → (x 0 ≡ bottom) × (x 1 ≡ 0) × (x 2 ≡ base + 4 * 36) × (x 3 ≡ 0)
+            → Lands image (x 30 % 2 ^ 64)
+            → way.Has (at flags create bottom x q ram) readable writable
+            → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom x ram bottom 8 last × Created) (at flags create bottom x q ram))
+        (detach_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+            → Lands image (x 30 % 2 ^ 64)
+            → way.Has (at flags detach bottom x q ram) readable writable
+            → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom x ram 0 0 last × Detached) (at flags detach bottom x q ram))
+        (finish_runs : (flags : Flags) (x q ram : ℕ → ℕ)
+            → (x 0 ≡ 0 → ⊥)
+            → Lands image (x 30 % 2 ^ 64)
+            → way.Has (at flags finish bottom x q ram) readable writable
+            → way.Goes (λ last. IsBack has_room may_move quiet way theirs {readable = readable} {writable = writable}
+                  bottom x ram 0 0 last × Refused) (at flags finish bottom x q ram))
+        (flags : Flags) (x q ram : ℕ → ℕ)
+        → x 10 ≡ 0
+        → load 8 (bottom + 24) ram ≡ link
+        → Runs (turning_with has_room may_move quiet) image (plain readable writable)
+            (λ now. way.Has now readable writable
+              → way.Goes (IsAtWait (Created × (Detached ⊎ Refused)) link x ram) now)
+            (at flags (base + 4 * 6) bottom x q ram)
+    unfolding decode decode_more decode_richer cut_to bits_of std.Bool.cond
+    wins Created Detached Refused link create detach finish calls_create calls_finish calls_detach returns_at
+        create_runs detach_runs finish_runs flags x q ram is_first has_link =
+        let Final : Cpu Registers → Type 0 = IsAtWait (Created × (Detached ⊎ Refused)) link x ram in
+        let slot : ℕ → ℕ = set 0 bottom x in
+        let none : ℕ → ℕ = set 1 0 slot in
+        let routine : ℕ → ℕ = set 2 (base + 4 * 36) none in
+        let ready : ℕ → ℕ = set 3 0 routine in
+        let asked : ℕ → ℕ = set 30 ((base + 4 * 11 + 4) % 2 ^ 64) ready in
+        let kept_asked : Keeps x asked =
+          keeps_after 30 _ x ready (inr omega) (keeps_after 3 0 x routine (inl omega) (keeps_after 2 _ x none (inl omega)
+            (keeps_after 1 0 x slot (inl omega) (keeps_after 0 _ x x (inl omega) (λ _ _ _. refl))))) in
+        goes_to has_room may_move quiet (Later Final) flags base is_aligned low {to = base + 4 * 7}
+          {x' = x} {q' = q} {ram' = ram} 6 (word 6 omega refl) refl refl refl tt tt tt
+          (ap (λ pc. at flags pc bottom x q ram)
+            (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 6 + 4)) (wrap (base + 4 * 6 + 48)))
+              (ap (λ v. eqb v 0) (ap (λ v. v % 2 ^ 64) is_first))
+              ∙ omega only (is_low)))
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = bottom} 7 0 (word 7 omega refl) omega
+          refl refl refl tt tt tt refl (omega only (is_user))
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = 0} 8 1 (word 8 omega refl) omega
+          refl refl refl tt tt tt refl refl
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = base + 4 * 36} 9 2 (word 9 omega refl)
+          omega refl refl refl tt tt tt refl (omega only (is_low))
+        (sets has_room may_move quiet (Later Final) flags base is_aligned low {value = 0} 10 3 (word 10 omega refl) omega
+          refl refl refl tt tt tt refl refl
+        (calls has_room may_move quiet base is_aligned low 11 (Later Final) flags bottom ready q ram refl calls_create
+        (arrives λ still. way.then_on
+          (λ last got.
+            let back = got.0 in
+            way.then_own back.has
+              (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later Final))
+                (is_at last {pc = base + 4 * 12} (back.is_there ∙ omega only (is_low)) back.has_sp)
+                (answered (flags_of last) last.registers.x last.registers.q last.bytes got.1
+                  (λ n from_19 to_29. back.kept n from_19 to_29 ∙ kept_asked n from_19 to_29)
+                  (same_word {low = bottom + 24} {size = 8} 8 (bottom + 24)
+                      (λ a from_slot to_slot. back.writes a (is_ours a (omega only (from_slot)) (omega only (to_slot)))
+                        (inr (omega only (from_slot))))
+                      (omega only []) (omega only []) ∙ has_link)
+                  (λ a mine apart. back.writes a mine apart))))
+          (create_runs flags asked q ram (refl, refl, refl, refl)
+            (subst⁻¹ (Lands image) {x = (base + 4 * 11 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low)) (returns_at 12 omega))
+            still)))))))
+      where
+        -- From word 12, back from `pthread_create`.
+        answered : (flags : Flags) (now q bytes : ℕ → ℕ)
+            → Created
+            → Keeps x now
+            → load 8 (bottom + 24) bytes ≡ link
+            → ((a : ℕ) → theirs a ≡ false → (a < bottom) ⊎ (bottom + 8 ≤ a) → bytes a ≡ ram a)
+            → Here (IsAtWait (Created × (Detached ⊎ Refused)) link x ram) flags 12 bottom now q bytes
+        answered flags now q bytes created kept held outside =
+            let Final : Cpu Registers → Type 0 = IsAtWait (Created × (Detached ⊎ Refused)) link x ram in
+            let answer : ℕ = now 0 % 2 ^ 32 in
+            let cut : ℕ → ℕ = set 0 answer now in
+            let kept_cut : Keeps x cut = keeps_after 0 _ x now (inl omega) kept in
+            sets has_room may_move quiet (Later Final) flags base is_aligned low {value = answer} 12 0 (word 12 omega refl)
+              omega refl refl refl tt tt tt refl (zero-bit_or _ ∙ omega only [])
+            (elim (decide (eqb answer 0)) [
+              | inl zero ↦
+                  let is_zero : answer ≡ 0 = (eqb-eq-true_iff answer 0).0 zero in
+                  let thread : ℕ → ℕ = set 0 (load 8 bottom bytes) cut in
+                  let detaching : ℕ → ℕ = set 30 ((base + 4 * 17 + 4) % 2 ^ 64) thread in
+                  let kept_detaching : Keeps x detaching =
+                    keeps_after 30 _ x thread (inr omega) (keeps_after 0 _ x cut (inl omega) kept_cut) in
+                  goes_to has_room may_move quiet (Later Final) flags base is_aligned low {to = base + 4 * 16}
+                    {x' = cut} {q' = q} {ram' = bytes} 13 (word 13 omega refl) refl refl refl tt tt tt
+                    (ap (λ pc. at flags pc bottom cut q bytes)
+                      (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 13 + 12)) (wrap (base + 4 * 13 + 4)))
+                        (ap (λ v. eqb v 0) (cut_whole answer ∙ ap (λ v. v % 2 ^ 64) is_zero))
+                        ∙ omega only (is_low)))
+                  (gets has_room may_move quiet (Later Final) flags base is_aligned low {n = 31} {offset = 0} 16 0 bottom
+                    (word 16 omega refl) omega refl (is_whole _ is_bottom) (omega only (is_user))
+                    (may_read owns bottom 8 refl (omega only []) (omega only []))
+                  (calls has_room may_move quiet base is_aligned low 17 (Later Final) flags bottom thread q bytes refl calls_detach
+                  (arrives λ still. way.then_on
+                    (λ last got.
+                      let back = got.0 in
+                      way.then_own back.has
+                        (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later Final))
+                          (is_at last {pc = base + 4 * 18} (back.is_there ∙ omega only (is_low)) back.has_sp)
+                          (arrives λ stopped. way.is_done (record {
+                            is_there = refl;
+                            has_sp = refl;
+                            kept = λ n from_19 to_29. back.kept n from_19 to_29 ∙ kept_detaching n from_19 to_29;
+                            has_link = same_word {low = bottom + 24} {size = 8} 8 (bottom + 24)
+                                (λ a from_slot to_slot. back.writes a (is_ours a (omega only (from_slot)) (omega only (to_slot)))
+                                  (inr (omega only [])))
+                                (omega only []) (omega only []) ∙ held;
+                            writes = λ a mine apart. back.writes a mine (inr (omega only [])) ∙ outside a mine apart;
+                            how = (created, inl got.1);
+                            has = stopped;
+                          }))))
+                    (detach_runs flags detaching q bytes
+                      (subst⁻¹ (Lands image) {x = (base + 4 * 17 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low))
+                        (returns_at 18 omega))
+                      still))))
+              | inr other ↦
+                  let refusing : ℕ → ℕ = set 30 ((base + 4 * 14 + 4) % 2 ^ 64) cut in
+                  let kept_refusing : Keeps x refusing = keeps_after 30 _ x cut (inr omega) kept_cut in
+                  let short : answer % 2 ^ 64 ≡ answer = omega only [] in
+                  let not_zero : answer ≡ 0 → ⊥ = λ is.
+                    false≢true (sym other ∙ (eqb-eq-true_iff answer 0).1 is) in
+                  goes_to has_room may_move quiet (Later Final) flags base is_aligned low {to = base + 4 * 14}
+                    {x' = cut} {q' = q} {ram' = bytes} 13 (word 13 omega refl) refl refl refl tt tt tt
+                    (ap (λ pc. at flags pc bottom cut q bytes)
+                      (ap (λ (is : Bool). std.Bool.cond is (wrap (base + 4 * 13 + 12)) (wrap (base + 4 * 13 + 4)))
+                        (ap (λ v. eqb v 0) (cut_whole answer ∙ short) ∙ other)
+                        ∙ omega only (is_low)))
+                  (calls has_room may_move quiet base is_aligned low 14 (Later Final) flags bottom cut q bytes refl calls_finish
+                  (arrives λ still. way.then_on
+                    (λ last got.
+                      let back = got.0 in
+                      way.then_own back.has
+                        (subst⁻¹ (Runs (turning_with has_room may_move quiet) image (plain readable writable) (Later Final))
+                          (is_at last {pc = base + 4 * 15} (back.is_there ∙ omega only (is_low)) back.has_sp)
+                          (goes_to has_room may_move quiet (Later Final) (flags_of last) base is_aligned low {to = base + 4 * 18}
+                            {x' = last.registers.x} {q' = last.registers.q} {ram' = last.bytes} 15 (word 15 omega refl)
+                            refl refl refl tt tt tt
+                            (ap (λ pc. at (flags_of last) pc bottom last.registers.x last.registers.q last.bytes)
+                              (omega only (is_low)))
+                          (arrives λ stopped. way.is_done (record {
+                            is_there = refl;
+                            has_sp = refl;
+                            kept = λ n from_19 to_29. back.kept n from_19 to_29 ∙ kept_refusing n from_19 to_29;
+                            has_link = same_word {low = bottom + 24} {size = 8} 8 (bottom + 24)
+                                (λ a from_slot to_slot. back.writes a (is_ours a (omega only (from_slot)) (omega only (to_slot)))
+                                  (inr (omega only [])))
+                                (omega only []) (omega only []) ∙ held;
+                            writes = λ a mine apart. back.writes a mine (inr (omega only [])) ∙ outside a mine apart;
+                            how = (created, inr got.1);
+                            has = stopped;
+                          })))))
+                    (finish_runs flags refusing q bytes not_zero
+                      (subst⁻¹ (Lands image) {x = (base + 4 * 14 + 4) % 2 ^ 64 % 2 ^ 64} (omega only (is_low))
+                        (returns_at 15 omega))
+                      still)))
+            ])
 
 -- ## `rattle_build_park`
 
