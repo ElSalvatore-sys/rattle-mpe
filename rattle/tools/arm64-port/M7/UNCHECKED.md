@@ -486,6 +486,12 @@ meets `Behaves`: on a memory that holds "/dev/null" and its zero it serves the c
 and may give a descriptor or `ENOENT` (`openat_reads_the_path`, `openat_opens`, `openat_finds_no_file`). The row asks for
 `O_NOCTTY`, as for every `open`.
 
+**The calls with two paths** (`renameatx_np`, `renameat`, `linkat` and `symlinkat`) and **`sysconf`** are followed too, which
+leaves 8 of the 95 names: `utimensat`, `recvfrom`, `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and `recvmsg`. Each
+two-path call's stand-in reads both paths, one word for each byte, and the kernel holds both while it has the call. That
+macOS reads of the program's memory nothing but the two paths, each up to its first zero, and writes nothing, is assumed (item
+30 of `darwin/README.md`) and wasn't tried on a Mac. That the five have addresses of their own in libSystem is item 31.
+
 **What the theorem about a safe program no longer says at a word of a path.** Two of its statements about a step at a
 word of a call with more than one, `rest_is` and `finished_silent` (`InSource`, `darwin/lemmas/Sourced.antt`), ask that
 the word isn't one of a path (`scans_path (part_call word) ≡ false`). Of a step at one of these calls' words it is then not
@@ -519,9 +525,9 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-eight functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives sixty-four functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat` and `readlinkat`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `getsockopt`, `poll`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat`, `readlinkat`, `renameatx_np`, `renameat`, `linkat`, `symlinkat` and `sysconf`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
@@ -531,14 +537,14 @@ the build:
   address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
-  `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
+  `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13 and 14 haven't been tried.** The script passed on macOS 15.8.3, on GitHub's `macos-15` runner (job `hardware` of run 53148061201, commit 555d1fc3c): 87 of 87 names found, none of the 64 guarded names sharing its address. The last five of the list are item 31 of `darwin/README.md`. A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
   about.
 - **Assumed of macOS, by the theorem about threads alone: `ExitAlone`** (`arm64/darwin/specs/Spoken.antt`). The places
   that the image protects with threads are libSystem's functions of every name that the proofs ask about but `exit`, which
   the start jumps to through a register, and `exit`'s address is assumed to be no other such name's. A theorem without
   threads doesn't take it. `guarded_alone.py` asks it: it passed on 28 December on macOS 26.7.2 (M3) and 26.7.1 (M1),
-  86 of 86 names found. macOS 13, 14 and 15 haven't been tried.
+  86 of 86 names found, and on 1 January on macOS 15.8.3 (the run above), 87 of 87. macOS 13 and 14 haven't been tried.
 - **Assumed of macOS: the kernel is asked for nothing at the first instruction of `OSAtomicAdd32`** (`IsNowhere.shows_nothing`
   with `adds_zero`, `arm64/darwin/specs/MacAssumed.antt`; `MacQuiet`, which only the theorem about threads takes). On macOS
   26.7.2 the function is `LDADDL`, `ADD`, `RET`: no `SVC`. That is what this macOS does and no promise; `guarded_alone.py`
