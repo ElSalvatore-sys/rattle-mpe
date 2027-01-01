@@ -1598,7 +1598,8 @@ print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in
         """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""
         ships = ci_proofs.shipped()
         theirs = [c for c in ships if c not in ci_proofs.without_theorem(ships)]
-        steps = [s.split() for its in ci_proofs.expected(["arm64", "o3", "quick", "shared", "library"]).values() for s in its]
+        of_a_round = ci_proofs.asked("arm64 o3 quick shared library")  # which adds `verdicts`
+        steps = [s.split() for its in ci_proofs.expected(of_a_round).values() for s in its]
         proved = {s[1] for s in steps if s[-1] == "theorem"}
         nowhere = [c for c in theirs if c not in proved and c not in ci_proofs.said_unchecked()]
         self.assertEqual(nowhere, [])
@@ -1720,6 +1721,9 @@ print(*sorted(n for n in sys.stdin.read().split() if n not in listed or n not in
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
         self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
         self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
+        # `shared` never runs without the verdicts that check what it leaves out.
+        self.assertEqual(ci_proofs.asked("all shared"), [*ci_proofs.PARTS, "shared", "verdicts"])
+        self.assertEqual(ci_proofs.asked("all verdicts shared"), [*ci_proofs.PARTS, "verdicts", "shared"])
         with tempfile.TemporaryDirectory() as at:
             put(at + "/old.py", "\ndef check(proof, crate, step):\n")
             for part, (_, *more) in list(ci_proofs.SCRIPTS.items()):

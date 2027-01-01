@@ -23,7 +23,7 @@ Modules left out stay left out.
 
 It has two more roots, over the front end and then over the front end and the prover, with the driver, the crates of the
 command line that rest on no file left out, and `link_versions`. They are the only ARM64 check of the theorems of `driver`,
-`cli`, `prover` and `link_versions`, so those four are checked only where part `verdicts` of ci-proofs runs. **That last
+`cli`, `prover` and `link_versions`, so those four are checked only where part `verdicts` of ci-proofs runs, as it does in every run with part `shared`. **That last
 verdict assumes what the foreign functions of `antt` promise** (`--axiom antt`, the axiom that the original's `cli/rattle` has
 in its build file). Neither of the two is a verdict over the compiler.
 

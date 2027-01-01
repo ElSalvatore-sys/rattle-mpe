@@ -13,7 +13,7 @@
 
 PARTS is some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared library verdicts. `all` is the first three, and `all o3` adds one. We prove macOS only, so
 the parts about x86-64 are a run of their own.
-`shared` and `library` are in our rounds too: `shared` is the crates that the Mac compiler ships with the original's files, whose theorem
+`shared` brings `verdicts` with it. `shared` and `library` are in our rounds too: `shared` is the crates that the Mac compiler ships with the original's files, whose theorem
 no ARM64 part proves, `library` the standard library for aarch64-macos, and `verdicts` the original's verdict over
 crates of the compiler as checked for ARM64 (arm64/verdict.py). The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
@@ -642,6 +642,8 @@ def asked(text):
     for part in SCRIPTS:
         if part in parts and not has_script(part): raise SystemExit(f"this commit has no {SCRIPTS[part][0]} that can be run in parts, so there is no part {part}")
     if "recheck" in parts and "arm64" not in parts: raise SystemExit("recheck needs arm64, whose terms it reads")
+    # `shared` leaves to `verdicts` the crates that rest on a file of ours and that only its verdicts check, so it never runs without it.
+    if "shared" in parts and "verdicts" not in parts: parts.append("verdicts")
     return parts
 
 
