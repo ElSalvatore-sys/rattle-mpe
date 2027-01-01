@@ -11,8 +11,9 @@ What an accepted verdict says is limited, and it is the original's limit too. Th
 crate theorem below the root is met. Its own statement is about the empty `main`: it doesn't name what the crates export, and
 their theorems keep their premises. Crates that are checked in part (left_out.tsv) stay checked in part, and are named.
 
---wrong then tries WRONG one at a time, and the verdict has to refuse each at the premise that it names: one about an import
-that its owner doesn't prove, and one about a hidden field that no crate supplies. The control is the accepted verdict.
+--wrong then tries WRONG one at a time, and the verdict has to refuse each at what it names: a premise about an import
+that its owner doesn't prove, one about a hidden field that no crate supplies, and a foreign function when no `--axiom` is
+given. The control is the accepted verdict.
 A claim of another build can't be tried here: the verdict refuses it before it looks at a premise.
 
 It takes prove.py's settings. With RATTLE_STORE it is for daily work, as quick.py: steps come from the store, it is no full
@@ -22,14 +23,26 @@ import importlib.util, os, re, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.realpath(__file__))
 # Each root with the crates that its program depends on. `builds` covers the two builds above the baseline's: `mac_followed`
 # brings `mac_quick`, `mac_optimized`, `mac_objects` and `arm64_darwin`, and only `chosen` of the three scripts' crates isn't below it.
-ROOTS = {"objects": ["mac_objects"], "builds": ["mac_followed", "chosen"]}
+# `front` is the front end, and `prover` the front end with the prover and the driver and the crates of the command line that
+# rest on no file left out. Neither is the compiler: `backend`, and `rattle` over it, are in no root (UNCHECKED.md).
+FRONT = ["lower", "borrowck", "elaborate", "interpreter", "engine", "files", "field_order"]
+ROOTS = {"objects": ["mac_objects"], "builds": ["mac_followed", "chosen"], "front": FRONT,
+         "prover": [*FRONT, "prover", "driver", "cli", "antt", "known_logic"]}
+# Crates whose foreign contracts the verdict may assume, as the original's cli/rattle does (`axioms` in its BUILD.bazel).
+FOREIGN = ["antt"]
+# In place of a variant's words: nothing is made again, and the verdict is given no `--axiom`.
+NO_AXIOM = "no --axiom"
+# The sources that the build computes, which GENERATED has, as ci-proofs' build.sh leaves it.
+COMPUTED = ["compiler/cli/source-hash", "compiler/proving/logic-hashes"]
 # (name, the root that shows it, the owner, what is made wrong, and what the refusal has to say). With words, the owner's theorem
 # is made again with them, so it proves less, and its contracts stay, so that all theorems are of one build. With none, the
-# owner's theorem is linked after all others, so that crates which take premises about its types come before it.
+# owner's theorem is linked after all others, so that crates which take premises about its types come before it. NO_AXIOM has
+# no owner.
 WRONG = [
     ("an import that its owner does not prove", "objects", "runtime", ["--only", "object"],
      "needs `runtime::config::impl-RuntimeConfig::new`, which is foreign or which its crate's theorem leaves out"),
     ("a hidden field's premise that no crate before supplies", "objects", "recipes", None, "few-Few-read-Hidden"),
+    ("foreign functions with no axiom for them", "prover", None, NO_AXIOM, "needs `antt::facade::"),
 ]
 
 
@@ -46,7 +59,38 @@ def load(out):
     finally: sys.argv = old
     sys.modules["quick_prove"] = its
     its.prove.below.cache_clear()
+    add_crates(its.prove)
     return its
+
+
+def graph(prove, top="compiler/cli/rattle"):
+    """Each crate below `top`, as its BUILD.bazel has it: the name, the folder and what it depends on."""
+    found = {"core": ["library/core"]}
+    def add(label):
+        folder, _, name = label.partition(":")
+        name = name or folder.split("/")[-1]
+        if name in found: return name
+        with open(f"{prove.REPO}/rattle/{folder}/BUILD.bazel") as f: rules = re.split(r"\n(?=rattle_(?:library|binary)\()", f.read())
+        rule, = [r for r in rules if re.search(rf'\n    name = "{name}",', r)]
+        deps = re.search(r"\n    deps = \[(.*?)\]", rule, re.S)
+        its = [add(d) for d in re.findall(r'"//([^"]+)"', deps[1])] if deps else []
+        found[name] = [folder, "core", *(d for d in its if d != "core")]
+        return name
+    add(top)
+    return found
+
+
+def add_crates(prove):
+    """Gives prove.py the crates below the roots that no script lists, from their build files. One that a script lists stays
+    as it is there."""
+    found = graph(prove)
+    def add(name):
+        if name in prove.CRATES: return
+        folder, *deps = found[name]
+        for d in deps: add(d)
+        prove.CRATES[name] = [("build/" if folder in COMPUTED else "") + folder, *deps]
+    for name in (n for names in ROOTS.values() for n in names): add(name)
+    prove.below.cache_clear()
 
 
 def name_of(root): return "empty_over_" + root
@@ -63,6 +107,17 @@ def crates(prove, root):
 def lay_out(its, tree, roots):
     """quick/prove.py's tree, and in it the empty programs."""
     its.lay_out_all(tree)  # which removes what else was in the tree
+    needed = {its.prove.CRATES[c][0] for root in roots for c in crates(its.prove, root)[:-1]}
+    for folder in COMPUTED:
+        if "build/" + folder not in needed: continue
+        generated = os.environ.get("GENERATED")
+        if not generated: raise its.prove.Surprise(f"GENERATED has to name the folder with the sources that the build computes, for {folder}")
+        at = f"{tree}/rattle/build/{folder}"
+        os.makedirs(at, exist_ok=True)
+        os.symlink(os.path.realpath(f"{generated}/{folder}/src"), at + "/src")
+        os.symlink(f"{its.prove.REPO}/rattle/{folder}/BUILD.bazel", at + "/BUILD.bazel")
+        # The committed limits on what is generated, which the theorem of the crate that uses it needs.
+        os.symlink(f"{its.prove.REPO}/rattle/{folder}/specs", at + "/specs")
     for root in roots:
         at = f"{tree}/rattle/{its.prove.CRATES[crates(its.prove, root)[-1]][0]}/src"
         os.makedirs(at, exist_ok=True)
@@ -72,7 +127,7 @@ def lay_out(its, tree, roots):
 
 def options(prove, crate):
     """What a library's BUILD.bazel asks of its theorem: the depth of types, the modules that stay unproved, and slicing."""
-    with open(f"{prove.REPO}/rattle/{prove.CRATES[crate][0]}/BUILD.bazel") as f: build = f.read()
+    with open(f"{prove.REPO}/rattle/{prove.CRATES[crate][0].removeprefix('build/')}/BUILD.bazel") as f: build = f.read()
     depth = re.search(r"needs_type_depth = (\d+)", build)
     unproved = re.search(r"\n    unproved = \[(.*?)\]", build, re.S)
     if re.search(r"\n    axioms = ", build): raise prove.Surprise(f"{crate} assumes axioms, which this verdict doesn't allow")
@@ -140,8 +195,8 @@ def launch(words, cwd, said):
         return run.returncode, f.read(), used
 
 
-def verdict(proof, prove, layers, root, order=None):
-    """Runs the verdict over what `build` left in proof.out, linking in `order`. Gives its exit code, what it said, its seconds and
+def verdict(proof, prove, layers, root, order=None, assumed=FOREIGN):
+    """Runs the verdict over what `build` left in proof.out, linking in `order` and assuming the contracts of `assumed`. Gives its exit code, what it said, its seconds and
     what it used."""
     order = order or crates(prove, root)
     top = top_layer(proof, prove, layers, order)
@@ -152,7 +207,7 @@ def verdict(proof, prove, layers, root, order=None):
     name = name_of(root)
     words = prove.words_of(proof.out, name, "verdict", [
         "--mir", "--checked-logic", layers.folder(proof.out, top), *layers.words(proof.out, top, *prove.libraries()),
-        "--threads", prove.THREADS, *theorems], name + ".verdict")
+        *(w for c in assumed if c in order for w in ("--axiom", c)), "--threads", prove.THREADS, *theorems], name + ".verdict")
     start = time.time()
     code, text, used = launch([prove.RATTLE, *words], proof.src, f"{proof.out}/{name}.said")
     return code, text, time.time() - start, used
@@ -182,7 +237,7 @@ def one_wrong(tree, proof, prove, layers, variant, accepted_in):
     os.makedirs(keep)
     if known := getattr(proof, "known", None):  # the owner's step reads what is below, without the store
         for path in list(known.outputs): known.put(path)
-    made = [] if words is None else [owner + ".theorem", owner + ".theorem.cache"]
+    made = [] if words in (None, NO_AXIOM) else [owner + ".theorem", owner + ".theorem.cache"]
     for item in os.listdir(accepted_in):
         if item not in made and item.split(".")[0] != name_of(root): os.symlink(f"{accepted_in}/{item}", f"{keep}/{item}")
     for end in ("interface", "codegen-interface", "theorem", "theorem.cache"):  # the empty program's, which the verdict reads
@@ -190,13 +245,15 @@ def one_wrong(tree, proof, prove, layers, variant, accepted_in):
         if os.path.exists(at): os.symlink(at, f"{keep}/{name_of(root)}.{end}")
     try:
         wrong, order = prove.Proof(tree, keep), crates(prove, root)
-        if words is None:
+        assumed = [] if words == NO_AXIOM else FOREIGN
+        if words == NO_AXIOM: pass
+        elif words is None:
             order.remove(owner)
             order.insert(len(order) - 1, owner)
         else:
             wrong.must(owner, "theorem", ["--then-typing", *words, *wrong.words(owner), "--contracts", f"{keep}/{owner}.contracts",
                                           *wrong.antt(owner, "proofs", ""), "--untracked", wrong.source(owner)], owner + ".theorem")
-        code, said, _, _ = verdict(wrong, prove, layers, root, order)
+        code, said, _, _ = verdict(wrong, prove, layers, root, order, assumed)
         if not code: raise prove.Surprise(f"{name}: the verdict accepted it")
         if wanted not in said: raise prove.Surprise(f"{name}: refused, but not at {wanted}:\n{said[:6000]}")
         print(f"refused: {name}:\n" + said[:1200], flush=True)

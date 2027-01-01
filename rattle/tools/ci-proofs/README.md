@@ -47,7 +47,7 @@ prover, which the usual run doesn't have (`parts=x86-all` does).
 | `x86-library` 1 to 3 | [The theorems of the standard library for x86-64 Linux](#the-part-x86-library), only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 12, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 3, `quick-wrong` 1 to 8, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
-| `verdicts-ground`, `verdicts-builds` | [The original's verdict over crates of the compiler](#the-part-verdicts) as checked for ARM64, first over `mac_objects` with the wrong variants, then over the two builds above it, only if the part `verdicts` is named | `build`, then `verdicts-ground` |
+| `verdicts-ground`, `verdicts-builds`, `verdicts-front-ground`, `verdicts-prover` | [The original's verdict over crates of the compiler](#the-part-verdicts) as checked for ARM64, first over `mac_objects` with the wrong variants, then over the two builds above it, then over the front end and over the prover, if the part `verdicts` or `shared` is named | `build`, then `verdicts-ground` |
 | `x86-long` 1 and 2 | The theorems of [the two crates of `shared` that take longest](#how-the-jobs-are-cut), after the logic and the contracts below them | `build` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor, and the memory that AnTT gets from macOS: its numbers for `mmap` and its own tests of them. It checks no proof, and Linux can't do it | |
@@ -115,6 +115,12 @@ every crate theorem below the root is met, and states nothing of the compiler's 
 The compiler's commands (`cli/rattle`) aren't a root: `specializing`'s modules that write a Linux executable are left out on
 ARM64, so `backend/build` doesn't compile over this tree.
 
+Two more jobs take the front end and the prover. `verdicts-front-ground` proves what the front end needs that `verdicts-ground`
+didn't, and gives a verdict over it. `verdicts-prover` adds the prover, the driver, `cli` and `antt`, and gives a verdict over all of
+that. It assumes the foreign contracts of `antt` (`--axiom antt`), as the original's `cli/rattle` does, with `--mir`, so no code
+is made. Its wrong variant gives no `--axiom` and has to be refused. **It hasn't been accepted yet.** These two are no verdict
+over the compiler either. The crates that the build computes (`compiler_source`, `logic_hashes`) are read from `GENERATED`.
+
 A job runs every step from nothing and takes no step from another run. `verdicts-builds` starts from what `verdicts-ground`
 proved, so no theorem is made twice.
 
@@ -126,11 +132,13 @@ aren't known; each may take 350 minutes.
 
 ## The parts of a round, and the part `shared`
 
-We prove macOS only. A round is `all o3 quick shared library`, and `verdicts` can be added to it. The parts `x86`, `x86-all`, `x86-tests` and `x86-library` are a run of their own,
+We prove macOS only. A round is `all o3 quick shared library`. `shared` brings `verdicts` with it, also when it isn't named. The parts `x86`, `x86-all`, `x86-tests` and `x86-library` are a run of their own,
 `x86 x86-all x86-tests x86-library`, which holds up no round. Its verdict says that it is no full check.
 
 `shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
-of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-long-*` and `x86-shared-*`, as they
+of ours below it. Those with a change of ours below them that only the verdicts over the front end and the prover check, now
+`driver`, `cli`, `prover` and `link_versions`, get their theorems in part `verdicts`, which is why `shared` never runs without it.
+`ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-long-*` and `x86-shared-*`, as they
 run the original's files with the target x86_64-linux, like every step of the ARM64 parts. The crates that UNCHECKED.md names
 are in no part.
 
