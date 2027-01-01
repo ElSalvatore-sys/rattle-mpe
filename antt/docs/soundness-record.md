@@ -87,7 +87,7 @@ The proved kernel (`kernel/proved.md` has the theorem, its limits and what it tr
 | real items | `lib`, the ports, all of Mathlib as translated terms, and, by an earlier version, Rattle's folder and compiler (130 million items, counted for each unit of the build, over 703 axioms and what other units judged): all accepted |
 | questions | the new kernel's 1.4 million, with mutants of levels, seals, annotations and records among them: no other verdict, 8 unanswered. Of 9,109 accepted texts of past attacks it refuses none, and meets a limit on 3 |
 | its `unsafe` code | Miri passes the store and small sessions under both aliasing models; a build whose heaps move at each reset gave no crash and no other verdict on 36 sets and five libraries at up to 16 threads (run only by the code's writer) |
-| where it parted from the rules | an earlier version accepted an extension type whose last clause is `⊥ ↦ []` (nothing false followed), and refused two kinds of right text; and its filter of the grammar gave up after a count, so an edited file with an ill-formed term passed (nothing false followed); all mended. Open: a forged file can keep it running past its limits; and a made twin of a 64-bit hash makes it refuse a true text; and a count that wraps lets a crafted file skip the class check of its variables (a file of 4 GiB; nothing false followed) |
+| where it parted from the rules | an earlier version accepted an extension type whose last clause is `⊥ ↦ []` (nothing false followed), and refused two kinds of right text; and its filter of the grammar gave up after a count, so an edited file with an ill-formed term passed (nothing false followed); all mended. A count that wrapped let a crafted file skip the class check of its variables (a file of 4 GiB; nothing false followed), mended. Open: a forged file can keep it running past its limits; and a made twin of a 64-bit hash makes it refuse a true text |
 | not done | a proof of our own rules; a model under `lem` or `ac`; a reading by a person; months of use |
 
 ## 1b. The new elaborator
@@ -277,7 +277,7 @@ These were found in the new elaborator alone, on made-up text, and reached the t
 |---|---|---|---|---|
 | N1 | Oct 26 | an operation bound to a definition not written for it: closed ⊥; the trust report names it | F | open (listed) |
 | N2 | Oct 27, in its draft; on the trunk since Oct 29 | the same door: an honest extension bound to a stricter declaration | F | open (same door; not listed) |
-| N3 | Dec 11 | a host's own extension under one of AnTT's names is bound to the new kernel's operations by number, and read in its encoding | F | open (listed): narrowed on Dec 11 |
+| N3 | Dec 11 | a host's own extension under one of AnTT's names is bound to the new kernel's operations by number, and read in its encoding | F | Dec 25: a session refuses an extension with literals that does not say it comes with AnTT (`comes_with_antt`); one that says so falsely breaks its contract (test `native_names`) |
 | N4 | Dec 12 | two extensions of a host's own ship one module, and a cached read of it counts as the build's, so ⊥ passes over a warm cache | F | Dec 13 (left: parts don't state the list of extensions, so a private name can pass, and ⊥ under an allowed axiom, linked too; two copies that differ in their Rust alone are trusted alike, and pass ⊥ over one folder) |
 
 Not counted: 3.38, laws fail under an extension that breaks its duty (Nov 11; a stated limit).
