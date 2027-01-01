@@ -217,7 +217,7 @@ The port builds and runs programs, and is still experimental. Every ARM64 instru
 repository writes now comes from a proved encoder, and so does every one that Quick and native O3 write in a build with `--proved-quick`.
 In our tests O3's programs are [as fast as the released Quick's, or faster](rattle/docs/STATUS.md). The proved Quick's are up to a third slower,
 and both are larger. **That isn't yet a proof of every finished program**: for a program with one thread that links in no C there is
-one for each way to build it (the baseline, `-O3` and `--dev`), from the source to the running process ([limits](rattle/docs/STATUS.md)); for the others it is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
+one for each way to build it (the baseline, `-O3` and `--dev`), from the source to the running process ([limits](rattle/docs/STATUS.md)). One step in it is trusted code, not proved: that the file written to disk is the one that the proof is about. The original proves that step on Linux. For the other programs it is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
 barrier after a compare-exchange, so code without it is refused. A program with
 threads has a theorem for each of the three ways too, which follows each thread up to its first call of macOS that isn't covered
 yet ([limits](rattle/docs/STATUS.md)).
@@ -252,12 +252,12 @@ The latest check, of 2026-12-25, covers the baseline, Quick and O3 generators to
 
 **On proofs, the original is still ahead.** Anthropic's Rattle proves the way from source to a running program on x86-64 Linux.
 This port keeps that: GitHub checked [the original's proofs for x86-64 Linux on our sources](https://github.com/punnerud/rattle-mpe/actions/runs/52659533472) on 30 December.
-We have that on a Mac for programs that the baseline, Quick or O3 builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one. The first goal is to match the original.
+We have that on a Mac for programs that the baseline, Quick or O3 builds, within limits that [the status](rattle/docs/STATUS.md) names, with a compiler that isn't the shipped one, and but for one step: that the file written to disk is the one that the proof is about is trusted here and proved in the original. The first goal is to match the original.
 
 | What is proved | The original, on x86-64 Linux | Rattle MPE, on ARM64 macOS |
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
-| The machine code does what the source says | Yes | Programs that the baseline, Quick or O3 builds, with limits |
+| The machine code does what the source says | Yes | Programs that the baseline, Quick or O3 builds, with limits. That the file on disk is the proved one is trusted, not proved yet |
 | Quick and O3 | Yes | Whole programs too, with one thread or several, with the same limits |
 | Threads | Yes, with x86's order of memory | Yes, with ARM64's weaker order, each thread up to its first call of macOS that isn't covered yet |
 | Calls to the system | Yes, straight to Linux's kernel | Partly. They go through Apple's library, which is one more step to describe, and some of the calls aren't covered yet |

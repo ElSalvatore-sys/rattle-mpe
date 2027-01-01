@@ -56,7 +56,7 @@ x64_refinement {B}codegen/baseline/refinement core layout object assembler mir s
 x64_backend {B}codegen/baseline core layout recipes x64_refinement object assembler base stack encoding goal_lemmas std_lemmas limits mir std
 wide_run {B}codegen/optimizing/run core std
 o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_processor mir std
-link {B}link core object base goal_lemmas std_lemmas limits pool std
+link {B}link core object base encoding goal_lemmas std_lemmas limits pool std
 runtime {B}runtime core object assembler runtime_words base goal_lemmas limits std
 memo compiler/base/memo core goal_lemmas std
 walk compiler/base/walk core base goal_lemmas limits std
@@ -450,7 +450,7 @@ class Proof:
     def theorem(self, crate):
         build = f"{self.src}/{CRATES[crate][0]}/BUILD.bazel"
         if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved: the original's BUILD.bazel lists unproved modules; use rattle-prove")
-        self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
+        self.must(crate, "theorem", ["--then-typing", *self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
         self.typing(crate)
 
