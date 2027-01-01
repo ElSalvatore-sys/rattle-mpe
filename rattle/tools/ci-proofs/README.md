@@ -117,7 +117,8 @@ ARM64, so `backend/build` doesn't compile over this tree.
 
 Two more jobs take the front end and the prover. `verdicts-front-ground` proves what the front end needs that `verdicts-ground`
 didn't, and gives a verdict over it. `verdicts-prover` adds the prover, the driver, `cli` and `antt`, and gives a verdict over all of
-that. It assumes the foreign contracts of `antt` (`--axiom antt`), as the original's `cli/rattle` does. These two are no verdict
+that. It assumes the foreign contracts of `antt` (`--axiom antt`), as the original's `cli/rattle` does, with `--mir`, so no code
+is made. Its wrong variant gives no `--axiom` and has to be refused. **It hasn't been accepted yet.** These two are no verdict
 over the compiler either. The crates that the build computes (`compiler_source`, `logic_hashes`) are read from `GENERATED`.
 
 A job runs every step from nothing and takes no step from another run. `verdicts-builds` starts from what `verdicts-ground`

@@ -27,6 +27,10 @@ command line that rest on no file left out, and `link_versions`. They are the on
 verdict assumes what the foreign functions of `antt` promise** (`--axiom antt`, the axiom that the original's `cli/rattle` has
 in its build file). Neither of the two is a verdict over the compiler.
 
+**The verdict over the prover has not been accepted yet.** Until 1 January 2027 the compiler refused its command. The
+original takes `--axiom` for foreign code only with `--image`, and writes an x86-64 executable. Here `verdict --mir` also
+takes it for x86_64-linux: the same check and the same list of axioms, with no code and no file of MIR.
+
 Still not discharged: the premises for the compiler as a whole, `cli/rattle`. Its `backend/build` needs modules of
 `specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), `beside` speaks of
 an x86-64 process on Linux, and the theory about `asm fn`s that `assembled` rests on is x86-64's.

@@ -11,8 +11,9 @@ What an accepted verdict says is limited, and it is the original's limit too. Th
 crate theorem below the root is met. Its own statement is about the empty `main`: it doesn't name what the crates export, and
 their theorems keep their premises. Crates that are checked in part (left_out.tsv) stay checked in part, and are named.
 
---wrong then tries WRONG one at a time, and the verdict has to refuse each at the premise that it names: one about an import
-that its owner doesn't prove, and one about a hidden field that no crate supplies. The control is the accepted verdict.
+--wrong then tries WRONG one at a time, and the verdict has to refuse each at what it names: a premise about an import
+that its owner doesn't prove, one about a hidden field that no crate supplies, and a foreign function when no `--axiom` is
+given. The control is the accepted verdict.
 A claim of another build can't be tried here: the verdict refuses it before it looks at a premise.
 
 It takes prove.py's settings. With RATTLE_STORE it is for daily work, as quick.py: steps come from the store, it is no full
@@ -29,15 +30,19 @@ ROOTS = {"objects": ["mac_objects"], "builds": ["mac_followed", "chosen"], "fron
          "prover": [*FRONT, "prover", "driver", "cli", "antt", "known_logic"]}
 # Crates whose foreign contracts the verdict may assume, as the original's cli/rattle does (`axioms` in its BUILD.bazel).
 FOREIGN = ["antt"]
+# In place of a variant's words: nothing is made again, and the verdict is given no `--axiom`.
+NO_AXIOM = "no --axiom"
 # The sources that the build computes, which GENERATED has, as ci-proofs' build.sh leaves it.
 COMPUTED = ["compiler/cli/source-hash", "compiler/proving/logic-hashes"]
 # (name, the root that shows it, the owner, what is made wrong, and what the refusal has to say). With words, the owner's theorem
 # is made again with them, so it proves less, and its contracts stay, so that all theorems are of one build. With none, the
-# owner's theorem is linked after all others, so that crates which take premises about its types come before it.
+# owner's theorem is linked after all others, so that crates which take premises about its types come before it. NO_AXIOM has
+# no owner.
 WRONG = [
     ("an import that its owner does not prove", "objects", "runtime", ["--only", "object"],
      "needs `runtime::config::impl-RuntimeConfig::new`, which is foreign or which its crate's theorem leaves out"),
     ("a hidden field's premise that no crate before supplies", "objects", "recipes", None, "few-Few-read-Hidden"),
+    ("foreign functions with no axiom for them", "prover", None, NO_AXIOM, "needs `antt::facade::"),
 ]
 
 
@@ -190,8 +195,8 @@ def launch(words, cwd, said):
         return run.returncode, f.read(), used
 
 
-def verdict(proof, prove, layers, root, order=None):
-    """Runs the verdict over what `build` left in proof.out, linking in `order`. Gives its exit code, what it said, its seconds and
+def verdict(proof, prove, layers, root, order=None, assumed=FOREIGN):
+    """Runs the verdict over what `build` left in proof.out, linking in `order` and assuming the contracts of `assumed`. Gives its exit code, what it said, its seconds and
     what it used."""
     order = order or crates(prove, root)
     top = top_layer(proof, prove, layers, order)
@@ -202,7 +207,7 @@ def verdict(proof, prove, layers, root, order=None):
     name = name_of(root)
     words = prove.words_of(proof.out, name, "verdict", [
         "--mir", "--checked-logic", layers.folder(proof.out, top), *layers.words(proof.out, top, *prove.libraries()),
-        *(w for c in FOREIGN if c in order for w in ("--axiom", c)), "--threads", prove.THREADS, *theorems], name + ".verdict")
+        *(w for c in assumed if c in order for w in ("--axiom", c)), "--threads", prove.THREADS, *theorems], name + ".verdict")
     start = time.time()
     code, text, used = launch([prove.RATTLE, *words], proof.src, f"{proof.out}/{name}.said")
     return code, text, time.time() - start, used
@@ -232,7 +237,7 @@ def one_wrong(tree, proof, prove, layers, variant, accepted_in):
     os.makedirs(keep)
     if known := getattr(proof, "known", None):  # the owner's step reads what is below, without the store
         for path in list(known.outputs): known.put(path)
-    made = [] if words is None else [owner + ".theorem", owner + ".theorem.cache"]
+    made = [] if words in (None, NO_AXIOM) else [owner + ".theorem", owner + ".theorem.cache"]
     for item in os.listdir(accepted_in):
         if item not in made and item.split(".")[0] != name_of(root): os.symlink(f"{accepted_in}/{item}", f"{keep}/{item}")
     for end in ("interface", "codegen-interface", "theorem", "theorem.cache"):  # the empty program's, which the verdict reads
@@ -240,13 +245,15 @@ def one_wrong(tree, proof, prove, layers, variant, accepted_in):
         if os.path.exists(at): os.symlink(at, f"{keep}/{name_of(root)}.{end}")
     try:
         wrong, order = prove.Proof(tree, keep), crates(prove, root)
-        if words is None:
+        assumed = [] if words == NO_AXIOM else FOREIGN
+        if words == NO_AXIOM: pass
+        elif words is None:
             order.remove(owner)
             order.insert(len(order) - 1, owner)
         else:
             wrong.must(owner, "theorem", ["--then-typing", *words, *wrong.words(owner), "--contracts", f"{keep}/{owner}.contracts",
                                           *wrong.antt(owner, "proofs", ""), "--untracked", wrong.source(owner)], owner + ".theorem")
-        code, said, _, _ = verdict(wrong, prove, layers, root, order)
+        code, said, _, _ = verdict(wrong, prove, layers, root, order, assumed)
         if not code: raise prove.Surprise(f"{name}: the verdict accepted it")
         if wanted not in said: raise prove.Surprise(f"{name}: refused, but not at {wanted}:\n{said[:6000]}")
         print(f"refused: {name}:\n" + said[:1200], flush=True)

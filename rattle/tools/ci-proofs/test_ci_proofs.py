@@ -437,7 +437,8 @@ class Steps(unittest.TestCase):
             self.assertLessEqual({"mac_followed", "mac_quick", "mac_optimized", "mac_objects"}, set(read))
             # The last verdict of the front end and the prover reads what both jobs before it proved, and may assume what antt's
             # foreign functions promise, as the original's verdict does.
-            final, = [c for c in ours[3] if c[0] == "verdict"]
+            final, without = [c for c in ours[3] if c[0] == "verdict"]
+            self.assertNotIn("--axiom", without)  # the wrong variant, which has to be refused
             read = [w.removeprefix("OUT/proved/").removesuffix(".theorem") for w in final if w.endswith(".theorem")]
             self.assertLessEqual({"typeck", "prover", "driver", "cli", "antt"}, set(read))
             self.assertLessEqual((set(front) | set(prover)) - {"empty_over_front"}, set(read))

@@ -998,8 +998,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     are checked in part stay so. It was run with a store of earlier results and a development compiler, not from nothing on GitHub
     (part `verdicts` of [ci-proofs](../tools/ci-proofs/README.md#the-part-verdicts) does that, and hasn't run).
     It has two more roots: the front end, and the front end with the prover and the driver (`cli` and `link_versions` among them).
-    The second assumes what the foreign functions of `antt` promise (`--axiom antt`), as the original's `cli/rattle` does. Neither
-    is a verdict over the compiler.
+    The second assumes what the foreign functions of `antt` promise (`--axiom antt`), as the original's `cli/rattle` does, and
+    has not been accepted yet. Neither is a verdict over the compiler.
     **Not met: those of the compiler as a whole**, `cli/rattle`. Its `backend/build` needs the modules of `specializing` that give
     an x86-64 executable and are left out here, `beside` speaks of an x86-64 process on Linux, and the theory of `asm fn` under
     `assembled` is x86-64's. The

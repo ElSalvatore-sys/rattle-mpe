@@ -186,7 +186,8 @@ compiler's own library types, each proved in the theorem of the crate that owns 
 crates of the three scripts: first those below `mac_objects`, then those below `mac_followed` and `chosen`. The verdict checks that
 every premise is met. Its own statement is about that empty `main`, and the crate theorems keep their premises, as with the
 original's. Two more roots take the front end, and the front end with the prover and the driver; the second assumes the foreign
-contracts of `antt` (`--axiom antt`), as the original's `cli/rattle` does. The compiler as a whole (`cli/rattle`) has no verdict
+contracts of `antt` (`--axiom antt`), as the original's `cli/rattle` does, but with `--mir`: the proofs are checked and
+no executable is made, which the original can't do. That verdict has not been accepted yet. The compiler as a whole (`cli/rattle`) has no verdict
 here: `backend/build` needs the modules that `NOT_CHECKED` names.
 
 ### What O3 leaves out
