@@ -111,6 +111,8 @@ def lay_out(its, tree, roots):
         os.makedirs(at, exist_ok=True)
         os.symlink(os.path.realpath(f"{generated}/{folder}/src"), at + "/src")
         os.symlink(f"{its.prove.REPO}/rattle/{folder}/BUILD.bazel", at + "/BUILD.bazel")
+        # The committed limits on what is generated, which the theorem of the crate that uses it needs.
+        os.symlink(f"{its.prove.REPO}/rattle/{folder}/specs", at + "/specs")
     for root in roots:
         at = f"{tree}/rattle/{its.prove.CRATES[crates(its.prove, root)[-1]][0]}/src"
         os.makedirs(at, exist_ok=True)
