@@ -24,7 +24,22 @@
 //! a branch that doesn't reach.
 
 ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
-ghost { from Rattle.object.specs.Code use AreInside };
+ghost {
+    from Rattle.object.specs.Code use AreInside, fill, long_distance, overwrite, set_bits, width, word_at
+};
+ghost { from Rattle.macho.specs.Entries use AddsAt, HasBranches, IsNoBranchAt, SameOutside };
+ghost { from Rattle.macho.specs.Object use IsApart, IsBranch, IsUntouched, place_in, reach };
+ghost { from Rattle.link.specs.Internal.Measure use definitions_in };
+ghost { from Rattle.link.specs.Internal.Sections use section_of };
+ghost { from Rattle.link.types use Text };
+ghost { from Rattle.object.specs.Object use symbol_of };
+ghost { from RattleLemmas.Quantifiers use Contains };
+ghost { from native.List use get_or };
+ghost { from Rattle.macho.specs.Placing use IsTextAt };
+ghost { from Rattle.macho.specs.Relocating use branch_field };
+ghost { from RattleLemmas.Options use IfSome };
+ghost { from RattleLemmas.Results use IfOk };
+ghost { from std.List use List, [] };
 ghost { from Rattle.object.specs.Contents use pointers_of };
 ghost { from Rattle.macho.specs.Placing use IsResolver };
 ghost { from Rattle.macho.specs.Relocating use HasPointers };
@@ -48,6 +63,33 @@ const MOVE_KEEP: u32 = 0xffe0_001f;
 const LOAD_IMMEDIATE: u32 = 0xf940_0000;
 const REGISTERS: u32 = 0x3ff;
 
+/// How many bytes of the code a reference of this field may change, from its offset: a `WordLow` also takes the
+/// `WordHigh` after it.
+fn bytes_taken(field: Field) -> u32
+    ensures value { result ≡ reach field }
+{
+    match field {
+        Field::WordLow => 8,
+        field => field.width(),
+    }
+}
+
+/// Whether the references are listed in the order of their offsets, and each ends, as far as it may change the code,
+/// before the next begins. The writer refuses code whose references don't, since it could change a byte twice.
+fn are_apart(relocations: &[Relocation<Symbol>]) -> bool
+    ensures apart { result ≡ true → IsApart relocations.now }
+{
+    let mut end = 0u64;
+    for at in 0..relocations.len() {
+        let relocation = &relocations[at];
+        if (relocation.offset() as u64) < end {
+            return false;
+        }
+        end = relocation.offset() as u64 + bytes_taken(relocation.field()) as u64;
+    }
+    true
+}
+
 /// A section's relocations.
 #[derive(Drop)]
 pub struct Relocator {
@@ -59,6 +101,7 @@ pub struct Relocator {
 impl Relocator {
     pub fn new(start: u64) -> Self
         ensures { result.start ≡ start }
+        ensures empty { result.entries ≡ [] }
     {
         Relocator {
             start,
@@ -81,101 +124,168 @@ impl Relocator {
         requires inside { AreInside relocations.now (length code.old) }
         requires is_small { (self.old.start + place + length code.old < 2 ^ 32) × (length code.old < 2 ^ 32) }
         ensures start { self.new.start ≡ self.old.start }
+        ensures length { length code.new ≡ length code.old }
+        ensures apart { IfOk result (λ _. IsApart relocations.now) }
+        ensures untouched {
+            IfOk result (λ _. (i : ℕ) → IsUntouched i relocations.now
+                → get_or code.new i 0 ≡ get_or code.old i 0)
+        }
+        ensures entries {
+            IfOk result (λ _. AddsAt
+                (λ it. (place ≤ it) × (it < place + length code.old)
+                  × IsNoBranchAt (definitions_in resolver.now.layout.now.items) relocations.now place it)
+                self.old.entries self.new.entries)
+        }
+        ensures branches {
+            IfOk result (λ _. HasBranches (definitions_in resolver.now.layout.now.items)
+                (λ to. get_or resolver.now.addresses.starts 0 0 + place_in resolver.now.layout.now to)
+                (self.old.start + place) relocations.now relocations.now code.old code.new)
+        }
     {
+        if !are_apart(relocations) {
+            return Err(overlapping(definition));
+        }
+
         for relocation in relocations {
-            let target = resolver.resolve(scope, definition, relocation.target())?;
-            let offset = relocation.offset() as usize;
-            let at = place + relocation.offset() as u64;
-            match relocation.field() {
-                Field::Branch26 | Field::Branch26OrStub(_) => {
-                    self.branch(code, offset, at, target, 26, definition)?
-                }
-                Field::Cond19 | Field::Cond19OrStub(_) => {
-                    self.branch(code, offset, at, target, 19, definition)?
-                }
-                Field::AdrpAdd => self.address(code, offset, at, target, definition)?,
-                Field::AdrpLdr => {
-                    if let Target::Foreign(_) = target {
-                        // Its contents are in a library, which this doesn't reach.
-                        return Err(malformed(definition));
-                    }
-                    self.address(code, offset, at, target, definition)?
-                }
-                Field::MovWide => {
-                    let Target::Base { addend, .. } = target else {
-                        return Err(malformed(definition));
-                    };
-                    for index in 0..4usize {
-                        let chunk = (addend >> (16 * index as u32)) & 0xffff;
-                        patch(code, offset + 4 * index, MOVE_KEEP, (chunk as u32) << 5);
-                    }
-                }
-                Field::Abs64 => {
-                    // Anything but a number would need a relocation in `__text`.
-                    let Target::Base { addend, .. } = target else {
-                        return Err(malformed(definition));
-                    };
-                    put_at(code, offset, &addend.to_le_bytes());
-                }
-                // The two halves of a recipe's 64-bit distance to its target, from the `WordLow`'s start.
-                // A target in `__text`, which `ld` keeps as one piece, is filled in as the ELF linker does.
-                // A target in another section (a function's descriptors, in `__data`) is as far as `ld`
-                // puts it: the `WordLow` gets a `SUBTRACTOR` of the recipe's own symbol and an `UNSIGNED`
-                // of the target over all 8 bytes, which hold the addend: minus the field's offset in the
-                // recipe. Its `WordHigh`, the next 4 bytes, is part of that.
-                Field::WordLow | Field::WordHigh => {
-                    let Target::Local { section, address, symbol } = target else {
-                        return Err(malformed(definition));
-                    };
-                    if section as u8 == Section::Text as u8 {
-                        relocation.apply(code, self.start + place, address);
-                    } else if let Field::WordLow = relocation.field() {
-                        // Its `WordHigh`, which is the other half of these 8 bytes, may be missing.
-                        if code.len() - offset < 8 {
-                            return Err(malformed(definition));
-                        }
-                        let own = self.own_symbol(resolver, scope, definition)?;
-                        let addend = 0u64.wrapping_sub(relocation.offset() as u64);
-                        put_at(code, offset, &addend.to_le_bytes());
-                        self.add(at, own, false, 3, ARM64_RELOC_SUBTRACTOR);
-                        self.add(at, symbol, false, 3, ARM64_RELOC_UNSIGNED);
-                    }
-                }
-                // The 32-bit distance to the target from the end of these 4 bytes, as on x86, which the
-                // proved A64 encoder refers to everything with. `ld` cuts one that doesn't fit, and says
-                // nothing. It can move the sections further apart than here, but macOS starts no program
-                // that reaches 2 GiB, where its libraries are.
-                Field::NearWord => {
-                    if let Target::Local { address, .. } = target {
-                        if i32::try_from(address.wrapping_sub(self.start + at + 4).cast_signed()).is_err() {
-                            return Err(too_far(definition));
-                        }
-                    }
-                    let (symbol, addend) = match target {
-                        Target::Local { section, address, .. }
-                            if section as u8 == Section::Text as u8 =>
-                        {
-                            relocation.apply(code, self.start + place, address);
-                            continue;
-                        }
-                        Target::Local { symbol, .. } => (symbol, 0),
-                        Target::Base { symbol, addend } => (symbol, addend),
-                        // Its code is in a library, which only a branch or a pointer gets to.
-                        Target::Foreign(_) => return Err(malformed(definition)),
-                    };
-                    let own = self.own_symbol(resolver, scope, definition)?;
-                    let addend = addend.wrapping_sub(relocation.offset() as u64 + 4).cast_signed();
-                    let Ok(stored) = i32::try_from(addend) else {
-                        return Err(too_far(definition));
-                    };
-                    put_at(code, offset, &stored.to_le_bytes());
-                    self.add(at, own, false, 2, ARM64_RELOC_SUBTRACTOR);
-                    self.add(at, symbol, false, 2, ARM64_RELOC_UNSIGNED);
-                }
-                _ => return Err(malformed(definition)),
-            }
+            self.reference(resolver, scope, definition, relocation, code, place)?;
         }
         Ok(())
+    }
+
+    /// Handles one reference of a code item: what it writes lies within its reach, and what it appends
+    /// to the entries names its own place.
+    fn reference(
+        &mut self,
+        resolver: &Resolver<'_, '_>,
+        scope: &Scope,
+        definition: &Definition,
+        relocation: &Relocation<Symbol>,
+        code: &mut [u8],
+        place: u64,
+    ) -> Result<(), Error>
+        requires resolver { IsResolver resolver.now }
+        requires inside { relocation.now.offset + width relocation.now.field ≤ length code.old }
+        requires is_small { (self.old.start + place + length code.old < 2 ^ 32) × (length code.old < 2 ^ 32) }
+        ensures length { length code.new ≡ length code.old }
+        ensures start { self.new.start ≡ self.old.start }
+        ensures kept {
+            SameOutside relocation.now.offset (relocation.now.offset + reach relocation.now.field)
+              code.old code.new
+        }
+        ensures entries {
+            AddsAt
+              (λ it. (place + relocation.now.offset ≤ it)
+                × (it < place + relocation.now.offset + width relocation.now.field))
+              self.old.entries self.new.entries
+        }
+        ensures text {
+            (plain : _) → IsBranch relocation.now.field plain → (to : _)
+            → Contains (definitions_in resolver.now.layout.now.items) to
+            → symbol_of to ≡ relocation.now.target → section_of to.contents ≡ Text
+            → IfOk result (λ _.
+                (code.new ≡ fill plain relocation.now.offset
+                    (self.old.start + place + relocation.now.offset)
+                    (get_or resolver.now.addresses.starts 0 0 + place_in resolver.now.layout.now to)
+                    code.old)
+                × (self.new.entries ≡ self.old.entries))
+        }
+    {
+        let target = resolver.resolve(scope, definition, relocation.target())?;
+        let offset = relocation.offset() as usize;
+        let at = place + relocation.offset() as u64;
+        match relocation.field() {
+            Field::Branch26 | Field::Branch26OrStub(_) => {
+                return self.branch(code, offset, at, target, 26, definition);
+            }
+            Field::Cond19 | Field::Cond19OrStub(_) => {
+                return self.branch(code, offset, at, target, 19, definition);
+            }
+            Field::AdrpAdd => return self.address(code, offset, at, target, definition),
+            Field::AdrpLdr => {
+                if let Target::Foreign(_) = target {
+                    // Its contents are in a library, which this doesn't reach.
+                    return Err(malformed(definition));
+                }
+                return self.address(code, offset, at, target, definition);
+            }
+            Field::MovWide => {
+                let Target::Base { addend, .. } = target else {
+                    return Err(malformed(definition));
+                };
+                for index in 0..4usize {
+                    let chunk = (addend >> (16 * index as u32)) & 0xffff;
+                    patch(code, offset + 4 * index, MOVE_KEEP, (chunk as u32) << 5);
+                }
+                return Ok(());
+            }
+            Field::Abs64 => {
+                // Anything but a number would need a relocation in `__text`.
+                let Target::Base { addend, .. } = target else {
+                    return Err(malformed(definition));
+                };
+                put_at(code, offset, &addend.to_le_bytes());
+                return Ok(());
+            }
+            // The two halves of a recipe's 64-bit distance to its target, from the `WordLow`'s start.
+            // A target in `__text`, which `ld` keeps as one piece, is filled in as the ELF linker does.
+            // A target in another section (a function's descriptors, in `__data`) is as far as `ld`
+            // puts it: the `WordLow` gets a `SUBTRACTOR` of the recipe's own symbol and an `UNSIGNED`
+            // of the target over all 8 bytes, which hold the addend: minus the field's offset in the
+            // recipe. Its `WordHigh`, the next 4 bytes, is part of that.
+            Field::WordLow | Field::WordHigh => {
+                let Target::Local { section, address, symbol } = target else {
+                    return Err(malformed(definition));
+                };
+                if section as u8 == Section::Text as u8 {
+                    relocation.apply(code, self.start + place, address);
+                    return Ok(());
+                } else if let Field::WordLow = relocation.field() {
+                    // Its `WordHigh`, which is the other half of these 8 bytes, may be missing.
+                    if code.len() - offset < 8 {
+                        return Err(malformed(definition));
+                    }
+                    let own = self.own_symbol(resolver, scope, definition)?;
+                    let addend = 0u64.wrapping_sub(relocation.offset() as u64);
+                    put_at(code, offset, &addend.to_le_bytes());
+                    self.add(at, own, false, 3, ARM64_RELOC_SUBTRACTOR);
+                    self.add(at, symbol, false, 3, ARM64_RELOC_UNSIGNED);
+                }
+                return Ok(());
+            }
+            // The 32-bit distance to the target from the end of these 4 bytes, as on x86, which the
+            // proved A64 encoder refers to everything with. `ld` cuts one that doesn't fit, and says
+            // nothing. It can move the sections further apart than here, but macOS starts no program
+            // that reaches 2 GiB, where its libraries are.
+            Field::NearWord => {
+                if let Target::Local { address, .. } = target {
+                    if i32::try_from(address.wrapping_sub(self.start + at + 4).cast_signed()).is_err() {
+                        return Err(too_far(definition));
+                    }
+                }
+                let (symbol, addend) = match target {
+                    Target::Local { section, address, .. }
+                        if section as u8 == Section::Text as u8 =>
+                    {
+                        relocation.apply(code, self.start + place, address);
+                        return Ok(());
+                    }
+                    Target::Local { symbol, .. } => (symbol, 0),
+                    Target::Base { symbol, addend } => (symbol, addend),
+                    // Its code is in a library, which only a branch or a pointer gets to.
+                    Target::Foreign(_) => return Err(malformed(definition)),
+                };
+                let own = self.own_symbol(resolver, scope, definition)?;
+                let addend = addend.wrapping_sub(relocation.offset() as u64 + 4).cast_signed();
+                let Ok(stored) = i32::try_from(addend) else {
+                    return Err(too_far(definition));
+                };
+                put_at(code, offset, &stored.to_le_bytes());
+                self.add(at, own, false, 2, ARM64_RELOC_SUBTRACTOR);
+                self.add(at, symbol, false, 2, ARM64_RELOC_UNSIGNED);
+                return Ok(());
+            }
+            _ => return Err(malformed(definition)),
+        }
     }
 
     /// The symbol of an item in `__text`, which a `SUBTRACTOR` counts from.
@@ -236,6 +346,13 @@ impl Relocator {
         requires bits { (bits ≡ 26) ⊎ (bits ≡ 19) }
         ensures code { length code.new ≡ length code.old }
         ensures start { self.new.start ≡ self.old.start }
+        ensures kept { SameOutside offset (offset + 4) code.old code.new }
+        ensures entries { AddsAt (λ it. it ≡ at) self.old.entries self.new.entries }
+        ensures local {
+            (found : ℕ) → IsTextAt target found → IfOk result (λ _.
+                (code.new ≡ fill (branch_field bits) offset (self.old.start + at) found code.old)
+                × (self.new.entries ≡ self.old.entries))
+        }
     {
         let symbol = match target {
             Target::Local {
@@ -274,6 +391,8 @@ impl Relocator {
         requires is_small { at + 8 < 2 ^ 32 }
         ensures code { length code.new ≡ length code.old }
         ensures start { self.new.start ≡ self.old.start }
+        ensures kept { SameOutside offset (offset + 8) code.old code.new }
+        ensures entries { AddsAt (λ it. (it ≡ at) ⊎ (it ≡ at + 4)) self.old.entries self.new.entries }
     {
         let (symbol, addend, page, low) = match target {
             Target::Foreign(symbol) => {
@@ -302,6 +421,7 @@ impl Relocator {
     fn add(&mut self, at: u64, symbol: u32, pc_relative: bool, length: u32, kind: u32)
         requires { at < 2 ^ 32 }
         ensures { self.new.start ≡ self.old.start }
+        ensures entries { AddsAt (λ it. it ≡ at) self.old.entries self.new.entries }
     {
         write_relocation(&mut self.entries, at as u32, symbol, pc_relative, length, kind);
     }
@@ -309,11 +429,16 @@ impl Relocator {
     fn add_addend(&mut self, at: u64, addend: u64)
         requires { (at < 2 ^ 32) × (addend < 2 ^ 24) }
         ensures { self.new.start ≡ self.old.start }
+        ensures entries { AddsAt (λ it. it ≡ at) self.old.entries self.new.entries }
     {
         if addend != 0 {
             write_addend(&mut self.entries, at as u32, addend);
         }
     }
+}
+
+fn overlapping(definition: &Definition) -> Error {
+    Error::MachReferences(definition.declaration().name().clone())
 }
 
 fn malformed(definition: &Definition) -> Error {
@@ -328,6 +453,11 @@ fn too_far(definition: &Definition) -> Error {
 /// 19 for the others, at bit 5. The distance is from the instruction's start.
 fn branch_to(word: u32, distance: u64, bits: u32) -> Option<u32>
     requires { (bits ≡ 26) ⊎ (bits ≡ 19) }
+    ensures {
+        IfSome result (λ it. (code : List ℕ) → (offset place found : ℕ) → word ≡ word_at offset code
+            → distance ≡ long_distance place found
+            → overwrite offset it code ≡ fill (branch_field bits) offset place found code)
+    }
 {
     let half = 1u64 << (bits + 1);
     if distance % 4 != 0 || distance.wrapping_add(half) >= 2 * half {
@@ -346,6 +476,8 @@ fn branch_to(word: u32, distance: u64, bits: u32) -> Option<u32>
 fn patch(code: &mut [u8], offset: usize, keep: u32, bits: u32)
     requires { offset + 4 ≤ length code.old }
     ensures { length code.new ≡ length code.old }
+    ensures bytes { code.new ≡ set_bits offset keep bits code.old }
+    ensures kept { SameOutside offset (offset + 4) code.old code.new }
 {
     let word = read(code, offset);
     overwrite(code, offset, (word & keep) | (bits & !keep));
@@ -354,6 +486,7 @@ fn patch(code: &mut [u8], offset: usize, keep: u32, bits: u32)
 #[inline]
 fn read(code: &[u8], offset: usize) -> u32
     requires { offset + 4 ≤ length code.now }
+    ensures { result ≡ word_at offset code.now }
 {
     u32::from_le_bytes([code[offset], code[offset + 1], code[offset + 2], code[offset + 3]])
 }
@@ -362,6 +495,8 @@ fn read(code: &[u8], offset: usize) -> u32
 fn overwrite(code: &mut [u8], offset: usize, word: u32)
     requires { offset + 4 ≤ length code.old }
     ensures { length code.new ≡ length code.old }
+    ensures bytes { code.new ≡ overwrite offset word code.old }
+    ensures kept { SameOutside offset (offset + 4) code.old code.new }
 {
     put_at(code, offset, &word.to_le_bytes());
 }

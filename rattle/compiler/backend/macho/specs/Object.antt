@@ -1,0 +1,107 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The object that the writer makes for `ld`: what it says of `__text`, read from the file's own bytes.
+--
+-- Not said: the other sections, the symbol table and the relocation entries that `ld` is to fill in. No writer is proved
+-- to make such a file yet. What `ld` does with the file is assumed; the object hasn't `MH_SUBSECTIONS_VIA_SYMBOLS`, for
+-- which `ld` keeps `__text` whole.
+
+mod Object where
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Sections use section_of, start_of
+from Rattle.link.specs.Link use definitions_of
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.types use Text
+from Rattle.object.specs.Code use Code, fill, width
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    Branch26, Branch26OrStub, Cond19, Cond19OrStub, WordLow, relocation-Field as Field, relocation-Relocation as Relocation,
+    symbol-Symbol as Symbol
+from Rattle.object.types use contents-Contents as Kinds
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Quantifiers use All, Contains
+from RattleLemmas.Widths use w32
+from native.List use drop, get_or, length, take
+from std.List use List
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+-- ## The header
+
+-- `mach_header_64.flags`.
+abbrev pub flags_of : Bytes → ℕ
+flags_of file = read_le w32 file 24
+
+-- The first section of the one segment is `__text`: its place in the file, and its relocation entries, 8 bytes each with
+-- the address in `__text` first. The header has 32 bytes, the segment command 72 and a section's own header 80.
+abbrev pub text_offset : Bytes → ℕ
+text_offset file = read_le w32 file 152
+
+abbrev pub entries_offset : Bytes → ℕ
+entries_offset file = read_le w32 file 160
+
+abbrev pub entry_count : Bytes → ℕ
+entry_count file = read_le w32 file 164
+
+abbrev pub HasNoEntry : (file : Bytes) → (at : ℕ) → Type 0
+HasNoEntry file at = (i : ℕ) → i < entry_count file → read_le w32 file (entries_offset file + 8 * i) ≢ at
+
+-- ## The references of code
+
+-- A `b`, `bl` or `b.cond`, without the stub that the writer of other files may give it.
+abbrev pub IsBranch : (field plain : Field) → Type 0
+IsBranch field plain =
+    ((plain ≡ Branch26) × ((field ≡ Branch26) ⊎ ((gap : ℕ) × (field ≡ Branch26OrStub gap))))
+    ⊎ ((plain ≡ Cond19) × ((field ≡ Cond19) ⊎ ((gap : ℕ) × (field ≡ Cond19OrStub gap))))
+
+-- How many bytes from its offset a reference lets the writer change: a `WordLow` also takes the `WordHigh` after it.
+abbrev pub reach : Field → ℕ
+reach WordLow = 8
+reach field = width field
+
+-- No two references of the code change the same byte.
+abbrev pub IsApart : List (Relocation Symbol) → Type 0
+IsApart all =
+    (i j : ℕ) (default : Relocation Symbol) → i < length all → j < length all → i ≢ j
+    → ((get_or all i default).offset + reach (get_or all i default).field ≤ (get_or all j default).offset)
+      ⊎ ((get_or all j default).offset + reach (get_or all j default).field ≤ (get_or all i default).offset)
+
+-- No reference of the code takes the byte at this offset.
+abbrev pub IsUntouched : (offset : ℕ) → List (Relocation Symbol) → Type 0
+IsUntouched offset all = All (λ r. (offset < r.offset) ⊎ (r.offset + reach r.field ≤ offset)) all
+
+-- ## The items of `__text`
+
+-- Where in `__text` the layout has an item.
+abbrev pub place_in : Layout → Definition → ℕ
+place_in layout it = address_in layout (symbol_of it) - start_of layout.sizes Text
+
+-- What the file says of the items, where `places` says where in `__text` each is.
+pub record IsInPlace (places : Definition → ℕ) (objects : List Object) (file : Bytes) (it : Definition) (code : Code) : Type 0 where
+  -- What no reference names is as the item has it.
+  pub bytes_at : (i : ℕ) → i < length code.bytes → IsUntouched i code.relocations
+      → get_or file (text_offset file + places it + i) 0 ≡ get_or code.bytes i 0
+  -- No object is written of code whose references change a byte twice.
+  pub apart : IsApart code.relocations
+  -- A branch to an item of `__text` has the distance in its word, and `ld` is asked to do nothing there.
+  pub branches : (r : Relocation Symbol) → Contains code.relocations r
+      → (plain : Field) → IsBranch r.field plain
+      → (to : Definition) → Contains (definitions_of objects) to → symbol_of to ≡ r.target → section_of to.contents ≡ Text
+      → (take 4 (drop (text_offset file + places it + r.offset) file)
+          ≡ take 4 (drop r.offset (fill plain r.offset (places it + r.offset) (places to) code.bytes)))
+        × HasNoEntry file (places it + r.offset)
+
+pub record IsMachObjectAt (places : Definition → ℕ) (objects : List Object) (file : Bytes) : Type 0 where
+  pub is_whole : flags_of file ≡ 0
+  pub items : (it : Definition) → Contains (definitions_of objects) it
+      → (code : Code) → it.contents ≡ Kinds.Code code
+      → IsInPlace places objects file it code
+
+-- The places are those of the layout that `link` makes of the objects.
+pub record IsMachObject (objects : List Object) (file : Bytes) : Type 0 where
+  pub layout : Layout
+  pub is_layout : IsLayoutOf layout (definitions_of objects)
+  pub at : IsMachObjectAt (place_in layout) objects file

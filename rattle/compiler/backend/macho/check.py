@@ -20,7 +20,7 @@ import prove
 MACHO = "compiler/backend/macho"
 BELOW = "core goal_lemmas link macho_image object pool std".split()
 PROVED = "commons exports format reader".split()
-SPECS = "Allows Commons Exporting Reading".split()  # those that PROVED needs
+SPECS = "Allows Commons Entries Exporting Reading".split()  # those that PROVED needs
 # `commons` makes one of these, and `executable` isn't among them.
 STUB = """#[derive(Drop)]
 pub struct MachInput {

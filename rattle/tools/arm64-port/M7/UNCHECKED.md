@@ -51,9 +51,14 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   nothing is said of C's code, and that `ld` resolves the symbols of our object and of C's as intended is
   assumed. That no other definition has one of these names is no part of this contract:
   the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
-  Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
-  call's target. With `link --panic-function`, `hosted::panic_in_c` replaces the runtime's panic routine after that
-  function has returned: the contract doesn't speak of the objects so changed.
+  Layout.antt`). Of the object that the Mach-O writer writes, `IsMachObject` (`macho/specs/Object.antt`) says: its flags
+  are 0, so `ld` keeps each section in one piece; what no reference of an item's code names is in `__text` as the item
+  has it; and a branch (`b`, `bl` or conditional) to an item of `__text` holds the distance, with no relocation there. So a
+  call within our own code keeps its target. **It doesn't say** what the other references become: their relocations, the
+  symbols, or the pointers in statics. The writer refuses, as a fault in the compiler, code whose references change a byte
+  twice or are listed out of order: that no part of the compiler makes such code is checked at each build, not proved. With `link --panic-function`,
+  `hosted::panic_in_c` replaces the runtime's panic routine after that function has returned: the contract doesn't speak
+  of the objects so changed.
 - **Where `ld` starts such a program** (`with_macos_c_entry`, codegen). Its contract says: the objects given are kept, and
   one more is added whose one definition, `_rattle_darwin_main`, is the words of `c_entry` (`runtime/specs/Darwin.antt`:
   they call `_NSGetEnviron` and go on to the runtime's start), with the imports of those two. **Not said:** that `cli`
