@@ -39,7 +39,7 @@ object compiler/backend/object core base encoding goal_lemmas std_lemmas limits 
 assembler compiler/backend/x86/assembler core object base goal_lemmas limits std
 runtime_words compiler/backend/runtime/words core goal_lemmas std
 runtime compiler/backend/runtime core object runtime_words assembler base goal_lemmas limits std
-link compiler/backend/link core object base goal_lemmas std_lemmas limits pool std
+link compiler/backend/link core object base encoding goal_lemmas std_lemmas limits pool std
 macho_image compiler/backend/macho/image core link object base goal_lemmas pool std
 macho compiler/backend/macho core link macho_image object goal_lemmas pool std"""
 lines = []
