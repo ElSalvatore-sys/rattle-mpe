@@ -86,6 +86,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/JoinedThread.antt` | `spawns_a_thread_that_joins`: the same with `_run_thread` proved in place of the premise about it | proved |
 | `lemmas/JoinedInstance.antt` | `holds_together`: the premises of `spawns_a_thread_that_joins` hold together, with words that stand for C's library and for what `_run_thread` calls. No image with all the words is built | proved |
 | `lemmas/CEntry.antt` | `hands_start`: the words of `_rattle_darwin_main`, up to the runtime's start, if `_NSGetEnviron` comes back as a function does. No instance is shown | proved |
+| `lemmas/LinkedCEntry.antt` | `has_c_entry`: the object that `with_macos_c_entry` adds, loaded in a linked program, has the words that `hands_start` is about, with a `BL` to where `_NSGetEnviron` was put and a `B` to the start. That `ld` loads the object so is assumed | proved |
 | `lemmas/SwitchedToC.antt` | `comes_from_c`: a routine by which our code calls C on C's stack comes back with SP and our registers as they were, if C keeps SP, X19 and the bytes that the routine saved. `opens` and `closes` follow its words, and `has_switch` finds them in a linked program | proved, on that premise about C |
 | `lemmas/AskingC.antt` | `ending_calls_do`, `running_calls_do`: what `_end_thread_here` and `_run_thread` ask of those routines, from what C itself does (`CEnds`, `CRuns`). `ending_rests_on_c` and `running_frees` put `frees` in too (`FreesHere`) | proved, on premises about C and the closure |
 | `lemmas/UnmappedHere.antt` | `unmaps_here`: `UnmapPages`, run from its words on any thread, comes back with SP and our registers as they were, if C's `munmap` does what its caller needs. `has_unmap` finds the words in a linked program | proved, on that premise about C |
@@ -781,8 +782,10 @@ following.
     row's test (`Calls.antt`) asks for at least one entry, and nothing is assumed or said of such a call. `std` calls
     `poll` with one entry alone (`becomes_writable` in `library/third_party/rust/std/src/net/socket.rt`).
 
-30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat` and `readlinkat` read no byte of the path after its first zero.** It is
-    assumed of each that of the program's memory macOS reads
+30. **`openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat`, `readlinkat`, `renameatx_np`, `renameat`,
+    `linkat` and `symlinkat` read no byte of a path after its first zero.** For the last four, which have two paths, see the
+    end of this item. It is
+    assumed of each of the first eight that of the program's memory macOS reads
     nothing but the path at X1 (X0 for `chdir`), from its first byte up to and including the first zero, and writes nothing. Where Apple's
     published kernel does this: `bsd/vfs/vfs_lookup.c` (`namei` copies the path in with `copyinstr`), `osfmk/arm64/copyio.c`
     (`copyinstr`) and `osfmk/arm64/machine_routines_asm.s` (`_bcopyinstr` loads a byte, stores it in the kernel's buffer and
@@ -816,6 +819,20 @@ following.
     owns by the call's own condition (the source of a safe program can't name one), and a path inside what is loaded or
     mapped by `IsLowPath`, which is proved from `loaded_low` and `room_low`. What macOS does with a pointer above 2^47
     (`EFAULT`) isn't modelled: the row doesn't cover it.
+
+    **The calls with two paths.** Of `renameatx_np`, `renameat` and `linkat` it is assumed that of the program's memory macOS
+    reads nothing but the two paths at X1 and X3, each from its first byte up to and including its first zero, and writes
+    nothing. The same is assumed of `symlinkat` with its paths at X0 (what the link is to say) and X2. The two are only
+    read, so they may overlap or be one buffer. What is said above of one path is meant of both: each is read in the model
+    up to its zero, or 4096 bytes, and both are held until the call returns (`two_paths_word`,
+    `../order/lemmas/ByShape.antt`). No order is assumed, between the two paths either. The trial on a Mac and the reading of
+    Apple's source above weren't done for these four.
+
+31. **`renameatx_np`, `renameat`, `linkat`, `symlinkat` and `sysconf` have addresses of their own** in libSystem, apart from
+    those of the other functions that the proofs ask about. It is a part of `GuardedAlone` (`specs/Spoken.antt`), as it is
+    for the other names of `guarded_texts`. `tests/guarded_alone.py` asks a Mac's `dlsym` about all of them. It passed on
+    macOS 15.8.3 (GitHub's `macos-15` runner, job `hardware` of run 53148061201, commit 555d1fc3c): 87 of 87 names found,
+    and none of the 64 guarded names shares its address.
 
 **For a program that links foreign objects** (only `lemmas/CEntry.antt` takes this)
 

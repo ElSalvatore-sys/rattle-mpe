@@ -291,16 +291,23 @@ impl Socket {
         io::described(io::decode(answer))
     }
 
-    /// It acts as `writev` does, which takes no flags and so could raise that signal.
+    /// One `sendto`, which raises no signal (`writev` takes no flags), with the first bytes of the buffers: a
+    /// lone buffer as it is, and several copied into one, up to `MOST_JOINED` bytes. What doesn't fit is left
+    /// for the caller, as any short count. With no memory for the copy, the first buffer goes alone. Only
+    /// streams write vectored, so no datagram is cut.
     #[partial]
     #[never_panics]
     #[unconfined]
     pub(crate) fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
         let buffers = &buffers[..io::usable(buffers.len())];
-        if io::first_filled(buffers).is_empty() {
+        let first = io::first_filled(buffers);
+        if first.is_empty() {
             return Ok(0);
         }
-        io::described(io::send_message(self.0.descriptor, buffers, &[], MSG_NOSIGNAL))
+        match joined(buffers, first.len()) {
+            Some(bytes) => self.write(&bytes),
+            None => self.write(first),
+        }
     }
 
     // ---- Datagrams
@@ -346,6 +353,36 @@ impl Socket {
     }
 }
 
+/// The most bytes that a socket's vectored write copies into one buffer.
+const MOST_JOINED: usize = 1 << 20;
+
+/// The buffers' first bytes in one, at most `MOST_JOINED` of them, or `None` where the first filled buffer,
+/// of `first` bytes, holds all of those, or where there is no memory for them.
+#[partial]
+#[never_panics]
+fn joined(buffers: &[IoSlice<'_>], first: usize) -> Option<Vec<u8>> {
+    let mut total: usize = 0;
+    for buffer in buffers {
+        total = total.saturating_add(buffer.len());
+    }
+    let total = if total < MOST_JOINED { total } else { MOST_JOINED };
+    if total <= first {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(total).is_err() {
+        return None;
+    }
+    for buffer in buffers {
+        let room = total.saturating_sub(bytes.len());
+        let count = if buffer.len() < room { buffer.len() } else { room };
+        if bytes.try_extend_from_copies(&buffer[..count]).is_err() {
+            return None;
+        }
+    }
+    Some(bytes)
+}
+
 fn done(answer: isize) -> io::Result<()> {
     checked(answer)?;
     Ok(())
@@ -355,7 +392,7 @@ fn zero_timeout() -> Error {
     Error::with_message(message!(InvalidInput, "cannot set a 0 duration timeout"))
 }
 
-/// For a stream's `write_all`. A bound counts all its methods, and this one has no `sendmsg` among them.
+/// For a stream's `write_all`. A bound counts all its methods, and this one has no `write_vectored` among them.
 impl Write for &Socket {
     ghost write_gives = { λ _ bytes result _. specs.streams.AtMost bytes result };
 

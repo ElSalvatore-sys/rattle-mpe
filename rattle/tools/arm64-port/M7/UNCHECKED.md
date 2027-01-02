@@ -21,9 +21,19 @@ the three ARM64 scripts prove (`mac_followed` and `chosen`, so `mac_quick`, `mac
 is met; its own statement is about an empty `main`, it names no export, and the crate theorems keep their premises.
 Modules left out stay left out.
 
+It has two more roots, over the front end and then over the front end and the prover, with the driver, the crates of the
+command line that rest on no file left out, and `link_versions`. They are the only ARM64 check of the theorems of `driver`,
+`cli`, `prover` and `link_versions`, so those four are checked only where part `verdicts` of ci-proofs runs, as it does in every run with part `shared`. **That last
+verdict assumes what the foreign functions of `antt` promise** (`--axiom antt`, the axiom that the original's `cli/rattle` has
+in its build file). Neither of the two is a verdict over the compiler.
+
+**The verdict over the prover has not been accepted yet.** Until 1 January 2027 the compiler refused its command. The
+original takes `--axiom` for foreign code only with `--image`, and writes an x86-64 executable. Here `verdict --mir` also
+takes it for x86_64-linux: the same check and the same list of axioms, with no code and no file of MIR.
+
 Still not discharged: the premises for the compiler as a whole, `cli/rattle`. Its `backend/build` needs modules of
-`specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), and the front end,
-prover and driver crates are in no ARM64 script.
+`specializing` that give an x86-64 executable and are left out here (`linked_exec`, `verdict_exec`, `whole`), `beside` speaks of
+an x86-64 process on Linux, and the theory about `asm fn`s that `assembled` rests on is x86-64's.
 
 ## C of ours in a user's Mac program (29 December 2026)
 
@@ -51,9 +61,14 @@ Libraries that a program links (libSystem, and C of its own) are not ours and ar
   nothing is said of C's code, and that `ld` resolves the symbols of our object and of C's as intended is
   assumed. That no other definition has one of these names is no part of this contract:
   the layout that the Mach-O writer makes first refuses a symbol defined twice (`IsLayoutOf`, `link/specs/Internal/
-  Layout.antt`), but **the Mach-O writer itself has no contract**, so nothing says that the object it writes keeps a
-  call's target. With `link --panic-function`, `hosted::panic_in_c` replaces the runtime's panic routine after that
-  function has returned: the contract doesn't speak of the objects so changed.
+  Layout.antt`). Of the object that the Mach-O writer writes, `IsMachObject` (`macho/specs/Object.antt`) says: its flags
+  are 0, so `ld` keeps each section in one piece; what no reference of an item's code names is in `__text` as the item
+  has it; and a branch (`b`, `bl` or conditional) to an item of `__text` holds the distance, with no relocation there. So a
+  call within our own code keeps its target. **It doesn't say** what the other references become: their relocations, the
+  symbols, or the pointers in statics. The writer refuses, as a fault in the compiler, code whose references change a byte
+  twice or are listed out of order: that no part of the compiler makes such code is checked at each build, not proved. With `link --panic-function`,
+  `hosted::panic_in_c` replaces the runtime's panic routine after that function has returned: the contract doesn't speak
+  of the objects so changed.
 - **Where `ld` starts such a program** (`with_macos_c_entry`, codegen). Its contract says: the objects given are kept, and
   one more is added whose one definition, `_rattle_darwin_main`, is the words of `c_entry` (`runtime/specs/Darwin.antt`:
   they call `_NSGetEnviron` and go on to the runtime's start), with the imports of those two. **Not said:** that `cli`
@@ -174,8 +189,7 @@ The specializer's build side is `specialized`, which is in part, below. The othe
 
 | Crate | What isn't known |
 | --- | --- |
-| `link_versions` | that an unproved link refuses objects compiled against other interfaces |
-| `rattle`, `driver`, `cli`, `prover` | that the commands' own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
+| `rattle` | that the command's own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
 
 ## Theory
 
@@ -406,9 +420,21 @@ No program that calls these four was run for this.
 **`fcopyfile_data`.** One stand-in for `fcopyfile`, whose word has no access to the program's memory. The stricter kernel takes
 only the row's arguments (no state, `COPYFILE_DATA`) as a right call. No program that calls it was run for this.
 
-**`sysconf` isn't followed**, and it stays in `NOT_FOLLOWED`. This is open, not settled: `available_parallelism` asks
-`sysconf(58)`, so it is common in programs with threads. The start asks `sysconf(200)` at the same function, and the stricter
-kernel's `right_for` can't both let that pass and give a stand-in's word the row's own condition, 58.
+**`sysconf`** is one function with two questions, so the clause of the calls by name in `CallsReach` and `FitsAt` is split
+by which one is asked (`asks_start`). Asked with 58, as `available_parallelism` does, it is a row's call like the others.
+Asked with 200, the start's question, its stand-in only returns, and the theorem says at it nothing more than at a yield:
+not what the count is, nor that the call succeeds. The stricter kernel takes 200 or what the row allows as a right call.
+`IsStarted.comes_back` speaks of `sysconf(200)` only where the thread has room for the call, which assumes less than
+before.
+
+**The sockets' `write_vectored`** (a `TcpStream`'s and a `UnixStream`'s, on a Mac) is one `sendto` since it no longer
+needs `sendmsg`: several buffers are copied into one, up to 1 MiB, and the rest is a short count; with no memory for the
+copy the first buffer goes alone. No theorem speaks of what it sends (it has no contract); `tests/rattle-mac/socket-vectored.sh`
+tries it. In an unoptimized build a list of many small buffers is much slower than it was (1024 of 16 bytes: about 1.3 ms
+a call, not 0.05 ms); with -O3 it isn't slower. These of std's functions still end in one of the six calls with a list of
+buffers, so the theorem about programs with threads doesn't cover a program that uses them: `read_vectored` (of a file, a
+pipe, standard input or a socket), `write_vectored` of a file or a pipe, `read_vectored_at`, `write_vectored_at`,
+`send_message` and `receive_message`.
 
 **`getattrlistbulk`.** Its stand-in has two words in the model, as `nanosleep`'s has: the first loads the 24 bytes of the
 attribute list at X1, and the call's own stores all of the X3 bytes at X2, with any bytes. A null pointer has no access.
@@ -469,6 +495,12 @@ meets `Behaves`: on a memory that holds "/dev/null" and its zero it serves the c
 and may give a descriptor or `ENOENT` (`openat_reads_the_path`, `openat_opens`, `openat_finds_no_file`). The row asks for
 `O_NOCTTY`, as for every `open`.
 
+**The calls with two paths** (`renameatx_np`, `renameat`, `linkat` and `symlinkat`) and **`sysconf`** are followed too, which
+leaves 8 of the 95 names: `utimensat`, `recvfrom`, `writev`, `readv`, `sendmsg`, `preadv`, `pwritev` and `recvmsg`. Each
+two-path call's stand-in reads both paths, one word for each byte, and the kernel holds both while it has the call. That
+macOS reads of the program's memory nothing but the two paths, each up to its first zero, and writes nothing, is assumed (item
+30 of `darwin/README.md`) and wasn't tried on a Mac. That the five have addresses of their own in libSystem is item 31.
+
 **What the theorem about a safe program no longer says at a word of a path.** Two of its statements about a step at a
 word of a call with more than one, `rest_is` and `finished_silent` (`InSource`, `darwin/lemmas/Sourced.antt`), ask that
 the word isn't one of a path (`scans_path (part_call word) ≡ false`). Of a step at one of these calls' words it is then not
@@ -502,9 +534,9 @@ with no change and room for no event, used as a sleep, is one of them.
 What it takes, and what the theorem about threads has of it from
 the build:
 
-- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives fifty-eight functions
+- **Assumed of macOS (`dyld` and libSystem): `GuardedAlone`** (`arm64/darwin/specs/Spoken.antt`). `dyld` gives sixty-four functions
   that the proofs need to have alone (`mmap`, `mprotect`, `munmap`, `pthread_create`, `write`, `read`, `__ulock_wait2`,
-  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat` and `readlinkat`) and our `mapping_place` addresses of their own, apart from
+  `__ulock_wake`, `sched_yield`, `_kernelrpc_mach_vm_map_trap`, `write$NOCANCEL`, the fifteen calls by name above, `getentropy`, `clock_gettime`, `pread`, `pwrite`, `sendto`, `nanosleep`, `__fcntl`, `setsockopt`, `futimens`, `sigprocmask`, `__ioctl`, `bind`, `connect`, `fstat`, `pipe`, `socketpair`, `proc_pidpath`, `fcopyfile`, `getattrlistbulk`, `kevent`, `getsockname`, `getpeername`, `accept`, `getsockopt`, `poll`, `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir`, `fstatat`, `readlinkat`, `renameatx_np`, `renameat`, `linkat`, `symlinkat` and `sysconf`) and our `mapping_place` addresses of their own, apart from
   those of the other functions that the proofs ask about. Not of every name: macOS exports `__mprotect` at `mprotect`'s
   address. `arm64/darwin/tests/guarded_alone.py` asks a Mac's `dlsym`, in the `hardware` job. It passed on macOS 26 (M3 and
   M1, ten names; `write$NOCANCEL`, the eleventh, on the M3 with macOS 26.7.2 alone; macOS 26.7.1 on the M1, with its Python 3.9).
@@ -514,14 +546,14 @@ the build:
   address of `__accept`, which isn't asked about. `__openat`, `mkdirat`, `unlinkat`, `fchmodat`, `fchownat`, `chdir` and `fstatat` were asked on 30 December on the M3 alone.) (The six from `setsockopt` to `connect`, and `fstat`, `pipe`, `socketpair`, `proc_pidpath` and `fcopyfile`, were asked on 29
   December, on macOS 26 on the M3 alone.) `getentropy`, `clock_gettime`, `pread` and `pwrite` were asked on 29 December, on macOS 26.7.2 (M3) and
   26.7.1 (M1), with the same answer. (`close$NOCANCEL` and `fsync$NOCANCEL` have addresses in common with
-  `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13, 14 and 15 haven't been tried by hand.** A library put in front of
+  `__close_nocancel` and `__fsync_nocancel`, which aren't asked about.) **macOS 13 and 14 haven't been tried.** The script passed on macOS 15.8.3, on GitHub's `macos-15` runner (job `hardware` of run 53148061201, commit 555d1fc3c): 87 of 87 names found, none of the 64 guarded names sharing its address. The last five of the list are item 31 of `darwin/README.md`. A library put in front of
   libSystem (`DYLD_INSERT_LIBRARIES`) isn't covered. `mapping_place` is a place of the model's own, which no Mac can be asked
   about.
 - **Assumed of macOS, by the theorem about threads alone: `ExitAlone`** (`arm64/darwin/specs/Spoken.antt`). The places
   that the image protects with threads are libSystem's functions of every name that the proofs ask about but `exit`, which
   the start jumps to through a register, and `exit`'s address is assumed to be no other such name's. A theorem without
   threads doesn't take it. `guarded_alone.py` asks it: it passed on 28 December on macOS 26.7.2 (M3) and 26.7.1 (M1),
-  86 of 86 names found. macOS 13, 14 and 15 haven't been tried.
+  86 of 86 names found, and on 1 January on macOS 15.8.3 (the run above), 87 of 87. macOS 13 and 14 haven't been tried.
 - **Assumed of macOS: the kernel is asked for nothing at the first instruction of `OSAtomicAdd32`** (`IsNowhere.shows_nothing`
   with `adds_zero`, `arm64/darwin/specs/MacAssumed.antt`; `MacQuiet`, which only the theorem about threads takes). On macOS
   26.7.2 the function is `LDADDL`, `ADD`, `RET`: no `SVC`. That is what this macOS does and no promise; `guarded_alone.py`

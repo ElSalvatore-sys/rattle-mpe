@@ -10,15 +10,21 @@ sections, relocations and names inside the file. Nothing says that a function en
 
 What it doesn't say:
 
-- That the file holds the program: neither that the object holds what `link` lays out, nor that the executable holds its inputs. For
-  the writer of [`macho_image`](image/README.md) that is proved, and this one is only compared with `ld`.
+- That the file holds all of the program. Of the object, `IsMachObject` ([specs/Object.antt](specs/Object.antt)) says only that its
+  flags are 0, that what no reference of an item's code names is in `__text` as the item has it, and that a branch to an item of
+  `__text` holds the distance, with no relocation there. It says nothing of the other references' relocations, the symbols or the
+  statics, and nothing of the executable that `link_macho_executable` writes. For the writer of
+  [`macho_image`](image/README.md) that is proved, and this one is only compared with `ld`.
+- That the compiler's generators never give code whose references overlap or are out of order. The object writer checks it, in one
+  pass, and refuses such code (`Error::MachReferences`, a fault in the compiler): it is checked at each build, not proved.
 - That some refusals can't happen. Those that begin with `internal:` stand where the layout already sees to it, as far as we can tell,
   but no proof says so. The object writer's `misplaced` and "a GOT slot of a local is an import" are the same. No input is known
   that gives one, so no test does.
 
 `check.py` proves the crate over the store of `../arm64/prove.py`, and sees that wrong variants of four of its modules are refused.
 
-The tests are `tests/rattle-mac/macho_link.py`, which compares with Apple's `ld` and damages objects, and `tests/rattle-mac/self-link`.
+The tests are `tests/rattle-mac/macho_link.py`, which compares with Apple's `ld` and damages objects,
+`tests/rattle-mac/apart_references.py`, which gives the object writer overlapping references, and `tests/rattle-mac/self-link`.
 Some limits take GiB of input to reach. `macho_link.py` tests these in a copy of the crate, where it calls the function by itself, gives
 it a smaller limit or changes one constant: the size of the common symbols, the symbol table, the end of the file's other parts, and
 the number of stubs and GOT slots. These have no test:

@@ -1,0 +1,93 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The relocation entries that the writer appends, 8 bytes each with the address first.
+
+mod Entries where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Sections use section_of
+from Rattle.link.types use Text
+from Rattle.macho.specs.Object use IsApart, IsBranch, IsUntouched, entries_offset, entry_count, flags_of, text_offset
+from Rattle.object.specs.Code use Code, fill, little_endian, width
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.object.types use contents-Contents as Kinds
+from RattleLemmas.Lists use flat_map
+from RattleLemmas.Quantifiers use All, Contains
+from native.List use drop, get_or, length, take
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub entry_bytes : List (ℕ × ℕ) → Bytes
+entry_bytes = flat_map λ entry. little_endian 4 entry.0 ++ little_endian 4 entry.1
+
+-- `new` is `old` with entries after it, whose addresses are all of those wanted.
+pub record AddsAt (IsWanted : ℕ → Type 0) (old new : Bytes) : Type 0 where
+  pub entries : List (ℕ × ℕ)
+  pub is : new ≡ old ++ entry_bytes entries
+  pub wanted : All (λ entry. IsWanted entry.0) entries
+
+-- Only the bytes from `low` to `high` may differ.
+abbrev pub SameOutside : (low high : ℕ) (old new : Bytes) → Type 0
+SameOutside low high old new = (i : ℕ) → (i < low) ⊎ (high ≤ i) → get_or new i 0 ≡ get_or old i 0
+
+-- ## The branches to items of `__text`
+
+-- `at` is the place of no such branch of the code, `place` bytes into `__text`.
+abbrev pub IsNoBranchAt : (items : List Definition) (all : List (Relocation Symbol)) (place at : ℕ) → Type 0
+IsNoBranchAt items all place at =
+    IsApart all → (r : Relocation Symbol) → Contains all r → (plain : Field) → IsBranch r.field plain
+    → (to : Definition) → Contains items to → symbol_of to ≡ r.target → section_of to.contents ≡ Text
+    → at ≢ place + r.offset
+
+-- Those of `done` have their distances in `new`. The code is at the address `base`, and `spots` says where the items are.
+abbrev pub HasBranches : (items : List Definition) (spots : Definition → ℕ) (base : ℕ)
+    (all done : List (Relocation Symbol)) (old new : Bytes) → Type 0
+HasBranches items spots base all done old new =
+    IsApart all → (r : Relocation Symbol) → Contains done r → (plain : Field) → IsBranch r.field plain
+    → (to : Definition) → Contains items to → symbol_of to ≡ r.target → section_of to.contents ≡ Text
+    → take 4 (drop r.offset new) ≡ take 4 (drop r.offset (fill plain r.offset (base + r.offset) (spots to) old))
+
+-- ## The items of `__text`
+
+-- `text` has the code of `it`, `spots` says where. What no reference names is as the item has it, and the branches to
+-- items of `__text` have their distances.
+pub record HasCodeAt (items : List Definition) (spots : Definition → ℕ) (text : Bytes) (it : Definition) (code : Code) :
+    Type 0 where
+  pub within : spots it + length code.bytes ≤ length text
+  pub inside : All (λ r. r.offset + width r.field ≤ length code.bytes) code.relocations
+  pub bytes_at : (i : ℕ) → i < length code.bytes → IsUntouched i code.relocations
+      → get_or text (spots it + i) 0 ≡ get_or code.bytes i 0
+  pub apart : IsApart code.relocations
+  pub branches : IsApart code.relocations
+      → (r : Relocation Symbol) → Contains code.relocations r
+      → (plain : Field) → IsBranch r.field plain
+      → (to : Definition) → Contains items to → symbol_of to ≡ r.target → section_of to.contents ≡ Text
+      → take 4 (drop (spots it + r.offset) text)
+          ≡ take 4 (drop r.offset (fill plain r.offset (spots it + r.offset) (spots to) code.bytes))
+
+abbrev pub IsWritten : (items : List Definition) (spots : Definition → ℕ) (text : Bytes) (it : Definition) → Type 0
+IsWritten items spots text it = (code : Code) → it.contents ≡ Kinds.Code code → HasCodeAt items spots text it code
+
+-- `at` is the place of no branch within `__text` of an item of `done`.
+abbrev pub IsNoBranchOfAny : (items : List Definition) (spots : Definition → ℕ) (done : List Definition) (at : ℕ) → Type 0
+IsNoBranchOfAny items spots done at =
+    All (λ it. (code : Code) → it.contents ≡ Kinds.Code code → IsNoBranchAt items code.relocations (spots it) at) done
+
+-- ## The bytes of the header and its commands
+
+abbrev pub words32 : List ℕ → Bytes
+words32 = flat_map λ value. little_endian 4 value
+
+abbrev pub words64 : List ℕ → Bytes
+words64 = flat_map λ value. little_endian 8 value
+
+-- The file has `text` where the header of `__text` says, the header says nothing but what a whole object says, and
+-- where that section says are its `entries`.
+pub record IsObjectFile (file text entries : Bytes) : Type 0 where
+  pub whole : flags_of file ≡ 0
+  pub text_is : take (length text) (drop (text_offset file) file) ≡ text
+  pub count_is : entry_count file ≡ length entries / 8
+  pub entries_are : 0 < length entries / 8 → take (length entries) (drop (entries_offset file) file) ≡ entries

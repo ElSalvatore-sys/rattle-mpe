@@ -1,0 +1,147 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of `CEntry.antt` are those that are linked: the one definition of the object that `codegen`'s
+-- `with_macos_c_entry` adds (`IsCEntryObject`), loaded in a linked program, has them, with a `BL` to where the linker put
+-- `_NSGetEnviron` and a `B` to the start. That Apple's `ld` loads the object's code so is assumed.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64.Decode use branch, decode, richer
+from Rattle.arm64_darwin.specs.Lemmas.Branching use Reach, branches_call, branches_jump, branches_to
+from Rattle.arm64_darwin.specs.Lemmas.CEntry use c_entry_words
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use no_detour
+from Rattle.arm64_darwin.specs.Lemmas.EnteredCode use IsCall, branch_word, branch_adds, is_call_to
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Imaging use call_is, goes_there, jump_is
+use Rattle.arm64_darwin.specs.Lemmas.Imaging as imaging
+from Rattle.arm64_darwin.specs.Lemmas.Refusing use IsJump
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Tying use words_at
+from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_jump
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Follows use HasCode
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked, Reaches
+from Rattle.object.specs.Code use Code, long_distance
+from Rattle.object.specs.Object use Object
+from Rattle.object.types use Branch26, relocation-Relocation as Relocation, symbol-Symbol as Symbol, Start
+from Rattle.object.types use contents-Contents as Kinds
+from Rattle.runtime.specs.Darwin use c_entry
+from Rattle.runtime.specs.Made use IsCEntryObject
+from Rattle.runtime.specs.Written use code_in, foreign
+from RattleFunction.Processor use Image
+from RattleLemmas.Text use codes
+from native.List use drop, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use false, true, false≢true
+from std.Logic use inl, inr
+from std.Option use Option, none
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What `hands_start` of `CEntry.antt` asks of the image for the routine's words, its call and its branch. That the routine is far enough
+-- below the end of user space stays a premise there.
+pub record HasCEntry (image : Image) (base environ start : ℕ) : Type 0 where
+  pub is_aligned : base % 4 ≡ 0
+  pub words : HasRoutine image base c_entry_words
+  pub calls_environ : IsCall image (base + 4 * 5) environ
+  pub jumps : IsJump image (base + 4 * 12) start
+
+abbrev pub environ_symbol : Symbol
+environ_symbol = foreign (codes "_NSGetEnviron")
+
+-- The words before the `BL`, and those between it and the `B`.
+abbrev front : List ℕ
+front = take 5 c_entry_words
+
+abbrev back : List ℕ
+back = take 6 (drop 6 c_entry_words)
+
+abbrev entry_code : Code
+entry_code = code_in c_entry (Symbol.Runtime Start)
+
+pub has_c_entry : {image : Image} {linked : Linked} {base : ℕ}
+    → HasCode image linked
+    → IsLoaded linked base entry_code
+    → HasCEntry image base (linked.address environ_symbol) (linked.address (Symbol.Runtime Start))
+unfolding native.List.replicate
+has_c_entry {image} {linked} {base} has_code loaded =
+    let call : Relocation Symbol = record { offset = 20; field = Branch26; target = environ_symbol } in
+    let jump : Relocation Symbol = record { offset = 48; field = Branch26; target = Symbol.Runtime Start } in
+    -- What the linker's own facts say of the two.
+    let near_call =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 20) (linked.address environ_symbol))
+        {x = loaded.detours (base + 20)} {y = none}
+        (no_detour linked _ Branch26 _ _ refl ((loaded.reaches 0 call (omega only tt)).1 refl))
+        ((loaded.reaches 0 call (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let near_jump =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 48) (linked.address (Symbol.Runtime Start)))
+        {x = loaded.detours (base + 48)} {y = none}
+        (no_detour linked _ Branch26 _ _ refl ((loaded.reaches 1 jump (omega only tt)).1 refl))
+        ((loaded.reaches 1 jump (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let to = linked.address environ_symbol in
+    let goal = linked.address (Symbol.Runtime Start) in
+    let to_low : to < 2 ^ 47 = omega only ((linked.has_symbol environ_symbol).1, linked.in_user_space) in
+    let goal_low : goal < 2 ^ 47 = omega only ((linked.has_symbol (Symbol.Runtime Start)).1, linked.in_user_space) in
+    -- The words that no relocation touches.
+    let first_there : HasWords image (base + 4 * 0) front =
+      words_at [] front (0x94000000 ∷ back ++ [ 0x14000000 ]) has_code loaded refl (all_fit front refl)
+        (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+    let back_there : HasWords image (base + 4 * 6) back =
+      words_at (front ++ [ 0x94000000 ]) back [ 0x14000000 ] has_code loaded refl (all_fit back refl)
+        (inl refl, inl (omega only), (inl refl, inr (omega only), tt)) in
+    let low : base + 52 < 2 ^ 47 = omega only (loaded.is_inside, linked.in_user_space) in
+    let call_fits : imaging.branch_word 0x94000000 (base + 20) to < 2 ^ 32 =
+      rw (call_is (base + 20) to) (omega only) in
+    let jump_fits : imaging.branch_word 0x14000000 (base + 48) goal < 2 ^ 32 =
+      rw (jump_is (base + 48) goal) (omega only) in
+    let the_call : HasWord image (base + 20) (imaging.branch_word 0x94000000 (base + 20) to) =
+      branches_to has_code loaded 0x94000000 (omega only) branches_call front (back ++ [ 0x14000000 ]) environ_symbol
+        [] [ jump ] refl refl tt (inl refl, inr (omega only), tt) (omega only low) (near_call.2.0, near_call.2.1) call_fits in
+    let the_jump : HasWord image (base + 48) (imaging.branch_word 0x14000000 (base + 48) goal) =
+      branches_to has_code loaded 0x14000000 (omega only) branches_jump (front ++ (0x94000000 ∷ back)) [] (Symbol.Runtime Start)
+        [ call ] [] refl refl (inl refl, inl (omega only), tt) tt (omega only low) (near_jump.2.0, near_jump.2.1) jump_fits in
+    record {
+      is_aligned = loaded.is_aligned;
+      words = each first_there back_there;
+      calls_environ =
+          is_call_to (omega only loaded.is_aligned, near_call.2.2) (omega only low, to_low) (near_call.2.0, near_call.2.1)
+            (subst (HasWord image (base + 20)) (call_is (base + 20) to ∙ sym (same_call (base + 20) to)) the_call);
+      jumps =
+          let imm = long_distance (base + 48) goal / 4 % 2 ^ 26 in
+          let small : imm < 2 ^ 26 = omega only in
+          let aligned : (base + 48) % 4 ≡ 0 = omega only loaded.is_aligned in
+          let goes = goes_there (base + 48) goal (omega only low, goal_low) (aligned, omega only (near_jump.2.2, aligned))
+                (near_jump.2.0, near_jump.2.1) in
+          record {
+            word = 0x14000000 + imm;
+            imm26 = imm;
+            has_word = subst (HasWord image (base + 48)) (jump_is (base + 48) goal) the_jump;
+            means = is_jump imm small;
+            is_aligned = aligned;
+            lands = goes.0;
+          };
+    }
+    where
+      same_call : (at target : ℕ)
+          → branch_word at target % 2 ^ 32 ≡ 0x94000000 + long_distance at target / 4 % 2 ^ 26
+      same_call at target = omega only (branch_adds (long_distance at target / 4))
+      moved : {a b word : ℕ} → a ≡ b → HasWord image a word → HasWord image b word
+      moved same there = subst (λ (at : ℕ). HasWord image at _) same there
+      each : HasWords image (base + 4 * 0) front → HasWords image (base + 4 * 6) back
+          → HasRoutine image base c_entry_words
+      each f b zero _ _ = moved (omega only []) (Entering.word_of f 0 (omega only []))
+      each f b (suc zero) _ _ = moved (omega only []) (Entering.word_of f 1 (omega only []))
+      each f b (suc (suc zero)) _ _ = moved (omega only []) (Entering.word_of f 2 (omega only []))
+      each f b (suc (suc (suc zero))) _ _ = moved (omega only []) (Entering.word_of f 3 (omega only []))
+      each f b (suc (suc (suc (suc zero)))) _ _ = moved (omega only []) (Entering.word_of f 4 (omega only []))
+      each _ _ (suc (suc (suc (suc (suc zero))))) _ isnt = absurd (false≢true (sym isnt))
+      each f b (suc (suc (suc (suc (suc (suc zero)))))) _ _ = moved (omega only []) (Entering.word_of b 0 (omega only []))
+      each f b (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ = moved (omega only []) (Entering.word_of b 1 (omega only []))
+      each f b (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ = moved (omega only []) (Entering.word_of b 2 (omega only []))
+      each f b (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ _ = moved (omega only []) (Entering.word_of b 3 (omega only []))
+      each f b (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ _ = moved (omega only []) (Entering.word_of b 4 (omega only []))
+      each f b (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ _ = moved (omega only []) (Entering.word_of b 5 (omega only []))
+      each _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ isnt = absurd (false≢true (sym isnt))
+      each _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _))))))))))))) inside _ =
+          absurd (omega only inside)
