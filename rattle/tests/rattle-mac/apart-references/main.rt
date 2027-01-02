@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Mach-O object writer on code whose references change a byte twice, or are listed out of order: each has to be
-//! refused with `Error::MachReferences`, and the same code with its references apart and in order has to be written.
+//! refused with `Error::MachReferences`, and the same code with its references apart and in order has to be written. So has
+//! a `WordLow` with its `WordHigh` right after it, which is how the compiler writes every distance of 8 bytes.
 //! A test, not a proof.
 
 #![targets("x86_64-linux", "aarch64-macos")]
@@ -17,23 +18,29 @@ fn function(name: &str) -> Declaration {
     Declaration::new(Symbol::Function(foreign_id(name)), Name::new(name), Vec::new())
 }
 
-/// Writes `caller`, three words with two references to `callee` at these offsets, the first of field `field`. Whether it was written, or `None`
-/// if it was refused for another reason than its references.
-fn written(field: Field, first: u32, second: u32) -> Option<bool> {
-    let caller = function("caller");
-    let callee = function("callee");
+fn target(name: &str) -> Symbol {
+    if name == "data" { Symbol::Static(foreign_id(name)) } else { function(name).symbol() }
+}
+
+/// Writes `caller`, four words with these two references. Each has a field, an offset and the name of its target, of which
+/// `callee` and `other` are in `__text` and `data` isn't. Whether it was written, or `None` if it was refused for another
+/// reason than its references.
+fn written(first: (Field, u32, &str), second: (Field, u32, &str)) -> Option<bool> {
     let call = [0x00u8, 0x00, 0x00, 0x94];
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(&call);
-    bytes.extend_from_slice(&call);
-    bytes.extend_from_slice(&call);
+    for _ in 0..4 {
+        bytes.extend_from_slice(&call);
+    }
     let relocations = vec![
-        Relocation::new(first, field, callee.symbol()),
-        Relocation::new(second, Field::Branch26, callee.symbol()),
+        Relocation::new(first.1, first.0, target(first.2)),
+        Relocation::new(second.1, second.0, target(second.2)),
     ];
+    let ret = || Contents::Code(Code::new(vec![0xC0u8, 0x03, 0x5F, 0xD6], Vec::new()));
     let definitions = vec![
-        Definition::new(caller, Contents::Code(Code::new(bytes, relocations))),
-        Definition::new(callee, Contents::Code(Code::new(vec![0xC0u8, 0x03, 0x5F, 0xD6], Vec::new()))),
+        Definition::new(function("caller"), Contents::Code(Code::new(bytes, relocations))),
+        Definition::new(function("callee"), ret()),
+        Definition::new(function("other"), ret()),
+        Definition::new(Declaration::new(target("data"), Name::new("data"), Vec::new()), Contents::Zeroed(8, 8)),
     ];
     match macho::macho_part_object(&[Object::new(definitions, Vec::new())], &Pool::new(1)) {
         Ok(_) => Some(true),
@@ -46,15 +53,25 @@ fn written(field: Field, first: u32, second: u32) -> Option<bool> {
 }
 
 fn main() -> u8 {
+    let call = |at| (Field::Branch26, at, "callee");
+    let low = |at, to| (Field::WordLow, at, to);
+    let high = |at, to| (Field::WordHigh, at, to);
     let cases = [
-        ("apart and in order", Field::Branch26, 0, 4, true),
-        ("apart, with a gap", Field::Branch26, 0, 8, true),
-        ("of the same bytes", Field::Branch26, 4, 4, false),
-        ("out of order", Field::Branch26, 4, 0, false),
+        ("apart and in order", call(0), call(4), true),
+        ("apart, with a gap", call(0), call(8), true),
+        ("of the same bytes", call(4), call(4), false),
+        ("out of order", call(4), call(0), false),
+        ("that are the halves of one distance", low(4, "callee"), high(8, "callee"), true),
+        ("that are the halves of one distance to data", low(4, "data"), high(8, "data"), true),
+        ("that are halves for two targets", low(4, "callee"), high(8, "other"), false),
+        ("that are halves of the same bytes", low(4, "callee"), high(4, "callee"), false),
+        ("that are halves in the wrong order", high(4, "callee"), low(0, "callee"), false),
+        ("to a whole distance and a branch in it", low(4, "callee"), call(8), false),
+        ("to a whole distance and a branch after it", low(4, "callee"), call(12), true),
     ];
     let mut faults = 0;
-    for (what, field, first, second, expected) in cases {
-        let got = written(field, first, second);
+    for (what, first, second, expected) in cases {
+        let got = written(first, second);
         println!("references {what}: {got:?}");
         if got != Some(expected) {
             faults += 1;

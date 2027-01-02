@@ -17,6 +17,7 @@ What it doesn't say:
   [`macho_image`](image/README.md) that is proved, and this one is only compared with `ld`.
 - That the compiler's generators never give code whose references overlap or are out of order. The object writer checks it, in one
   pass, and refuses such code (`Error::MachReferences`, a fault in the compiler): it is checked at each build, not proved.
+  A `WordLow` and the `WordHigh` right after it are the two halves of one distance, and may be there together.
 - That some refusals can't happen. Those that begin with `internal:` stand where the layout already sees to it, as far as we can tell,
   but no proof says so. The object writer's `misplaced` and "a GOT slot of a local is an import" are the same. No input is known
   that gives one, so no test does.
@@ -24,7 +25,7 @@ What it doesn't say:
 `check.py` proves the crate over the store of `../arm64/prove.py`, and sees that wrong variants of four of its modules are refused.
 
 The tests are `tests/rattle-mac/macho_link.py`, which compares with Apple's `ld` and damages objects,
-`tests/rattle-mac/apart_references.py`, which gives the object writer overlapping references, and `tests/rattle-mac/self-link`.
+`tests/rattle-mac/apart_references.py`, which gives the object writer overlapping references and the two halves of a distance, and `tests/rattle-mac/self-link`.
 Some limits take GiB of input to reach. `macho_link.py` tests these in a copy of the crate, where it calls the function by itself, gives
 it a smaller limit or changes one constant: the size of the common symbols, the symbol table, the end of the file's other parts, and
 the number of stubs and GOT slots. These have no test:
