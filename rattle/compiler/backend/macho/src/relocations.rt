@@ -28,7 +28,7 @@ ghost {
     from Rattle.object.specs.Code use AreInside, fill, long_distance, overwrite, set_bits, width, word_at
 };
 ghost { from Rattle.macho.specs.Entries use AddsAt, HasBranches, IsNoBranchAt, SameOutside };
-ghost { from Rattle.macho.specs.Object use IsApart, IsBranch, IsUntouched, place_in, reach };
+ghost { from Rattle.macho.specs.Object use IsApart, IsBranch, IsPair, IsUntouched, place_in, reach };
 ghost { from Rattle.link.specs.Internal.Measure use definitions_in };
 ghost { from Rattle.link.specs.Internal.Sections use section_of };
 ghost { from Rattle.link.types use Text };
@@ -74,15 +74,51 @@ fn bytes_taken(field: Field) -> u32
     }
 }
 
+/// Whether these are the two halves of one 64-bit distance: a `WordLow`, and 4 bytes after it a `WordHigh` to the same
+/// target. A recipe has one for each of its distances. Both are filled in, or the `WordLow` writes all 8 bytes and the
+/// `WordHigh` nothing, so no byte is changed twice.
+fn completes(low: &Relocation<Symbol>, high: &Relocation<Symbol>) -> bool
+    ensures pair { result ≡ true → IsPair low.now high.now }
+{
+    let (Field::WordLow, Field::WordHigh) = (low.field(), high.field()) else {
+        return false;
+    };
+    if high.offset() as u64 != low.offset() as u64 + 4 {
+        return false;
+    }
+    high.target().key() == low.target().key()
+}
+
+/// Whether the reference at `at` may follow those before it, which may change the code up to `end`: it begins there or
+/// later, or completes the one before it.
+fn may_follow(relocations: &[Relocation<Symbol>], at: usize, end: u64) -> bool
+    requires inside { at < length relocations.now }
+    ensures follows {
+        result ≡ true → (default : Relocation Symbol)
+        → (end ≤ (get_or relocations.now at default).offset)
+          ⊎ ((0 < at) × IsPair (get_or relocations.now (at - 1) default) (get_or relocations.now at default))
+    }
+{
+    let next = &relocations[at];
+    if next.offset() as u64 >= end {
+        return true;
+    }
+    if at == 0 {
+        return false;
+    }
+    completes(&relocations[at - 1], next)
+}
+
 /// Whether the references are listed in the order of their offsets, and each ends, as far as it may change the code,
-/// before the next begins. The writer refuses code whose references don't, since it could change a byte twice.
+/// before the next begins, unless the next completes it. The writer refuses code whose references don't, since it could
+/// change a byte twice.
 fn are_apart(relocations: &[Relocation<Symbol>]) -> bool
     ensures apart { result ≡ true → IsApart relocations.now }
 {
     let mut end = 0u64;
     for at in 0..relocations.len() {
         let relocation = &relocations[at];
-        if (relocation.offset() as u64) < end {
+        if !may_follow(relocations, at, end) {
             return false;
         }
         end = relocation.offset() as u64 + bytes_taken(relocation.field()) as u64;

@@ -15,8 +15,9 @@ What it doesn't say:
   `__text` holds the distance, with no relocation there. It says nothing of the other references' relocations, the symbols or the
   statics, and nothing of the executable that `link_macho_executable` writes. For the writer of
   [`macho_image`](image/README.md) that is proved, and this one is only compared with `ld`.
-- That the compiler's generators never give code whose references overlap or are out of order. The object writer checks it, in one
-  pass, and refuses such code (`Error::MachReferences`, a fault in the compiler): it is checked at each build, not proved.
+- That the compiler's generators never give code whose references overlap or are out of order. The two halves of a recipe's
+  distance, a `WordLow` and a `WordHigh` after it to the same target, don't count as overlapping. The object writer checks it,
+  in one pass, and refuses such code (`Error::MachReferences`, a fault in the compiler): it is checked at each build, not proved.
 - That some refusals can't happen. Those that begin with `internal:` stand where the layout already sees to it, as far as we can tell,
   but no proof says so. The object writer's `misplaced` and "a GOT slot of a local is an import" are the same. No input is known
   that gives one, so no test does.
